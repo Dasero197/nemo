@@ -8,7 +8,7 @@ use std::{
 use chrono::{DateTime, NaiveDate, Utc};
 use nemo_core::{
     AcademicRepository, ContextRepository, CoreError, CoreResult, CurrentContext,
-    MaterialRegistration, MaterialRepository, SelectedReference,
+    MaterialRegistration, MaterialRepository, SearchHit, SearchRepository, SelectedReference,
 };
 use nemo_domain::{
     AcademicYear, Course, CourseId, Material, MaterialId, Session, SessionId, YearId,
@@ -21,6 +21,8 @@ use rusqlite::{
 use crate::StoreError;
 
 const MIGRATION_1: &str = include_str!("../migrations/0001_foundation.sql");
+const MIGRATION_2: &str = include_str!("../migrations/0002_search_index.sql");
+const MIGRATION_3: &str = include_str!("../migrations/0003_search_document_titles.sql");
 
 /// Connexion SQLite protégée, suffisante pour le MVP mono-utilisateur.
 pub struct SqliteStore {
@@ -108,6 +110,36 @@ impl SqliteStore {
             transaction.execute_batch(MIGRATION_1)?;
             transaction.execute(
                 "INSERT INTO schema_migrations(version, applied_at) VALUES (1, ?1)",
+                params![Utc::now().to_rfc3339()],
+            )?;
+            transaction.commit()?;
+        }
+
+        let search_migration_applied = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 2)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !search_migration_applied {
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute_batch(MIGRATION_2)?;
+            transaction.execute(
+                "INSERT INTO schema_migrations(version, applied_at) VALUES (2, ?1)",
+                params![Utc::now().to_rfc3339()],
+            )?;
+            transaction.commit()?;
+        }
+
+        let search_titles_migration_applied = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 3)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !search_titles_migration_applied {
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute_batch(MIGRATION_3)?;
+            transaction.execute(
+                "INSERT INTO schema_migrations(version, applied_at) VALUES (3, ?1)",
                 params![Utc::now().to_rfc3339()],
             )?;
             transaction.commit()?;
@@ -758,6 +790,130 @@ fn conversion_error(
 ) -> SqlError {
     SqlError::FromSqlConversionFailure(index, Type::Text, Box::new(error))
 }
+impl SearchRepository for SqliteStore {
+    fn index_document(
+        &self,
+        target_type: &str,
+        target_id: &str,
+        title: &str,
+        content: &str,
+    ) -> CoreResult<()> {
+        let target_type = target_type.trim();
+        let target_id = target_id.trim();
+        let title = title.trim();
+        if target_type.is_empty() || target_type.len() > 64 {
+            return Err(CoreError::Conflict("type de cible d'indexation invalide".to_owned()));
+        }
+        if target_id.is_empty() || target_id.len() > 128 {
+            return Err(CoreError::Conflict(
+                "identifiant de cible d'indexation invalide".to_owned(),
+            ));
+        }
+        if title.is_empty() || title.len() > 4096 {
+            return Err(CoreError::Conflict("titre de cible d'indexation invalide".to_owned()));
+        }
+        if content.trim().is_empty() {
+            return Err(CoreError::Conflict("le contenu indexé ne peut pas être vide".to_owned()));
+        }
+        const MAX_INDEX_DOCUMENT_BYTES: usize = 2 * 1024 * 1024 + 16 * 1024;
+        if content.len() > MAX_INDEX_DOCUMENT_BYTES {
+            return Err(CoreError::Conflict(
+                "contenu trop volumineux pour l'index plein texte".to_owned(),
+            ));
+        }
+
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let document_id = format!("{target_type}:{target_id}");
+        connection
+            .execute(
+                "INSERT INTO search_documents(id,target_type,target_id,title,content,updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(target_type,target_id) DO UPDATE SET
+               title=excluded.title, content=excluded.content, updated_at=excluded.updated_at",
+                params![document_id, target_type, target_id, title, content, Utc::now().to_rfc3339()],
+            )
+            .map_err(map_sql_error)?;
+        Ok(())
+    }
+
+    fn search_documents(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchHit>> {
+        if limit == 0 || limit > 100 {
+            return Err(CoreError::Conflict(
+                "la limite de recherche doit être comprise entre 1 et 100".to_owned(),
+            ));
+        }
+        let fts_query = build_fts_query(query)?;
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let mut statement = connection
+            .prepare(
+                "SELECT d.target_id, d.target_type,
+                    COALESCE(NULLIF(d.title, ''), d.target_id),
+                    snippet(search_fts, 2, '[', ']', ' … ', 24)
+             FROM search_fts
+             JOIN search_documents d ON d.rowid=search_fts.rowid
+             WHERE search_fts MATCH ?1
+             ORDER BY bm25(search_fts), d.updated_at DESC
+             LIMIT ?2",
+            )
+            .map_err(map_sql_error)?;
+        let rows = statement
+            .query_map(params![fts_query, i64::try_from(limit).unwrap_or(100)], |row| {
+                Ok(SearchHit {
+                    id: row.get(0)?,
+                    target_type: row.get(1)?,
+                    title: row.get(2)?,
+                    snippet: row.get(3)?,
+                })
+            })
+            .map_err(map_sql_error)?;
+        collect_rows(rows)
+    }
+
+    fn rebuild_search_index(&self) -> CoreResult<usize> {
+        let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let transaction = connection.transaction().map_err(map_sql_error)?;
+        transaction.execute("DELETE FROM search_fts", []).map_err(map_sql_error)?;
+        transaction
+            .execute(
+                "INSERT INTO search_fts(rowid,target_type,target_id,content)
+             SELECT rowid,target_type,target_id,content FROM search_documents",
+                [],
+            )
+            .map_err(map_sql_error)?;
+        let count = transaction
+            .query_row("SELECT COUNT(*) FROM search_documents", [], |row| row.get::<_, i64>(0))
+            .map_err(map_sql_error)?;
+        transaction.commit().map_err(map_sql_error)?;
+        usize::try_from(count).map_err(|error| CoreError::Persistence(error.to_string()))
+    }
+}
+
+fn build_fts_query(query: &str) -> CoreResult<String> {
+    let mut terms = Vec::new();
+    for term in query.split(|character: char| !character.is_alphanumeric()) {
+        if term.is_empty() {
+            continue;
+        }
+        if terms.len() == 16 {
+            return Err(CoreError::Conflict(
+                "une recherche accepte au maximum 16 termes".to_owned(),
+            ));
+        }
+        if term.chars().count() > 64 {
+            return Err(CoreError::Conflict(
+                "un terme de recherche ne peut pas dépasser 64 caractères".to_owned(),
+            ));
+        }
+        terms.push(term.to_owned());
+    }
+    if terms.is_empty() {
+        return Err(CoreError::Conflict(
+            "la recherche doit contenir au moins un terme alphanumérique".to_owned(),
+        ));
+    }
+    Ok(terms.iter().map(|term| format!("\"{term}\"*")).collect::<Vec<_>>().join(" AND "))
+}
+
 fn map_sql_error(error: SqlError) -> CoreError {
     match error {
         SqlError::SqliteFailure(code, message) if code.code == ErrorCode::ConstraintViolation => {
@@ -771,6 +927,7 @@ fn map_sql_error(error: SqlError) -> CoreError {
 mod tests {
     use super::SqliteStore;
     use chrono::NaiveDate;
+    use nemo_core::SearchRepository;
     use nemo_core::{AcademicRepository, ContextRepository, MaterialRepository, SelectedReference};
     use nemo_domain::{AcademicYear, Course, Material, MediaKind, Session, SourceKind};
 
@@ -778,10 +935,120 @@ mod tests {
     fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
-        assert_eq!(store.migration_version()?, 1);
+        assert_eq!(store.migration_version()?, 3);
         assert_eq!(store.integrity_check()?, "ok");
         assert_eq!(store.foreign_key_violations()?, 0);
         assert!(store.fts5_available()?);
+        Ok(())
+    }
+
+    #[test]
+    fn migration_v2_backfills_existing_material_titles() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state.sqlite3");
+        {
+            let connection = rusqlite::Connection::open(&path)?;
+            connection.execute_batch(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
+            )?;
+            connection.execute_batch(super::MIGRATION_1)?;
+            connection.execute(
+                "INSERT INTO schema_migrations(version,applied_at) VALUES (1,'2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute_batch(super::MIGRATION_2)?;
+            connection.execute(
+                "INSERT INTO schema_migrations(version,applied_at) VALUES (2,'2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute(
+                "INSERT INTO academic_years(id,label,timezone,created_at)
+                 VALUES ('legacy-year','2026-2027','Africa/Porto-Novo','2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute(
+                "INSERT INTO courses(id,academic_year_id,name,slug,status,created_at,updated_at)
+                 VALUES ('legacy-course','legacy-year','Cours historique','cours-historique','active','2026-11-07T00:00:00Z','2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute(
+                "INSERT INTO materials(id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at)
+                 VALUES ('legacy-material','legacy-course','personal_note','text','legacy-support.pdf','legacy/path.pdf',?1,0,'{}','2026-11-07T00:00:00Z')",
+                ["a".repeat(64)],
+            )?;
+            connection.execute(
+                "INSERT INTO search_documents(id,target_type,target_id,content,updated_at)
+                 VALUES ('material:legacy-material','material','legacy-material','Texte de régularisation','2026-11-07T00:00:00Z')",
+                [],
+            )?;
+        }
+
+        let store = SqliteStore::open(&path)?;
+        assert_eq!(store.migration_version()?, 3);
+        let hits = store.search_documents("regularisation", 10)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "legacy-support.pdf");
+        Ok(())
+    }
+
+    #[test]
+    fn search_is_accent_insensitive_safe_and_updates_documents()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+        let id = "01a1b4db-686b-7070-bbb2-b163fd385b85";
+        store.index_document(
+            "material",
+            id,
+            "Notes de régularisation",
+            "Régularisation L2 pénalise les coefficients du modèle.",
+        )?;
+
+        let hits = store.search_documents("REGULARISATION L2", 10)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, id);
+        assert_eq!(hits[0].title, "Notes de régularisation");
+        assert!(hits[0].snippet.contains("[Régularisation]"));
+
+        store.index_document(
+            "material",
+            id,
+            "Notes mises à jour",
+            "Validation croisée et surapprentissage.",
+        )?;
+        assert!(store.search_documents("regularisation", 10)?.is_empty());
+        let updated_hits = store.search_documents("validation", 10)?;
+        assert_eq!(updated_hits.len(), 1);
+        assert_eq!(updated_hits[0].title, "Notes mises à jour");
+        assert_eq!(store.rebuild_search_index()?, 1);
+        assert_eq!(store.search_documents("surapprentissage", 10)?.len(), 1);
+        assert!(store.search_documents("!!! ???", 10).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn migration_v1_rebuilds_existing_search_documents() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state.sqlite3");
+        {
+            let connection = rusqlite::Connection::open(&path)?;
+            connection.execute_batch(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
+            )?;
+            connection.execute_batch(super::MIGRATION_1)?;
+            connection.execute(
+                "INSERT INTO schema_migrations(version,applied_at) VALUES (1,'2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute(
+                "INSERT INTO search_documents(id,target_type,target_id,content,updated_at)
+                 VALUES ('material:legacy','material','legacy-id','Réseaux distribués et régularisation','2026-11-07T00:00:00Z')",
+                [],
+            )?;
+        }
+        let store = SqliteStore::open(&path)?;
+        assert_eq!(store.migration_version()?, 3);
+        assert_eq!(store.search_documents("reseaux regularisation", 10)?.len(), 1);
         Ok(())
     }
 

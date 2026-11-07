@@ -1,4 +1,4 @@
-# Matrice de conformité — Phase 0 et patch 002
+# Matrice de conformité — Phase 0 et patchs 001 à 003
 
 | Contrat | Implémentation dans le socle | État |
 |---|---|---|
@@ -9,7 +9,7 @@
 | Provenance et modalité séparées (§3) | `SourceKind` demandé ; `MediaKind` détecté par signature | Livré pour les formats pris en charge |
 | Sélection courante et références `last` / `@N` (§5.2) | Contexte et historique SQLite | Livré |
 | `nemo init`, `doctor` (§4.1, §13) | CLI + layout + contrôles basiques | Première version livrée |
-| SQLite, FK, migrations, FTS5 (§7.3, §8.6) | Migration initiale, WAL, diagnostics, table FTS5 | Socle livré ; indexation plus tard |
+| SQLite, FK, migrations, FTS5 (§7.3, §8.6) | Migrations v1/v2, WAL, triggers FTS5, indexation des textes importés et recherche accent-insensible | Livré dans patch 003 |
 | Configuration et vault séparés (§9.1, §9.2) | TOML non secret, `.nemo/`, dossiers | Livré |
 | Originaux immuables, SHA-256 et provenance (§1.2, §12) | Import copie atomique, empreinte recalculée et manifeste par ressource | Livré dans patch 002 |
 | Audio / ASR / débruitage (§5.4–5.5, §8.1–8.3) | Ports prévus dans `nemo-core` au fil des besoins | Reporté |
@@ -18,8 +18,9 @@
 | Quiz déterministe (§5.9, §10) | Schéma DB fondation, moteur pas encore exposé | Reporté |
 | Web local / QR (§5.9, §8.7) | Pas de serveur en Phase 0 | Reporté |
 | Backup / restore (§5.11, §12) | Schéma et emplacement réservés ; commande reportée | Reporté |
-| Ingestion, déduplication et liens many-to-many (§4.3, §7, §12, §15) | Signature, SHA-256, stockage atomique, unicité par cours, liaisons transactionnelles | Livré dans patch 002 ; tests cible attendus |
+| Ingestion, déduplication et liens many-to-many (§4.3, §7, §12, §15) | Signature, SHA-256, stockage atomique, unicité par cours, liaisons transactionnelles | Livré et testé dans patch 002 |
 | Manifestes de ressources (§7.2, §9.2) | `metadata.json` versionné, dossier `extracted/` réservé | Livré dans patch 002 |
+| Recherche documentaire (§4.10, §7.3, §15 Phase 1) | Port `SearchRepository`, FTS5 synchronisé, `nemo find`, `nemo index rebuild` | Livré dans patch 003 ; contenu texte limité à 2 Mio |
 | Tests / CI (§14) | Scripts stricts, tests unitaires et workflow Actions | Infrastructure livrée ; exécution cible attendue |
 
-Cette matrice décrit les éléments effectivement livrés au terme du patch 002, pas l'achèvement du produit NEMO v1.0. La recherche de contenu, les traitements audio/PDF, l'IA, les quiz et la sauvegarde restent au backlog et doivent être livrés dans les incréments correspondants.
+Cette matrice décrit les éléments effectivement livrés au terme du patch 003, pas l'achèvement du produit NEMO v1.0. L'extraction PDF/OCR, la transcription audio, le digest IA, les quiz et la sauvegarde restent au backlog et doivent être livrés dans les incréments correspondants.

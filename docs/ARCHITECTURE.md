@@ -39,3 +39,15 @@ La configuration TOML versionnée se trouve à la racine. La base active se trou
 ## Décisions non figées
 
 Les moteurs audio, OCR, providers LLM, embeddings, tâches async et serveur web ne sont pas inclus dans les incréments d'ingestion actuels. Leur version, leur licence, leurs features et leur coût de compilation/exécution seront vérifiés au moment du patch qui les introduit. Les performances de modèles sont à mesurer sur le matériel de référence, jamais à extrapoler.
+
+
+## Recherche documentaire (patch 003)
+
+`nemo-core` expose le port `SearchRepository`. `nemo-store` conserve les documents
+canoniques dans `search_documents` et synchronise leur projection FTS5 à l'aide de
+triggers installés par la migration v2. `nemo-app` orchestre l'indexation locale des
+ressources importées et la recherche ; `nemo-cli` expose `find` et `index rebuild`.
+
+Les contenus texte UTF-8 jusqu'à 2 Mio sont indexés depuis la copie immuable du vault.
+Pour les autres médias, le nom et les métadonnées sont indexés ; le contenu sera ajouté
+par les adaptateurs d'extraction/transcription. Aucun appel réseau ou IA n'est effectué.

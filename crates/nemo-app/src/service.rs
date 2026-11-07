@@ -4,6 +4,7 @@ use chrono::{NaiveDate, Utc};
 use nemo_core::{
     CoreError, CurrentContext, MaterialRegistration, NemoRepository, SelectedReference,
 };
+use nemo_core::{SearchHit, SearchRepository};
 use nemo_domain::{
     AcademicYear, Course, CourseStatus, Material, MaterialId, MediaKind, Session, SessionStatus,
     SourceKind,
@@ -74,6 +75,7 @@ pub struct NemoApp {
     vault: Vault,
     store: Arc<SqliteStore>,
     repository: Arc<dyn NemoRepository>,
+    search_repository: Arc<dyn SearchRepository>,
 }
 
 impl NemoApp {
@@ -91,7 +93,8 @@ impl NemoApp {
     fn from_vault(vault: Vault) -> Result<Self, AppError> {
         let store = Arc::new(SqliteStore::open(vault.database_path())?);
         let repository: Arc<dyn NemoRepository> = store.clone();
-        Ok(Self { vault, store, repository })
+        let search_repository: Arc<dyn SearchRepository> = store.clone();
+        Ok(Self { vault, store, repository, search_repository })
     }
 
     /// Vault actuellement ouvert.
@@ -336,6 +339,8 @@ impl NemoApp {
             } else {
                 false
             };
+            let existing_path = self.vault.resolve_relative(&existing.stored_path)?;
+            self.index_material(&existing, &existing_path)?;
             return Ok(IngestOutcome { material: existing, created: false, session_linked });
         }
 
@@ -450,7 +455,51 @@ impl NemoApp {
             self.vault.remove_file(relative_path)?;
             self.vault.remove_file(&manifest_path)?;
         }
+        let indexed_path = self.vault.resolve_relative(&registration.material.stored_path)?;
+        self.index_material(&registration.material, &indexed_path)?;
         Ok(ingest_outcome(registration))
+    }
+
+    /// Recherche dans les contenus textuels indexés localement par FTS5.
+    pub fn find(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, AppError> {
+        Ok(self.search_repository.search_documents(query, limit)?)
+    }
+
+    /// Réindexe les ressources présentes dans le vault, puis reconstruit la projection FTS5.
+    /// Cette commande permet aussi d'ajouter à l'index les ressources importées avant la Phase 1.
+    pub fn rebuild_search_index(&self) -> Result<usize, AppError> {
+        let materials = self.repository.list_materials(None)?;
+        for material in &materials {
+            let stored_path = self.vault.resolve_relative(&material.stored_path)?;
+            self.index_material(material, &stored_path)?;
+        }
+        Ok(self.search_repository.rebuild_search_index()?)
+    }
+
+    fn index_material(&self, material: &Material, stored_path: &Path) -> Result<(), AppError> {
+        const MAX_INDEXED_TEXT_BYTES: u64 = 2 * 1024 * 1024;
+        let mut content = format!(
+            "{}\n{}\n{}",
+            material.original_name,
+            material.source_kind.as_str(),
+            material.media_kind.as_str(),
+        );
+        if material.media_kind == MediaKind::Text && material.size_bytes <= MAX_INDEXED_TEXT_BYTES {
+            let bytes = std::fs::read(stored_path).map_err(|error| {
+                CoreError::Persistence(format!("lecture du texte à indexer : {error}"))
+            })?;
+            if let Ok(text) = std::str::from_utf8(&bytes) {
+                content.push('\n');
+                content.push_str(text);
+            }
+        }
+        self.search_repository.index_document(
+            "material",
+            &material.id.to_string(),
+            &material.original_name,
+            &content,
+        )?;
+        Ok(())
     }
 
     /// Liste les ressources globales, d'un cours ou d'une séance.
@@ -1054,6 +1103,29 @@ mod tests {
         assert_eq!(app.list_materials(None, Some(&session_a.id.short_ref()))?.len(), 1);
         assert_eq!(app.list_materials(None, Some(&session_b.id.short_ref()))?.len(), 1);
         assert_eq!(app.list_materials(Some(&course.id.short_ref()), None)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn imported_text_is_findable_without_network_or_ai() -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Apprentissage automatique", None)?;
+        let source = dir.path().join("notes.txt");
+        fs::write(&source, "La régularisation L2 réduit le surapprentissage.")?;
+        app.ingest_add(&source, "personal_note", Some(&course.id.short_ref()), None)?;
+
+        let hits = app.find("regularisation surapprentissage", 10)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].target_type, "material");
+        assert_eq!(hits[0].title, "notes.txt");
+        assert!(
+            hits[0].snippet.contains("[régularisation]")
+                || hits[0].snippet.contains("[régularisation")
+        );
         Ok(())
     }
 

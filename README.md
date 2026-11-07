@@ -127,3 +127,18 @@ Le vault sépare les sources et artefacts versionnables de sa base active : `.ne
 ## Licence du projet
 
 La licence de distribution de Nemo n'est pas définie par le cahier des charges. Aucun octroi de licence n'est présumé dans ce socle ; choisir explicitement une licence avant publication ou redistribution.
+
+
+## Recherche locale (Phase 1)
+
+Les fichiers texte importés sont indexés localement dans SQLite FTS5. La recherche est
+accent-insensible, déterministe et ne contacte aucun fournisseur IA ou service réseau.
+
+```bash
+nemo find "régularisation L2" --limit 10
+nemo index rebuild
+```
+
+Les contenus de fichiers texte de plus de 2 Mio ne sont pas copiés dans l'index ; leur nom
+et leurs métadonnées restent recherchables. Les PDF, audios et documents binaires ne sont
+indexés en contenu qu'après leur extraction/transcription dans les phases dédiées.

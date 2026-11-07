@@ -14,3 +14,15 @@
 ### Not yet implemented
 
 - Ingestion, transcription, OCR, génération digest IA, revue, quiz, web local, export et backup/restore.
+
+## Unreleased — patch 003
+
+- Ajout de l'indexation FTS5 locale des ressources importées et de `nemo find`.
+- Ajout de la migration SQLite v2, des triggers de synchronisation et de `nemo index rebuild`.
+- Recherche accent-insensible et validation de la syntaxe de recherche utilisateur.
+
+## Unreleased — patch 003.1
+
+- Persist human-readable search result titles independently from indexed body text.
+- Add SQLite migration v3 to backfill titles for existing material search documents.
+- Allow the verification script to skip formatting checks while formatting is deferred.

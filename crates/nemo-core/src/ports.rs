@@ -83,6 +83,37 @@ pub trait MaterialRepository: Send + Sync {
     ) -> CoreResult<()>;
 }
 
+/// Résultat de recherche plein texte dans le vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SearchHit {
+    /// Identifiant stable de la cible (UUID complet).
+    pub id: String,
+    /// Type de cible indexée (`material` dans cet incrément).
+    pub target_type: String,
+    /// Nom lisible de la cible.
+    pub title: String,
+    /// Extrait contenant les marqueurs `[terme]` renvoyés par FTS5.
+    pub snippet: String,
+}
+
+/// Port d'indexation et de recherche locale plein texte.
+pub trait SearchRepository: Send + Sync {
+    /// Crée ou remplace le contenu indexé d'une cible.
+    fn index_document(
+        &self,
+        target_type: &str,
+        target_id: &str,
+        title: &str,
+        content: &str,
+    ) -> CoreResult<()>;
+
+    /// Recherche tous les termes fournis, sans interpréter de syntaxe FTS venant de l'utilisateur.
+    fn search_documents(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchHit>>;
+
+    /// Reconstruit l'index FTS5 depuis la table canonique `search_documents`.
+    fn rebuild_search_index(&self) -> CoreResult<usize>;
+}
+
 /// Contrat agrégé consommé par les cas d'usage.
 pub trait NemoRepository: AcademicRepository + ContextRepository + MaterialRepository {}
 impl<T> NemoRepository for T where T: AcademicRepository + ContextRepository + MaterialRepository {}

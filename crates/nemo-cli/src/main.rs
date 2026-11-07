@@ -68,6 +68,13 @@ enum Command {
     },
     /// Sélectionne le cours ou la séance courante.
     Use { reference: String },
+    /// Recherche dans les notes et contenus textuels indexés.
+    Find(FindArgs),
+    /// Maintenance de l'index de recherche local.
+    Index {
+        #[command(subcommand)]
+        command: IndexCommand,
+    },
     /// Vue locale de la journée.
     Today,
     /// Affiche le contexte courant et son état.
@@ -93,6 +100,21 @@ struct StatusArgs {
     /// Filtre les informations sur un cours.
     #[arg(long)]
     course: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct FindArgs {
+    /// Termes à rechercher (tous les termes doivent correspondre).
+    query: String,
+    /// Nombre maximal de résultats (1 à 100).
+    #[arg(long, default_value_t = 10)]
+    limit: usize,
+}
+
+#[derive(Debug, Subcommand)]
+enum IndexCommand {
+    /// Reconstruit l'index FTS5 depuis ses documents canoniques.
+    Rebuild,
 }
 
 #[derive(Debug, Subcommand)]
@@ -395,6 +417,11 @@ fn run() -> Result<()> {
                         }
                     };
                     emit(cli.json, &result)?;
+                }
+                Command::Find(args) => emit(cli.json, &app.find(&args.query, args.limit)?)?,
+                Command::Index { command: IndexCommand::Rebuild } => {
+                    let indexed = app.rebuild_search_index()?;
+                    emit(cli.json, &serde_json::json!({"status":"rebuilt", "documents":indexed}))?;
                 }
                 Command::Today => emit(cli.json, &app.today()?)?,
                 Command::Status(args) => {

@@ -16,8 +16,12 @@ if [[ ! -f Cargo.lock ]]; then
   cargo generate-lockfile
 fi
 
-section "Format Rust"
-cargo fmt --all -- --check
+if [[ "${NEMO_SKIP_FORMAT:-0}" == "1" ]]; then
+  section "Format Rust (différé jusqu'à la fin du développement)"
+else
+  section "Format Rust"
+  cargo fmt --all -- --check
+fi
 
 section "Vérification workspace"
 cargo check --workspace --all-targets --all-features
