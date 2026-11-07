@@ -10,4 +10,4 @@ pub use entities::{
     SourceKind,
 };
 pub use error::DomainError;
-pub use ids::{CourseId, JobId, MaterialId, SessionId, YearId};
+pub use ids::{CourseId, JobId, MaterialId, SessionId, YearId, short_ref_from_str};

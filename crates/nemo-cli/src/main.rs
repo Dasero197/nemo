@@ -3,7 +3,7 @@ use std::{path::PathBuf, process::ExitCode};
 use anyhow::{Context, Result};
 use chrono::NaiveDate;
 use clap::{Args, Parser, Subcommand};
-use nemo_app::NemoApp;
+use nemo_app::{NemoApp, short_ref_from_str};
 use nemo_core::SelectedReference;
 use serde::Serialize;
 use tracing_subscriber::EnvFilter;
@@ -345,9 +345,9 @@ fn add_short_references(value: &mut serde_json::Value) {
         }
         serde_json::Value::Object(fields) => {
             if let Some(serde_json::Value::String(id)) = fields.get("id") {
-                let short =
-                    id.chars().filter(|character| *character != '-').take(8).collect::<String>();
-                fields.insert("ref".to_owned(), serde_json::Value::String(short));
+                if let Some(reference) = short_ref_from_str(id) {
+                    fields.insert("ref".to_owned(), serde_json::Value::String(reference));
+                }
             }
         }
         _ => {}

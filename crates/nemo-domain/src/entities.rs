@@ -369,10 +369,30 @@ mod tests {
     }
 
     #[test]
-    fn uuidv7_ids_have_stable_short_refs() {
+    fn uuidv7_ids_have_stable_short_refs() -> Result<(), Box<dyn std::error::Error>> {
         let id = YearId::new();
-        assert_eq!(id.short_ref().len(), 8);
+        let reference = id.short_ref();
+        assert_eq!(reference.len(), 16);
         assert_eq!(id.to_string().parse::<YearId>().ok(), Some(id));
+        assert_eq!(id.short_ref(), reference);
+        assert_eq!(crate::short_ref_from_str(&id.to_string()), Some(reference));
+        assert_eq!(crate::short_ref_from_str("not-a-uuid"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn short_refs_distinguish_ids_with_the_same_timestamp_prefix() {
+        let first =
+            YearId::from_uuid(uuid::Uuid::from_u128(0x01a1_b4db_686b_7070_bbb2_b163_fd38_5b85));
+        let second =
+            YearId::from_uuid(uuid::Uuid::from_u128(0x01a1_b4db_686b_7070_bbb2_b163_fd38_5b86));
+
+        let first_ref = first.short_ref();
+        let second_ref = second.short_ref();
+        assert_eq!(&first_ref[..4], &second_ref[..4]);
+        assert_eq!(first_ref, "01a1b163fd385b85");
+        assert_eq!(second_ref, "01a1b163fd385b86");
+        assert_ne!(first_ref, second_ref);
     }
 
     #[test]

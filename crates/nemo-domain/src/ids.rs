@@ -34,9 +34,13 @@ macro_rules! define_id {
             }
 
             /// Référence courte stable pour l'affichage et la résolution CLI.
+            ///
+            /// Elle combine un préfixe temporel et le suffixe aléatoire de l'UUIDv7
+            /// afin d'éviter les collisions fréquentes entre identifiants créés
+            /// dans la même milliseconde.
             #[must_use]
             pub fn short_ref(self) -> String {
-                self.0.simple().to_string().chars().take(8).collect()
+                short_ref(self.0)
             }
         }
 
@@ -68,3 +72,18 @@ define_id!(CourseId);
 define_id!(SessionId);
 define_id!(MaterialId);
 define_id!(JobId);
+
+/// Construit la référence courte canonique depuis un UUID sérialisé.
+///
+/// Retourne `None` si la valeur ne représente pas un UUID valide.
+#[must_use]
+pub fn short_ref_from_str(value: &str) -> Option<String> {
+    Uuid::parse_str(value).ok().map(short_ref)
+}
+
+fn short_ref(value: Uuid) -> String {
+    let simple = value.simple().to_string();
+    // UUID = 32 caractères hexadécimaux : 4 caractères temporels + 12
+    // caractères du suffixe UUIDv7, qui porte l'essentiel de l'aléa.
+    format!("{}{}", &simple[..4], &simple[20..])
+}

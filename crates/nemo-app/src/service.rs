@@ -466,50 +466,90 @@ fn take_one<T>(mut values: Vec<T>, reference: &str, entity: &'static str) -> Res
     values.pop().ok_or_else(|| CoreError::NotFound { entity, reference: reference.to_owned() })
 }
 fn id_matches(full_id: &str, query: &str) -> bool {
-    let normalized_id = full_id.replace('-', "");
+    let normalized_id = full_id.to_ascii_lowercase().replace('-', "");
     let normalized_query = query.to_ascii_lowercase().replace('-', "");
-    !normalized_query.is_empty() && normalized_id.starts_with(&normalized_query)
+    if normalized_query.is_empty()
+        || !normalized_query.is_ascii()
+        || normalized_query.len() > normalized_id.len()
+    {
+        return false;
+    }
+
+    // Les références affichées sont formées des 4 premiers et 12 derniers
+    // caractères de l'UUID. On accepte aussi leurs préfixes partiels.
+    if normalized_query.len() <= 4 {
+        return normalized_id.starts_with(&normalized_query);
+    }
+    if normalized_query.len() <= 8 {
+        // Compatibilité avec les anciennes références (8 premiers caractères).
+        return normalized_id.starts_with(&normalized_query)
+            || (normalized_id.starts_with(&normalized_query[..4])
+                && normalized_id[20..].starts_with(&normalized_query[4..]));
+    }
+    if normalized_query.len() <= 16 {
+        return normalized_id.starts_with(&normalized_query[..4])
+            && normalized_id[20..].starts_with(&normalized_query[4..]);
+    }
+
+    // Compatibilité avec les UUID complets et leurs préfixes.
+    normalized_id.starts_with(&normalized_query)
 }
 fn slugify(value: &str) -> String {
     let mut slug = String::new();
-    let mut dash = false;
+    let mut separator_pending = false;
+
     for character in value.trim().chars().flat_map(char::to_lowercase) {
         let replacement = match character {
-            'a' | 'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => "a",
-            'æ' => "ae",
-            'ç' => "c",
-            'd' | 'ð' => "d",
-            'e' | 'é' | 'è' | 'ê' | 'ë' => "e",
-            'g' | 'ğ' => "g",
-            'i' | 'í' | 'ì' | 'î' | 'ï' | 'ı' => "i",
-            'l' | 'ł' => "l",
-            'n' | 'ñ' => "n",
-            'o' | 'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'ø' => "o",
-            'œ' => "oe",
-            's' | 'š' => "s",
-            'ß' => "ss",
-            't' | 'þ' => "t",
-            'u' | 'ú' | 'ù' | 'û' | 'ü' => "u",
-            'y' | 'ý' | 'ÿ' => "y",
-            'z' | 'ž' => "z",
-            '0'..='9' => {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => Some("a"),
+            'æ' => Some("ae"),
+            'ç' | 'ć' | 'č' | 'ĉ' | 'ċ' => Some("c"),
+            'ď' | 'đ' | 'ð' => Some("d"),
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => Some("e"),
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => Some("g"),
+            'ĥ' | 'ħ' => Some("h"),
+            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => Some("i"),
+            'ĵ' => Some("j"),
+            'ķ' => Some("k"),
+            'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => Some("l"),
+            'ñ' | 'ń' | 'ņ' | 'ň' | 'ŋ' => Some("n"),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => Some("o"),
+            'œ' => Some("oe"),
+            'ŕ' | 'ŗ' | 'ř' => Some("r"),
+            'ś' | 'ş' | 'š' | 'ŝ' | 'ș' => Some("s"),
+            'ß' => Some("ss"),
+            'ţ' | 'ť' | 'ŧ' | 'þ' => Some("t"),
+            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => Some("u"),
+            'ŵ' => Some("w"),
+            'ý' | 'ÿ' | 'ŷ' => Some("y"),
+            'ź' | 'ż' | 'ž' => Some("z"),
+            'a'..='z' | '0'..='9' => {
+                if separator_pending && !slug.is_empty() {
+                    slug.push('-');
+                }
+                separator_pending = false;
                 slug.push(character);
-                dash = false;
                 continue;
             }
-            _ => "",
+            // Les marques combinantes suivent la lettre accentuée et ne
+            // doivent ni disparaître en séparateur ni couper le slug.
+            '\u{0300}'..='\u{036f}' => continue,
+            _ => None,
         };
-        if !replacement.is_empty() {
+
+        if let Some(replacement) = replacement {
+            if separator_pending && !slug.is_empty() {
+                slug.push('-');
+            }
+            separator_pending = false;
             slug.push_str(replacement);
-            dash = false;
-        } else if !dash && !slug.is_empty() {
-            slug.push('-');
-            dash = true;
+        } else if !slug.is_empty() {
+            separator_pending = true;
         }
     }
-    let slug = slug.trim_matches('-');
-    if slug.is_empty() { "cours".to_owned() } else { slug.to_owned() }
+
+    if slug.is_empty() { "cours".to_owned() } else { slug }
 }
+
 fn ok_check(name: &str, detail: impl Into<String>) -> DoctorCheck {
     DoctorCheck { name: name.to_owned(), status: CheckStatus::Ok, detail: detail.into() }
 }
@@ -594,6 +634,20 @@ mod tests {
     #[test]
     fn french_course_names_produce_readable_ascii_slugs() {
         assert_eq!(super::slugify("Réseaux & systèmes distribués"), "reseaux-systemes-distribues");
+        assert_eq!(super::slugify("Économie, droit & management"), "economie-droit-management");
+        assert_eq!(super::slugify("Déjà vu 2026"), "deja-vu-2026");
+        assert_eq!(super::slugify("RÉSEAUX"), "reseaux");
+    }
+
+    #[test]
+    fn short_reference_resolver_accepts_canonical_and_legacy_refs() {
+        let id = "01a1b4db-686b-7070-bbb2-b163fd385b85";
+        assert!(super::id_matches(id, "01a1b163fd385b85"));
+        assert!(super::id_matches(id, "01a1b163"));
+        assert!(super::id_matches(id, "01a1b4db"));
+        assert!(super::id_matches(id, "01a1b4db686b7070bbb2b163fd385b85"));
+        assert!(!super::id_matches(id, "session:01a1b163fd385b85"));
+        assert!(!super::id_matches(id, "réseau"));
     }
 
     #[test]
@@ -604,6 +658,7 @@ mod tests {
         app.use_year(&year.label)?;
         let first = app.create_course("Analyse", None)?;
         let second = app.create_course("Statistiques", None)?;
+        assert_ne!(first.id.short_ref(), second.id.short_ref());
         app.use_reference(&first.id.short_ref())?;
         app.use_reference(&second.id.short_ref())?;
         assert_eq!(app.use_reference("last")?, SelectedReference::Course(second.id));
