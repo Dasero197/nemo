@@ -18,12 +18,12 @@ nemo-cli ───────▶ nemo-app ───────▶ nemo-core �
 
 Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, mais les opérations métier s'appuient sur le port `NemoRepository`. Les futurs adaptateurs spécialisés (media, ASR, denoise, docs, LLM, export, web) seront introduits au moment de leur incrément et resteront derrière des contrats.
 
-## Données Phase 0
+## Modèle métier et ingestion Phase 1
 
 - `AcademicYear` : période, libellé, fuseau et activation explicite.
 - `Course` : matière durable dans une année ; le mot « cours » n'est jamais utilisé pour une occurrence.
 - `Session` : occurrence datée d'un cours.
-- `Material` : modèle métier déjà défini, indépendant de la séance et caractérisé par une provenance (`source_kind`) et une modalité (`media_kind`) distinctes. Son import et ses associations persistées sont un patch ultérieur.
+- `Material` : ressource indépendante des séances, caractérisée par une provenance (`source_kind`) et une modalité (`media_kind`) distinctes. Le patch 002 persiste les ressources, leur SHA-256, leur taille et leurs liens many-to-many avec les séances.
 - IDs UUIDv7 : générés à la création ; les préfixes courts sont des références de confort, pas des clés principales.
 
 ## SQLite
@@ -34,8 +34,8 @@ La migration `0001_foundation.sql` installe le schéma de base prévu pour les �
 
 ## Vault
 
-La configuration TOML versionnée se trouve à la racine. La base active se trouve dans `.nemo/state.sqlite3`, exclue de Git. La bibliothèque de fichiers s'organise sous `academic-years/`. Les chemins doivent être relatifs au vault et passer par les primitives de validation du crate `nemo-vault`.
+La configuration TOML versionnée se trouve à la racine. La base active se trouve dans `.nemo/state.sqlite3`, exclue de Git. La bibliothèque de fichiers s'organise sous `academic-years/<year>/courses/<course>/materials/<material-id>/`. Chaque ressource importée conserve `original.<ext>`, `metadata.json` versionné et un répertoire `extracted/` réservé aux dérivations ultérieures. Les chemins doivent être relatifs au vault et passer par les primitives de validation du crate `nemo-vault`. L'import vérifie la signature, copie vers un fichier temporaire puis renomme atomiquement, recalcule l'empreinte et n'enregistre la ressource qu'après validation du stockage.
 
 ## Décisions non figées
 
-Les moteurs audio, OCR, providers LLM, embeddings, tâches async et serveur web ne sont pas inclus en Phase 0. Leur version, leur licence, leurs features et leur coût de compilation/exécution seront vérifiés au moment du patch qui les introduit. Les performances de modèles sont à mesurer sur le matériel de référence, jamais à extrapoler.
+Les moteurs audio, OCR, providers LLM, embeddings, tâches async et serveur web ne sont pas inclus dans les incréments d'ingestion actuels. Leur version, leur licence, leurs features et leur coût de compilation/exécution seront vérifiés au moment du patch qui les introduit. Les performances de modèles sont à mesurer sur le matériel de référence, jamais à extrapoler.

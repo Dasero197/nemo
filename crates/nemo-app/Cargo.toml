@@ -11,6 +11,7 @@ nemo-domain = { path = "../nemo-domain" }
 nemo-store = { path = "../nemo-store" }
 nemo-vault = { path = "../nemo-vault" }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

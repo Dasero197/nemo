@@ -1,5 +1,7 @@
 use crate::CoreResult;
-use nemo_domain::{AcademicYear, Course, CourseId, Session, SessionId, YearId};
+use nemo_domain::{
+    AcademicYear, Course, CourseId, Material, MaterialId, Session, SessionId, YearId,
+};
 use serde::Serialize;
 
 /// Référence typée enregistrée dans l'historique de navigation.
@@ -44,6 +46,43 @@ pub trait ContextRepository: Send + Sync {
     fn recent_selections(&self, limit: usize) -> CoreResult<Vec<SelectedReference>>;
 }
 
+/// Résultat déterministe de l'enregistrement d'une ressource et de son lien initial.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialRegistration {
+    pub material: Material,
+    /// `true` uniquement si une nouvelle ligne `materials` a été créée.
+    pub created: bool,
+    /// `true` uniquement si le lien vers la séance a été créé pendant cette opération.
+    pub session_linked: bool,
+}
+
+/// Port de persistance des ressources et de leurs associations aux séances.
+pub trait MaterialRepository: Send + Sync {
+    fn find_material_by_hash(
+        &self,
+        course_id: CourseId,
+        sha256: &str,
+    ) -> CoreResult<Option<Material>>;
+    fn get_material(&self, id: MaterialId) -> CoreResult<Option<Material>>;
+    fn list_materials(&self, course_id: Option<CourseId>) -> CoreResult<Vec<Material>>;
+    fn list_session_materials(&self, session_id: SessionId) -> CoreResult<Vec<Material>>;
+    fn register_material(
+        &self,
+        material: &Material,
+        session_id: Option<SessionId>,
+    ) -> CoreResult<MaterialRegistration>;
+    fn link_material_to_sessions(
+        &self,
+        material_id: MaterialId,
+        session_ids: &[SessionId],
+    ) -> CoreResult<usize>;
+    fn unlink_material_from_session(
+        &self,
+        material_id: MaterialId,
+        session_id: SessionId,
+    ) -> CoreResult<()>;
+}
+
 /// Contrat agrégé consommé par les cas d'usage.
-pub trait NemoRepository: AcademicRepository + ContextRepository {}
-impl<T> NemoRepository for T where T: AcademicRepository + ContextRepository {}
+pub trait NemoRepository: AcademicRepository + ContextRepository + MaterialRepository {}
+impl<T> NemoRepository for T where T: AcademicRepository + ContextRepository + MaterialRepository {}

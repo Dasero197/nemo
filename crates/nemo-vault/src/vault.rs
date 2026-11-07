@@ -147,6 +147,13 @@ impl Vault {
         Ok(candidate)
     }
 
+    /// Crée un répertoire interne après validation de tous ses segments.
+    pub fn ensure_directory(&self, relative: impl AsRef<Path>) -> Result<PathBuf, VaultError> {
+        let directory = self.resolve_relative(relative)?;
+        fs::create_dir_all(&directory).map_err(|source| io_error(&directory, source))?;
+        Ok(directory)
+    }
+
     /// Écrit par fichier temporaire puis renommage dans le même dossier.
     pub fn write_atomic(
         &self,
@@ -217,6 +224,9 @@ impl Vault {
             }
             output.sync_all().map_err(|error| io_error(&temp, error))?;
             fs::rename(&temp, &destination).map_err(|error| io_error(&destination, error))?;
+            if let Ok(directory) = File::open(parent) {
+                let _ = directory.sync_all();
+            }
             Ok(FileFingerprint { sha256: hex::encode(hasher.finalize()), size_bytes })
         })();
         if result.is_err() {
@@ -225,9 +235,23 @@ impl Vault {
         result
     }
 
+    /// Supprime un fichier relatif au vault après revalidation du chemin.
+    pub fn remove_file(&self, relative: impl AsRef<Path>) -> Result<(), VaultError> {
+        let path = self.resolve_relative(relative)?;
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(io_error(&path, source)),
+        }
+    }
+
     /// Calcule SHA-256 et taille sans altérer le fichier.
     pub fn fingerprint_file(path: impl AsRef<Path>) -> Result<FileFingerprint, VaultError> {
         let path = path.as_ref();
+        let metadata = fs::symlink_metadata(path).map_err(|source| io_error(path, source))?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err(VaultError::UnsafePath(path.display().to_string()));
+        }
         let mut file = File::open(path).map_err(|source| io_error(path, source))?;
         let mut hasher = Sha256::new();
         let mut size_bytes = 0_u64;

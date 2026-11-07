@@ -315,6 +315,91 @@ pub struct Material {
     pub created_at: DateTime<Utc>,
 }
 
+impl Material {
+    /// Construit une ressource importée après validation des métadonnées essentielles.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        course_id: CourseId,
+        source_kind: SourceKind,
+        media_kind: MediaKind,
+        original_name: impl Into<String>,
+        stored_path: impl Into<String>,
+        sha256: impl Into<String>,
+        size_bytes: u64,
+        metadata: Value,
+    ) -> Result<Self, DomainError> {
+        Self::new_with_id(
+            MaterialId::new(),
+            course_id,
+            source_kind,
+            media_kind,
+            original_name,
+            stored_path,
+            sha256,
+            size_bytes,
+            metadata,
+        )
+    }
+
+    /// Construit une ressource avec un ID préalloué, utile pour préparer son chemin de stockage.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_id(
+        id: MaterialId,
+        course_id: CourseId,
+        source_kind: SourceKind,
+        media_kind: MediaKind,
+        original_name: impl Into<String>,
+        stored_path: impl Into<String>,
+        sha256: impl Into<String>,
+        size_bytes: u64,
+        metadata: Value,
+    ) -> Result<Self, DomainError> {
+        let original_name = non_empty("material.original_name", original_name.into(), 1024)?;
+        let stored_path = non_empty("material.stored_path", stored_path.into(), 2048)?;
+        if stored_path.starts_with('/')
+            || stored_path.contains('\\')
+            || stored_path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+            || stored_path.contains(':')
+        {
+            return Err(DomainError::invalid_field(
+                "material.stored_path",
+                "un chemin relatif au vault sans segments spéciaux est attendu",
+            ));
+        }
+        if !metadata.is_object() {
+            return Err(DomainError::invalid_field(
+                "material.metadata",
+                "un objet JSON est attendu",
+            ));
+        }
+        let sha256 = sha256.into().to_ascii_lowercase();
+        if sha256.len() != 64 || !sha256.bytes().all(|value| value.is_ascii_hexdigit()) {
+            return Err(DomainError::invalid_field(
+                "material.sha256",
+                "SHA-256 hexadécimal attendu",
+            ));
+        }
+        if size_bytes > i64::MAX as u64 {
+            return Err(DomainError::invalid_field(
+                "material.size_bytes",
+                "taille hors limites SQLite",
+            ));
+        }
+        Ok(Self {
+            id,
+            course_id,
+            source_kind,
+            media_kind,
+            original_name,
+            stored_path,
+            sha256,
+            size_bytes,
+            metadata,
+            created_at: Utc::now(),
+        })
+    }
+}
+
 /// État d'un traitement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -409,5 +494,49 @@ mod tests {
     fn terminal_job_states_cannot_be_reopened() {
         assert!(!JobState::Succeeded.can_transition_to(JobState::Running));
         assert!(JobState::Failed.can_transition_to(JobState::Queued));
+    }
+
+    #[test]
+    fn material_rejects_unsafe_paths_and_non_object_metadata() {
+        let course_id = crate::CourseId::new();
+        let unsafe_path = super::Material::new(
+            course_id,
+            super::SourceKind::Other,
+            super::MediaKind::Other,
+            "file.bin",
+            "materials/../outside.bin",
+            "a".repeat(64),
+            1,
+            serde_json::json!({}),
+        );
+        assert!(unsafe_path.is_err());
+
+        let non_object_metadata = super::Material::new(
+            course_id,
+            super::SourceKind::Other,
+            super::MediaKind::Other,
+            "file.bin",
+            "materials/file.bin",
+            "a".repeat(64),
+            1,
+            serde_json::json!("not-an-object"),
+        );
+        assert!(non_object_metadata.is_err());
+    }
+
+    #[test]
+    fn material_rejects_invalid_sha256() {
+        let course_id = crate::CourseId::new();
+        let result = super::Material::new(
+            course_id,
+            super::SourceKind::Other,
+            super::MediaKind::Other,
+            "file.bin",
+            "materials/file.bin",
+            "not-a-sha256",
+            1,
+            serde_json::json!({}),
+        );
+        assert!(result.is_err());
     }
 }

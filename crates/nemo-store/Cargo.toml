@@ -9,6 +9,7 @@ chrono.workspace = true
 nemo-core = { path = "../nemo-core" }
 nemo-domain = { path = "../nemo-domain" }
 rusqlite.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

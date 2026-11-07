@@ -498,6 +498,7 @@ dependencies = [
  "nemo-store",
  "nemo-vault",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]
@@ -546,6 +547,7 @@ dependencies = [
  "nemo-core",
  "nemo-domain",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]

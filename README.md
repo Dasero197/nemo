@@ -1,12 +1,12 @@
 # Nemo
 
-Assistant académique local-first, Rust, CLI d'abord. Ce dépôt contient le **socle Phase 0** de la spécification fonctionnelle et technique NEMO v1.0 (06/11/2026).
+Assistant académique local-first, Rust, CLI d'abord. Ce dépôt contient le socle Phase 0 et le premier incrément d'ingestion de la Phase 1 de la spécification NEMO v1.0 (06/11/2026).
 
 > La spécification complète est conservée dans `docs/specification/`. En cas d'écart, le contrat validé prévaut ; toute modification de contrat doit être explicite et documentée.
 
-## État du premier patch
+## État des incréments
 
-Livré dans ce socle :
+Fondations Phase 0 livrées :
 
 - workspace Rust à six crates (`domain`, `core`, `store`, `vault`, `app`, `cli`) ;
 - identifiants UUIDv7 et premières entités métier ;
@@ -17,7 +17,16 @@ Livré dans ce socle :
 - `nemo init`, `doctor`, `config show`, `year`, `course`, `session`, `use`, `today`, `status` ;
 - scripts de contrôle, CI et documentation de contribution.
 
-Non livré et volontairement non simulé : import de ressources, capture audio, transcription, OCR, digest IA, revue, quiz, web local, sauvegarde/restauration. Ces fonctions sont des incréments ultérieurs du contrat.
+Premier incrément Phase 1 livré :
+
+- inspection de signatures de fichiers (PDF, images, audio, Office, texte) ;
+- import explicite `ingest add` / `doc add`, empreinte SHA-256 et taille ;
+- copie atomique des originaux dans le vault et manifeste `metadata.json` ;
+- déduplication par empreinte au sein d'un cours ;
+- associations ressource–séance many-to-many, idempotentes et limitées au cours propriétaire ;
+- commandes `doc list`, `doc show`, `doc link` et `doc unlink`.
+
+Non livré et volontairement non simulé : import interactif, recherche dans les contenus extraits, extraction PDF, capture audio, transcription, OCR, digest IA, revue, quiz, web local, sauvegarde/restauration. Ces fonctions restent des incréments ultérieurs du contrat.
 
 ## Prérequis
 
@@ -47,10 +56,14 @@ cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" doctor
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" year new 2026-2027
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" year use 2026-2027
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" course new "Apprentissage automatique"
-# Copier la référence courte affichée dans l'ID complet (ou utiliser le préfixe affiché)
+# Copier les références courtes affichées
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" session new --course <course-ref> --date 2026-11-06
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" use <session-ref>
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" today
+
+# Importer un support sans modifier l'original
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" ingest add ~/Downloads/support.pdf --source professor_material --session <session-ref>
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" doc list --course <course-ref>
 ```
 
 `NEMO_VAULT` peut remplacer `--vault`. Sans ces deux options, Nemo utilise le répertoire de données utilisateur renvoyé par `directories`.

@@ -20,10 +20,10 @@ struct Cli {
     /// Réduit les messages non essentiels.
     #[arg(long, global = true)]
     quiet: bool,
-    /// Interdit les questions interactives (toutes les commandes Phase 0 sont explicites).
+    /// Interdit les questions interactives ; les paramètres requis doivent être fournis.
     #[arg(long, global = true)]
     no_interactive: bool,
-    /// Autorise les opérations explicitement destructrices (aucune en Phase 0).
+    /// Autorise les opérations explicitement destructrices (aucune dans cet incrément).
     #[arg(long, global = true)]
     yes: bool,
     #[command(subcommand)]
@@ -55,6 +55,16 @@ enum Command {
     Session {
         #[command(subcommand)]
         command: SessionCommand,
+    },
+    /// Import de fichiers sources dans la bibliothèque d'un cours.
+    Ingest {
+        #[command(subcommand)]
+        command: IngestCommand,
+    },
+    /// Gestion des ressources et de leurs associations aux séances.
+    Doc {
+        #[command(subcommand)]
+        command: DocCommand,
     },
     /// Sélectionne le cours ou la séance courante.
     Use { reference: String },
@@ -153,6 +163,51 @@ enum SessionCommand {
     Rename { reference: String, title: String },
     /// Archive une séance.
     Archive { reference: String },
+}
+
+#[derive(Debug, Args)]
+struct IngestAddArgs {
+    /// Fichier source à importer ; l'original n'est jamais modifié.
+    path: PathBuf,
+    /// Provenance intellectuelle : professor_lecture, professor_material, exercise, personal_note, external_reference, other.
+    #[arg(long)]
+    source: String,
+    /// Cours propriétaire ; facultatif si --session est fourni.
+    #[arg(long)]
+    course: Option<String>,
+    /// Séance cible ; permet de déduire le cours propriétaire.
+    #[arg(long, value_name = "SESSION")]
+    session: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+enum IngestCommand {
+    /// Importe un fichier et calcule signature, SHA-256 et taille.
+    Add(IngestAddArgs),
+}
+
+#[derive(Debug, Args)]
+struct DocListArgs {
+    /// Limite la liste à un cours.
+    #[arg(long)]
+    course: Option<String>,
+    /// Limite la liste aux ressources d'une séance.
+    #[arg(long)]
+    session: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+enum DocCommand {
+    /// Ajoute un support (alias de ingest add).
+    Add(IngestAddArgs),
+    /// Liste les ressources.
+    List(DocListArgs),
+    /// Affiche les métadonnées d'une ressource.
+    Show { reference: String },
+    /// Lie une ressource à une ou plusieurs séances du même cours.
+    Link { resource: String, sessions: Vec<String> },
+    /// Retire une association sans supprimer le fichier.
+    Unlink { resource: String, session: String },
 }
 
 fn main() -> ExitCode {
@@ -281,6 +336,54 @@ fn run() -> Result<()> {
                         emit(cli.json, &app.archive_session(&reference)?)?
                     }
                 },
+                Command::Ingest { command: IngestCommand::Add(args) } => {
+                    let result = app.ingest_add(
+                        &args.path,
+                        &args.source,
+                        args.course.as_deref(),
+                        args.session.as_deref(),
+                    )?;
+                    emit(cli.json, &result)?;
+                }
+                Command::Doc { command } => match command {
+                    DocCommand::Add(args) => {
+                        let result = app.ingest_add(
+                            &args.path,
+                            &args.source,
+                            args.course.as_deref(),
+                            args.session.as_deref(),
+                        )?;
+                        emit(cli.json, &result)?;
+                    }
+                    DocCommand::List(args) => {
+                        emit(
+                            cli.json,
+                            &app.list_materials(args.course.as_deref(), args.session.as_deref())?,
+                        )?;
+                    }
+                    DocCommand::Show { reference } => {
+                        emit(cli.json, &app.show_material(&reference)?)?
+                    }
+                    DocCommand::Link { resource, sessions } => {
+                        if sessions.is_empty() {
+                            anyhow::bail!(
+                                "indique au moins une séance : nemo doc link <ressource> <séance>..."
+                            );
+                        }
+                        let linked = app.link_material(&resource, &sessions)?;
+                        emit(
+                            cli.json,
+                            &serde_json::json!({"new_links": linked, "requested_sessions": sessions.len()}),
+                        )?;
+                    }
+                    DocCommand::Unlink { resource, session } => {
+                        app.unlink_material(&resource, &session)?;
+                        emit(
+                            cli.json,
+                            &serde_json::json!({"status":"unlinked", "resource":resource, "session":session}),
+                        )?;
+                    }
+                },
                 Command::Use { reference } => {
                     let selected = app.use_reference(&reference)?;
                     let result = match selected {
@@ -348,6 +451,9 @@ fn add_short_references(value: &mut serde_json::Value) {
                 if let Some(reference) = short_ref_from_str(id) {
                     fields.insert("ref".to_owned(), serde_json::Value::String(reference));
                 }
+            }
+            for child in fields.values_mut() {
+                add_short_references(child);
             }
         }
         _ => {}

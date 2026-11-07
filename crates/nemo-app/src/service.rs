@@ -1,10 +1,15 @@
-use std::{path::Path, process::Command, sync::Arc};
+use std::{path::Path, process::Command, str::FromStr, sync::Arc};
 
 use chrono::{NaiveDate, Utc};
-use nemo_core::{CoreError, CurrentContext, NemoRepository, SelectedReference};
-use nemo_domain::{AcademicYear, Course, CourseStatus, Session, SessionStatus};
+use nemo_core::{
+    CoreError, CurrentContext, MaterialRegistration, NemoRepository, SelectedReference,
+};
+use nemo_domain::{
+    AcademicYear, Course, CourseStatus, Material, MaterialId, MediaKind, Session, SessionStatus,
+    SourceKind,
+};
 use nemo_store::SqliteStore;
-use nemo_vault::{Vault, VaultConfig};
+use nemo_vault::{FileKind, Vault, VaultConfig};
 use serde::Serialize;
 
 use crate::AppError;
@@ -54,6 +59,14 @@ pub struct TodaySummary {
     pub current_course: Option<String>,
     pub current_session: Option<String>,
     pub recent_sessions: Vec<Session>,
+}
+
+/// Résultat d'import d'une ressource sans écrasement de l'original.
+#[derive(Debug, Clone, Serialize)]
+pub struct IngestOutcome {
+    pub material: Material,
+    pub created: bool,
+    pub session_linked: bool,
 }
 
 /// Composition des adaptateurs et des cas d'usage.
@@ -255,6 +268,243 @@ impl NemoApp {
         })
     }
 
+    /// Importe un fichier dans la bibliothèque d'un cours et l'associe éventuellement à une séance.
+    /// La détection du média vient de la signature ; l'original utilisateur reste inchangé.
+    pub fn ingest_add(
+        &self,
+        source_path: impl AsRef<Path>,
+        source_kind: &str,
+        course_reference: Option<&str>,
+        session_reference: Option<&str>,
+    ) -> Result<IngestOutcome, AppError> {
+        let source_path = source_path.as_ref();
+        let source_kind = SourceKind::from_str(source_kind.trim())?;
+        let session =
+            session_reference.map(|reference| self.resolve_session(reference)).transpose()?;
+        let course = match (course_reference, session.as_ref()) {
+            (Some(reference), Some(session)) => {
+                let course = self.resolve_course(reference)?;
+                if course.id != session.course_id {
+                    return Err(CoreError::Conflict(
+                        "la séance indiquée n'appartient pas au cours indiqué".to_owned(),
+                    )
+                    .into());
+                }
+                course
+            }
+            (Some(reference), None) => self.resolve_course(reference)?,
+            (None, Some(session)) => {
+                self.repository.get_course(session.course_id)?.ok_or_else(|| {
+                    CoreError::NotFound {
+                        entity: "cours",
+                        reference: session.course_id.to_string(),
+                    }
+                })?
+            }
+            (None, None) => {
+                let context = self.repository.current_context()?;
+                let course_id = context.course_id.ok_or_else(|| CoreError::NotFound {
+                    entity: "cours cible",
+                    reference: "précise --course <ref> ou --session <ref> pour importer".to_owned(),
+                })?;
+                self.repository.get_course(course_id)?.ok_or_else(|| CoreError::NotFound {
+                    entity: "cours",
+                    reference: course_id.to_string(),
+                })?
+            }
+        };
+        if course.status == CourseStatus::Archived {
+            return Err(CoreError::Conflict(
+                "impossible d'importer dans un cours archivé".to_owned(),
+            )
+            .into());
+        }
+        if session.as_ref().is_some_and(|value| value.status == SessionStatus::Archived) {
+            return Err(CoreError::Conflict(
+                "impossible de lier une ressource à une séance archivée".to_owned(),
+            )
+            .into());
+        }
+
+        let inspection = Vault::inspect_file(source_path)?;
+        let fingerprint = Vault::fingerprint_file(source_path)?;
+        if let Some(existing) =
+            self.repository.find_material_by_hash(course.id, &fingerprint.sha256)?
+        {
+            let session_linked = if let Some(session) = &session {
+                self.repository.link_material_to_sessions(existing.id, &[session.id])? > 0
+            } else {
+                false
+            };
+            return Ok(IngestOutcome { material: existing, created: false, session_linked });
+        }
+
+        let media_kind = match inspection.kind {
+            FileKind::Audio => MediaKind::Audio,
+            FileKind::Pdf => MediaKind::Pdf,
+            FileKind::Image => MediaKind::Image,
+            FileKind::Document => MediaKind::Document,
+            FileKind::Text => MediaKind::Text,
+            FileKind::Other => MediaKind::Other,
+        };
+        let year = self.repository.get_year(course.academic_year_id)?.ok_or_else(|| {
+            CoreError::NotFound {
+                entity: "année académique",
+                reference: course.academic_year_id.to_string(),
+            }
+        })?;
+        let material_id = MaterialId::new();
+        let relative_path = material_storage_path(
+            &year.label,
+            &course.slug,
+            &course.id.short_ref(),
+            &material_id.to_string(),
+            inspection.extension,
+        );
+        let stored_path = relative_path.to_string_lossy().replace('\\', "/");
+        let metadata = serde_json::json!({
+            "detected_mime_type": inspection.mime_type,
+            "detected_signature": inspection.signature,
+            "imported_from": "local_file",
+        });
+        let material = Material::new_with_id(
+            material_id,
+            course.id,
+            source_kind,
+            media_kind,
+            source_path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "resource".to_owned()),
+            stored_path,
+            fingerprint.sha256.clone(),
+            fingerprint.size_bytes,
+            metadata,
+        )?;
+        let relative_path = Path::new(&material.stored_path);
+        let copied_fingerprint = self.vault.copy_file_atomic(source_path, relative_path)?;
+        let stored_inspection = Vault::inspect_file(self.vault.root().join(relative_path));
+        let signature_matches = stored_inspection.is_ok_and(|stored| {
+            stored.kind == inspection.kind
+                && stored.mime_type == inspection.mime_type
+                && stored.signature == inspection.signature
+        });
+        if copied_fingerprint != fingerprint || !signature_matches {
+            let _cleanup_result = self.vault.remove_file(relative_path);
+            return Err(CoreError::Conflict(
+                "le fichier source a changé pendant l'import ; aucune ressource n'a été enregistrée".to_owned(),
+            )
+            .into());
+        }
+
+        // Le manifeste suit exactement le schéma versionné du vault. Il est
+        // écrit avant l'enregistrement DB ; tout échec nettoie les fichiers
+        // préparés afin de ne pas laisser de ressource partielle référencée.
+        let material_directory = relative_path.parent().ok_or_else(|| {
+            CoreError::Conflict("chemin de stockage de ressource invalide".to_owned())
+        })?;
+        let manifest_path = material_directory.join("metadata.json");
+        let extracted_path = material_directory.join("extracted");
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "id": material.id.to_string(),
+            "course_id": material.course_id.to_string(),
+            "source_kind": material.source_kind.as_str(),
+            "media_kind": material.media_kind.as_str(),
+            "original_name": material.original_name.as_str(),
+            "stored_path": material.stored_path.as_str(),
+            "sha256": material.sha256.as_str(),
+            "size_bytes": material.size_bytes,
+            "metadata": &material.metadata,
+            "created_at": material.created_at.to_rfc3339(),
+        });
+        let manifest_bytes = match serde_json::to_vec_pretty(&manifest) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let _ = self.vault.remove_file(relative_path);
+                return Err(CoreError::Persistence(error.to_string()).into());
+            }
+        };
+        let file_setup = self
+            .vault
+            .ensure_directory(&extracted_path)
+            .and_then(|_| self.vault.write_atomic(&manifest_path, &manifest_bytes).map(|_| ()));
+        if let Err(error) = file_setup {
+            let _ = self.vault.remove_file(relative_path);
+            let _ = self.vault.remove_file(&manifest_path);
+            return Err(error.into());
+        }
+
+        let registration = match self
+            .repository
+            .register_material(&material, session.as_ref().map(|value| value.id))
+        {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = self.vault.remove_file(relative_path);
+                let _ = self.vault.remove_file(&manifest_path);
+                return Err(error.into());
+            }
+        };
+        if !registration.created {
+            self.vault.remove_file(relative_path)?;
+            self.vault.remove_file(&manifest_path)?;
+        }
+        Ok(ingest_outcome(registration))
+    }
+
+    /// Liste les ressources globales, d'un cours ou d'une séance.
+    pub fn list_materials(
+        &self,
+        course_reference: Option<&str>,
+        session_reference: Option<&str>,
+    ) -> Result<Vec<Material>, AppError> {
+        match (course_reference, session_reference) {
+            (Some(_), Some(_)) => Err(CoreError::Conflict(
+                "utilise --course ou --session, pas les deux simultanément".to_owned(),
+            )
+            .into()),
+            (Some(reference), None) => {
+                Ok(self.repository.list_materials(Some(self.resolve_course(reference)?.id))?)
+            }
+            (None, Some(reference)) => {
+                Ok(self.repository.list_session_materials(self.resolve_session(reference)?.id)?)
+            }
+            (None, None) => Ok(self.repository.list_materials(None)?),
+        }
+    }
+
+    /// Résout une ressource par ID/préfixe ou nom d'origine unique.
+    pub fn show_material(&self, reference: &str) -> Result<Material, AppError> {
+        self.resolve_material(reference)
+    }
+
+    /// Lie une ressource existante à une ou plusieurs séances de son cours.
+    pub fn link_material(
+        &self,
+        material_reference: &str,
+        session_references: &[String],
+    ) -> Result<usize, AppError> {
+        let material = self.resolve_material(material_reference)?;
+        let sessions = session_references
+            .iter()
+            .map(|reference| self.resolve_session(reference).map(|session| session.id))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(self.repository.link_material_to_sessions(material.id, &sessions)?)
+    }
+
+    /// Retire une association sans supprimer la ressource ni son fichier original.
+    pub fn unlink_material(
+        &self,
+        material_reference: &str,
+        session_reference: &str,
+    ) -> Result<(), AppError> {
+        let material = self.resolve_material(material_reference)?;
+        let session = self.resolve_session(session_reference)?;
+        self.repository.unlink_material_from_session(material.id, session.id)?;
+        Ok(())
+    }
+
     /// Diagnostics disponibles dans le socle Phase 0.
     pub fn doctor(&self, full: bool) -> DoctorReport {
         let mut checks = vec![
@@ -304,7 +554,7 @@ impl NemoApp {
         if full {
             checks.push(ok_check(
                 "full_mode",
-                "pas de benchmark ou traitement lourd déclenché en Phase 0",
+                "aucun benchmark ou traitement lourd n'est lancé implicitement",
             ));
         }
         DoctorReport { version: env!("CARGO_PKG_VERSION").to_owned(), full, checks }
@@ -378,6 +628,34 @@ impl NemoApp {
                 matches: matches
                     .into_iter()
                     .map(|session| format!("{} ({})", session.title, session.id.short_ref()))
+                    .collect(),
+            }
+            .into()),
+        }
+    }
+
+    fn resolve_material(&self, reference: &str) -> Result<Material, AppError> {
+        let query = reference.trim();
+        let token = query.strip_prefix("material:").unwrap_or(query).trim();
+        let matches = self
+            .repository
+            .list_materials(None)?
+            .into_iter()
+            .filter(|material| {
+                material.original_name.eq_ignore_ascii_case(token)
+                    || id_matches(&material.id.to_string(), token)
+            })
+            .collect::<Vec<_>>();
+        match matches.len() {
+            0 => {
+                Err(CoreError::NotFound { entity: "ressource", reference: query.to_owned() }.into())
+            }
+            1 => take_one(matches, query, "ressource").map_err(Into::into),
+            _ => Err(CoreError::AmbiguousReference {
+                reference: query.to_owned(),
+                matches: matches
+                    .into_iter()
+                    .map(|item| format!("{} ({})", item.original_name, item.id.short_ref()))
                     .collect(),
             }
             .into()),
@@ -494,6 +772,58 @@ fn id_matches(full_id: &str, query: &str) -> bool {
     // Compatibilité avec les UUID complets et leurs préfixes.
     normalized_id.starts_with(&normalized_query)
 }
+fn ingest_outcome(registration: MaterialRegistration) -> IngestOutcome {
+    IngestOutcome {
+        material: registration.material,
+        created: registration.created,
+        session_linked: registration.session_linked,
+    }
+}
+
+fn material_storage_path(
+    year_label: &str,
+    course_slug: &str,
+    course_reference: &str,
+    material_id: &str,
+    extension: &str,
+) -> std::path::PathBuf {
+    let year = safe_path_segment(year_label);
+    let course = safe_path_segment(course_slug);
+    let extension = if extension.bytes().all(|value| value.is_ascii_alphanumeric()) {
+        extension
+    } else {
+        "bin"
+    };
+    std::path::PathBuf::from("academic-years")
+        .join(year)
+        .join("courses")
+        .join(format!("{}_{}", course_reference, course))
+        .join("materials")
+        .join(material_id)
+        .join(format!("original.{extension}"))
+}
+
+fn safe_path_segment(value: &str) -> String {
+    let mut output = String::new();
+    let mut separator = false;
+    for character in value.chars().flat_map(char::to_lowercase) {
+        if character.is_ascii_alphanumeric() {
+            if separator && !output.is_empty() {
+                output.push('-');
+            }
+            separator = false;
+            output.push(character);
+        } else if character.is_ascii() {
+            separator = true;
+        } else {
+            // Labels académiques sont des données, pas des chemins ; les
+            // caractères Unicode sont séparés plutôt que recopiés dans le chemin.
+            separator = true;
+        }
+    }
+    if output.is_empty() { "item".to_owned() } else { output }
+}
+
 fn slugify(value: &str) -> String {
     let mut slug = String::new();
     let mut separator_pending = false;
@@ -663,6 +993,90 @@ mod tests {
         app.use_reference(&second.id.short_ref())?;
         assert_eq!(app.use_reference("last")?, SelectedReference::Course(second.id));
         assert_eq!(app.use_reference("@2")?, SelectedReference::Course(first.id));
+        Ok(())
+    }
+
+    #[test]
+    fn ingest_is_signature_based_deduplicated_and_keeps_original_unchanged()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+        let dir = tempfile::tempdir()?;
+        let vault_path = dir.path().join("vault");
+        let app = NemoApp::initialize(&vault_path, None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Réseaux & systèmes", None)?;
+        let session_a = app.create_session(&course.id.short_ref(), None, None)?;
+        let session_b = app.create_session(&course.id.short_ref(), None, None)?;
+        let source = dir.path().join("support.dat");
+        let original = b"%PDF-1.7\nNemo phase 1 fixture";
+        fs::write(&source, original)?;
+
+        let first = app.ingest_add(
+            &source,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            Some(&session_a.id.short_ref()),
+        )?;
+        assert!(first.created);
+        assert!(first.session_linked);
+        assert_eq!(first.material.media_kind, nemo_domain::MediaKind::Pdf);
+        assert_eq!(fs::read(&source)?, original);
+        let stored = app.vault().resolve_relative(&first.material.stored_path)?;
+        assert_eq!(fs::read(stored)?, original);
+        let manifest_path = std::path::Path::new(&first.material.stored_path)
+            .parent()
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "chemin sans parent")
+            })?
+            .join("metadata.json");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(app.vault().resolve_relative(&manifest_path)?)?)?;
+        assert_eq!(manifest["schema_version"].as_i64(), Some(1));
+        assert_eq!(manifest["sha256"].as_str(), Some(first.material.sha256.as_str()));
+        let extracted_path = manifest_path
+            .parent()
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "manifest sans parent")
+            })?
+            .join("extracted");
+        assert!(app.vault().resolve_relative(extracted_path)?.is_dir());
+
+        let second = app.ingest_add(
+            &source,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            Some(&session_b.id.short_ref()),
+        )?;
+        assert!(!second.created);
+        assert!(second.session_linked);
+        assert_eq!(first.material.id, second.material.id);
+        assert_eq!(app.list_materials(None, Some(&session_a.id.short_ref()))?.len(), 1);
+        assert_eq!(app.list_materials(None, Some(&session_b.id.short_ref()))?.len(), 1);
+        assert_eq!(app.list_materials(Some(&course.id.short_ref()), None)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn ingest_rejects_cross_course_session_links() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course_a = app.create_course("Analyse", None)?;
+        let course_b = app.create_course("Statistiques", None)?;
+        let session_b = app.create_session(&course_b.id.short_ref(), None, None)?;
+        let source = dir.path().join("notes.txt");
+        std::fs::write(&source, "Quelques notes de cours\n")?;
+        assert!(
+            app.ingest_add(
+                &source,
+                "personal_note",
+                Some(&course_a.id.short_ref()),
+                Some(&session_b.id.short_ref())
+            )
+            .is_err()
+        );
         Ok(())
     }
 }

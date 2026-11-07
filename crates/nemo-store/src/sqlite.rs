@@ -7,11 +7,15 @@ use std::{
 
 use chrono::{DateTime, NaiveDate, Utc};
 use nemo_core::{
-    AcademicRepository, ContextRepository, CoreError, CoreResult, CurrentContext, SelectedReference,
+    AcademicRepository, ContextRepository, CoreError, CoreResult, CurrentContext,
+    MaterialRegistration, MaterialRepository, SelectedReference,
 };
-use nemo_domain::{AcademicYear, Course, CourseId, Session, SessionId, YearId};
+use nemo_domain::{
+    AcademicYear, Course, CourseId, Material, MaterialId, Session, SessionId, YearId,
+};
 use rusqlite::{
-    Connection, Error as SqlError, OptionalExtension, Row, ffi::ErrorCode, params, types::Type,
+    Connection, Error as SqlError, OptionalExtension, Row, TransactionBehavior, ffi::ErrorCode,
+    params, types::Type,
 };
 
 use crate::StoreError;
@@ -402,6 +406,244 @@ impl ContextRepository for SqliteStore {
     }
 }
 
+impl MaterialRepository for SqliteStore {
+    fn find_material_by_hash(
+        &self,
+        course_id: CourseId,
+        sha256: &str,
+    ) -> CoreResult<Option<Material>> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        connection
+            .query_row(
+                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at
+                 FROM materials WHERE course_id=?1 AND sha256=?2",
+                params![course_id.to_string(), sha256.to_ascii_lowercase()],
+                row_to_material,
+            )
+            .optional()
+            .map_err(map_sql_error)
+    }
+
+    fn get_material(&self, id: MaterialId) -> CoreResult<Option<Material>> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        connection
+            .query_row(
+                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at
+                 FROM materials WHERE id=?1",
+                params![id.to_string()],
+                row_to_material,
+            )
+            .optional()
+            .map_err(map_sql_error)
+    }
+
+    fn list_materials(&self, course_id: Option<CourseId>) -> CoreResult<Vec<Material>> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let mut statement = connection.prepare(
+            "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at
+             FROM materials WHERE (?1 IS NULL OR course_id=?1) ORDER BY created_at DESC,id DESC",
+        ).map_err(map_sql_error)?;
+        collect_rows(
+            statement
+                .query_map(params![course_id.map(|value| value.to_string())], row_to_material)
+                .map_err(map_sql_error)?,
+        )
+    }
+
+    fn list_session_materials(&self, session_id: SessionId) -> CoreResult<Vec<Material>> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let mut statement = connection.prepare(
+            "SELECT m.id,m.course_id,m.source_kind,m.media_kind,m.original_name,m.stored_path,m.sha256,m.size_bytes,m.metadata_json,m.created_at
+             FROM materials m JOIN session_materials sm ON sm.material_id=m.id
+             WHERE sm.session_id=?1 ORDER BY sm.linked_at DESC,m.id",
+        ).map_err(map_sql_error)?;
+        collect_rows(
+            statement
+                .query_map(params![session_id.to_string()], row_to_material)
+                .map_err(map_sql_error)?,
+        )
+    }
+
+    fn register_material(
+        &self,
+        material: &Material,
+        session_id: Option<SessionId>,
+    ) -> CoreResult<MaterialRegistration> {
+        let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
+
+        let existing = transaction
+            .query_row(
+                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at
+                 FROM materials WHERE course_id=?1 AND sha256=?2",
+                params![material.course_id.to_string(), material.sha256],
+                row_to_material,
+            )
+            .optional()
+            .map_err(map_sql_error)?;
+
+        let (registered, created) = if let Some(existing) = existing {
+            (existing, false)
+        } else {
+            transaction.execute(
+                "INSERT INTO materials(id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                params![
+                    material.id.to_string(),
+                    material.course_id.to_string(),
+                    material.source_kind.as_str(),
+                    material.media_kind.as_str(),
+                    material.original_name,
+                    material.stored_path,
+                    material.sha256,
+                    i64::try_from(material.size_bytes).map_err(|_| CoreError::Conflict("taille de ressource hors limites SQLite".to_owned()))?,
+                    serde_json::to_string(&material.metadata).map_err(|error| CoreError::Persistence(error.to_string()))?,
+                    material.created_at.to_rfc3339(),
+                ],
+            ).map_err(map_sql_error)?;
+            (material.clone(), true)
+        };
+
+        let session_linked = if let Some(session_id) = session_id {
+            link_material_in_transaction(
+                &transaction,
+                registered.course_id,
+                registered.id,
+                session_id,
+            )?
+        } else {
+            false
+        };
+        transaction.commit().map_err(map_sql_error)?;
+        Ok(MaterialRegistration { material: registered, created, session_linked })
+    }
+
+    fn link_material_to_sessions(
+        &self,
+        material_id: MaterialId,
+        session_ids: &[SessionId],
+    ) -> CoreResult<usize> {
+        let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
+        let course_id = transaction
+            .query_row(
+                "SELECT course_id FROM materials WHERE id=?1",
+                params![material_id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(map_sql_error)?
+            .ok_or_else(|| CoreError::NotFound {
+                entity: "ressource",
+                reference: material_id.to_string(),
+            })?;
+        let course_id = parse_id::<CourseId>(&course_id)?;
+        let mut linked = 0_usize;
+        for session_id in session_ids {
+            if link_material_in_transaction(&transaction, course_id, material_id, *session_id)? {
+                linked += 1;
+            }
+        }
+        transaction.commit().map_err(map_sql_error)?;
+        Ok(linked)
+    }
+
+    fn unlink_material_from_session(
+        &self,
+        material_id: MaterialId,
+        session_id: SessionId,
+    ) -> CoreResult<()> {
+        let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let transaction = connection.transaction().map_err(map_sql_error)?;
+        let changed = transaction
+            .execute(
+                "DELETE FROM session_materials WHERE material_id=?1 AND session_id=?2",
+                params![material_id.to_string(), session_id.to_string()],
+            )
+            .map_err(map_sql_error)?;
+        if changed == 0 {
+            return Err(CoreError::NotFound {
+                entity: "association ressource-séance",
+                reference: format!("{} -> {}", material_id, session_id),
+            });
+        }
+        transaction
+            .execute(
+                "UPDATE sessions SET status='new',updated_at=?1
+             WHERE id=?2 AND status='sources_added'
+               AND NOT EXISTS(SELECT 1 FROM session_materials WHERE session_id=?2)",
+                params![Utc::now().to_rfc3339(), session_id.to_string()],
+            )
+            .map_err(map_sql_error)?;
+        transaction.commit().map_err(map_sql_error)?;
+        Ok(())
+    }
+}
+
+fn link_material_in_transaction(
+    transaction: &rusqlite::Transaction<'_>,
+    material_course_id: CourseId,
+    material_id: MaterialId,
+    session_id: SessionId,
+) -> CoreResult<bool> {
+    let course_status = transaction
+        .query_row(
+            "SELECT status FROM courses WHERE id=?1",
+            params![material_course_id.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(map_sql_error)?
+        .ok_or_else(|| CoreError::NotFound {
+            entity: "cours",
+            reference: material_course_id.to_string(),
+        })?;
+    if course_status == "archived" {
+        return Err(CoreError::Conflict(
+            "impossible de lier une ressource appartenant à un cours archivé".to_owned(),
+        ));
+    }
+
+    let (session_course_id, session_status) = transaction
+        .query_row(
+            "SELECT course_id,status FROM sessions WHERE id=?1",
+            params![session_id.to_string()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(map_sql_error)?
+        .ok_or_else(|| CoreError::NotFound {
+            entity: "séance",
+            reference: session_id.to_string(),
+        })?;
+    if session_status == "archived" {
+        return Err(CoreError::Conflict(
+            "impossible de lier une ressource à une séance archivée".to_owned(),
+        ));
+    }
+    let session_course_id = parse_id::<CourseId>(&session_course_id)?;
+    if session_course_id != material_course_id {
+        return Err(CoreError::Conflict(
+            "une ressource ne peut être liée qu'à une séance de son cours propriétaire".to_owned(),
+        ));
+    }
+    let inserted = transaction.execute(
+        "INSERT OR IGNORE INTO session_materials(session_id,material_id,role,linked_at) VALUES (?1,?2,'source',?3)",
+        params![session_id.to_string(), material_id.to_string(), Utc::now().to_rfc3339()],
+    ).map_err(map_sql_error)?;
+    if inserted > 0 {
+        transaction.execute(
+            "UPDATE sessions SET status='sources_added',updated_at=?1 WHERE id=?2 AND status='new'",
+            params![Utc::now().to_rfc3339(), session_id.to_string()],
+        ).map_err(map_sql_error)?;
+    }
+    Ok(inserted > 0)
+}
+
 fn collect_rows<T>(rows: impl Iterator<Item = rusqlite::Result<T>>) -> CoreResult<Vec<T>> {
     let mut values = Vec::new();
     for row in rows {
@@ -462,6 +704,31 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
     })
 }
 
+fn row_to_material(row: &Row<'_>) -> rusqlite::Result<Material> {
+    let id: String = row.get(0)?;
+    let course_id: String = row.get(1)?;
+    let source_kind: String = row.get(2)?;
+    let media_kind: String = row.get(3)?;
+    let size_bytes: i64 = row.get(7)?;
+    let metadata_json: String = row.get(8)?;
+    let created_at: String = row.get(9)?;
+    let size_bytes = u64::try_from(size_bytes).map_err(|error| conversion_error(7, error))?;
+    let metadata =
+        serde_json::from_str(&metadata_json).map_err(|error| conversion_error(8, error))?;
+    Ok(Material {
+        id: parse_sql_id(0, &id)?,
+        course_id: parse_sql_id(1, &course_id)?,
+        source_kind: parse_sql_enum(2, &source_kind)?,
+        media_kind: parse_sql_enum(3, &media_kind)?,
+        original_name: row.get(4)?,
+        stored_path: row.get(5)?,
+        sha256: row.get(6)?,
+        size_bytes,
+        metadata,
+        created_at: parse_sql_datetime(9, &created_at)?,
+    })
+}
+
 fn parse_id<T: FromStr<Err = nemo_domain::DomainError>>(value: &str) -> CoreResult<T> {
     value.parse().map_err(CoreError::from)
 }
@@ -504,8 +771,8 @@ fn map_sql_error(error: SqlError) -> CoreError {
 mod tests {
     use super::SqliteStore;
     use chrono::NaiveDate;
-    use nemo_core::{AcademicRepository, ContextRepository, SelectedReference};
-    use nemo_domain::{AcademicYear, Course, Session};
+    use nemo_core::{AcademicRepository, ContextRepository, MaterialRepository, SelectedReference};
+    use nemo_domain::{AcademicYear, Course, Material, MediaKind, Session, SourceKind};
 
     #[test]
     fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> {
@@ -542,6 +809,168 @@ mod tests {
         assert_eq!(store.get_session(session.id)?.map(|item| item.title), Some(session.title));
         assert_eq!(store.current_context()?.session_id, Some(session.id));
         assert_eq!(store.recent_selections(1)?, vec![SelectedReference::Session(session.id)]);
+        Ok(())
+    }
+
+    #[test]
+    fn material_registration_deduplicates_and_links_many_to_many()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+        let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+        store.create_year(&year)?;
+        let course = Course::new(year.id, "Réseaux", "reseaux")?;
+        store.create_course(&course)?;
+        let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+        })?;
+        let first_session = Session::new(course.id, date, None)?;
+        let second_session = Session::new(course.id, date, Some("Deuxième séance".to_owned()))?;
+        store.create_session(&first_session)?;
+        store.create_session(&second_session)?;
+
+        let material = Material::new(
+            course.id,
+            SourceKind::ProfessorMaterial,
+            MediaKind::Pdf,
+            "support.pdf",
+            "academic-years/2026-2027/courses/reseaux/materials/id/original.pdf",
+            "a".repeat(64),
+            12,
+            serde_json::json!({"detected_mime_type":"application/pdf"}),
+        )?;
+        let first = store.register_material(&material, Some(first_session.id))?;
+        assert!(first.created);
+        assert!(first.session_linked);
+        assert_eq!(store.list_session_materials(first_session.id)?.len(), 1);
+
+        let duplicate = Material::new(
+            course.id,
+            SourceKind::Other,
+            MediaKind::Other,
+            "renamed.bin",
+            "academic-years/2026-2027/courses/reseaux/materials/another/original.bin",
+            "a".repeat(64),
+            12,
+            serde_json::json!({}),
+        )?;
+        let second = store.register_material(&duplicate, Some(second_session.id))?;
+        assert!(!second.created);
+        assert!(second.session_linked);
+        assert_eq!(second.material.id, material.id);
+        assert_eq!(store.list_materials(Some(course.id))?.len(), 1);
+        assert_eq!(store.list_session_materials(second_session.id)?.len(), 1);
+        assert_eq!(store.link_material_to_sessions(material.id, &[second_session.id])?, 0);
+        store.unlink_material_from_session(material.id, first_session.id)?;
+        assert!(store.list_session_materials(first_session.id)?.is_empty());
+        assert_eq!(store.integrity_check()?, "ok");
+        assert_eq!(store.foreign_key_violations()?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn batch_link_is_atomic_when_a_later_session_is_invalid()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+        let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+        store.create_year(&year)?;
+        let course_a = Course::new(year.id, "Analyse", "analyse")?;
+        let course_b = Course::new(year.id, "Statistiques", "statistiques")?;
+        store.create_course(&course_a)?;
+        store.create_course(&course_b)?;
+        let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+        })?;
+        let valid_session = Session::new(course_a.id, date, None)?;
+        let invalid_session = Session::new(course_b.id, date, None)?;
+        store.create_session(&valid_session)?;
+        store.create_session(&invalid_session)?;
+        let material = Material::new(
+            course_a.id,
+            SourceKind::PersonalNote,
+            MediaKind::Text,
+            "notes.txt",
+            "academic-years/2026-2027/courses/analyse/materials/id/original.txt",
+            "c".repeat(64),
+            5,
+            serde_json::json!({}),
+        )?;
+        store.register_material(&material, None)?;
+
+        let result =
+            store.link_material_to_sessions(material.id, &[valid_session.id, invalid_session.id]);
+        assert!(matches!(result, Err(nemo_core::CoreError::Conflict(_))));
+        assert!(store.list_session_materials(valid_session.id)?.is_empty());
+        assert!(store.list_session_materials(invalid_session.id)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn archived_course_cannot_receive_new_material_links() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use nemo_domain::CourseStatus;
+
+        let dir = tempfile::tempdir()?;
+        let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+        let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+        store.create_year(&year)?;
+        let mut course = Course::new(year.id, "Analyse", "analyse")?;
+        store.create_course(&course)?;
+        let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+        })?;
+        let session = Session::new(course.id, date, None)?;
+        store.create_session(&session)?;
+        let material = Material::new(
+            course.id,
+            SourceKind::PersonalNote,
+            MediaKind::Text,
+            "notes.txt",
+            "academic-years/2026-2027/courses/analyse/materials/id/original.txt",
+            "d".repeat(64),
+            5,
+            serde_json::json!({}),
+        )?;
+        store.register_material(&material, None)?;
+        course.status = CourseStatus::Archived;
+        store.update_course(&course)?;
+
+        let result = store.link_material_to_sessions(material.id, &[session.id]);
+        assert!(matches!(result, Err(nemo_core::CoreError::Conflict(_))));
+        assert!(store.list_session_materials(session.id)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn material_cannot_be_linked_to_a_session_from_another_course()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+        let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+        store.create_year(&year)?;
+        let course_a = Course::new(year.id, "Analyse", "analyse")?;
+        let course_b = Course::new(year.id, "Statistiques", "statistiques")?;
+        store.create_course(&course_a)?;
+        store.create_course(&course_b)?;
+        let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+        })?;
+        let session_b = Session::new(course_b.id, date, None)?;
+        store.create_session(&session_b)?;
+        let material = Material::new(
+            course_a.id,
+            SourceKind::PersonalNote,
+            MediaKind::Text,
+            "notes.txt",
+            "academic-years/2026-2027/courses/analyse/materials/id/original.txt",
+            "b".repeat(64),
+            5,
+            serde_json::json!({}),
+        )?;
+        let result = store.register_material(&material, Some(session_b.id));
+        assert!(matches!(result, Err(nemo_core::CoreError::Conflict(_))));
+        assert!(store.list_materials(Some(course_a.id))?.is_empty());
         Ok(())
     }
 }
