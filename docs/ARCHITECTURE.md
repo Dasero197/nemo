@@ -4,19 +4,21 @@
 
 ```text
 nemo-cli ───────▶ nemo-app ───────▶ nemo-core ───────▶ nemo-domain
-                    │                                  ▲
-                    ├──────────────▶ nemo-store ────────┤
-                    └──────────────▶ nemo-vault ────────┘
+                    │                   ▲                  ▲
+                    ├──▶ nemo-store ─────┘                  │
+                    ├──▶ nemo-vault ────────────────────────┤
+                    └──▶ nemo-media ─────┘                  │
 ```
 
 - `nemo-domain` : entités, identifiants et invariants. Il ne connaît ni SQLite, ni le système de fichiers, ni le terminal.
 - `nemo-core` : ports de persistance et contrats qui utilisent les types du domaine.
 - `nemo-store` : adaptateur SQLite qui implémente les ports de `nemo-core`.
 - `nemo-vault` : création et accès sûr au stockage de fichiers, configuration non secrète et empreintes.
+- `nemo-media` : adaptateur d'inspection et de normalisation audio via FFmpeg/FFprobe ; dépend du port `nemo-core`, jamais du domaine.
 - `nemo-app` : orchestration des cas d'usage ; composition des adaptateurs.
 - `nemo-cli` : parsing, affichage et codes de sortie.
 
-Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, mais les opérations métier s'appuient sur le port `NemoRepository`. Les futurs adaptateurs spécialisés (media, ASR, denoise, docs, LLM, export, web) seront introduits au moment de leur incrément et resteront derrière des contrats.
+Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, mais les opérations métier s'appuient sur le port `NemoRepository`. Les adaptateurs spécialisés ASR, denoise, docs, LLM, export et web seront introduits au moment de leur incrément et resteront derrière des contrats. `nemo-media` est le premier adaptateur spécialisé livré.
 
 ## Modèle métier et ingestion Phase 1
 
@@ -51,3 +53,17 @@ ressources importées et la recherche ; `nemo-cli` expose `find` et `index rebui
 Les contenus texte UTF-8 jusqu'à 2 Mio sont indexés depuis la copie immuable du vault.
 Pour les autres médias, le nom et les métadonnées sont indexés ; le contenu sera ajouté
 par les adaptateurs d'extraction/transcription. Aucun appel réseau ou IA n'est effectué.
+
+## Fondation audio (Patch 005)
+
+`nemo-core` définit des contrats indépendants du fournisseur (`AudioEngine`, inspection,
+options et résultat de normalisation). Le nouveau crate `nemo-media` implémente ces contrats
+avec FFprobe pour lire les métadonnées et FFmpeg pour produire une dérivation WAV PCM signé
+16 kHz mono. Les appels utilisent `std::process::Command` avec des arguments séparés (aucun
+shell), des délais, une capture de stderr bornée et une validation de la sortie par FFprobe.
+
+`nemo-app` compose l'adaptateur FFmpeg, vérifie l'empreinte SHA-256 de l'original, puis trace
+la normalisation comme un job de transcription et un run immuable. Chaque tentative possède
+son propre dossier `derived/audio/run-<id>/`; l'original n'est jamais utilisé comme destination.
+Les dérivations audio et leurs manifestes sont ignorés par Git. Aucun moteur ASR n'est encore
+appelé : whisper.cpp/whisper-rs, la capture CPAL et le débruitage restent des incréments dédiés.

@@ -1,6 +1,6 @@
 # Nemo
 
-Assistant académique local-first, Rust, CLI d'abord. Ce dépôt contient le socle Phase 0 et le premier incrément d'ingestion de la Phase 1 de la spécification NEMO v1.0 (06/11/2026).
+Assistant académique local-first, Rust, CLI d'abord. Ce dépôt contient les fondations Phase 0, l'ingestion et la recherche de la Phase 1, ainsi que les premiers incréments de traitements et d'audio de la Phase 2 de la spécification NEMO v1.0 (06/11/2026).
 
 > La spécification complète est conservée dans `docs/specification/`. En cas d'écart, le contrat validé prévaut ; toute modification de contrat doit être explicite et documentée.
 
@@ -8,7 +8,7 @@ Assistant académique local-first, Rust, CLI d'abord. Ce dépôt contient le soc
 
 Fondations Phase 0 livrées :
 
-- workspace Rust à six crates (`domain`, `core`, `store`, `vault`, `app`, `cli`) ;
+- workspace Rust modulaire ; six crates fondatrices (`domain`, `core`, `store`, `vault`, `app`, `cli`) et `nemo-media` ajouté en Phase 2 ;
 - identifiants UUIDv7 et premières entités métier ;
 - configuration TOML non secrète et création du vault ;
 - SQLite, migrations versionnées, clés étrangères, WAL, FTS5 et recherche d'intégrité ;
@@ -26,16 +26,17 @@ Premier incrément Phase 1 livré :
 - associations ressource–séance many-to-many, idempotentes et limitées au cours propriétaire ;
 - commandes `doc list`, `doc show`, `doc link` et `doc unlink`.
 
-Non livré et volontairement non simulé : import interactif, recherche dans les contenus extraits, extraction PDF, capture audio, transcription, OCR, digest IA, revue, quiz, web local, sauvegarde/restauration. Ces fonctions restent des incréments ultérieurs du contrat.
+Non livré et volontairement non simulé : import interactif, recherche dans les contenus extraits, extraction PDF, capture micro, transcription ASR, OCR, digest IA, revue, quiz, web local, sauvegarde/restauration. Ces fonctions restent des incréments ultérieurs du contrat.
 
 ## Prérequis
 
-- Linux Ubuntu 24.04 (cible initiale) ;
-- Rust stable avec `rustfmt` et `clippy` (Edition 2024 ; MSRV déclarée 1.85) ;
+- Linux (Ubuntu 24.04 est la cible initiale ; Fedora est également utilisé pour le développement) ;
+- Rust avec `rustfmt` et `clippy` (Edition 2024 ; MSRV déclarée 1.85) ;
 - Git ;
+- FFmpeg et FFprobe dans `PATH` pour les commandes `nemo audio` ;
 - Python 3 facultatif pour certains scripts/outils de développement.
 
-Aucune installation de FFmpeg, Poppler, Tesseract, Whisper ou runtime LLM n'est requise pour ce patch. `doctor` les signale comme dépendances optionnelles de phases ultérieures.
+FFmpeg/FFprobe ne sont pas requis pour compiler le workspace, mais sont nécessaires pour inspecter et normaliser les audios. Poppler, Tesseract, Whisper et un runtime LLM ne sont pas encore requis par les fonctionnalités livrées.
 
 ## Démarrage
 
@@ -86,6 +87,7 @@ nemo --json --vault "$HOME/Documents/NemoVault" today
 │   ├── nemo-core/      # ports / contrats applicatifs
 │   ├── nemo-store/     # SQLite, migrations, repositories
 │   ├── nemo-vault/     # chemins, TOML, fichiers, empreintes
+│   ├── nemo-media/     # adaptateurs média locaux FFmpeg/FFprobe
 │   ├── nemo-app/       # cas d'usage et orchestration
 │   └── nemo-cli/       # binaire `nemo`
 ├── schemas/            # JSON Schema versionnés
@@ -156,3 +158,22 @@ nemo jobs cancel <job-ref>
 ```
 
 La commande `retry` remet en file uniquement un job `failed` ou `interrupted`, si sa limite de tentatives n'est pas atteinte. À la migration, un job historique resté `running` devient `interrupted`, car l'ancien schéma ne conservait pas de résultat d'exécution vérifiable. La création et l'exécution des jobs sont exposées aux cas d'usage de `nemo-app` ; elles seront raccordées aux commandes `process`, `transcribe` et `extract` dans les incréments spécialisés. Aucun moteur de traitement n'est exécuté par ce patch.
+
+
+## Audio local — fondation Phase 2 (Patch 005)
+
+Les ressources audio importées peuvent être inspectées avec FFprobe, puis préparées pour
+un futur moteur ASR avec FFmpeg. La normalisation écrit un nouveau WAV PCM signé 16 kHz
+mono dans le vault ; le fichier source et sa copie originale restent intacts. Chaque
+normalisation crée un job/run auditable et un manifeste de dérivation.
+
+```bash
+nemo audio inspect <resource-ref>
+nemo audio normalize <resource-ref>
+nemo jobs list
+nemo jobs show <job-ref>
+```
+
+FFmpeg et FFprobe doivent être installés et accessibles dans `PATH`. La présence des deux
+outils est contrôlée par `nemo doctor`. Ce patch ne capture pas encore le micro, ne lance
+pas Whisper et ne réalise aucun débruitage.

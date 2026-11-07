@@ -1,8 +1,8 @@
-# Matrice de conformité — Phase 0 et patchs 001 à 004
+# Matrice de conformité — Phase 0 et patchs 001 à 005
 
 | Contrat | Implémentation dans le socle | État |
 |---|---|---|
-| Workspace multi-crates modulaire, sans microservices (§6.1) | Six crates fondation | Livré dans ce patch |
+| Workspace multi-crates modulaire, sans microservices (§6.1) | Six crates fondatrices, puis adaptateurs spécialisés séparés | Livré et étendu en Phase 2 |
 | Domaine indépendant de l'infrastructure (§6.1) | `nemo-domain` sans dépendance interne/infrastructure | Livré ; à préserver |
 | UUIDv7 ou ULID (§4.2) | Newtypes UUIDv7 et références courtes | Livré |
 | Vocabulaire année / cours / séance / ressource (§3) | Types distincts ; `Material` indépendant et importé dans la bibliothèque du cours | Livré pour les ressources importées |
@@ -12,7 +12,7 @@
 | SQLite, FK, migrations, FTS5 (§7.3, §8.6) | Migrations v1/v2, WAL, triggers FTS5, indexation des textes importés et recherche accent-insensible | Livré dans patch 003 |
 | Configuration et vault séparés (§9.1, §9.2) | TOML non secret, `.nemo/`, dossiers | Livré |
 | Originaux immuables, SHA-256 et provenance (§1.2, §12) | Import copie atomique, empreinte recalculée et manifeste par ressource | Livré dans patch 002 |
-| Audio / ASR / débruitage (§5.4–5.5, §8.1–8.3) | Ports prévus dans `nemo-core` au fil des besoins | Reporté |
+| Capture audio, ASR et débruitage (§5.4–5.5, §8.1–8.3) | Enregistrement CPAL, transcription Whisper et réduction du bruit non encore intégrés ; les originaux restent protégés | Reporté après la fondation audio |
 | Extraction PDF et OCR (§5.6, §8.4) | Aucun moteur prématuré | Reporté |
 | Digest IA et revue (§5.7–5.8, §8.5) | Pas de digest factice ; provider à ajouter ensuite | Reporté |
 | Quiz déterministe (§5.9, §10) | Schéma DB fondation, moteur pas encore exposé | Reporté |
@@ -21,9 +21,10 @@
 | Ingestion, déduplication et liens many-to-many (§4.3, §7, §12, §15) | Signature, SHA-256, stockage atomique, unicité par cours, liaisons transactionnelles | Livré et testé dans patch 002 |
 | Manifestes de ressources (§7.2, §9.2) | `metadata.json` versionné, dossier `extracted/` réservé | Livré dans patch 002 |
 | Recherche documentaire (§4.10, §7.3, §15 Phase 1) | Port `SearchRepository`, FTS5 synchronisé, `nemo find`, `nemo index rebuild` | Livré dans patch 003 ; contenu texte limité à 2 Mio |
-| Jobs de traitement (§3, §7.1–7.2, §12) | `ProcessingJob`/`ProcessingRun`, transitions contrôlées, progression monotone, limites de tentatives, historique de runs | Livré dans patch 004 ; aucun moteur de traitement n'est encore lancé |
+| Jobs de traitement (§3, §7.1–7.2, §12) | `ProcessingJob`/`ProcessingRun`, transitions contrôlées, progression monotone, limites de tentatives, historique de runs | Livré dans patch 004 |
+| Inspection et normalisation audio (§4.5, §5.5, §8.1, §8.2) | Port `AudioEngine`, adaptateur `nemo-media` FFprobe/FFmpeg, WAV PCM 16 kHz mono, sortie dérivée immuable et job/run traçable | Livré dans patch 005 ; aucun ASR ni enregistrement micro encore |
 | Persistance des jobs (§7, §8.6) | Migration 0004, SQLite transactionnel, états/erreurs/compteurs, un run par tentative | Livré dans patch 004 |
 | Commandes de diagnostic des traitements (§5) | `nemo jobs list|show|retry|cancel`, sortie JSON et résolution par préfixe | Livré dans patch 004 ; la création est utilisée par les futurs cas d'usage applicatifs |
 | Tests / CI (§14) | Scripts stricts, tests unitaires et workflow Actions | Infrastructure livrée ; exécution cible attendue |
 
-Cette matrice décrit les éléments effectivement livrés au terme du patch 004, pas l'achèvement du produit NEMO v1.0. L'extraction PDF/OCR, la transcription audio, le digest IA, les quiz et la sauvegarde restent au backlog et doivent être livrés dans les incréments correspondants.
+Cette matrice décrit les éléments effectivement livrés au terme du patch 005, pas l'achèvement du produit NEMO v1.0. L'extraction PDF/OCR, la transcription audio, le digest IA, les quiz et la sauvegarde restent au backlog et doivent être livrés dans les incréments correspondants.

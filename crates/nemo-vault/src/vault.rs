@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::{VaultConfig, VaultError};
 
 const CONFIG_FILE: &str = "nemo-vault.toml";
-const GITIGNORE: &str = "# Généré par Nemo.\n.nemo/\n**/*.partial\n.env\n.env.*\n!.env.example\n**/materials/**/original.*\n**/materials/**/extracted/\nmodels/\n.cache/\n";
+const GITIGNORE: &str = "# Généré par Nemo.\n.nemo/\n**/*.partial\n.env\n.env.*\n!.env.example\n**/materials/**/original.*\n**/materials/**/extracted/\n**/materials/**/derived/audio/\nmodels/\n.cache/\n";
 const GITATTRIBUTES: &str = "* text=auto eol=lf\n*.png binary\n*.jpg binary\n*.jpeg binary\n*.m4a binary\n*.wav binary\n*.mp3 binary\n*.mp4 binary\n*.pdf binary\n";
 
 /// Empreinte SHA-256 et taille d'un fichier.

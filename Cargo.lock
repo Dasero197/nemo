@@ -495,6 +495,7 @@ dependencies = [
  "chrono",
  "nemo-core",
  "nemo-domain",
+ "nemo-media",
  "nemo-store",
  "nemo-vault",
  "serde",
@@ -536,6 +537,16 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "nemo-media"
+version = "0.1.0"
+dependencies = [
+ "nemo-core",
+ "serde_json",
+ "tempfile",
  "uuid",
 ]
 

@@ -5,6 +5,7 @@ members = [
   "crates/nemo-core",
   "crates/nemo-store",
   "crates/nemo-vault",
+  "crates/nemo-media",
   "crates/nemo-app",
   "crates/nemo-cli",
 ]

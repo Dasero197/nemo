@@ -2,7 +2,7 @@
 
 Les versions sont centralisées dans le `[workspace.dependencies]` du `Cargo.toml` racine. Le premier `cargo generate-lockfile` sur le poste cible doit produire `Cargo.lock`, qui sera versionné.
 
-| Dépendance | Usage Phase 0 | Remarque |
+| Dépendance / crate | Usage | Remarque |
 |---|---|---|
 | `chrono` | dates et horodatages | types sérialisables |
 | `clap` | CLI | parsing déclaratif |
@@ -14,7 +14,8 @@ Les versions sont centralisées dans le `[workspace.dependencies]` du `Cargo.tom
 | `tracing`, `tracing-subscriber` | logs | configuration par `RUST_LOG` |
 | `uuid` | UUIDv7 | fonctionnalité `v7` activée |
 | `tempfile` | tests | fixtures temporaires |
+| `nemo-media` | audio Phase 2 | crate interne ; FFmpeg/FFprobe restent des exécutables système, pas des bindings natifs |
 
-Les versions résolues seront exactes dans `Cargo.lock`. Avant d'ajouter une dépendance à l'avenir, vérifier licence, maintenance, cible Linux, features activées, dépendances natives et coûts de compilation/exécution. Les briques FFmpeg, Poppler, Tesseract, Whisper, Ollama, Axum, Typst et autres outils externes ne sont pas des dépendances du workspace Phase 0.
+Les versions résolues seront exactes dans `Cargo.lock`. Avant d'ajouter une dépendance à l'avenir, vérifier licence, maintenance, cible Linux, features activées, dépendances natives et coûts de compilation/exécution. FFmpeg et FFprobe sont appelés comme exécutables externes par `nemo-media` ; aucune bibliothèque native FFmpeg ni binding Rust n’est ajouté. Poppler, Tesseract, Whisper, Ollama, Axum, Typst et les autres outils restent hors du workspace tant que leur incrément dédié ne les requiert pas.
 
 La licence du **projet Nemo** reste une décision distincte et non spécifiée dans le contrat v1.0. Ne pas déduire la licence du projet de celles des dépendances ; la fixer explicitement avant publication ou redistribution.

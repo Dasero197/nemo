@@ -2,7 +2,9 @@ use std::{path::Path, process::Command, str::FromStr, sync::Arc};
 
 use chrono::{NaiveDate, Utc};
 use nemo_core::{
-    CoreError, CurrentContext, MaterialRegistration, NemoRepository, SelectedReference,
+    AudioEngine, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
+    AudioToolchainVersion, CoreError, CurrentContext, MaterialRegistration, NemoRepository,
+    SelectedReference,
 };
 use nemo_core::{SearchHit, SearchRepository};
 use nemo_domain::{
@@ -11,6 +13,7 @@ use nemo_domain::{
     ProcessingTarget, RunMetadata, RunValidationState, Session, SessionStatus, SourceKind,
 };
 use nemo_store::SqliteStore;
+use nemo_media::FfmpegAudioEngine;
 use nemo_vault::{FileKind, Vault, VaultConfig};
 use serde::Serialize;
 
@@ -78,12 +81,33 @@ pub struct ProcessingJobDetails {
     pub runs: Vec<ProcessingRun>,
 }
 
+/// Inspection audio d'une ressource déjà importée dans le vault.
+#[derive(Debug, Clone, Serialize)]
+pub struct AudioInspectOutcome {
+    pub material_id: MaterialId,
+    pub original_name: String,
+    pub inspection: AudioInspection,
+}
+
+/// Résultat d'une normalisation audio reliée à son job et à son run.
+#[derive(Debug, Clone, Serialize)]
+pub struct AudioNormalizationOutcome {
+    pub material_id: MaterialId,
+    pub job: ProcessingJob,
+    pub run: ProcessingRun,
+    pub output_path: String,
+    pub output_sha256: String,
+    pub output_size_bytes: u64,
+    pub audio: AudioNormalizationResult,
+}
+
 /// Composition des adaptateurs et des cas d'usage.
 pub struct NemoApp {
     vault: Vault,
     store: Arc<SqliteStore>,
     repository: Arc<dyn NemoRepository>,
     search_repository: Arc<dyn SearchRepository>,
+    audio_engine: Arc<dyn AudioEngine>,
 }
 
 impl NemoApp {
@@ -99,10 +123,17 @@ impl NemoApp {
     }
 
     fn from_vault(vault: Vault) -> Result<Self, AppError> {
+        Self::from_vault_with_audio_engine(vault, Arc::new(FfmpegAudioEngine::new()))
+    }
+
+    fn from_vault_with_audio_engine(
+        vault: Vault,
+        audio_engine: Arc<dyn AudioEngine>,
+    ) -> Result<Self, AppError> {
         let store = Arc::new(SqliteStore::open(vault.database_path())?);
         let repository: Arc<dyn NemoRepository> = store.clone();
         let search_repository: Arc<dyn SearchRepository> = store.clone();
-        Ok(Self { vault, store, repository, search_repository })
+        Ok(Self { vault, store, repository, search_repository, audio_engine })
     }
 
     /// Vault actuellement ouvert.
@@ -477,6 +508,190 @@ impl NemoApp {
         let job = ProcessingJob::new(target, job_type);
         self.repository.create_processing_job(&job)?;
         Ok(job)
+    }
+
+    /// Inspecte les métadonnées techniques d'une ressource audio importée.
+    pub fn inspect_audio(&self, reference: &str) -> Result<AudioInspectOutcome, AppError> {
+        let material = self.resolve_audio_material(reference)?;
+        let source_path = self.vault.resolve_relative(&material.stored_path)?;
+        let fingerprint = Vault::fingerprint_file(&source_path)?;
+        if fingerprint.sha256 != material.sha256 || fingerprint.size_bytes != material.size_bytes {
+            return Err(CoreError::Conflict(
+                "l'original audio ne correspond plus à l'empreinte enregistrée".to_owned(),
+            )
+            .into());
+        }
+        let inspection = self.audio_engine.inspect(&source_path)?;
+        Ok(AudioInspectOutcome {
+            material_id: material.id,
+            original_name: material.original_name,
+            inspection,
+        })
+    }
+
+    /// Convertit une ressource audio vers WAV PCM signé 16 kHz mono sans toucher à l'original.
+    ///
+    /// La préparation est tracée par un job de transcription et un run immuable. Le fichier
+    /// dérivé est publié atomiquement dans un dossier propre à cette tentative.
+    pub fn normalize_audio(&self, reference: &str) -> Result<AudioNormalizationOutcome, AppError> {
+        let material = self.resolve_audio_material(reference)?;
+        let source_path = self.vault.resolve_relative(&material.stored_path)?;
+        let input_fingerprint = Vault::fingerprint_file(&source_path)?;
+        if input_fingerprint.sha256 != material.sha256
+            || input_fingerprint.size_bytes != material.size_bytes
+        {
+            return Err(CoreError::Conflict(
+                "l'original audio ne correspond plus à l'empreinte enregistrée".to_owned(),
+            )
+            .into());
+        }
+
+        let versions: AudioToolchainVersion = self.audio_engine.versions()?;
+        let options = AudioNormalizationOptions::default().validate()?;
+        let material_directory = Path::new(&material.stored_path).parent().ok_or_else(|| {
+            CoreError::Conflict("chemin de ressource audio invalide".to_owned())
+        })?;
+        let input_manifest = material_directory.join("metadata.json");
+        let input_manifest_absolute = self.vault.resolve_relative(&input_manifest)?;
+        if !input_manifest_absolute.is_file() {
+            return Err(CoreError::Conflict(
+                "le manifeste de la ressource audio est absent".to_owned(),
+            )
+            .into());
+        }
+        let input_manifest_path = input_manifest.to_string_lossy().replace('\\', "/");
+        let run_options = serde_json::json!({
+            "output_container": "wav",
+            "output_codec": "pcm_s16le",
+            "sample_rate_hz": options.sample_rate_hz,
+            "channels": options.channels,
+            "source_sha256": material.sha256.clone(),
+            "ffprobe_version": versions.ffprobe.clone(),
+        });
+        let metadata = RunMetadata::new(
+            "ffmpeg",
+            Some(versions.ffmpeg.clone()),
+            None,
+            run_options,
+            None,
+            input_manifest_path,
+            Some("audio-normalization-v1".to_owned()),
+        )?;
+
+        let job = self.create_processing_job(
+            ProcessingTarget::Material(material.id),
+            ProcessingJobType::Transcription,
+        )?;
+        let job_reference = job.id.short_ref();
+        let run = self.start_processing_attempt(&job_reference, metadata)?;
+        let run_directory = material_directory
+            .join("derived")
+            .join("audio")
+            .join(format!("run-{}", run.id.short_ref()));
+        let output_relative = run_directory.join("normalized.wav");
+        let output_manifest_relative = run_directory.join("normalization.json");
+        let output_relative_string = output_relative.to_string_lossy().replace('\\', "/");
+
+        let processing_result = (|| -> Result<(AudioNormalizationResult, String, u64), AppError> {
+            self.vault.ensure_directory(&run_directory)?;
+            self.update_processing_progress(&job_reference, ProcessingStage::Inspect, 0.05)?;
+            let source_inspection = self.audio_engine.inspect(&source_path)?;
+            if source_inspection.audio_streams.is_empty() {
+                return Err(CoreError::Conflict("aucun flux audio exploitable dans la ressource".to_owned()).into());
+            }
+            self.update_processing_progress(&job_reference, ProcessingStage::Normalize, 0.10)?;
+            let output_path = self.vault.resolve_relative(&output_relative)?;
+            let normalized = self.audio_engine.normalize(&source_path, &output_path, options)?;
+            self.update_processing_progress(&job_reference, ProcessingStage::Normalize, 0.95)?;
+
+            // Vérifie une seconde fois l'original : un fichier externe modifié pendant
+            // la conversion ne doit pas être associé au hash enregistré à l'import.
+            let final_source_fingerprint = Vault::fingerprint_file(&source_path)?;
+            if final_source_fingerprint.sha256 != material.sha256
+                || final_source_fingerprint.size_bytes != material.size_bytes
+            {
+                return Err(CoreError::Conflict(
+                    "l'original audio a changé pendant la normalisation ; la dérivation est rejetée".to_owned(),
+                )
+                .into());
+            }
+
+            let fingerprint = Vault::fingerprint_file(&output_path)?;
+            let manifest = serde_json::json!({
+                "schema_version": 1,
+                "artifact_kind": "normalized_audio",
+                "job_id": job.id,
+                "run_id": run.id,
+                "material_id": material.id,
+                "source_path": material.stored_path.clone(),
+                "source_sha256": material.sha256.clone(),
+                "source_inspection": source_inspection,
+                "engine": "ffmpeg",
+                "engine_version": versions.ffmpeg.clone(),
+                "ffprobe_version": versions.ffprobe.clone(),
+                "options": options,
+                "output": {
+                    "path": output_relative_string.clone(),
+                    "sha256": fingerprint.sha256.clone(),
+                    "size_bytes": fingerprint.size_bytes,
+                    "format_name": normalized.format_name.clone(),
+                    "codec_name": normalized.codec_name.clone(),
+                    "duration_ms": normalized.duration_ms,
+                    "sample_rate_hz": normalized.sample_rate_hz,
+                    "channels": normalized.channels,
+                },
+            });
+            let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| {
+                CoreError::Persistence(format!("sérialisation du manifeste audio : {error}"))
+            })?;
+            self.vault.write_atomic(&output_manifest_relative, &manifest_bytes)?;
+            Ok((normalized, fingerprint.sha256, fingerprint.size_bytes))
+        })();
+
+        let (audio, output_sha256, output_size_bytes) = match processing_result {
+            Ok(result) => result,
+            Err(error) => {
+                let _remove_audio = self.vault.remove_file(&output_relative);
+                let _remove_manifest = self.vault.remove_file(&output_manifest_relative);
+                let failure_message = truncate_failure_message(&error.to_string());
+                self.fail_processing_job(&job_reference, "audio_normalization_failed", &failure_message)?;
+                return Err(error);
+            }
+        };
+
+        let completed_job = self.succeed_processing_job(
+            &job_reference,
+            Some(output_relative_string.clone()),
+            RunValidationState::Valid,
+        )?;
+        let completed_run = self
+            .repository
+            .list_processing_runs(completed_job.id)?
+            .into_iter()
+            .last()
+            .ok_or_else(|| CoreError::Conflict("run audio introuvable après finalisation".to_owned()))?;
+
+        Ok(AudioNormalizationOutcome {
+            material_id: material.id,
+            job: completed_job,
+            run: completed_run,
+            output_path: output_relative_string,
+            output_sha256,
+            output_size_bytes,
+            audio,
+        })
+    }
+
+    fn resolve_audio_material(&self, reference: &str) -> Result<Material, AppError> {
+        let material = self.resolve_material(reference)?;
+        if material.media_kind != MediaKind::Audio {
+            return Err(CoreError::Conflict(format!(
+                "la ressource `{}` n'est pas un fichier audio",
+                material.original_name
+            ))
+            .into());
+        }
+        Ok(material)
     }
 
     /// Liste les jobs récents, avec un filtre d'état optionnel.
@@ -1104,6 +1319,15 @@ fn slugify(value: &str) -> String {
     if slug.is_empty() { "cours".to_owned() } else { slug }
 }
 
+fn truncate_failure_message(message: &str) -> String {
+    const MAX_CHARS: usize = 1_800;
+    if message.chars().count() <= MAX_CHARS {
+        return message.to_owned();
+    }
+    let truncated = message.chars().take(MAX_CHARS).collect::<String>();
+    format!("{truncated}… [message tronqué]")
+}
+
 fn ok_check(name: &str, detail: impl Into<String>) -> DoctorCheck {
     DoctorCheck { name: name.to_owned(), status: CheckStatus::Ok, detail: detail.into() }
 }
@@ -1139,7 +1363,13 @@ fn check_executable(name: &str) -> DoctorCheck {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => DoctorCheck {
             name: name.to_owned(),
             status: CheckStatus::OptionalMissing,
-            detail: "optionnel pour la Phase 0".to_owned(),
+            detail: match name {
+                "ffmpeg" | "ffprobe" => "requis pour l'inspection et la normalisation audio".to_owned(),
+                "pdftotext" => "requis pour l'extraction PDF native".to_owned(),
+                "tesseract" => "requis uniquement pour l'OCR explicite".to_owned(),
+                "typst" => "requis uniquement pour l'export PDF".to_owned(),
+                _ => "optionnel pour les fonctions actuellement livrées".to_owned(),
+            },
         },
         Err(error) => DoctorCheck {
             name: name.to_owned(),
@@ -1153,7 +1383,78 @@ fn check_executable(name: &str) -> DoctorCheck {
 mod tests {
     use super::NemoApp;
     use chrono::NaiveDate;
-    use nemo_core::SelectedReference;
+    use nemo_core::{
+        AudioEngine, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
+        AudioStreamInfo, AudioToolchainVersion, CoreError, CoreResult, SelectedReference,
+    };
+    use nemo_vault::Vault;
+    use std::{path::Path, sync::Arc};
+
+    #[derive(Debug)]
+    struct FakeAudioEngine;
+
+    impl AudioEngine for FakeAudioEngine {
+        fn versions(&self) -> CoreResult<AudioToolchainVersion> {
+            Ok(AudioToolchainVersion {
+                ffmpeg: "ffmpeg test 1.0".to_owned(),
+                ffprobe: "ffprobe test 1.0".to_owned(),
+            })
+        }
+
+        fn inspect(&self, input: &Path) -> CoreResult<AudioInspection> {
+            let metadata = std::fs::metadata(input).map_err(|error| {
+                CoreError::External {
+                    component: "fake-audio",
+                    operation: "inspect",
+                    message: error.to_string(),
+                }
+            })?;
+            Ok(AudioInspection {
+                format_name: "mov,mp4,m4a".to_owned(),
+                duration_ms: 12_000,
+                size_bytes: metadata.len(),
+                audio_streams: vec![AudioStreamInfo {
+                    stream_index: 0,
+                    codec_name: "aac".to_owned(),
+                    sample_rate_hz: 44_100,
+                    channels: 2,
+                    channel_layout: Some("stereo".to_owned()),
+                    sample_format: Some("fltp".to_owned()),
+                    bit_rate_bps: Some(128_000),
+                }],
+            })
+        }
+
+        fn normalize(
+            &self,
+            _input: &Path,
+            output: &Path,
+            options: AudioNormalizationOptions,
+        ) -> CoreResult<AudioNormalizationResult> {
+            std::fs::write(output, b"RIFF0000WAVE normalized fixture").map_err(|error| {
+                CoreError::External {
+                    component: "fake-audio",
+                    operation: "normalize",
+                    message: error.to_string(),
+                }
+            })?;
+            let output_metadata = std::fs::metadata(output).map_err(|error| {
+                CoreError::External {
+                    component: "fake-audio",
+                    operation: "inspect_output",
+                    message: error.to_string(),
+                }
+            })?;
+            Ok(AudioNormalizationResult {
+                format_name: "wav".to_owned(),
+                duration_ms: 12_000,
+                size_bytes: output_metadata.len(),
+                codec_name: "pcm_s16le".to_owned(),
+                sample_rate_hz: options.sample_rate_hz,
+                channels: options.channels,
+            })
+        }
+    }
 
     #[test]
     fn phase_zero_flow_works_without_ai() -> Result<(), Box<dyn std::error::Error>> {
@@ -1223,6 +1524,84 @@ mod tests {
         let cancelled = app.cancel_processing_job(&job.id.short_ref())?;
         assert_eq!(cancelled.state, nemo_domain::JobState::Cancelled);
         assert_eq!(app.show_processing_job(&job.id.short_ref())?.runs.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn audio_normalization_is_traced_and_keeps_the_original_immutable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::DEFAULT_TIMEZONE)?;
+        let app = NemoApp::from_vault_with_audio_engine(vault, Arc::new(FakeAudioEngine))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Audio", None)?;
+        let source = dir.path().join("cours.m4a");
+        let original = b"\0\0\0\x18ftypM4A \0\0\0\0 original audio bytes";
+        std::fs::write(&source, original)?;
+        let imported = app.ingest_add(
+            &source,
+            "professor_lecture",
+            Some(&course.id.short_ref()),
+            None,
+        )?;
+        assert_eq!(imported.material.media_kind, nemo_domain::MediaKind::Audio);
+
+        let inspected = app.inspect_audio(&imported.material.id.short_ref())?;
+        assert_eq!(inspected.inspection.audio_streams[0].codec_name, "aac");
+
+        let normalized = app.normalize_audio(&imported.material.id.short_ref())?;
+        assert_eq!(normalized.job.state, nemo_domain::JobState::Succeeded);
+        assert_eq!(normalized.run.state, nemo_domain::ProcessingRunState::Succeeded);
+        assert_eq!(normalized.audio.codec_name, "pcm_s16le");
+        assert_eq!(normalized.audio.sample_rate_hz, 16_000);
+        assert_eq!(normalized.audio.channels, 1);
+        assert_eq!(std::fs::read(&source)?, original);
+        let stored_original = app.vault().resolve_relative(&imported.material.stored_path)?;
+        assert_eq!(std::fs::read(stored_original)?, original);
+        let output = app.vault().resolve_relative(&normalized.output_path)?;
+        assert!(output.is_file());
+        // `resolve_relative` renvoie un chemin absolu. Pour résoudre un second
+        // artefact du vault, conserver le chemin relatif de l'API et dériver
+        // le manifeste depuis celui-ci plutôt que depuis `output`.
+        let output_parent = Path::new(&normalized.output_path).parent().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "output sans parent")
+        })?;
+        let manifest = output_parent.join("normalization.json");
+        let manifest_path = app.vault().resolve_relative(manifest)?;
+        assert!(manifest_path.is_file());
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest_path)?)?;
+        assert_eq!(
+            manifest["source_inspection"]["audio_streams"][0]["codec_name"].as_str(),
+            Some("aac"),
+        );
+        assert_eq!(
+            manifest["output"]["sha256"].as_str(),
+            Some(normalized.output_sha256.as_str()),
+        );
+        assert_eq!(manifest["output"]["sample_rate_hz"].as_u64(), Some(16_000));
+        assert_eq!(app.list_processing_jobs(None, 10)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn audio_commands_reject_non_audio_materials() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Documents", None)?;
+        let source = dir.path().join("notes.txt");
+        std::fs::write(&source, "texte de cours")?;
+        let imported = app.ingest_add(
+            &source,
+            "personal_note",
+            Some(&course.id.short_ref()),
+            None,
+        )?;
+        assert!(app.inspect_audio(&imported.material.id.short_ref()).is_err());
+        assert!(app.normalize_audio(&imported.material.id.short_ref()).is_err());
+        assert!(app.list_processing_jobs(None, 10)?.is_empty());
         Ok(())
     }
 

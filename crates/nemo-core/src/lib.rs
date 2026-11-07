@@ -1,9 +1,14 @@
 //! Ports et contrats indépendants des adaptateurs d'infrastructure.
 #![forbid(unsafe_code)]
 
+mod audio;
 mod error;
 mod ports;
 
+pub use audio::{
+    AudioEngine, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
+    AudioStreamInfo, AudioToolchainVersion,
+};
 pub use error::{CoreError, CoreResult};
 pub use ports::{
     AcademicRepository, ContextRepository, CurrentContext, MaterialRegistration,

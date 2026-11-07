@@ -75,6 +75,11 @@ enum Command {
         #[command(subcommand)]
         command: IndexCommand,
     },
+    /// Inspecte et prépare les ressources audio locales.
+    Audio {
+        #[command(subcommand)]
+        command: AudioCommand,
+    },
     /// Consulte et pilote les traitements enregistrés.
     Jobs {
         #[command(subcommand)]
@@ -130,6 +135,14 @@ struct JobsListArgs {
     /// Nombre maximal de jobs (1 à 100).
     #[arg(long, default_value_t = 20)]
     limit: usize,
+}
+
+#[derive(Debug, Subcommand)]
+enum AudioCommand {
+    /// Inspecte les flux et métadonnées audio d'une ressource importée.
+    Inspect { reference: String },
+    /// Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR sans modifier l'original.
+    Normalize { reference: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -450,6 +463,14 @@ fn run() -> Result<()> {
                     let indexed = app.rebuild_search_index()?;
                     emit(cli.json, &serde_json::json!({"status":"rebuilt", "documents":indexed}))?;
                 }
+                Command::Audio { command } => match command {
+                    AudioCommand::Inspect { reference } => {
+                        emit(cli.json, &app.inspect_audio(&reference)?)?;
+                    }
+                    AudioCommand::Normalize { reference } => {
+                        emit(cli.json, &app.normalize_audio(&reference)?)?;
+                    }
+                },
                 Command::Jobs { command } => match command {
                     JobsCommand::List(args) => {
                         emit(cli.json, &app.list_processing_jobs(args.state, args.limit)?)?;
@@ -602,6 +623,12 @@ mod tests {
             "01a1b163fd385b85",
         ])?;
         assert!(matches!(retry.command, super::Command::Jobs { command: super::JobsCommand::Retry { .. } }));
+
+        let inspect = Cli::try_parse_from(["nemo", "audio", "inspect", "01a1b163fd385b85"])?;
+        assert!(matches!(inspect.command, super::Command::Audio { command: super::AudioCommand::Inspect { .. } }));
+
+        let normalize = Cli::try_parse_from(["nemo", "audio", "normalize", "01a1b163fd385b85"])?;
+        assert!(matches!(normalize.command, super::Command::Audio { command: super::AudioCommand::Normalize { .. } }));
         Ok(())
     }
 }

@@ -84,3 +84,17 @@ Ne modifie pas manuellement `Cargo.lock` pour résoudre un problème de dépenda
 - Les migrations appliquées ne sont pas réécrites : ajouter `0002_...sql`, etc.
 - Pas de rebase destructif ou de reset dur sans sauvegarde et consigne explicite.
 - Ne pas merger si la CI ou un contrôle requis échoue.
+
+
+## Patch 005 — fondation audio locale
+
+Ce patch introduit `nemo-media`, un adaptateur FFmpeg/FFprobe derrière le port `AudioEngine` de `nemo-core`. Il expose l'inspection des flux et la normalisation non destructive vers WAV PCM signé 16 bits, mono, 16 kHz. Les sorties sont rangées par run dans `derived/audio/`, accompagnées d'un manifeste versionné et ignorées par Git.
+
+Commandes livrées :
+
+```bash
+nemo audio inspect <resource-ref>
+nemo audio normalize <resource-ref>
+```
+
+Les exécutables `ffmpeg` et `ffprobe` doivent être dans `PATH`. `nemo doctor` signale leur présence ou leur absence. Ce patch ne réalise ni capture micro CPAL, ni transcription Whisper, ni débruitage. La suite doit d'abord valider les outils sur de vrais fichiers M4A/WAV représentatifs ; l'intégration de `whisper.cpp` demeure un incrément séparé.
