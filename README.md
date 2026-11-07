@@ -110,13 +110,12 @@ Pour chaque incrément :
 ```bash
 ./scripts/git-new-patch.sh <slug>
 # Modifier le code pour un seul objectif contractuel
-cargo fmt --all
-./scripts/verify.sh
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
 ./scripts/patch-report.sh
 ./scripts/git-finish-patch.sh "feat(scope): description courte"
 ```
 
-Puis transmettre le résultat complet de `./scripts/patch-report.sh` (et la sortie des tests en cas d'échec) dans la conversation. On analyse avant de préparer le patch suivant. Ne fusionne pas un patch qui échoue aux contrôles.
+Le workflow de patch n'exécute pas `cargo fmt` et ne reformate pas automatiquement les fichiers. Le formatage peut être fait lors d'une opération dédiée, après accord explicite. Puis transmettre le résultat complet de `./scripts/patch-report.sh` (et la sortie des tests en cas d'échec) dans la conversation. On analyse avant de préparer le patch suivant. Ne fusionne pas un patch qui échoue aux contrôles.
 
 Voir `docs/IMPLEMENTATION_WORKFLOW.md` pour le protocole précis et les commandes de retour.
 
@@ -142,3 +141,18 @@ nemo index rebuild
 Les contenus de fichiers texte de plus de 2 Mio ne sont pas copiés dans l'index ; leur nom
 et leurs métadonnées restent recherchables. Les PDF, audios et documents binaires ne sont
 indexés en contenu qu'après leur extraction/transcription dans les phases dédiées.
+
+
+## Traitements (fondation Patch 004)
+
+Les jobs sont persistés dans SQLite, indépendamment du statut résumé d'une séance. Une tentative démarre par un run distinct ; les runs antérieurs ne sont jamais supprimés lors d'un retry.
+
+```bash
+nemo jobs list
+nemo jobs list --state failed
+nemo jobs show <job-ref>
+nemo jobs retry <job-ref>
+nemo jobs cancel <job-ref>
+```
+
+La commande `retry` remet en file uniquement un job `failed` ou `interrupted`, si sa limite de tentatives n'est pas atteinte. À la migration, un job historique resté `running` devient `interrupted`, car l'ancien schéma ne conservait pas de résultat d'exécution vérifiable. La création et l'exécution des jobs sont exposées aux cas d'usage de `nemo-app` ; elles seront raccordées aux commandes `process`, `transcribe` et `extract` dans les incréments spécialisés. Aucun moteur de traitement n'est exécuté par ce patch.

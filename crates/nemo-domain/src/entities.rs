@@ -412,6 +412,20 @@ pub enum JobState {
     Interrupted,
 }
 impl JobState {
+    /// Valeur stable utilisée dans SQLite.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+        }
+    }
+
+
     /// Vérifie les transitions d'état autorisées.
     #[must_use]
     pub const fn can_transition_to(self, next: Self) -> bool {
@@ -422,6 +436,26 @@ impl JobState {
             }
             Self::Failed | Self::Interrupted => matches!(next, Self::Queued | Self::Running),
             Self::Succeeded | Self::Cancelled => false,
+        }
+    }
+}
+impl fmt::Display for JobState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+impl FromStr for JobState {
+    type Err = DomainError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "queued" => Ok(Self::Queued),
+            "running" => Ok(Self::Running),
+            "succeeded" => Ok(Self::Succeeded),
+            "failed" => Ok(Self::Failed),
+            "cancelled" => Ok(Self::Cancelled),
+            "interrupted" => Ok(Self::Interrupted),
+            _ => Err(DomainError::invalid_field("processing_job.state", value)),
         }
     }
 }

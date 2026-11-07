@@ -6,8 +6,9 @@ use nemo_core::{
 };
 use nemo_core::{SearchHit, SearchRepository};
 use nemo_domain::{
-    AcademicYear, Course, CourseStatus, Material, MaterialId, MediaKind, Session, SessionStatus,
-    SourceKind,
+    AcademicYear, Course, CourseStatus, JobId, JobState, Material, MaterialId, MediaKind,
+    ProcessingFailure, ProcessingJob, ProcessingJobType, ProcessingRun, ProcessingStage,
+    ProcessingTarget, RunMetadata, RunValidationState, Session, SessionStatus, SourceKind,
 };
 use nemo_store::SqliteStore;
 use nemo_vault::{FileKind, Vault, VaultConfig};
@@ -68,6 +69,13 @@ pub struct IngestOutcome {
     pub material: Material,
     pub created: bool,
     pub session_linked: bool,
+}
+
+/// Détail d'un job et de l'historique ordonné de ses tentatives.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProcessingJobDetails {
+    pub job: ProcessingJob,
+    pub runs: Vec<ProcessingRun>,
 }
 
 /// Composition des adaptateurs et des cas d'usage.
@@ -458,6 +466,173 @@ impl NemoApp {
         let indexed_path = self.vault.resolve_relative(&registration.material.stored_path)?;
         self.index_material(&registration.material, &indexed_path)?;
         Ok(ingest_outcome(registration))
+    }
+
+    /// Enregistre un job en attente, prêt à être pris en charge par un moteur.
+    pub fn create_processing_job(
+        &self,
+        target: ProcessingTarget,
+        job_type: ProcessingJobType,
+    ) -> Result<ProcessingJob, AppError> {
+        let job = ProcessingJob::new(target, job_type);
+        self.repository.create_processing_job(&job)?;
+        Ok(job)
+    }
+
+    /// Liste les jobs récents, avec un filtre d'état optionnel.
+    pub fn list_processing_jobs(
+        &self,
+        state: Option<JobState>,
+        limit: usize,
+    ) -> Result<Vec<ProcessingJob>, AppError> {
+        Ok(self.repository.list_processing_jobs(state, limit)?)
+    }
+
+    /// Affiche un job et l'ensemble de ses tentatives connues.
+    pub fn show_processing_job(&self, reference: &str) -> Result<ProcessingJobDetails, AppError> {
+        let job = self.resolve_processing_job(reference)?;
+        let runs = self.repository.list_processing_runs(job.id)?;
+        Ok(ProcessingJobDetails { job, runs })
+    }
+
+    /// Démarre une tentative ; l'insert du run et le passage à `running` sont atomiques.
+    pub fn start_processing_attempt(
+        &self,
+        reference: &str,
+        metadata: RunMetadata,
+    ) -> Result<ProcessingRun, AppError> {
+        let mut job = self.resolve_processing_job(reference)?;
+        let run = job.start_attempt(metadata)?;
+        self.repository.start_processing_attempt(&job, &run)?;
+        Ok(run)
+    }
+
+    /// Enregistre une étape et une progression monotone dans la tentative courante.
+    pub fn update_processing_progress(
+        &self,
+        reference: &str,
+        stage: ProcessingStage,
+        progress: f64,
+    ) -> Result<ProcessingJob, AppError> {
+        let mut job = self.resolve_processing_job(reference)?;
+        let expected_state = job.state;
+        job.update_progress(stage, progress)?;
+        self.repository.persist_processing_job(&job, expected_state, None)?;
+        Ok(job)
+    }
+
+    /// Finalise le job et son run courant dans une transaction SQLite.
+    pub fn succeed_processing_job(
+        &self,
+        reference: &str,
+        output_path: Option<String>,
+        validation_state: RunValidationState,
+    ) -> Result<ProcessingJob, AppError> {
+        let mut job = self.resolve_processing_job(reference)?;
+        let mut run = self.current_processing_run(job.id)?;
+        let expected_state = job.state;
+        run.mark_succeeded(output_path, validation_state)?;
+        job.mark_succeeded()?;
+        self.repository.persist_processing_job(&job, expected_state, Some(&run))?;
+        Ok(job)
+    }
+
+    /// Finalise le job et son run en échec avec un code d'erreur stable.
+    pub fn fail_processing_job(
+        &self,
+        reference: &str,
+        code: &str,
+        message: &str,
+    ) -> Result<ProcessingJob, AppError> {
+        let mut job = self.resolve_processing_job(reference)?;
+        let mut run = self.current_processing_run(job.id)?;
+        let expected_state = job.state;
+        let failure = ProcessingFailure::new(code, message)?;
+        run.mark_failed(failure.clone())?;
+        job.mark_failed(failure)?;
+        self.repository.persist_processing_job(&job, expected_state, Some(&run))?;
+        Ok(job)
+    }
+
+    /// Réessaie un job échoué/interrompu sans effacer les runs précédents.
+    pub fn retry_processing_job(&self, reference: &str) -> Result<ProcessingJob, AppError> {
+        let mut job = self.resolve_processing_job(reference)?;
+        let expected_state = job.state;
+        job.retry()?;
+        self.repository.persist_processing_job(&job, expected_state, None)?;
+        Ok(job)
+    }
+
+    /// Marque comme interrompus un job actif et son run courant.
+    pub fn interrupt_processing_job(
+        &self,
+        reference: &str,
+        failure: Option<ProcessingFailure>,
+    ) -> Result<ProcessingJob, AppError> {
+        let mut job = self.resolve_processing_job(reference)?;
+        let mut run = self.current_processing_run(job.id)?;
+        let expected_state = job.state;
+        run.mark_interrupted(failure.clone())?;
+        job.mark_interrupted(failure)?;
+        self.repository.persist_processing_job(&job, expected_state, Some(&run))?;
+        Ok(job)
+    }
+
+    /// Annule un job en attente ou en cours ; une tentative active est finalisée aussi.
+    pub fn cancel_processing_job(&self, reference: &str) -> Result<ProcessingJob, AppError> {
+        let mut job = self.resolve_processing_job(reference)?;
+        let expected_state = job.state;
+        let mut run = if expected_state == JobState::Running {
+            Some(self.current_processing_run(job.id)?)
+        } else {
+            None
+        };
+        job.mark_cancelled()?;
+        if let Some(active_run) = run.as_mut() {
+            active_run.mark_cancelled()?;
+        }
+        self.repository.persist_processing_job(&job, expected_state, run.as_ref())?;
+        Ok(job)
+    }
+
+    fn current_processing_run(&self, job_id: JobId) -> Result<ProcessingRun, AppError> {
+        let runs = self.repository.list_processing_runs(job_id)?;
+        let run = runs.into_iter().last().ok_or_else(|| {
+            CoreError::Conflict("aucun run n'est associé à la tentative active".to_owned())
+        })?;
+        if run.state != nemo_domain::ProcessingRunState::Running {
+            return Err(CoreError::Conflict(
+                "la dernière tentative n'est pas en cours d'exécution".to_owned(),
+            )
+            .into());
+        }
+        Ok(run)
+    }
+
+    fn resolve_processing_job(&self, reference: &str) -> Result<ProcessingJob, AppError> {
+        let query = reference.trim();
+        if query.is_empty() {
+            return Err(CoreError::Conflict("référence de job vide".to_owned()).into());
+        }
+        if let Ok(id) = query.parse::<JobId>() {
+            return self.repository.get_processing_job(id)?.ok_or_else(|| {
+                CoreError::NotFound { entity: "job", reference: query.to_owned() }.into()
+            });
+        }
+        let matches = self.repository.find_processing_jobs_by_prefix(query)?;
+        match matches.as_slice() {
+            [job] => Ok(job.clone()),
+            [] => Err(CoreError::NotFound {
+                entity: "job",
+                reference: query.to_owned(),
+            }
+            .into()),
+            many => Err(CoreError::AmbiguousReference {
+                reference: query.to_owned(),
+                matches: many.iter().map(|job| job.id.short_ref()).collect(),
+            }
+            .into()),
+        }
     }
 
     /// Recherche dans les contenus textuels indexés localement par FTS5.
@@ -999,6 +1174,55 @@ mod tests {
         assert_eq!(app.current_context()?.session_id, Some(session.id));
         assert_eq!(app.list_courses(None)?.len(), 1);
         assert_eq!(app.list_sessions(None)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn processing_job_commands_share_the_persisted_lifecycle()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_domain::{ProcessingJobType, ProcessingStage, ProcessingTarget, RunMetadata};
+
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        app.create_year("2026-2027", None, None, None)?;
+        app.use_year("2026-2027")?;
+        let course = app.create_course("Traitements", None)?;
+        let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+        })?;
+        let session = app.create_session(&course.id.short_ref(), Some(date), None)?;
+        let job = app.create_processing_job(
+            ProcessingTarget::Session(session.id),
+            ProcessingJobType::Extraction,
+        )?;
+        assert_eq!(app.list_processing_jobs(None, 10)?.len(), 1);
+
+        app.start_processing_attempt(
+            &job.id.short_ref(),
+            RunMetadata::new(
+                "pdftotext",
+                Some("24.02".to_owned()),
+                None,
+                serde_json::json!({"layout": true}),
+                None,
+                "manifests/material.json",
+                None,
+            )?,
+        )?;
+        app.update_processing_progress(&job.id.short_ref(), ProcessingStage::Extract, 0.6)?;
+        app.fail_processing_job(&job.id.short_ref(), "extract_failed", "erreur de test")?;
+
+        let details = app.show_processing_job(&job.id.short_ref())?;
+        assert_eq!(details.job.state, nemo_domain::JobState::Failed);
+        assert_eq!(details.runs.len(), 1);
+        assert_eq!(details.runs[0].state, nemo_domain::ProcessingRunState::Failed);
+
+        let retried = app.retry_processing_job(&job.id.short_ref())?;
+        assert_eq!(retried.state, nemo_domain::JobState::Queued);
+        assert_eq!(retried.attempt_count, 1);
+        let cancelled = app.cancel_processing_job(&job.id.short_ref())?;
+        assert_eq!(cancelled.state, nemo_domain::JobState::Cancelled);
+        assert_eq!(app.show_processing_job(&job.id.short_ref())?.runs.len(), 1);
         Ok(())
     }
 

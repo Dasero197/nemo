@@ -72,6 +72,7 @@ define_id!(CourseId);
 define_id!(SessionId);
 define_id!(MaterialId);
 define_id!(JobId);
+define_id!(RunId);
 
 /// Construit la référence courte canonique depuis un UUID sérialisé.
 ///

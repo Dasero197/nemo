@@ -1,6 +1,7 @@
 use crate::CoreResult;
 use nemo_domain::{
-    AcademicYear, Course, CourseId, Material, MaterialId, Session, SessionId, YearId,
+    AcademicYear, Course, CourseId, JobId, JobState, Material, MaterialId, ProcessingJob,
+    ProcessingRun, Session, SessionId, YearId,
 };
 use serde::Serialize;
 
@@ -115,5 +116,44 @@ pub trait SearchRepository: Send + Sync {
 }
 
 /// Contrat agrégé consommé par les cas d'usage.
-pub trait NemoRepository: AcademicRepository + ContextRepository + MaterialRepository {}
-impl<T> NemoRepository for T where T: AcademicRepository + ContextRepository + MaterialRepository {}
+pub trait NemoRepository: AcademicRepository + ContextRepository + MaterialRepository + ProcessingJobRepository {}
+impl<T> NemoRepository for T where T: AcademicRepository + ContextRepository + MaterialRepository + ProcessingJobRepository {}
+
+
+/// Port de persistance des jobs et de leurs tentatives immuables.
+pub trait ProcessingJobRepository: Send + Sync {
+    /// Enregistre un nouveau job en attente.
+    fn create_processing_job(&self, job: &ProcessingJob) -> CoreResult<()>;
+
+    /// Récupère un job par son identifiant complet.
+    fn get_processing_job(&self, id: JobId) -> CoreResult<Option<ProcessingJob>>;
+
+    /// Résout un identifiant complet ou un préfixe court non ambigu.
+    fn find_processing_jobs_by_prefix(&self, prefix: &str) -> CoreResult<Vec<ProcessingJob>>;
+
+    /// Liste les jobs les plus récents, éventuellement filtrés par état.
+    fn list_processing_jobs(
+        &self,
+        state: Option<JobState>,
+        limit: usize,
+    ) -> CoreResult<Vec<ProcessingJob>>;
+
+    /// Retourne les runs d'un job dans l'ordre des tentatives.
+    fn list_processing_runs(&self, job_id: JobId) -> CoreResult<Vec<ProcessingRun>>;
+
+    /// Démarre une tentative et crée son run dans une seule transaction.
+    fn start_processing_attempt(
+        &self,
+        job: &ProcessingJob,
+        run: &ProcessingRun,
+    ) -> CoreResult<()>;
+
+    /// Persiste une transition/progression ; si un run est fourni, sa finalisation
+    /// et celle du job sont atomiques.
+    fn persist_processing_job(
+        &self,
+        job: &ProcessingJob,
+        expected_state: JobState,
+        finalized_run: Option<&ProcessingRun>,
+    ) -> CoreResult<()>;
+}

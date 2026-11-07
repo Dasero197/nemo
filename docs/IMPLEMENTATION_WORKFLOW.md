@@ -2,7 +2,7 @@
 
 ## Rôles et boucle de travail
 
-1. Le contrat NEMO v1.0 et les décisions RETENU / À MESURER / REPORTÉ fixent le comportement attendu.
+1. Le contrat NEMO v1.0 et les décisions RETENU / À MESURER / REPORTÉ fixent le comportement attendu. Le patch 004 ajoute le cycle de vie persistant des jobs et runs ; il ne déclenche aucun moteur ASR/OCR/LLM.
 2. Chaque patch a un périmètre étroit et une branche Git dédiée (pas de branche par cours ou séance).
 3. Le développeur exécute les scripts localement sur Ubuntu avec Rust installé.
 4. Il transmet le rapport Git, les sorties de `cargo check`, Clippy et tests, ainsi que tout échec intégral.
@@ -26,18 +26,19 @@ La copie du contrat jointe est `docs/specification/Nemo_Specification_Implementa
 ```bash
 ./scripts/bootstrap-check.sh
 cargo generate-lockfile       # une fois, produit Cargo.lock pour la plateforme ; le committer
-cargo fmt --all
-./scripts/verify.sh
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
 ./scripts/patch-report.sh
 ```
 
 `verify.sh` exécute :
 
-1. formatage Rust ;
+1. contrôle de format Rust avec `cargo fmt --all -- --check`, sauf si `NEMO_SKIP_FORMAT=1` ;
 2. `cargo check` workspace, tous targets/features ;
 3. Clippy strict (`-D warnings`) ;
 4. tests de tous les crates ;
 5. génération de documentation sans avertissements.
+
+Le workflow patch par patch utilise `NEMO_SKIP_FORMAT=1` pour ne pas réécrire la présentation du code. Le formatage est une opération séparée et explicite, jamais une conséquence de l'application ou de la clôture d'un patch.
 
 Les contrôles système spécialisés ne déclenchent pas de traitements audio, OCR ou LLM.
 
@@ -54,13 +55,12 @@ Le script crée `patch/<slug>`. N'utilise pas une branche par séance/cours. Un 
 ## Terminer un patch
 
 ```bash
-cargo fmt --all
-./scripts/verify.sh
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
 ./scripts/patch-report.sh
-./scripts/git-finish-patch.sh "feat(domain): description"
+./scripts/git-finish-patch.sh "feat(scope): description"
 ```
 
-`git-finish-patch.sh` revalide le format et le diff, puis crée un commit avec le message fourni. Si un contrôle échoue, il s'arrête sans committer.
+`git-finish-patch.sh` relance les contrôles sans formatage automatique, vérifie le diff et crée un commit avec le message fourni après confirmation. Si un contrôle échoue, il s'arrête sans committer.
 
 ## Rapport à transmettre dans la conversation
 

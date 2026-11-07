@@ -3,7 +3,7 @@ use std::{path::PathBuf, process::ExitCode};
 use anyhow::{Context, Result};
 use chrono::NaiveDate;
 use clap::{Args, Parser, Subcommand};
-use nemo_app::{NemoApp, short_ref_from_str};
+use nemo_app::{JobState, NemoApp, short_ref_from_str};
 use nemo_core::SelectedReference;
 use serde::Serialize;
 use tracing_subscriber::EnvFilter;
@@ -75,6 +75,11 @@ enum Command {
         #[command(subcommand)]
         command: IndexCommand,
     },
+    /// Consulte et pilote les traitements enregistrés.
+    Jobs {
+        #[command(subcommand)]
+        command: JobsCommand,
+    },
     /// Vue locale de la journée.
     Today,
     /// Affiche le contexte courant et son état.
@@ -115,6 +120,28 @@ struct FindArgs {
 enum IndexCommand {
     /// Reconstruit l'index FTS5 depuis ses documents canoniques.
     Rebuild,
+}
+
+#[derive(Debug, Args)]
+struct JobsListArgs {
+    /// Filtre les jobs par état.
+    #[arg(long)]
+    state: Option<JobState>,
+    /// Nombre maximal de jobs (1 à 100).
+    #[arg(long, default_value_t = 20)]
+    limit: usize,
+}
+
+#[derive(Debug, Subcommand)]
+enum JobsCommand {
+    /// Liste les jobs récents.
+    List(JobsListArgs),
+    /// Affiche un job et son historique de tentatives.
+    Show { reference: String },
+    /// Remet en file un job échoué ou interrompu.
+    Retry { reference: String },
+    /// Annule un job en attente ou en cours.
+    Cancel { reference: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -423,6 +450,20 @@ fn run() -> Result<()> {
                     let indexed = app.rebuild_search_index()?;
                     emit(cli.json, &serde_json::json!({"status":"rebuilt", "documents":indexed}))?;
                 }
+                Command::Jobs { command } => match command {
+                    JobsCommand::List(args) => {
+                        emit(cli.json, &app.list_processing_jobs(args.state, args.limit)?)?;
+                    }
+                    JobsCommand::Show { reference } => {
+                        emit(cli.json, &app.show_processing_job(&reference)?)?;
+                    }
+                    JobsCommand::Retry { reference } => {
+                        emit(cli.json, &app.retry_processing_job(&reference)?)?;
+                    }
+                    JobsCommand::Cancel { reference } => {
+                        emit(cli.json, &app.cancel_processing_job(&reference)?)?;
+                    }
+                },
                 Command::Today => emit(cli.json, &app.today()?)?,
                 Command::Status(args) => {
                     let today = app.today()?;
@@ -530,4 +571,37 @@ fn human_value(value: &serde_json::Value) -> String {
 fn default_vault_path() -> Option<PathBuf> {
     directories::ProjectDirs::from("org", "Nemo", "Nemo")
         .map(|directories| directories.data_dir().join("vault"))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::Cli;
+
+    #[test]
+    fn jobs_subcommands_parse_contract_options() -> Result<(), Box<dyn std::error::Error>> {
+        let list = Cli::try_parse_from([
+            "nemo",
+            "--vault",
+            "/tmp/nemo-vault",
+            "jobs",
+            "list",
+            "--state",
+            "failed",
+            "--limit",
+            "10",
+        ])?;
+        assert!(matches!(list.command, super::Command::Jobs { command: super::JobsCommand::List(_) }));
+
+        let retry = Cli::try_parse_from([
+            "nemo",
+            "jobs",
+            "retry",
+            "01a1b163fd385b85",
+        ])?;
+        assert!(matches!(retry.command, super::Command::Jobs { command: super::JobsCommand::Retry { .. } }));
+        Ok(())
+    }
 }

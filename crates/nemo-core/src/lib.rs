@@ -7,5 +7,6 @@ mod ports;
 pub use error::{CoreError, CoreResult};
 pub use ports::{
     AcademicRepository, ContextRepository, CurrentContext, MaterialRegistration,
-    MaterialRepository, NemoRepository, SearchHit, SearchRepository, SelectedReference,
+    MaterialRepository, NemoRepository, ProcessingJobRepository, SearchHit, SearchRepository,
+    SelectedReference,
 };

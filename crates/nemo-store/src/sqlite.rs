@@ -8,10 +8,13 @@ use std::{
 use chrono::{DateTime, NaiveDate, Utc};
 use nemo_core::{
     AcademicRepository, ContextRepository, CoreError, CoreResult, CurrentContext,
-    MaterialRegistration, MaterialRepository, SearchHit, SearchRepository, SelectedReference,
+    MaterialRegistration, MaterialRepository, ProcessingJobRepository, SearchHit,
+    SearchRepository, SelectedReference,
 };
 use nemo_domain::{
-    AcademicYear, Course, CourseId, Material, MaterialId, Session, SessionId, YearId,
+    AcademicYear, Course, CourseId, JobId, JobState, Material, MaterialId, ProcessingFailure,
+    ProcessingJob, ProcessingRun, ProcessingRunState, ProcessingStage, ProcessingTarget, Session,
+    SessionId, YearId,
 };
 use rusqlite::{
     Connection, Error as SqlError, OptionalExtension, Row, TransactionBehavior, ffi::ErrorCode,
@@ -23,6 +26,7 @@ use crate::StoreError;
 const MIGRATION_1: &str = include_str!("../migrations/0001_foundation.sql");
 const MIGRATION_2: &str = include_str!("../migrations/0002_search_index.sql");
 const MIGRATION_3: &str = include_str!("../migrations/0003_search_document_titles.sql");
+const MIGRATION_4: &str = include_str!("../migrations/0004_processing_job_attempts.sql");
 
 /// Connexion SQLite protégée, suffisante pour le MVP mono-utilisateur.
 pub struct SqliteStore {
@@ -140,6 +144,21 @@ impl SqliteStore {
             transaction.execute_batch(MIGRATION_3)?;
             transaction.execute(
                 "INSERT INTO schema_migrations(version, applied_at) VALUES (3, ?1)",
+                params![Utc::now().to_rfc3339()],
+            )?;
+            transaction.commit()?;
+        }
+
+        let processing_jobs_migration_applied = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 4)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !processing_jobs_migration_applied {
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute_batch(MIGRATION_4)?;
+            transaction.execute(
+                "INSERT INTO schema_migrations(version, applied_at) VALUES (4, ?1)",
                 params![Utc::now().to_rfc3339()],
             )?;
             transaction.commit()?;
@@ -676,6 +695,425 @@ fn link_material_in_transaction(
     Ok(inserted > 0)
 }
 
+impl ProcessingJobRepository for SqliteStore {
+    fn create_processing_job(&self, job: &ProcessingJob) -> CoreResult<()> {
+        if job.state != JobState::Queued || job.attempt_count != 0 || job.progress != 0.0 {
+            return Err(CoreError::Conflict(
+                "un nouveau job doit être en attente, à zéro tentative et sans progression".to_owned(),
+            ));
+        }
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let target_exists = match job.target {
+            ProcessingTarget::Session(id) => connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)",
+                params![id.to_string()],
+                |row| row.get::<_, bool>(0),
+            ),
+            ProcessingTarget::Material(id) => connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM materials WHERE id=?1)",
+                params![id.to_string()],
+                |row| row.get::<_, bool>(0),
+            ),
+        }
+        .map_err(map_sql_error)?;
+        if !target_exists {
+            let (entity, reference) = match job.target {
+                ProcessingTarget::Session(id) => ("séance", id.to_string()),
+                ProcessingTarget::Material(id) => ("ressource", id.to_string()),
+            };
+            return Err(CoreError::NotFound { entity, reference });
+        }
+        connection
+            .execute(
+                "INSERT INTO processing_jobs(
+                    id,target_type,target_id,job_type,state,progress,stage,
+                    started_at,finished_at,error_code,error_message,created_at,
+                    attempt_count,max_attempts,updated_at
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                params![
+                    job.id.to_string(),
+                    job.target.target_type(),
+                    job.target.target_id(),
+                    job.job_type.as_str(),
+                    job.state.as_str(),
+                    job.progress,
+                    job.stage.map(ProcessingStage::as_str),
+                    job.started_at.map(|value| value.to_rfc3339()),
+                    job.finished_at.map(|value| value.to_rfc3339()),
+                    job.failure.as_ref().map(|failure| failure.code.as_str()),
+                    job.failure.as_ref().map(|failure| failure.message.as_str()),
+                    job.created_at.to_rfc3339(),
+                    i64::from(job.attempt_count),
+                    i64::from(job.max_attempts),
+                    job.updated_at.to_rfc3339(),
+                ],
+            )
+            .map_err(map_sql_error)?;
+        Ok(())
+    }
+
+    fn get_processing_job(&self, id: JobId) -> CoreResult<Option<ProcessingJob>> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        connection
+            .query_row(
+                "SELECT id,target_type,target_id,job_type,state,progress,stage,
+                        attempt_count,max_attempts,started_at,finished_at,
+                        error_code,error_message,created_at,updated_at
+                 FROM processing_jobs WHERE id=?1",
+                params![id.to_string()],
+                row_to_processing_job,
+            )
+            .optional()
+            .map_err(map_sql_error)
+    }
+
+    fn find_processing_jobs_by_prefix(&self, prefix: &str) -> CoreResult<Vec<ProcessingJob>> {
+        let prefix = prefix.trim().to_ascii_lowercase();
+        if prefix.len() < 4 || prefix.len() > 36 || !prefix.chars().all(|value| value.is_ascii_hexdigit()) {
+            return Err(CoreError::Conflict(
+                "référence de job invalide : utilise au moins quatre caractères hexadécimaux".to_owned(),
+            ));
+        }
+        let pattern = format!("{prefix}%");
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let mut statement = connection
+            .prepare(
+                "SELECT id,target_type,target_id,job_type,state,progress,stage,
+                        attempt_count,max_attempts,started_at,finished_at,
+                        error_code,error_message,created_at,updated_at
+                 FROM processing_jobs
+                 WHERE lower(id) LIKE ?1
+                    OR (lower(substr(replace(id,'-',''),1,4) || substr(replace(id,'-',''),21,12)) LIKE ?1)
+                 ORDER BY created_at DESC,id DESC LIMIT 2",
+            )
+            .map_err(map_sql_error)?;
+        collect_rows(
+            statement
+                .query_map(params![pattern], row_to_processing_job)
+                .map_err(map_sql_error)?,
+        )
+    }
+
+    fn list_processing_jobs(
+        &self,
+        state: Option<JobState>,
+        limit: usize,
+    ) -> CoreResult<Vec<ProcessingJob>> {
+        if !(1..=100).contains(&limit) {
+            return Err(CoreError::Conflict(
+                "la limite des jobs doit être comprise entre 1 et 100".to_owned(),
+            ));
+        }
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let mut statement = connection
+            .prepare(
+                "SELECT id,target_type,target_id,job_type,state,progress,stage,
+                        attempt_count,max_attempts,started_at,finished_at,
+                        error_code,error_message,created_at,updated_at
+                 FROM processing_jobs
+                 WHERE (?1 IS NULL OR state=?1)
+                 ORDER BY created_at DESC,id DESC LIMIT ?2",
+            )
+            .map_err(map_sql_error)?;
+        collect_rows(
+            statement
+                .query_map(params![state.map(JobState::as_str), limit as i64], row_to_processing_job)
+                .map_err(map_sql_error)?,
+        )
+    }
+
+    fn list_processing_runs(&self, job_id: JobId) -> CoreResult<Vec<ProcessingRun>> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let mut statement = connection
+            .prepare(
+                "SELECT id,job_id,attempt_number,engine,engine_version,model_id,
+                        options_json,prompt_version,input_manifest_path,output_path,
+                        schema_version,validation_state,state,error_code,error_message,
+                        created_at,finished_at
+                 FROM processing_runs WHERE job_id=?1 ORDER BY attempt_number ASC",
+            )
+            .map_err(map_sql_error)?;
+        collect_rows(
+            statement
+                .query_map(params![job_id.to_string()], row_to_processing_run)
+                .map_err(map_sql_error)?,
+        )
+    }
+
+    fn start_processing_attempt(
+        &self,
+        job: &ProcessingJob,
+        run: &ProcessingRun,
+    ) -> CoreResult<()> {
+        if job.state != JobState::Running
+            || run.state != ProcessingRunState::Running
+            || run.job_id != job.id
+            || run.attempt_number != job.attempt_count
+            || job.attempt_count == 0
+            || job.attempt_count > job.max_attempts
+        {
+            return Err(CoreError::Conflict(
+                "job et run incohérents pour le démarrage d'une tentative".to_owned(),
+            ));
+        }
+
+        let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let transaction = connection.transaction().map_err(map_sql_error)?;
+        let changed = transaction
+            .execute(
+                "UPDATE processing_jobs
+                 SET state='running',progress=?1,stage=?2,started_at=?3,finished_at=NULL,
+                     error_code=NULL,error_message=NULL,attempt_count=?4,updated_at=?5
+                 WHERE id=?6 AND state='queued' AND attempt_count=?7 AND max_attempts>=?4",
+                params![
+                    job.progress,
+                    job.stage.map(ProcessingStage::as_str),
+                    job.started_at.map(|value| value.to_rfc3339()),
+                    i64::from(job.attempt_count),
+                    job.updated_at.to_rfc3339(),
+                    job.id.to_string(),
+                    i64::from(job.attempt_count - 1),
+                ],
+            )
+            .map_err(map_sql_error)?;
+        if changed != 1 {
+            return Err(CoreError::Conflict(
+                "le job n'est plus en attente ou sa tentative a déjà été démarrée".to_owned(),
+            ));
+        }
+        transaction
+            .execute(
+                "INSERT INTO processing_runs(
+                    id,job_id,engine,engine_version,model_id,options_json,prompt_version,
+                    input_manifest_path,output_path,schema_version,validation_state,created_at,
+                    attempt_number,state,finished_at,error_code,error_message
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL,?9,?10,?11,?12,'running',NULL,NULL,NULL)",
+                params![
+                    run.id.to_string(),
+                    run.job_id.to_string(),
+                    run.engine,
+                    run.engine_version,
+                    run.model_id,
+                    serde_json::to_string(&run.options)
+                        .map_err(|error| CoreError::Persistence(error.to_string()))?,
+                    run.prompt_version,
+                    run.input_manifest_path,
+                    run.schema_version,
+                    run.validation_state.as_str(),
+                    run.created_at.to_rfc3339(),
+                    i64::from(run.attempt_number),
+                ],
+            )
+            .map_err(map_sql_error)?;
+        transaction.commit().map_err(map_sql_error)?;
+        Ok(())
+    }
+
+    fn persist_processing_job(
+        &self,
+        job: &ProcessingJob,
+        expected_state: JobState,
+        finalized_run: Option<&ProcessingRun>,
+    ) -> CoreResult<()> {
+        if expected_state != job.state && !expected_state.can_transition_to(job.state) {
+            return Err(CoreError::Conflict(format!(
+                "transition de job non autorisée : {expected_state} -> {}",
+                job.state
+            )));
+        }
+        if job.state == JobState::Running && expected_state != JobState::Running {
+            return Err(CoreError::Conflict(
+                "un job ne peut passer à running qu'en créant atomiquement un nouveau run".to_owned(),
+            ));
+        }
+        let requires_run_finalization = expected_state == JobState::Running
+            && job.state != JobState::Running;
+        if requires_run_finalization != finalized_run.is_some() {
+            return Err(CoreError::Conflict(
+                "la finalisation d'une tentative active doit inclure exactement son run".to_owned(),
+            ));
+        }
+        if let Some(run) = finalized_run {
+            let expected_run_state = match job.state {
+                JobState::Succeeded => Some(ProcessingRunState::Succeeded),
+                JobState::Failed => Some(ProcessingRunState::Failed),
+                JobState::Cancelled => Some(ProcessingRunState::Cancelled),
+                JobState::Interrupted => Some(ProcessingRunState::Interrupted),
+                JobState::Queued | JobState::Running => None,
+            };
+            if run.job_id != job.id || Some(run.state) != expected_run_state {
+                return Err(CoreError::Conflict(
+                    "le run finalisé ne correspond pas à l'état terminal du job".to_owned(),
+                ));
+            }
+        }
+
+        let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let transaction = connection.transaction().map_err(map_sql_error)?;
+        let changed = transaction
+            .execute(
+                "UPDATE processing_jobs
+                 SET state=?1,progress=?2,stage=?3,started_at=?4,finished_at=?5,
+                     error_code=?6,error_message=?7,attempt_count=?8,max_attempts=?9,updated_at=?10
+                 WHERE id=?11 AND state=?12 AND attempt_count=?8 AND max_attempts=?9
+                   AND (state <> 'running' OR progress <= ?2)",
+                params![
+                    job.state.as_str(),
+                    job.progress,
+                    job.stage.map(ProcessingStage::as_str),
+                    job.started_at.map(|value| value.to_rfc3339()),
+                    job.finished_at.map(|value| value.to_rfc3339()),
+                    job.failure.as_ref().map(|failure| failure.code.as_str()),
+                    job.failure.as_ref().map(|failure| failure.message.as_str()),
+                    i64::from(job.attempt_count),
+                    i64::from(job.max_attempts),
+                    job.updated_at.to_rfc3339(),
+                    job.id.to_string(),
+                    expected_state.as_str(),
+                ],
+            )
+            .map_err(map_sql_error)?;
+        if changed != 1 {
+            return Err(CoreError::Conflict(
+                "l'état du job a changé depuis sa dernière lecture".to_owned(),
+            ));
+        }
+
+        if let Some(run) = finalized_run {
+            let changed_run = transaction
+                .execute(
+                    "UPDATE processing_runs
+                     SET output_path=?1,validation_state=?2,state=?3,finished_at=?4,
+                         error_code=?5,error_message=?6
+                     WHERE id=?7 AND job_id=?8 AND attempt_number=?9 AND state='running'",
+                    params![
+                        run.output_path,
+                        run.validation_state.as_str(),
+                        run.state.as_str(),
+                        run.finished_at.map(|value| value.to_rfc3339()),
+                        run.failure.as_ref().map(|failure| failure.code.as_str()),
+                        run.failure.as_ref().map(|failure| failure.message.as_str()),
+                        run.id.to_string(),
+                        run.job_id.to_string(),
+                        i64::from(run.attempt_number),
+                    ],
+                )
+                .map_err(map_sql_error)?;
+            if changed_run != 1 {
+                return Err(CoreError::Conflict(
+                    "le run est introuvable ou a déjà été finalisé".to_owned(),
+                ));
+            }
+        }
+
+        transaction.commit().map_err(map_sql_error)?;
+        Ok(())
+    }
+}
+
+fn row_to_processing_job(row: &Row<'_>) -> rusqlite::Result<ProcessingJob> {
+    let id: String = row.get(0)?;
+    let target_type: String = row.get(1)?;
+    let target_id: String = row.get(2)?;
+    let job_type: String = row.get(3)?;
+    let state: String = row.get(4)?;
+    let stage: Option<String> = row.get(6)?;
+    let attempt_count: i64 = row.get(7)?;
+    let max_attempts: i64 = row.get(8)?;
+    let started_at: Option<String> = row.get(9)?;
+    let finished_at: Option<String> = row.get(10)?;
+    let error_code: Option<String> = row.get(11)?;
+    let error_message: Option<String> = row.get(12)?;
+    let created_at: String = row.get(13)?;
+    let updated_at: String = row.get(14)?;
+    let failure = parse_processing_failure(11, error_code, error_message)?;
+    let attempt_count = u32::try_from(attempt_count).map_err(|error| conversion_error(7, error))?;
+    let max_attempts = u32::try_from(max_attempts).map_err(|error| conversion_error(8, error))?;
+    let target = ProcessingTarget::from_parts(&target_type, &target_id)
+        .map_err(|error| conversion_error(1, error))?;
+
+    Ok(ProcessingJob {
+        id: parse_sql_id(0, &id)?,
+        target,
+        job_type: parse_sql_enum(3, &job_type)?,
+        state: parse_sql_enum(4, &state)?,
+        progress: row.get(5)?,
+        stage: stage
+            .map(|value| parse_sql_enum(6, &value))
+            .transpose()?,
+        attempt_count,
+        max_attempts,
+        started_at: started_at
+            .map(|value| parse_sql_datetime(9, &value))
+            .transpose()?,
+        finished_at: finished_at
+            .map(|value| parse_sql_datetime(10, &value))
+            .transpose()?,
+        failure,
+        created_at: parse_sql_datetime(13, &created_at)?,
+        updated_at: parse_sql_datetime(14, &updated_at)?,
+    })
+}
+
+fn row_to_processing_run(row: &Row<'_>) -> rusqlite::Result<ProcessingRun> {
+    let id: String = row.get(0)?;
+    let job_id: String = row.get(1)?;
+    let attempt_number: i64 = row.get(2)?;
+    let options_json: String = row.get(6)?;
+    let schema_version: Option<String> = row.get(10)?;
+    let validation_state: String = row.get(11)?;
+    let state: String = row.get(12)?;
+    let error_code: Option<String> = row.get(13)?;
+    let error_message: Option<String> = row.get(14)?;
+    let created_at: String = row.get(15)?;
+    let finished_at: Option<String> = row.get(16)?;
+    let options = serde_json::from_str(&options_json)
+        .map_err(|error| conversion_error(6, error))?;
+    let attempt_number =
+        u32::try_from(attempt_number).map_err(|error| conversion_error(2, error))?;
+
+    Ok(ProcessingRun {
+        id: parse_sql_id(0, &id)?,
+        job_id: parse_sql_id(1, &job_id)?,
+        attempt_number,
+        engine: row.get(3)?,
+        engine_version: row.get(4)?,
+        model_id: row.get(5)?,
+        options,
+        prompt_version: row.get(7)?,
+        input_manifest_path: row.get(8)?,
+        output_path: row.get(9)?,
+        schema_version,
+        validation_state: parse_sql_enum(11, &validation_state)?,
+        state: parse_sql_enum(12, &state)?,
+        failure: parse_processing_failure(13, error_code, error_message)?,
+        created_at: parse_sql_datetime(15, &created_at)?,
+        finished_at: finished_at
+            .map(|value| parse_sql_datetime(16, &value))
+            .transpose()?,
+    })
+}
+
+fn parse_processing_failure(
+    index: usize,
+    code: Option<String>,
+    message: Option<String>,
+) -> rusqlite::Result<Option<ProcessingFailure>> {
+    match (code, message) {
+        (None, None) => Ok(None),
+        (Some(code), Some(message)) => ProcessingFailure::new(code, message)
+            .map(Some)
+            .map_err(|error| conversion_error(index, error)),
+        _ => Err(conversion_error(
+            index,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "code et message d'erreur doivent être tous deux renseignés",
+            ),
+        )),
+    }
+}
+
 fn collect_rows<T>(rows: impl Iterator<Item = rusqlite::Result<T>>) -> CoreResult<Vec<T>> {
     let mut values = Vec::new();
     for row in rows {
@@ -928,14 +1366,212 @@ mod tests {
     use super::SqliteStore;
     use chrono::NaiveDate;
     use nemo_core::SearchRepository;
-    use nemo_core::{AcademicRepository, ContextRepository, MaterialRepository, SelectedReference};
-    use nemo_domain::{AcademicYear, Course, Material, MediaKind, Session, SourceKind};
+    use nemo_core::{
+        AcademicRepository, ContextRepository, MaterialRepository, ProcessingJobRepository,
+        SelectedReference,
+    };
+    use nemo_domain::{
+        AcademicYear, Course, JobState, Material, MediaKind, ProcessingFailure,
+        ProcessingJob, ProcessingJobType, ProcessingStage, ProcessingTarget, RunMetadata,
+        RunValidationState, Session, SourceKind,
+    };
+
+    fn run_metadata() -> Result<RunMetadata, nemo_domain::DomainError> {
+        RunMetadata::new(
+            "test-engine",
+            Some("1.0".to_owned()),
+            Some("model-small".to_owned()),
+            serde_json::json!({"threads": 2}),
+            None,
+            "manifests/input.json",
+            Some("1".to_owned()),
+        )
+    }
+
+    #[test]
+    fn processing_job_lifecycle_persists_attempts_and_progress_atomically()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+        let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+        store.create_year(&year)?;
+        let course = Course::new(year.id, "Traitements", "traitements")?;
+        store.create_course(&course)?;
+        let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+        })?;
+        let session = Session::new(course.id, date, None)?;
+        store.create_session(&session)?;
+        let mut job = ProcessingJob::with_max_attempts(
+            ProcessingTarget::Session(session.id),
+            ProcessingJobType::Transcription,
+            2,
+        )?;
+        store.create_processing_job(&job)?;
+        assert_eq!(store.get_processing_job(job.id)?.as_ref(), Some(&job));
+        assert_eq!(store.list_processing_jobs(Some(JobState::Queued), 10)?.len(), 1);
+
+        let first_run = job.start_attempt(run_metadata()?)?;
+        store.start_processing_attempt(&job, &first_run)?;
+        assert!(store.start_processing_attempt(&job, &first_run).is_err());
+
+        let mut progressed = store.get_processing_job(job.id)?.ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "job absent")
+        })?;
+        progressed.update_progress(ProcessingStage::Transcribe, 0.55)?;
+        store.persist_processing_job(&progressed, JobState::Running, None)?;
+
+        let failure = ProcessingFailure::new("engine_failed", "moteur de test indisponible")?;
+        let mut failed_job = store.get_processing_job(job.id)?.ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "job absent")
+        })?;
+        failed_job.mark_failed(failure.clone())?;
+        let mut failed_run = store
+            .list_processing_runs(job.id)?
+            .into_iter()
+            .last()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "run absent"))?;
+        failed_run.mark_failed(failure)?;
+        store.persist_processing_job(&failed_job, JobState::Running, Some(&failed_run))?;
+
+        let mut retried_job = store.get_processing_job(job.id)?.ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "job absent")
+        })?;
+        retried_job.retry()?;
+        store.persist_processing_job(&retried_job, JobState::Failed, None)?;
+        job = store.get_processing_job(job.id)?.ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "job absent")
+        })?;
+        let second_run = job.start_attempt(run_metadata()?)?;
+        store.start_processing_attempt(&job, &second_run)?;
+
+        let mut completed_job = store.get_processing_job(job.id)?.ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "job absent")
+        })?;
+        completed_job.mark_succeeded()?;
+        let mut completed_run = store
+            .list_processing_runs(job.id)?
+            .into_iter()
+            .last()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "second run absent"))?;
+        completed_run.mark_succeeded(
+            Some("outputs/transcript.json".to_owned()),
+            RunValidationState::Valid,
+        )?;
+        store.persist_processing_job(&completed_job, JobState::Running, Some(&completed_run))?;
+
+        let final_job = store.get_processing_job(job.id)?.ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "job absent")
+        })?;
+        assert_eq!(final_job.state, JobState::Succeeded);
+        assert_eq!(final_job.attempt_count, 2);
+        assert_eq!(final_job.progress, 1.0);
+        let runs = store.list_processing_runs(job.id)?;
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].attempt_number, 1);
+        assert_eq!(runs[0].state, nemo_domain::ProcessingRunState::Failed);
+        assert_eq!(runs[1].attempt_number, 2);
+        assert_eq!(runs[1].state, nemo_domain::ProcessingRunState::Succeeded);
+        assert_eq!(runs[1].output_path.as_deref(), Some("outputs/transcript.json"));
+        assert_eq!(store.integrity_check()?, "ok");
+        assert_eq!(store.foreign_key_violations()?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn processing_job_migration_backfills_legacy_run_attempts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("state.sqlite3");
+        {
+            let connection = rusqlite::Connection::open(&path)?;
+            connection.execute_batch(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
+            )?;
+            connection.execute_batch(super::MIGRATION_1)?;
+            connection.execute(
+                "INSERT INTO schema_migrations(version,applied_at) VALUES (1,'2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute_batch(super::MIGRATION_2)?;
+            connection.execute(
+                "INSERT INTO schema_migrations(version,applied_at) VALUES (2,'2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute_batch(super::MIGRATION_3)?;
+            connection.execute(
+                "INSERT INTO schema_migrations(version,applied_at) VALUES (3,'2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute(
+                "INSERT INTO processing_jobs(id,target_type,target_id,job_type,state,progress,created_at)
+                 VALUES ('legacy-job','session','legacy-session','transcription','failed',0.5,'2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute(
+                "INSERT INTO processing_jobs(id,target_type,target_id,job_type,state,progress,created_at)
+                 VALUES ('legacy-running','session','legacy-session','transcription','running',0.4,'2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute(
+                "INSERT INTO processing_jobs(id,target_type,target_id,job_type,state,progress,created_at)
+                 VALUES ('legacy-many','session','legacy-session','transcription','failed',0.4,'2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            for run_id in ["legacy-run-a", "legacy-run-b"] {
+                connection.execute(
+                    "INSERT INTO processing_runs(id,job_id,engine,input_manifest_path,created_at)
+                     VALUES (?1,'legacy-job','legacy-engine','manifest.json','2026-11-07T00:00:00Z')",
+                    [run_id],
+                )?;
+            }
+            for run_id in ["legacy-many-a", "legacy-many-b", "legacy-many-c", "legacy-many-d"] {
+                connection.execute(
+                    "INSERT INTO processing_runs(id,job_id,engine,input_manifest_path,created_at)
+                     VALUES (?1,'legacy-many','legacy-engine','manifest.json','2026-11-07T00:00:00Z')",
+                    [run_id],
+                )?;
+            }
+        }
+
+        let store = SqliteStore::open(&path)?;
+        assert_eq!(store.migration_version()?, 4);
+        let connection = rusqlite::Connection::open(&path)?;
+        let attempt_count: i64 = connection.query_row(
+            "SELECT attempt_count FROM processing_jobs WHERE id='legacy-job'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(attempt_count, 2);
+        let attempts: Vec<(i64, String)> = {
+            let mut statement = connection.prepare(
+                "SELECT attempt_number,state FROM processing_runs WHERE job_id='legacy-job' ORDER BY attempt_number",
+            )?;
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        assert_eq!(attempts, vec![(1, "unknown".to_owned()), (2, "unknown".to_owned())]);
+        let legacy_running: (String, Option<String>, i64) = connection.query_row(
+            "SELECT state,error_code,attempt_count FROM processing_jobs WHERE id='legacy-running'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(legacy_running, ("interrupted".to_owned(), Some("legacy_run_state_unknown".to_owned()), 0));
+        let legacy_limits: (i64, i64) = connection.query_row(
+            "SELECT attempt_count,max_attempts FROM processing_jobs WHERE id='legacy-many'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(legacy_limits, (4, 4));
+        Ok(())
+    }
 
     #[test]
     fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
-        assert_eq!(store.migration_version()?, 3);
+        assert_eq!(store.migration_version()?, 4);
         assert_eq!(store.integrity_check()?, "ok");
         assert_eq!(store.foreign_key_violations()?, 0);
         assert!(store.fts5_available()?);
@@ -984,7 +1620,7 @@ mod tests {
         }
 
         let store = SqliteStore::open(&path)?;
-        assert_eq!(store.migration_version()?, 3);
+        assert_eq!(store.migration_version()?, 4);
         let hits = store.search_documents("regularisation", 10)?;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "legacy-support.pdf");
@@ -1047,7 +1683,7 @@ mod tests {
             )?;
         }
         let store = SqliteStore::open(&path)?;
-        assert_eq!(store.migration_version()?, 3);
+        assert_eq!(store.migration_version()?, 4);
         assert_eq!(store.search_documents("reseaux regularisation", 10)?.len(), 1);
         Ok(())
     }

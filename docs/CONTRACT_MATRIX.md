@@ -1,4 +1,4 @@
-# Matrice de conformité — Phase 0 et patchs 001 à 003
+# Matrice de conformité — Phase 0 et patchs 001 à 004
 
 | Contrat | Implémentation dans le socle | État |
 |---|---|---|
@@ -21,6 +21,9 @@
 | Ingestion, déduplication et liens many-to-many (§4.3, §7, §12, §15) | Signature, SHA-256, stockage atomique, unicité par cours, liaisons transactionnelles | Livré et testé dans patch 002 |
 | Manifestes de ressources (§7.2, §9.2) | `metadata.json` versionné, dossier `extracted/` réservé | Livré dans patch 002 |
 | Recherche documentaire (§4.10, §7.3, §15 Phase 1) | Port `SearchRepository`, FTS5 synchronisé, `nemo find`, `nemo index rebuild` | Livré dans patch 003 ; contenu texte limité à 2 Mio |
+| Jobs de traitement (§3, §7.1–7.2, §12) | `ProcessingJob`/`ProcessingRun`, transitions contrôlées, progression monotone, limites de tentatives, historique de runs | Livré dans patch 004 ; aucun moteur de traitement n'est encore lancé |
+| Persistance des jobs (§7, §8.6) | Migration 0004, SQLite transactionnel, états/erreurs/compteurs, un run par tentative | Livré dans patch 004 |
+| Commandes de diagnostic des traitements (§5) | `nemo jobs list|show|retry|cancel`, sortie JSON et résolution par préfixe | Livré dans patch 004 ; la création est utilisée par les futurs cas d'usage applicatifs |
 | Tests / CI (§14) | Scripts stricts, tests unitaires et workflow Actions | Infrastructure livrée ; exécution cible attendue |
 
-Cette matrice décrit les éléments effectivement livrés au terme du patch 003, pas l'achèvement du produit NEMO v1.0. L'extraction PDF/OCR, la transcription audio, le digest IA, les quiz et la sauvegarde restent au backlog et doivent être livrés dans les incréments correspondants.
+Cette matrice décrit les éléments effectivement livrés au terme du patch 004, pas l'achèvement du produit NEMO v1.0. L'extraction PDF/OCR, la transcription audio, le digest IA, les quiz et la sauvegarde restent au backlog et doivent être livrés dans les incréments correspondants.

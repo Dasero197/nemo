@@ -5,7 +5,8 @@ mod error;
 mod service;
 
 pub use error::AppError;
-pub use nemo_domain::short_ref_from_str;
+pub use nemo_domain::{JobState, short_ref_from_str};
 pub use service::{
-    CheckStatus, DEFAULT_TIMEZONE, DoctorCheck, DoctorReport, IngestOutcome, NemoApp, TodaySummary,
+    CheckStatus, DEFAULT_TIMEZONE, DoctorCheck, DoctorReport, IngestOutcome, NemoApp,
+    ProcessingJobDetails, TodaySummary,
 };
