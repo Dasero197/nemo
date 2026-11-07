@@ -1,0 +1,41 @@
+# Architecture initiale
+
+## Dépendances entre crates
+
+```text
+nemo-cli ───────▶ nemo-app ───────▶ nemo-core ───────▶ nemo-domain
+                    │                                  ▲
+                    ├──────────────▶ nemo-store ────────┤
+                    └──────────────▶ nemo-vault ────────┘
+```
+
+- `nemo-domain` : entités, identifiants et invariants. Il ne connaît ni SQLite, ni le système de fichiers, ni le terminal.
+- `nemo-core` : ports de persistance et contrats qui utilisent les types du domaine.
+- `nemo-store` : adaptateur SQLite qui implémente les ports de `nemo-core`.
+- `nemo-vault` : création et accès sûr au stockage de fichiers, configuration non secrète et empreintes.
+- `nemo-app` : orchestration des cas d'usage ; composition des adaptateurs.
+- `nemo-cli` : parsing, affichage et codes de sortie.
+
+Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, mais les opérations métier s'appuient sur le port `NemoRepository`. Les futurs adaptateurs spécialisés (media, ASR, denoise, docs, LLM, export, web) seront introduits au moment de leur incrément et resteront derrière des contrats.
+
+## Données Phase 0
+
+- `AcademicYear` : période, libellé, fuseau et activation explicite.
+- `Course` : matière durable dans une année ; le mot « cours » n'est jamais utilisé pour une occurrence.
+- `Session` : occurrence datée d'un cours.
+- `Material` : modèle métier déjà défini, indépendant de la séance et caractérisé par une provenance (`source_kind`) et une modalité (`media_kind`) distinctes. Son import et ses associations persistées sont un patch ultérieur.
+- IDs UUIDv7 : générés à la création ; les préfixes courts sont des références de confort, pas des clés principales.
+
+## SQLite
+
+La migration `0001_foundation.sql` installe le schéma de base prévu pour les évolutions ultérieures : année, cours, séance, ressources, association many-to-many, jobs/runs, blocs extraits, thèmes, digests, preuves, questions, quiz et historique. Les fonctionnalités qui n'ont pas encore de cas d'usage ne sont pas exposées par le CLI.
+
+`SqliteStore::open` active les clés étrangères, WAL et `synchronous=NORMAL`, applique les migrations et expose des diagnostics d'intégrité et de disponibilité FTS5. La recherche FTS5 est préparée dans le schéma, mais l'indexation et la commande `find` seront livrées dans l'incrément consacré aux contenus extraits.
+
+## Vault
+
+La configuration TOML versionnée se trouve à la racine. La base active se trouve dans `.nemo/state.sqlite3`, exclue de Git. La bibliothèque de fichiers s'organise sous `academic-years/`. Les chemins doivent être relatifs au vault et passer par les primitives de validation du crate `nemo-vault`.
+
+## Décisions non figées
+
+Les moteurs audio, OCR, providers LLM, embeddings, tâches async et serveur web ne sont pas inclus en Phase 0. Leur version, leur licence, leurs features et leur coût de compilation/exécution seront vérifiés au moment du patch qui les introduit. Les performances de modèles sont à mesurer sur le matériel de référence, jamais à extrapoler.

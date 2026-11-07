@@ -1,0 +1,20 @@
+[package]
+name = "nemo-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono.workspace = true
+nemo-core = { path = "../nemo-core" }
+nemo-domain = { path = "../nemo-domain" }
+nemo-store = { path = "../nemo-store" }
+nemo-vault = { path = "../nemo-vault" }
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

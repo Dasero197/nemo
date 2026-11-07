@@ -1,0 +1,86 @@
+# Workflow d'implémentation Nemo — patch par patch
+
+## Rôles et boucle de travail
+
+1. Le contrat NEMO v1.0 et les décisions RETENU / À MESURER / REPORTÉ fixent le comportement attendu.
+2. Chaque patch a un périmètre étroit et une branche Git dédiée (pas de branche par cours ou séance).
+3. Le développeur exécute les scripts localement sur Ubuntu avec Rust installé.
+4. Il transmet le rapport Git, les sorties de `cargo check`, Clippy et tests, ainsi que tout échec intégral.
+5. Le patch suivant n'est préparé qu'après analyse des résultats et résolution des régressions bloquantes.
+
+## Premier setup Git
+
+Le workspace remis est un dossier source, pas un dépôt Git initialisé. À l'extraction :
+
+```bash
+git init
+git add .
+git commit -m "chore: bootstrap Nemo Phase 0 workspace"
+git branch -M main
+```
+
+La copie du contrat jointe est `docs/specification/Nemo_Specification_Implementation_v1.0.md`.
+
+## Contrôles locaux
+
+```bash
+./scripts/bootstrap-check.sh
+cargo generate-lockfile       # une fois, produit Cargo.lock pour la plateforme ; le committer
+cargo fmt --all
+./scripts/verify.sh
+./scripts/patch-report.sh
+```
+
+`verify.sh` exécute :
+
+1. formatage Rust ;
+2. `cargo check` workspace, tous targets/features ;
+3. Clippy strict (`-D warnings`) ;
+4. tests de tous les crates ;
+5. génération de documentation sans avertissements.
+
+Les contrôles système spécialisés ne déclenchent pas de traitements audio, OCR ou LLM.
+
+## Démarrer un patch suivant
+
+Après le commit de base et avec un arbre propre :
+
+```bash
+./scripts/git-new-patch.sh <slug>
+```
+
+Le script crée `patch/<slug>`. N'utilise pas une branche par séance/cours. Un seul vault et une seule base SQLite active restent la source de vérité.
+
+## Terminer un patch
+
+```bash
+cargo fmt --all
+./scripts/verify.sh
+./scripts/patch-report.sh
+./scripts/git-finish-patch.sh "feat(domain): description"
+```
+
+`git-finish-patch.sh` revalide le format et le diff, puis crée un commit avec le message fourni. Si un contrôle échoue, il s'arrête sans committer.
+
+## Rapport à transmettre dans la conversation
+
+Copie-colle le contenu complet de `patch-report.txt` généré par `patch-report.sh`. En cas de test en échec, ajoute la commande et toute la sortie d'erreur, notamment la première erreur de compilation (les erreurs suivantes peuvent n'être que des conséquences).
+
+Inclure également :
+
+```bash
+git status --short
+git log -1 --oneline
+rustc --version
+cargo --version
+```
+
+Ne modifie pas manuellement `Cargo.lock` pour résoudre un problème de dépendance. On examine le graphe et les contraintes avant de changer une version.
+
+## Politique de commit
+
+- Un patch = un objectif principal.
+- Ne jamais committer `.env`, clés, données réelles, audio, PDF de cours ou `.nemo/`.
+- Les migrations appliquées ne sont pas réécrites : ajouter `0002_...sql`, etc.
+- Pas de rebase destructif ou de reset dur sans sauvegarde et consigne explicite.
+- Ne pas merger si la CI ou un contrôle requis échoue.

@@ -1,0 +1,16 @@
+# Changelog
+
+## [0.1.0] — 2026-11-06
+
+### Added
+
+- Workspace Rust initial à six crates.
+- Fondations domaine : UUIDv7, années académiques, cours, séances, ressources et états de jobs.
+- Ports de persistance, adaptateur SQLite, migration initiale et FTS5.
+- Vault portable, configuration TOML, validation du fuseau IANA, empreinte SHA-256 et écritures atomiques.
+- Cas d'usage Phase 0 et commandes CLI initiales.
+- Tests de base, scripts de qualité, documentation et CI.
+
+### Not yet implemented
+
+- Ingestion, transcription, OCR, génération digest IA, revue, quiz, web local, export et backup/restore.

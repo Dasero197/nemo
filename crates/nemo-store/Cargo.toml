@@ -1,0 +1,18 @@
+[package]
+name = "nemo-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono.workspace = true
+nemo-core = { path = "../nemo-core" }
+nemo-domain = { path = "../nemo-domain" }
+rusqlite.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

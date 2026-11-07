@@ -1,0 +1,13 @@
+[package]
+name = "nemo-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nemo-domain = { path = "../nemo-domain" }
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

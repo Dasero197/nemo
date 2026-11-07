@@ -1,0 +1,3 @@
+[build]
+# Ajustable selon la machine ; valeur initiale raisonnable pour le poste de référence.
+jobs = 4

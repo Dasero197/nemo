@@ -1,0 +1,10 @@
+//! Cas d'usage de Nemo : cette couche orchestre les ports et les adaptateurs.
+#![forbid(unsafe_code)]
+
+mod error;
+mod service;
+
+pub use error::AppError;
+pub use service::{
+    CheckStatus, DEFAULT_TIMEZONE, DoctorCheck, DoctorReport, NemoApp, TodaySummary,
+};

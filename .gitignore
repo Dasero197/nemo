@@ -1,0 +1,17 @@
+/target/
+**/*.partial
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+.idea/
+.vscode/
+**/.nemo/
+**/materials/**/original.*
+**/materials/**/extracted/
+models/
+.cache/
+
+# Rapports locaux générés par les scripts de patch
+/patch-report.txt

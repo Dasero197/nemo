@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nemo.local/schemas/vault.schema.json",
+  "title": "Nemo Vault Configuration",
+  "description": "Configuration non secrète versionnée à la racine du vault.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "vault_id", "timezone", "initialized_at"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "vault_id": { "type": "string", "format": "uuid" },
+    "timezone": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "initialized_at": { "type": "string", "format": "date-time" }
+  }
+}

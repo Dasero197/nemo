@@ -1,0 +1,21 @@
+use std::path::PathBuf;
+use thiserror::Error;
+
+/// Erreurs de configuration et de manipulation du vault.
+#[derive(Debug, Error)]
+pub enum VaultError {
+    #[error("système de fichiers (`{path}`) : {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("un vault Nemo existe déjà dans `{0}`")]
+    AlreadyInitialized(PathBuf),
+    #[error("configuration du vault invalide : {0}")]
+    InvalidConfig(String),
+    #[error("chemin relatif non sûr : {0}")]
+    UnsafePath(String),
+    #[error("configuration TOML : {0}")]
+    Toml(String),
+}

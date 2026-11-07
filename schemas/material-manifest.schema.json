@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nemo.local/schemas/material-manifest.schema.json",
+  "title": "Nemo Material Manifest",
+  "description": "Métadonnées stables d'une ressource importée ; provenance et modalité sont deux axes distincts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "course_id", "source_kind", "media_kind", "original_name", "stored_path", "sha256", "size_bytes", "created_at"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "id": { "type": "string", "format": "uuid" },
+    "course_id": { "type": "string", "format": "uuid" },
+    "source_kind": { "enum": ["professor_lecture", "professor_material", "exercise", "personal_note", "external_reference", "other"] },
+    "media_kind": { "enum": ["audio", "pdf", "image", "document", "text", "other"] },
+    "original_name": { "type": "string", "minLength": 1 },
+    "stored_path": { "type": "string", "minLength": 1, "description": "Chemin relatif au vault ; les segments parent et chemins absolus sont interdits." },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "size_bytes": { "type": "integer", "minimum": 0 },
+    "metadata": { "type": "object" },
+    "created_at": { "type": "string", "format": "date-time" }
+  }
+}

@@ -1,0 +1,116 @@
+# Nemo
+
+Assistant académique local-first, Rust, CLI d'abord. Ce dépôt contient le **socle Phase 0** de la spécification fonctionnelle et technique NEMO v1.0 (06/11/2026).
+
+> La spécification complète est conservée dans `docs/specification/`. En cas d'écart, le contrat validé prévaut ; toute modification de contrat doit être explicite et documentée.
+
+## État du premier patch
+
+Livré dans ce socle :
+
+- workspace Rust à six crates (`domain`, `core`, `store`, `vault`, `app`, `cli`) ;
+- identifiants UUIDv7 et premières entités métier ;
+- configuration TOML non secrète et création du vault ;
+- SQLite, migrations versionnées, clés étrangères, WAL, FTS5 et recherche d'intégrité ;
+- création/liste/consultation/activation des années, cours et séances ;
+- sélection persistée du contexte courant et historique `last` / `@N` ;
+- `nemo init`, `doctor`, `config show`, `year`, `course`, `session`, `use`, `today`, `status` ;
+- scripts de contrôle, CI et documentation de contribution.
+
+Non livré et volontairement non simulé : import de ressources, capture audio, transcription, OCR, digest IA, revue, quiz, web local, sauvegarde/restauration. Ces fonctions sont des incréments ultérieurs du contrat.
+
+## Prérequis
+
+- Linux Ubuntu 24.04 (cible initiale) ;
+- Rust stable avec `rustfmt` et `clippy` (Edition 2024 ; MSRV déclarée 1.85) ;
+- Git ;
+- Python 3 facultatif pour certains scripts/outils de développement.
+
+Aucune installation de FFmpeg, Poppler, Tesseract, Whisper ou runtime LLM n'est requise pour ce patch. `doctor` les signale comme dépendances optionnelles de phases ultérieures.
+
+## Démarrage
+
+Depuis la racine du dépôt :
+
+```bash
+./scripts/bootstrap-check.sh
+cargo generate-lockfile
+./scripts/check-crate-names.sh  # requis avant publication ; nécessite Internet
+cargo fmt --all
+./scripts/verify.sh
+
+# Initialiser un vault de développement
+cargo run -p nemo-cli -- init --vault "$HOME/Documents/NemoVault"
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" doctor
+
+# Démonstration Phase 0
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" year new 2026-2027
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" year use 2026-2027
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" course new "Apprentissage automatique"
+# Copier la référence courte affichée dans l'ID complet (ou utiliser le préfixe affiché)
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" session new --course <course-ref> --date 2026-11-06
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" use <session-ref>
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" today
+```
+
+`NEMO_VAULT` peut remplacer `--vault`. Sans ces deux options, Nemo utilise le répertoire de données utilisateur renvoyé par `directories`.
+
+### Sortie JSON
+
+Ajoute `--json` pour les intégrations shell :
+
+```bash
+nemo --vault "$HOME/Documents/NemoVault" --json year list
+nemo --json --vault "$HOME/Documents/NemoVault" today
+```
+
+## Structure
+
+```text
+.
+├── crates/
+│   ├── nemo-domain/    # entités et invariants métier ; aucune dépendance infrastructure
+│   ├── nemo-core/      # ports / contrats applicatifs
+│   ├── nemo-store/     # SQLite, migrations, repositories
+│   ├── nemo-vault/     # chemins, TOML, fichiers, empreintes
+│   ├── nemo-app/       # cas d'usage et orchestration
+│   └── nemo-cli/       # binaire `nemo`
+├── schemas/            # JSON Schema versionnés
+├── docs/               # architecture, contrat, protocole de patch
+├── scripts/            # contrôles exécutables localement
+└── .github/workflows/  # CI
+```
+
+## Flux de contribution par patch
+
+Le dépôt livré n'est pas encore un dépôt Git initialisé. Après extraction :
+
+```bash
+git init
+git add .
+git commit -m "chore: bootstrap Nemo Phase 0 workspace"
+git branch -M main
+```
+
+Pour chaque incrément :
+
+```bash
+./scripts/git-new-patch.sh <slug>
+# Modifier le code pour un seul objectif contractuel
+cargo fmt --all
+./scripts/verify.sh
+./scripts/patch-report.sh
+./scripts/git-finish-patch.sh "feat(scope): description courte"
+```
+
+Puis transmettre le résultat complet de `./scripts/patch-report.sh` (et la sortie des tests en cas d'échec) dans la conversation. On analyse avant de préparer le patch suivant. Ne fusionne pas un patch qui échoue aux contrôles.
+
+Voir `docs/IMPLEMENTATION_WORKFLOW.md` pour le protocole précis et les commandes de retour.
+
+## Données et confidentialité
+
+Le vault sépare les sources et artefacts versionnables de sa base active : `.nemo/state.sqlite3` est exclu de Git. Les secrets fournisseurs ne sont pas pris en charge dans cette phase et ne doivent jamais être placés dans `nemo-vault.toml`. Les originaux ne doivent pas être altérés par les futurs pipelines.
+
+## Licence du projet
+
+La licence de distribution de Nemo n'est pas définie par le cahier des charges. Aucun octroi de licence n'est présumé dans ce socle ; choisir explicitement une licence avant publication ou redistribution.

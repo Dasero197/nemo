@@ -1,0 +1,400 @@
+use std::{path::PathBuf, process::ExitCode};
+
+use anyhow::{Context, Result};
+use chrono::NaiveDate;
+use clap::{Args, Parser, Subcommand};
+use nemo_app::NemoApp;
+use nemo_core::SelectedReference;
+use serde::Serialize;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Parser)]
+#[command(name = "nemo", version, about = "Assistant académique local-first", long_about = None)]
+struct Cli {
+    /// Chemin du vault Nemo (défaut : répertoire de données utilisateur).
+    #[arg(long, global = true, env = "NEMO_VAULT")]
+    vault: Option<PathBuf>,
+    /// Produit une sortie JSON destinée aux scripts.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Réduit les messages non essentiels.
+    #[arg(long, global = true)]
+    quiet: bool,
+    /// Interdit les questions interactives (toutes les commandes Phase 0 sont explicites).
+    #[arg(long, global = true)]
+    no_interactive: bool,
+    /// Autorise les opérations explicitement destructrices (aucune en Phase 0).
+    #[arg(long, global = true)]
+    yes: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Initialise un nouveau vault.
+    Init(InitArgs),
+    /// Diagnostique l'environnement et le vault.
+    Doctor(DoctorArgs),
+    /// Configuration du vault (lecture seule dans le socle initial).
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+    /// Gestion des années académiques.
+    Year {
+        #[command(subcommand)]
+        command: YearCommand,
+    },
+    /// Gestion des cours/matières.
+    Course {
+        #[command(subcommand)]
+        command: CourseCommand,
+    },
+    /// Gestion des séances (occurrences de cours).
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
+    },
+    /// Sélectionne le cours ou la séance courante.
+    Use { reference: String },
+    /// Vue locale de la journée.
+    Today,
+    /// Affiche le contexte courant et son état.
+    Status(StatusArgs),
+}
+
+#[derive(Debug, Args)]
+struct InitArgs {
+    /// Fuseau horaire IANA (défaut : Africa/Porto-Novo).
+    #[arg(long)]
+    timezone: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct DoctorArgs {
+    /// Ajoute les diagnostics non bloquants des outils spécialisés.
+    #[arg(long)]
+    full: bool,
+}
+
+#[derive(Debug, Args)]
+struct StatusArgs {
+    /// Filtre les informations sur un cours.
+    #[arg(long)]
+    course: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+enum ConfigCommand {
+    Show,
+}
+
+#[derive(Debug, Subcommand)]
+enum YearCommand {
+    /// Crée une année académique.
+    New {
+        label: String,
+        #[arg(long)]
+        start: Option<NaiveDate>,
+        #[arg(long)]
+        end: Option<NaiveDate>,
+        #[arg(long)]
+        timezone: Option<String>,
+    },
+    /// Liste les années académiques.
+    List,
+    /// Active une année.
+    Use { reference: String },
+    /// Affiche une année.
+    Show { reference: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum CourseCommand {
+    /// Crée un cours dans l'année active ou avec --year.
+    New {
+        name: String,
+        #[arg(long)]
+        year: Option<String>,
+    },
+    /// Liste les cours.
+    List {
+        #[arg(long)]
+        year: Option<String>,
+    },
+    /// Affiche un cours.
+    Show { reference: String },
+    /// Renomme un cours sans changer son identifiant.
+    Rename { reference: String, name: String },
+    /// Archive un cours sans supprimer son historique.
+    Archive { reference: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum SessionCommand {
+    /// Crée une séance pour un cours.
+    New {
+        #[arg(long)]
+        course: String,
+        #[arg(long)]
+        date: Option<NaiveDate>,
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Liste les séances du cours courant ou de --course.
+    List {
+        #[arg(long)]
+        course: Option<String>,
+    },
+    /// Affiche une séance.
+    Show { reference: String },
+    /// Renomme une séance.
+    Rename { reference: String, title: String },
+    /// Archive une séance.
+    Archive { reference: String },
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("erreur: {error:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run() -> Result<()> {
+    let cli = Cli::parse();
+    // Réservés aux commandes interactives/destructrices des prochains incréments.
+    let _reserved_cli_flags = (cli.no_interactive, cli.yes);
+    let filter = if cli.quiet { "warn" } else { "info" };
+    let _subscriber_result = tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(filter)),
+        )
+        .with_target(false)
+        .try_init();
+
+    let vault_path = cli
+        .vault
+        .clone()
+        .or_else(default_vault_path)
+        .context("impossible de déterminer le répertoire utilisateur ; passe --vault PATH")?;
+
+    match cli.command {
+        Command::Init(args) => {
+            let path = vault_path;
+            let app = NemoApp::initialize(&path, args.timezone.as_deref())
+                .with_context(|| format!("initialisation de {}", path.display()))?;
+            emit(
+                cli.json,
+                &serde_json::json!({
+                    "status": "initialized",
+                    "vault": app.vault().root().display().to_string(),
+                    "timezone": app.config().timezone,
+                    "database": app.vault().database_path().display().to_string(),
+                }),
+            )?;
+        }
+        Command::Doctor(args) => {
+            let app = NemoApp::open(&vault_path).with_context(|| {
+                format!(
+                    "ouverture du vault {}; exécute `nemo init` si nécessaire",
+                    vault_path.display()
+                )
+            })?;
+            let report = app.doctor(args.full);
+            if cli.json {
+                emit(cli.json, &report)?;
+            } else {
+                println!(
+                    "Nemo {} — doctor {}",
+                    report.version,
+                    if report.full { "--full" } else { "" }
+                );
+                for check in &report.checks {
+                    let marker = match check.status {
+                        nemo_app::CheckStatus::Ok => "OK",
+                        nemo_app::CheckStatus::OptionalMissing => "OPTIONNEL",
+                        nemo_app::CheckStatus::Warning => "ATTENTION",
+                        nemo_app::CheckStatus::Error => "ERREUR",
+                    };
+                    println!("[{marker}] {}: {}", check.name, check.detail);
+                }
+            }
+            if report.has_errors() {
+                anyhow::bail!("doctor a détecté au moins une erreur bloquante");
+            }
+        }
+        command => {
+            let app = NemoApp::open(&vault_path).with_context(|| {
+                format!(
+                    "ouverture du vault {}; exécute `nemo init --vault {}`",
+                    vault_path.display(),
+                    vault_path.display()
+                )
+            })?;
+            match command {
+                Command::Config { command: ConfigCommand::Show } => emit(cli.json, app.config())?,
+                Command::Year { command } => match command {
+                    YearCommand::New { label, start, end, timezone } => {
+                        let year = app.create_year(&label, start, end, timezone.as_deref())?;
+                        emit(cli.json, &year)?;
+                    }
+                    YearCommand::List => emit(cli.json, &app.list_years()?)?,
+                    YearCommand::Use { reference } => emit(cli.json, &app.use_year(&reference)?)?,
+                    YearCommand::Show { reference } => emit(cli.json, &app.show_year(&reference)?)?,
+                },
+                Command::Course { command } => match command {
+                    CourseCommand::New { name, year } => {
+                        emit(cli.json, &app.create_course(&name, year.as_deref())?)?
+                    }
+                    CourseCommand::List { year } => {
+                        emit(cli.json, &app.list_courses(year.as_deref())?)?
+                    }
+                    CourseCommand::Show { reference } => {
+                        emit(cli.json, &app.show_course(&reference)?)?
+                    }
+                    CourseCommand::Rename { reference, name } => {
+                        emit(cli.json, &app.rename_course(&reference, &name)?)?
+                    }
+                    CourseCommand::Archive { reference } => {
+                        emit(cli.json, &app.archive_course(&reference)?)?
+                    }
+                },
+                Command::Session { command } => match command {
+                    SessionCommand::New { course, date, title } => {
+                        emit(cli.json, &app.create_session(&course, date, title)?)?
+                    }
+                    SessionCommand::List { course } => {
+                        emit(cli.json, &app.list_sessions(course.as_deref())?)?
+                    }
+                    SessionCommand::Show { reference } => {
+                        emit(cli.json, &app.show_session(&reference)?)?
+                    }
+                    SessionCommand::Rename { reference, title } => {
+                        emit(cli.json, &app.rename_session(&reference, &title)?)?
+                    }
+                    SessionCommand::Archive { reference } => {
+                        emit(cli.json, &app.archive_session(&reference)?)?
+                    }
+                },
+                Command::Use { reference } => {
+                    let selected = app.use_reference(&reference)?;
+                    let result = match selected {
+                        SelectedReference::Course(id) => {
+                            serde_json::json!({"type":"course", "id":id})
+                        }
+                        SelectedReference::Session(id) => {
+                            serde_json::json!({"type":"session", "id":id})
+                        }
+                    };
+                    emit(cli.json, &result)?;
+                }
+                Command::Today => emit(cli.json, &app.today()?)?,
+                Command::Status(args) => {
+                    let today = app.today()?;
+                    let result = if let Some(reference) = args.course {
+                        let course = app.show_course(&reference)?;
+                        serde_json::json!({"date":today.date, "context":today.current_context, "active_year":today.active_year, "course":course})
+                    } else {
+                        serde_json::to_value(today)?
+                    };
+                    emit(cli.json, &result)?;
+                }
+                Command::Init(_) | Command::Doctor(_) => {
+                    anyhow::bail!("commande interne non routée")
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn emit<T: Serialize>(json: bool, value: &T) -> Result<()> {
+    let mut value = serde_json::to_value(value)?;
+    add_short_references(&mut value);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        match value {
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    println!("- {}", human_summary(&item));
+                }
+            }
+            serde_json::Value::Object(fields) => {
+                for (key, field) in fields {
+                    println!("{key}: {}", human_value(&field));
+                }
+            }
+            scalar => println!("{}", human_value(&scalar)),
+        }
+    }
+    Ok(())
+}
+
+fn add_short_references(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                add_short_references(item);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            if let Some(serde_json::Value::String(id)) = fields.get("id") {
+                let short =
+                    id.chars().filter(|character| *character != '-').take(8).collect::<String>();
+                fields.insert("ref".to_owned(), serde_json::Value::String(short));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn human_summary(value: &serde_json::Value) -> String {
+    let Some(fields) = value.as_object() else {
+        return human_value(value);
+    };
+    let label = ["name", "title", "label"]
+        .iter()
+        .find_map(|key| fields.get(*key).and_then(serde_json::Value::as_str));
+    let reference = fields.get("ref").and_then(serde_json::Value::as_str);
+    let date = fields.get("session_date").and_then(serde_json::Value::as_str);
+    let status = fields.get("status").and_then(serde_json::Value::as_str);
+    let mut parts = Vec::new();
+    if let Some(label) = label {
+        parts.push(label.to_owned());
+    }
+    if let Some(date) = date {
+        parts.push(date.to_owned());
+    }
+    if let Some(reference) = reference {
+        parts.push(format!("ref={reference}"));
+    }
+    if let Some(status) = status {
+        parts.push(format!("status={status}"));
+    }
+    if parts.is_empty() { human_value(value) } else { parts.join(" — ") }
+}
+
+fn human_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Null => "—".to_owned(),
+        serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+            match serde_json::to_string(value) {
+                Ok(serialized) => serialized,
+                Err(_) => "<valeur non sérialisable>".to_owned(),
+            }
+        }
+        scalar => scalar.to_string(),
+    }
+}
+
+fn default_vault_path() -> Option<PathBuf> {
+    directories::ProjectDirs::from("org", "Nemo", "Nemo")
+        .map(|directories| directories.data_dir().join("vault"))
+}
