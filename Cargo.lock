@@ -536,6 +536,7 @@ version = "0.1.0"
 dependencies = [
  "nemo-domain",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 

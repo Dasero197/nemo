@@ -1,6 +1,6 @@
-use std::{path::PathBuf, process::ExitCode};
+use std::{fs, path::{Path, PathBuf}, process::ExitCode};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use chrono::NaiveDate;
 use clap::{Args, Parser, Subcommand};
 use nemo_app::{JobState, NemoApp, TranscriptionOutcome, short_ref_from_str};
@@ -160,6 +160,12 @@ struct TranscribeArgs {
     /// Nombre de threads CPU (1 à 64).
     #[arg(long, default_value_t = 4)]
     threads: usize,
+    /// Contexte initial facultatif transmis à Whisper (400 caractères max après composition).
+    #[arg(long)]
+    prompt: Option<String>,
+    /// Fichier UTF-8 contenant un terme du lexique par ligne.
+    #[arg(long)]
+    lexicon: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -492,9 +498,15 @@ fn run() -> Result<()> {
                     let model = args.model.context(
                         "modèle Whisper absent ; passe --model PATH ou définis NEMO_WHISPER_MODEL",
                     )?;
+                    let lexicon_terms = match args.lexicon.as_deref() {
+                        Some(path) => read_lexicon_file(path)?,
+                        None => Vec::new(),
+                    };
                     let options = TranscriptionOptions {
                         language: args.language,
                         threads: args.threads,
+                        initial_prompt: args.prompt,
+                        lexicon_terms,
                     };
                     let outcome = app.transcribe_audio(&args.reference, &model, options)?;
                     if cli.json {
@@ -640,12 +652,79 @@ fn default_vault_path() -> Option<PathBuf> {
         .map(|directories| directories.data_dir().join("vault"))
 }
 
+const MAX_LEXICON_FILE_BYTES: u64 = 16 * 1024;
+const MAX_LEXICON_TERMS: usize = 32;
+const MAX_LEXICON_TERM_CHARS: usize = 64;
+
+/// Charge un lexique UTF-8 sans suivre les liens symboliques et avec des bornes strictes.
+fn read_lexicon_file(path: &Path) -> Result<Vec<String>> {
+    let metadata = fs::symlink_metadata(path)
+        .with_context(|| format!("lecture des métadonnées du lexique {}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        bail!("le lexique doit être un fichier régulier, pas un lien symbolique : {}", path.display());
+    }
+    if metadata.len() > MAX_LEXICON_FILE_BYTES {
+        bail!("le lexique dépasse la limite de {MAX_LEXICON_FILE_BYTES} octets");
+    }
+    let content = fs::read_to_string(path)
+        .with_context(|| format!("lecture UTF-8 du lexique {}", path.display()))?;
+    parse_lexicon_contents(&content)
+        .with_context(|| format!("validation du lexique {}", path.display()))
+}
+
+fn parse_lexicon_contents(content: &str) -> Result<Vec<String>> {
+    if content.len() as u64 > MAX_LEXICON_FILE_BYTES {
+        bail!("le lexique dépasse la limite de {MAX_LEXICON_FILE_BYTES} octets");
+    }
+    let mut terms = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (index, line) in content.lines().enumerate() {
+        let term = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if term.is_empty() {
+            continue;
+        }
+        if term.chars().any(char::is_control) {
+            bail!("caractère de contrôle interdit à la ligne {}", index + 1);
+        }
+        if term.chars().count() > MAX_LEXICON_TERM_CHARS {
+            bail!("le terme à la ligne {} dépasse {MAX_LEXICON_TERM_CHARS} caractères", index + 1);
+        }
+        if !seen.insert(term.to_lowercase()) {
+            continue;
+        }
+        if terms.len() >= MAX_LEXICON_TERMS {
+            bail!("le lexique dépasse {MAX_LEXICON_TERMS} termes distincts");
+        }
+        terms.push(term);
+    }
+    if terms.is_empty() {
+        bail!("le lexique ne contient aucun terme");
+    }
+    Ok(terms)
+}
+
 
 #[cfg(test)]
 mod tests {
     use clap::Parser;
 
     use super::Cli;
+
+    #[test]
+    fn lexicon_parser_trims_empty_lines_and_deduplicates_case_insensitively() -> Result<(), Box<dyn std::error::Error>> {
+        let terms = super::parse_lexicon_contents("\n  QoS  \nVoIP\nqos\nMikroTik\n")?;
+        assert_eq!(terms, vec!["QoS", "VoIP", "MikroTik"]);
+        Ok(())
+    }
+
+    #[test]
+    fn lexicon_parser_rejects_empty_oversized_and_controlled_entries() {
+        assert!(super::parse_lexicon_contents("  \n\t\n").is_err());
+        assert!(super::parse_lexicon_contents(&"x".repeat(65)).is_err());
+        assert!(super::parse_lexicon_contents("terme\u{0000}invalide").is_err());
+        let too_many = (0..33).map(|index| format!("term-{index}\n")).collect::<String>();
+        assert!(super::parse_lexicon_contents(&too_many).is_err());
+    }
 
     #[test]
     fn jobs_subcommands_parse_contract_options() -> Result<(), Box<dyn std::error::Error>> {
@@ -686,8 +765,16 @@ mod tests {
             "fr",
             "--threads",
             "4",
+            "--prompt",
+            "Cours de sécurité réseau",
+            "--lexicon",
+            "/tmp/nemo-lexicon.txt",
         ])?;
-        assert!(matches!(transcribe.command, super::Command::Transcribe(_)));
+        let super::Command::Transcribe(args) = transcribe.command else {
+            return Err("commande transcribe attendue".into());
+        };
+        assert_eq!(args.prompt.as_deref(), Some("Cours de sécurité réseau"));
+        assert_eq!(args.lexicon, Some(std::path::PathBuf::from("/tmp/nemo-lexicon.txt")));
         Ok(())
     }
 }

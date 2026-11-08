@@ -76,7 +76,13 @@ impl WhisperCliEngine {
             .arg("--threads")
             .arg(options.threads.to_string())
             .arg("--language")
-            .arg(&options.language)
+            .arg(&options.language);
+
+        if let Some(prompt) = options.effective_prompt() {
+            command.arg("--prompt").arg(prompt);
+        }
+
+        command
             .arg("--model")
             .arg(model_path)
             .arg("--file")
@@ -457,7 +463,7 @@ mod tests {
         write_executable(
             &executable,
             &format!(
-                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'whisper-cli test 1.0'; exit 0; fi\ni=0\nwhile [ \"$i\" -lt 20000 ]; do printf '%s\\n' 'long stdout transcript line'; i=$((i + 1)); done\nout=\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --output-file) out=\"$2\"; shift 2 ;;\n    *) shift ;;\n  esac\ndone\ncat > \"${{out}}.json\" <<'JSON'\n{WHISPER_JSON}\nJSON\n"
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'whisper-cli test 1.0'; exit 0; fi\ni=0\nwhile [ \"$i\" -lt 20000 ]; do printf '%s\\n' 'long stdout transcript line'; i=$((i + 1)); done\nout=\nprompt=\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --output-file) out=\"$2\"; shift 2 ;;\n    --prompt) prompt=\"$2\"; shift 2 ;;\n    *) shift ;;\n  esac\ndone\n[ \"$prompt\" = 'Sécurité réseaux. Noms propres et termes techniques : QoS, VoIP' ] || {{ echo 'prompt initial absent ou incorrect' >&2; exit 9; }}\ncat > \"${{out}}.json\" <<'JSON'\n{WHISPER_JSON}\nJSON\n"
             ),
         )?;
         let engine = WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(10));
@@ -468,7 +474,12 @@ mod tests {
             &input,
             &model,
             &output_json,
-            TranscriptionOptions { language: "auto".to_owned(), threads: 2 },
+            TranscriptionOptions {
+                language: "auto".to_owned(),
+                threads: 2,
+                initial_prompt: Some("Sécurité réseaux".to_owned()),
+                lexicon_terms: vec!["QoS".to_owned(), "VoIP".to_owned()],
+            },
         )?;
         assert_eq!(output.segments.len(), 2);
         assert!(output_json.is_file());

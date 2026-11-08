@@ -1,20 +1,32 @@
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{CoreError, CoreResult};
 
 /// Options portables d'une transcription ASR.
+///
+/// Le prompt et les termes du lexique sont persistés avec le run pour rendre
+/// le contexte de reconnaissance reproductible.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TranscriptionOptions {
     /// `auto` laisse Whisper détecter la langue ; sinon code ISO à deux ou trois lettres.
     pub language: String,
     /// Nombre de threads CPU demandés au moteur.
     pub threads: usize,
+    /// Contexte libre facultatif transmis comme prompt initial au moteur.
+    pub initial_prompt: Option<String>,
+    /// Noms propres, acronymes et termes techniques facultatifs.
+    pub lexicon_terms: Vec<String>,
 }
 
+const MAX_INITIAL_PROMPT_CHARS: usize = 400;
+const MAX_LEXICON_TERMS: usize = 32;
+const MAX_LEXICON_TERM_CHARS: usize = 64;
+
 impl TranscriptionOptions {
-    /// Valide les options avant tout appel à un moteur externe.
+    /// Valide et normalise les options avant tout appel à un moteur externe.
     pub fn validate(self) -> CoreResult<Self> {
         let language = self.language.trim().to_ascii_lowercase();
         let valid_language = language == "auto"
@@ -29,13 +41,84 @@ impl TranscriptionOptions {
                 "le nombre de threads ASR doit être compris entre 1 et 64".to_owned(),
             ));
         }
-        Ok(Self { language, threads: self.threads })
+
+        let initial_prompt = self
+            .initial_prompt
+            .map(|prompt| {
+                if prompt.chars().any(|character| character.is_control() && !character.is_whitespace()) {
+                    return Err(CoreError::Conflict(
+                        "le prompt contient un caractère de contrôle interdit".to_owned(),
+                    ));
+                }
+                Ok(prompt.split_whitespace().collect::<Vec<_>>().join(" "))
+            })
+            .transpose()?
+            .filter(|prompt| !prompt.is_empty());
+        let mut lexicon_terms = Vec::new();
+        let mut seen_terms = HashSet::new();
+        for term in self.lexicon_terms {
+            if term.chars().any(|character| character.is_control() && !character.is_whitespace()) {
+                return Err(CoreError::Conflict(
+                    "le lexique contient un caractère de contrôle interdit".to_owned(),
+                ));
+            }
+            let term = term.split_whitespace().collect::<Vec<_>>().join(" " );
+            if term.is_empty() {
+                continue;
+            }
+            if term.chars().count() > MAX_LEXICON_TERM_CHARS {
+                return Err(CoreError::Conflict(format!(
+                    "un terme du lexique dépasse {MAX_LEXICON_TERM_CHARS} caractères"
+                )));
+            }
+            if seen_terms.insert(term.to_lowercase()) {
+                lexicon_terms.push(term);
+            }
+        }
+        if lexicon_terms.len() > MAX_LEXICON_TERMS {
+            return Err(CoreError::Conflict(format!(
+                "le lexique contient plus de {MAX_LEXICON_TERMS} termes distincts"
+            )));
+        }
+
+        let options = Self { language, threads: self.threads, initial_prompt, lexicon_terms };
+        if options
+            .effective_prompt()
+            .is_some_and(|prompt| prompt.chars().count() > MAX_INITIAL_PROMPT_CHARS)
+        {
+            return Err(CoreError::Conflict(format!(
+                "le prompt Whisper dépasse la limite prudente de {MAX_INITIAL_PROMPT_CHARS} caractères ; réduis le prompt ou le nombre de termes du lexique"
+            )));
+        }
+        Ok(options)
+    }
+
+    /// Construit le prompt exact transmis au moteur, à partir du contexte libre
+    /// et des termes du lexique. Les termes restent des indices, pas des corrections forcées.
+    #[must_use]
+    pub fn effective_prompt(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(prompt) = self.initial_prompt.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+            parts.push(prompt.to_owned());
+        }
+        if !self.lexicon_terms.is_empty() {
+            parts.push(format!(
+                "Noms propres et termes techniques : {}",
+                self.lexicon_terms.join(", "),
+            ));
+        }
+        if parts.is_empty() { None } else { Some(parts.join(". ")) }
     }
 }
 
 impl Default for TranscriptionOptions {
     fn default() -> Self {
-        Self { language: "auto".to_owned(), threads: 4 }
+        Self {
+            language: "auto".to_owned(),
+            threads: 4,
+            initial_prompt: None,
+            lexicon_terms: Vec::new(),
+        }
     }
 }
 
@@ -135,10 +218,57 @@ mod tests {
 
     #[test]
     fn options_reject_invalid_languages_and_thread_counts() {
-        assert!(TranscriptionOptions { language: "fr;touch".to_owned(), threads: 4 }.validate().is_err());
-        assert!(TranscriptionOptions { language: "f".to_owned(), threads: 4 }.validate().is_err());
-        assert!(TranscriptionOptions { language: "fr".to_owned(), threads: 0 }.validate().is_err());
-        assert!(TranscriptionOptions { language: "fr".to_owned(), threads: 65 }.validate().is_err());
+        assert!(TranscriptionOptions { language: "fr;touch".to_owned(), threads: 4, ..TranscriptionOptions::default() }.validate().is_err());
+        assert!(TranscriptionOptions { language: "f".to_owned(), threads: 4, ..TranscriptionOptions::default() }.validate().is_err());
+        assert!(TranscriptionOptions { language: "fr".to_owned(), threads: 0, ..TranscriptionOptions::default() }.validate().is_err());
+        assert!(TranscriptionOptions { language: "fr".to_owned(), threads: 65, ..TranscriptionOptions::default() }.validate().is_err());
+    }
+
+    #[test]
+    fn initial_prompt_combines_context_and_lexicon() -> Result<(), Box<dyn std::error::Error>> {
+        let options = TranscriptionOptions {
+            initial_prompt: Some("  Cours de sécurité   réseau ".to_owned()),
+            lexicon_terms: vec!["QoS".to_owned(), "VoIP".to_owned(), "qos".to_owned()],
+            ..TranscriptionOptions::default()
+        }
+        .validate()?;
+        assert_eq!(options.lexicon_terms, vec!["QoS".to_owned(), "VoIP".to_owned()]);
+        assert_eq!(
+            options.effective_prompt().as_deref(),
+            Some("Cours de sécurité réseau. Noms propres et termes techniques : QoS, VoIP"),
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn old_serialized_options_deserialize_with_empty_context() -> Result<(), Box<dyn std::error::Error>> {
+        let options: TranscriptionOptions = serde_json::from_str(r#"{"language":"fr","threads":2}"#)?;
+        assert_eq!(options.initial_prompt, None);
+        assert!(options.lexicon_terms.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn prompt_and_lexicon_limits_are_enforced() {
+        let long_prompt = "x".repeat(401);
+        assert!(TranscriptionOptions {
+            initial_prompt: Some(long_prompt),
+            ..TranscriptionOptions::default()
+        }
+        .validate()
+        .is_err());
+        assert!(TranscriptionOptions {
+            lexicon_terms: (0..33).map(|index| format!("terme-{index}")).collect(),
+            ..TranscriptionOptions::default()
+        }
+        .validate()
+        .is_err());
+        assert!(TranscriptionOptions {
+            lexicon_terms: vec!["x".repeat(65)],
+            ..TranscriptionOptions::default()
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]

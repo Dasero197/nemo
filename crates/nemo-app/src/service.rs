@@ -779,6 +779,9 @@ impl NemoApp {
         let run_options = serde_json::json!({
             "language": options.language,
             "threads": options.threads,
+            "initial_prompt": options.initial_prompt,
+            "lexicon_terms": options.lexicon_terms,
+            "effective_prompt": options.effective_prompt(),
             "device": "cpu",
             "input_format": "wav_pcm_s16le_16000_mono",
             "model_file": model_name,

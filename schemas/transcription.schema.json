@@ -55,7 +55,13 @@
       "required": ["language", "threads"],
       "properties": {
         "language": {"type": "string", "pattern": "^(auto|[a-zA-Z]{2,3})$"},
-        "threads": {"type": "integer", "minimum": 1, "maximum": 64}
+        "threads": {"type": "integer", "minimum": 1, "maximum": 64},
+        "initial_prompt": {"type": ["string", "null"], "maxLength": 400},
+        "lexicon_terms": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {"type": "string", "minLength": 1, "maxLength": 64}
+        }
       }
     },
     "raw_output_path": {"type": "string", "minLength": 1},
