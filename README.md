@@ -1,6 +1,6 @@
 # Nemo
 
-Assistant académique local-first, Rust, CLI d'abord. Ce dépôt contient les fondations Phase 0, l'ingestion et la recherche de la Phase 1, ainsi que les premiers incréments de traitements et d'audio de la Phase 2 de la spécification NEMO v1.0 (06/11/2026).
+Assistant académique local-first, Rust, CLI d'abord. Ce dépôt contient les fondations Phase 0, l'ingestion et la recherche de la Phase 1, ainsi que les fondations audio et la première transcription locale de la Phase 2 de la spécification NEMO v1.0 (06/11/2026).
 
 > La spécification complète est conservée dans `docs/specification/`. En cas d'écart, le contrat validé prévaut ; toute modification de contrat doit être explicite et documentée.
 
@@ -8,7 +8,7 @@ Assistant académique local-first, Rust, CLI d'abord. Ce dépôt contient les fo
 
 Fondations Phase 0 livrées :
 
-- workspace Rust modulaire ; six crates fondatrices (`domain`, `core`, `store`, `vault`, `app`, `cli`) et `nemo-media` ajouté en Phase 2 ;
+- workspace Rust modulaire ; six crates fondatrices (`domain`, `core`, `store`, `vault`, `app`, `cli`) et adaptateurs spécialisés `nemo-media` et `nemo-asr` ajoutés en Phase 2 ;
 - identifiants UUIDv7 et premières entités métier ;
 - configuration TOML non secrète et création du vault ;
 - SQLite, migrations versionnées, clés étrangères, WAL, FTS5 et recherche d'intégrité ;
@@ -26,17 +26,19 @@ Premier incrément Phase 1 livré :
 - associations ressource–séance many-to-many, idempotentes et limitées au cours propriétaire ;
 - commandes `doc list`, `doc show`, `doc link` et `doc unlink`.
 
-Non livré et volontairement non simulé : import interactif, recherche dans les contenus extraits, extraction PDF, capture micro, transcription ASR, OCR, digest IA, revue, quiz, web local, sauvegarde/restauration. Ces fonctions restent des incréments ultérieurs du contrat.
+Non livré et volontairement non simulé : import interactif, recherche dans les contenus extraits, extraction PDF/OCR, capture micro CPAL, débruitage, correction humaine/versionnement des transcriptions, digest IA, revue, quiz, web local et sauvegarde/restauration. La transcription de fichiers audio importés via whisper.cpp est livrée dans le Patch 006 ; ces fonctions restent des incréments ultérieurs du contrat.
 
 ## Prérequis
 
 - Linux (Ubuntu 24.04 est la cible initiale ; Fedora est également utilisé pour le développement) ;
 - Rust avec `rustfmt` et `clippy` (Edition 2024 ; MSRV déclarée 1.85) ;
 - Git ;
-- FFmpeg et FFprobe dans `PATH` pour les commandes `nemo audio` ;
+- FFmpeg et FFprobe dans `PATH` pour les commandes `nemo audio` et `nemo transcribe` ;
+- `whisper-cli` dans `PATH` et un modèle GGML téléchargé explicitement pour `nemo transcribe` ;
+- CMake, un compilateur C/C++ et Git uniquement pour construire whisper.cpp avec le script fourni ;
 - Python 3 facultatif pour certains scripts/outils de développement.
 
-FFmpeg/FFprobe ne sont pas requis pour compiler le workspace, mais sont nécessaires pour inspecter et normaliser les audios. Poppler, Tesseract, Whisper et un runtime LLM ne sont pas encore requis par les fonctionnalités livrées.
+FFmpeg/FFprobe et `whisper-cli` ne sont pas requis pour compiler le workspace. Ils sont nécessaires à l'inspection/normalisation et à la transcription locale. Poppler, Tesseract et un runtime LLM restent hors du périmètre livré.
 
 ## Démarrage
 
@@ -88,6 +90,7 @@ nemo --json --vault "$HOME/Documents/NemoVault" today
 │   ├── nemo-store/     # SQLite, migrations, repositories
 │   ├── nemo-vault/     # chemins, TOML, fichiers, empreintes
 │   ├── nemo-media/     # adaptateurs média locaux FFmpeg/FFprobe
+│   ├── nemo-asr/       # adaptateur ASR externe whisper-cli
 │   ├── nemo-app/       # cas d'usage et orchestration
 │   └── nemo-cli/       # binaire `nemo`
 ├── schemas/            # JSON Schema versionnés
@@ -157,7 +160,7 @@ nemo jobs retry <job-ref>
 nemo jobs cancel <job-ref>
 ```
 
-La commande `retry` remet en file uniquement un job `failed` ou `interrupted`, si sa limite de tentatives n'est pas atteinte. À la migration, un job historique resté `running` devient `interrupted`, car l'ancien schéma ne conservait pas de résultat d'exécution vérifiable. La création et l'exécution des jobs sont exposées aux cas d'usage de `nemo-app` ; elles seront raccordées aux commandes `process`, `transcribe` et `extract` dans les incréments spécialisés. Aucun moteur de traitement n'est exécuté par ce patch.
+La commande `retry` remet en file uniquement un job `failed` ou `interrupted`, si sa limite de tentatives n'est pas atteinte. À la migration, un job historique resté `running` devient `interrupted`, car l'ancien schéma ne conservait pas de résultat d'exécution vérifiable. La création et l'exécution des jobs sont exposées aux cas d'usage de `nemo-app` ; les traitements audio de normalisation et de transcription les utilisent désormais. L'extraction documentaire et le pipeline `process` complet restent à venir.
 
 
 ## Audio local — fondation Phase 2 (Patch 005)
@@ -174,6 +177,28 @@ nemo jobs list
 nemo jobs show <job-ref>
 ```
 
-FFmpeg et FFprobe doivent être installés et accessibles dans `PATH`. La présence des deux
-outils est contrôlée par `nemo doctor`. Ce patch ne capture pas encore le micro, ne lance
-pas Whisper et ne réalise aucun débruitage.
+FFmpeg et FFprobe doivent être installés et accessibles dans `PATH`. La présence des outils
+est contrôlée par `nemo doctor`. Le Patch 005 ne capture pas le micro et ne réalise aucun
+débruitage ; la transcription via whisper.cpp est fournie par le Patch 006 ci-dessous.
+
+
+## Transcription locale (Patch 006)
+
+Le crate `nemo-asr` appelle `whisper-cli` comme processus externe. Le domaine et `nemo-core` ne dépendent d'aucun type Whisper ni binding FFI. `nemo transcribe` prépare d'abord une dérivation WAV PCM signé 16 bits, mono, 16 kHz avec `nemo-media`, puis enregistre un job/run de transcription distinct. Le JSON brut de Whisper et l'artefact canonique segmenté sont conservés séparément dans `derived/transcripts/run-<id>/`. Les empreintes SHA-256 du modèle, du WAV et de la sortie brute sont enregistrées ; les fichiers source ne sont jamais utilisés comme destination. Le texte des segments est indexé dans FTS5 sous la cible `transcript` pour `nemo find` ; comme les textes importés, les transcriptions très volumineuses ne sont pas copiées intégralement dans l'index.
+
+Construction locale de whisper.cpp (version upstream épinglée par défaut à `v1.9.5`) et téléchargement explicite d'un modèle :
+
+```bash
+./scripts/install-whisper.cpp.sh
+./scripts/download-whisper-model.sh small-q5_1
+```
+
+Le téléchargement des poids n'est jamais automatique lors de `nemo init`, `doctor`, de la compilation ou d'une commande `transcribe`. Pour transcrire, indique un modèle :
+
+```bash
+nemo transcribe <audio-ref> --model "$HOME/.cache/nemo/models/whisper/ggml-small-q5_1.bin" --language auto --threads 4
+```
+
+`NEMO_WHISPER_MODEL` peut remplacer `--model`. Les langues acceptées sont `auto` ou un code ISO de deux/trois lettres. L'option de threads est réglable ; sa valeur par défaut n'est pas un résultat de benchmark. `nemo doctor` vérifie la présence de `whisper-cli`.
+
+Le Patch 006 valide l'intégration logicielle et la traçabilité, mais ne fixe pas encore de modèle par défaut ni de promesse de vitesse. Il reste à mesurer `base` et `small-q5_1` sur plusieurs extraits représentatifs de cours (français clair, vocabulaire technique, bruit de salle), à comparer la qualité avec une référence corrigée et à relever le RTF et la mémoire sur la machine cible. Whisper.cpp est épinglé au tag officiel `v1.9.5` ; les poids de modèle sont des fichiers distincts dont les conditions d'utilisation doivent être vérifiées indépendamment.

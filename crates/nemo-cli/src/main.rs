@@ -3,8 +3,8 @@ use std::{path::PathBuf, process::ExitCode};
 use anyhow::{Context, Result};
 use chrono::NaiveDate;
 use clap::{Args, Parser, Subcommand};
-use nemo_app::{JobState, NemoApp, short_ref_from_str};
-use nemo_core::SelectedReference;
+use nemo_app::{JobState, NemoApp, TranscriptionOutcome, short_ref_from_str};
+use nemo_core::{SelectedReference, TranscriptionOptions};
 use serde::Serialize;
 use tracing_subscriber::EnvFilter;
 
@@ -80,6 +80,8 @@ enum Command {
         #[command(subcommand)]
         command: AudioCommand,
     },
+    /// Transcrit une ressource audio importée avec le moteur Whisper local.
+    Transcribe(TranscribeArgs),
     /// Consulte et pilote les traitements enregistrés.
     Jobs {
         #[command(subcommand)]
@@ -143,6 +145,21 @@ enum AudioCommand {
     Inspect { reference: String },
     /// Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR sans modifier l'original.
     Normalize { reference: String },
+}
+
+#[derive(Debug, Args)]
+struct TranscribeArgs {
+    /// Référence de la ressource audio importée.
+    reference: String,
+    /// Fichier modèle GGML (ou variable NEMO_WHISPER_MODEL).
+    #[arg(long, env = "NEMO_WHISPER_MODEL")]
+    model: Option<PathBuf>,
+    /// Langue parlée : auto, fr, en, pt, etc.
+    #[arg(long, default_value = "auto")]
+    language: String,
+    /// Nombre de threads CPU (1 à 64).
+    #[arg(long, default_value_t = 4)]
+    threads: usize,
 }
 
 #[derive(Debug, Subcommand)]
@@ -471,6 +488,21 @@ fn run() -> Result<()> {
                         emit(cli.json, &app.normalize_audio(&reference)?)?;
                     }
                 },
+                Command::Transcribe(args) => {
+                    let model = args.model.context(
+                        "modèle Whisper absent ; passe --model PATH ou définis NEMO_WHISPER_MODEL",
+                    )?;
+                    let options = TranscriptionOptions {
+                        language: args.language,
+                        threads: args.threads,
+                    };
+                    let outcome = app.transcribe_audio(&args.reference, &model, options)?;
+                    if cli.json {
+                        emit(true, &outcome)?;
+                    } else {
+                        print_transcription_summary(&outcome);
+                    }
+                }
                 Command::Jobs { command } => match command {
                     JobsCommand::List(args) => {
                         emit(cli.json, &app.list_processing_jobs(args.state, args.limit)?)?;
@@ -503,6 +535,20 @@ fn run() -> Result<()> {
         }
     }
     Ok(())
+}
+
+
+fn print_transcription_summary(outcome: &TranscriptionOutcome) {
+    let language = outcome.transcription.detected_language.as_deref().unwrap_or("inconnue");
+    println!("Transcription terminée.");
+    println!("Ressource : {}", outcome.material_id.short_ref());
+    println!("Job : {} ({})", outcome.job.id.short_ref(), outcome.job.state);
+    println!("Run : {} ({})", outcome.run.id.short_ref(), outcome.run.state);
+    println!("Langue détectée : {language}");
+    println!("Segments : {}", outcome.transcription.segments.len());
+    println!("Durée audio : {} ms", outcome.audio_duration_ms);
+    println!("Transcript : {}", outcome.transcript_path);
+    println!("JSON Whisper brut : {}", outcome.raw_output_path);
 }
 
 fn emit<T: Serialize>(json: bool, value: &T) -> Result<()> {
@@ -629,6 +675,19 @@ mod tests {
 
         let normalize = Cli::try_parse_from(["nemo", "audio", "normalize", "01a1b163fd385b85"])?;
         assert!(matches!(normalize.command, super::Command::Audio { command: super::AudioCommand::Normalize { .. } }));
+
+        let transcribe = Cli::try_parse_from([
+            "nemo",
+            "transcribe",
+            "01a1b163fd385b85",
+            "--model",
+            "/models/ggml-small-q5_1.bin",
+            "--language",
+            "fr",
+            "--threads",
+            "4",
+        ])?;
+        assert!(matches!(transcribe.command, super::Command::Transcribe(_)));
         Ok(())
     }
 }

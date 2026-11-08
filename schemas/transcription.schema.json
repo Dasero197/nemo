@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nemo://schemas/transcription.schema.json",
+  "title": "Nemo canonical transcription artifact",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "artifact_kind",
+    "material_id",
+    "source",
+    "engine",
+    "model_file",
+    "model_sha256",
+    "model_size_bytes",
+    "options",
+    "raw_output_path",
+    "raw_output_sha256",
+    "raw_output_size_bytes",
+    "audio_duration_ms",
+    "detected_language",
+    "segments"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "artifact_kind": {"const": "transcription"},
+    "material_id": {"type": "string", "minLength": 1},
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["original_path", "original_sha256", "normalized_audio_path", "normalized_audio_sha256", "normalization_run_id"],
+      "properties": {
+        "original_path": {"type": "string", "minLength": 1},
+        "original_sha256": {"$ref": "#/$defs/sha256"},
+        "normalized_audio_path": {"type": "string", "minLength": 1},
+        "normalized_audio_sha256": {"$ref": "#/$defs/sha256"},
+        "normalization_run_id": {"type": "string", "minLength": 1}
+      }
+    },
+    "engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": {"const": "whisper.cpp"},
+        "version": {"type": "string", "minLength": 1}
+      }
+    },
+    "model_file": {"type": "string", "minLength": 1},
+    "model_sha256": {"$ref": "#/$defs/sha256"},
+    "model_size_bytes": {"type": "integer", "minimum": 1},
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["language", "threads"],
+      "properties": {
+        "language": {"type": "string", "pattern": "^(auto|[a-zA-Z]{2,3})$"},
+        "threads": {"type": "integer", "minimum": 1, "maximum": 64}
+      }
+    },
+    "raw_output_path": {"type": "string", "minLength": 1},
+    "raw_output_sha256": {"$ref": "#/$defs/sha256"},
+    "raw_output_size_bytes": {"type": "integer", "minimum": 1},
+    "audio_duration_ms": {"type": "integer", "minimum": 0},
+    "detected_language": {"oneOf": [{"type": "null"}, {"type": "string", "pattern": "^[a-zA-Z]{2,3}$"}]},
+    "segments": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/segment"}
+    }
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "segment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start_ms", "end_ms", "text", "speaker_label", "confidence"],
+      "properties": {
+        "start_ms": {"type": "integer", "minimum": 0},
+        "end_ms": {"type": "integer", "minimum": 1},
+        "text": {"type": "string", "minLength": 1},
+        "speaker_label": {"type": ["string", "null"]},
+        "confidence": {"type": ["number", "null"], "minimum": 0, "maximum": 1}
+      }
+    }
+  }
+}

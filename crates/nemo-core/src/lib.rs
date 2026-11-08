@@ -4,12 +4,14 @@
 mod audio;
 mod error;
 mod ports;
+mod transcription;
 
 pub use audio::{
     AudioEngine, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
     AudioStreamInfo, AudioToolchainVersion,
 };
 pub use error::{CoreError, CoreResult};
+pub use transcription::{TranscriptionEngine, TranscriptionOptions, TranscriptionOutput, TranscriptionSegment};
 pub use ports::{
     AcademicRepository, ContextRepository, CurrentContext, MaterialRegistration,
     MaterialRepository, NemoRepository, ProcessingJobRepository, SearchHit, SearchRepository,

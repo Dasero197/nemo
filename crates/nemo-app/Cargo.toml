@@ -7,6 +7,7 @@ rust-version.workspace = true
 [dependencies]
 chrono.workspace = true
 nemo-core = { path = "../nemo-core" }
+nemo-asr = { path = "../nemo-asr" }
 nemo-domain = { path = "../nemo-domain" }
 nemo-media = { path = "../nemo-media" }
 nemo-store = { path = "../nemo-store" }

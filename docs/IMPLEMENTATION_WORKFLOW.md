@@ -97,4 +97,11 @@ nemo audio inspect <resource-ref>
 nemo audio normalize <resource-ref>
 ```
 
-Les exécutables `ffmpeg` et `ffprobe` doivent être dans `PATH`. `nemo doctor` signale leur présence ou leur absence. Ce patch ne réalise ni capture micro CPAL, ni transcription Whisper, ni débruitage. La suite doit d'abord valider les outils sur de vrais fichiers M4A/WAV représentatifs ; l'intégration de `whisper.cpp` demeure un incrément séparé.
+Les exécutables `ffmpeg` et `ffprobe` doivent être dans `PATH`. `nemo doctor` signale leur présence ou leur absence. Le Patch 005 ne réalise ni capture micro CPAL, ni débruitage ; la transcription Whisper est introduite séparément dans le Patch 006.
+
+
+## Patch 006 — POC de transcription Whisper.cpp
+
+Le patch 006 introduit le port `TranscriptionEngine` dans `nemo-core`, le crate adaptateur externe `nemo-asr`, la composition de la transcription dans `nemo-app` et `nemo transcribe` dans la CLI. Il ne télécharge ni binaire ni modèle automatiquement. `scripts/install-whisper.cpp.sh` construit la version upstream épinglée ; `scripts/download-whisper-model.sh` télécharge explicitement un modèle GGML pris en charge.
+
+Les tests de `nemo-asr` utilisent un exécutable simulé : ils ne téléchargent pas de poids et ne prétendent pas mesurer la qualité/performance ASR. Après les contrôles automatisés, comparer `base` et `small-q5_1` sur des extraits autorisés représentatifs, conserver une transcription de référence corrigée, mesurer le RTF et relever la mémoire sur la machine cible. Ne pas fixer un modèle par défaut avant ces mesures.

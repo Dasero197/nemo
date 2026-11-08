@@ -26,3 +26,12 @@
 - Persist human-readable search result titles independently from indexed body text.
 - Add SQLite migration v3 to backfill titles for existing material search documents.
 - Allow the verification script to skip formatting checks while formatting is deferred.
+
+
+## Unreleased — patch 006
+
+- Add the `TranscriptionEngine` port and normalized transcript types to `nemo-core`.
+- Add `nemo-asr`, an external `whisper-cli` adapter with bounded process output, timeout, JSON validation and millisecond timestamps.
+- Add `nemo transcribe` with language/thread/model options and persisted processing job/run artifacts.
+- Add explicit whisper.cpp build and GGML model download scripts pinned to upstream v1.9.5.
+- Record model, normalized audio, raw JSON and canonical transcript fingerprints; retain source audio unchanged.

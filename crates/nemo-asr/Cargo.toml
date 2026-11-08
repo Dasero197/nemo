@@ -1,0 +1,15 @@
+[package]
+name = "nemo-asr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nemo-core = { path = "../nemo-core" }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

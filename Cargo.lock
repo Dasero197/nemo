@@ -493,6 +493,7 @@ name = "nemo-app"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "nemo-asr",
  "nemo-core",
  "nemo-domain",
  "nemo-media",
@@ -502,6 +503,15 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "nemo-asr"
+version = "0.1.0"
+dependencies = [
+ "nemo-core",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

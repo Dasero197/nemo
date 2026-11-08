@@ -1,4 +1,4 @@
-# Matrice de conformité — Phase 0 et patchs 001 à 005
+# Matrice de conformité — Phase 0 et patchs 001 à 006
 
 | Contrat | Implémentation dans le socle | État |
 |---|---|---|
@@ -12,7 +12,8 @@
 | SQLite, FK, migrations, FTS5 (§7.3, §8.6) | Migrations v1/v2, WAL, triggers FTS5, indexation des textes importés et recherche accent-insensible | Livré dans patch 003 |
 | Configuration et vault séparés (§9.1, §9.2) | TOML non secret, `.nemo/`, dossiers | Livré |
 | Originaux immuables, SHA-256 et provenance (§1.2, §12) | Import copie atomique, empreinte recalculée et manifeste par ressource | Livré dans patch 002 |
-| Capture audio, ASR et débruitage (§5.4–5.5, §8.1–8.3) | Enregistrement CPAL, transcription Whisper et réduction du bruit non encore intégrés ; les originaux restent protégés | Reporté après la fondation audio |
+| Capture audio et débruitage (§5.4, §8.1, §8.3) | Capture CPAL et réduction du bruit non encore intégrées ; les originaux restent protégés | Reporté |
+| Transcription ASR (§4.5, §5.5, §8.2) | Port `TranscriptionEngine`, adaptateur externe `whisper-cli`, parsing JSON segmenté, timestamps ms, modèle/langue/thread configurables, job/run et artefacts bruts/canoniques versionnés | POC livré patch 006 ; benchmark réel et correction humaine restent à faire |
 | Extraction PDF et OCR (§5.6, §8.4) | Aucun moteur prématuré | Reporté |
 | Digest IA et revue (§5.7–5.8, §8.5) | Pas de digest factice ; provider à ajouter ensuite | Reporté |
 | Quiz déterministe (§5.9, §10) | Schéma DB fondation, moteur pas encore exposé | Reporté |
@@ -22,9 +23,9 @@
 | Manifestes de ressources (§7.2, §9.2) | `metadata.json` versionné, dossier `extracted/` réservé | Livré dans patch 002 |
 | Recherche documentaire (§4.10, §7.3, §15 Phase 1) | Port `SearchRepository`, FTS5 synchronisé, `nemo find`, `nemo index rebuild` | Livré dans patch 003 ; contenu texte limité à 2 Mio |
 | Jobs de traitement (§3, §7.1–7.2, §12) | `ProcessingJob`/`ProcessingRun`, transitions contrôlées, progression monotone, limites de tentatives, historique de runs | Livré dans patch 004 |
-| Inspection et normalisation audio (§4.5, §5.5, §8.1, §8.2) | Port `AudioEngine`, adaptateur `nemo-media` FFprobe/FFmpeg, WAV PCM 16 kHz mono, sortie dérivée immuable et job/run traçable | Livré dans patch 005 ; aucun ASR ni enregistrement micro encore |
+| Inspection et normalisation audio (§4.5, §5.5, §8.1, §8.2) | Port `AudioEngine`, adaptateur `nemo-media` FFprobe/FFmpeg, WAV PCM 16 kHz mono, sortie dérivée immuable et job/run traçable | Livré patch 005 |
 | Persistance des jobs (§7, §8.6) | Migration 0004, SQLite transactionnel, états/erreurs/compteurs, un run par tentative | Livré dans patch 004 |
 | Commandes de diagnostic des traitements (§5) | `nemo jobs list|show|retry|cancel`, sortie JSON et résolution par préfixe | Livré dans patch 004 ; la création est utilisée par les futurs cas d'usage applicatifs |
 | Tests / CI (§14) | Scripts stricts, tests unitaires et workflow Actions | Infrastructure livrée ; exécution cible attendue |
 
-Cette matrice décrit les éléments effectivement livrés au terme du patch 005, pas l'achèvement du produit NEMO v1.0. L'extraction PDF/OCR, la transcription audio, le digest IA, les quiz et la sauvegarde restent au backlog et doivent être livrés dans les incréments correspondants.
+Cette matrice décrit les éléments effectivement livrés au terme du patch 006, pas l'achèvement du produit NEMO v1.0. La capture micro, le débruitage, l'extraction PDF/OCR, la correction humaine des transcriptions, le digest IA, les quiz et la sauvegarde restent au backlog et doivent être livrés dans les incréments correspondants.
