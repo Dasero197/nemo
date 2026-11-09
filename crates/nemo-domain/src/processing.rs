@@ -55,6 +55,7 @@ impl ProcessingTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProcessingJobType {
+    AudioCapture,
     Transcription,
     Extraction,
     Digest,
@@ -68,6 +69,7 @@ impl ProcessingJobType {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::AudioCapture => "audio_capture",
             Self::Transcription => "transcription",
             Self::Extraction => "extraction",
             Self::Digest => "digest",
@@ -89,6 +91,7 @@ impl FromStr for ProcessingJobType {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
+            "audio_capture" => Ok(Self::AudioCapture),
             "transcription" => Ok(Self::Transcription),
             "extraction" => Ok(Self::Extraction),
             "digest" => Ok(Self::Digest),
@@ -104,6 +107,7 @@ impl FromStr for ProcessingJobType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProcessingStage {
+    Capture,
     Inspect,
     Normalize,
     Denoise,
@@ -122,6 +126,7 @@ impl ProcessingStage {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Capture => "capture",
             Self::Inspect => "inspect",
             Self::Normalize => "normalize",
             Self::Denoise => "denoise",
@@ -148,6 +153,7 @@ impl FromStr for ProcessingStage {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
+            "capture" => Ok(Self::Capture),
             "inspect" => Ok(Self::Inspect),
             "normalize" => Ok(Self::Normalize),
             "denoise" => Ok(Self::Denoise),
@@ -649,6 +655,7 @@ fn optional_non_empty(
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use std::str::FromStr;
 
     use crate::{
         JobState, MaterialId, ProcessingJob, ProcessingJobType, ProcessingStage,
@@ -715,6 +722,15 @@ mod tests {
         assert!(job.mark_succeeded().is_err());
         assert!(job.mark_cancelled().is_ok());
         assert!(job.retry().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn audio_capture_job_and_stage_have_stable_persisted_names() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(ProcessingJobType::AudioCapture.as_str(), "audio_capture");
+        assert_eq!(ProcessingJobType::from_str("audio_capture")?, ProcessingJobType::AudioCapture);
+        assert_eq!(ProcessingStage::Capture.as_str(), "capture");
+        assert_eq!(ProcessingStage::from_str("capture")?, ProcessingStage::Capture);
         Ok(())
     }
 

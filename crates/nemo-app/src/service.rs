@@ -1,8 +1,9 @@
-use std::{fs, path::Path, process::Command, str::FromStr, sync::Arc};
+use std::{fs, io::Read, path::Path, process::Command, str::FromStr, sync::Arc};
 
 use chrono::{NaiveDate, Utc};
 use nemo_core::{
-    AudioCaptureEngine, AudioEngine, AudioInputDevice, AudioInspection,
+    AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession,
+    AudioEngine, AudioInputDevice, AudioInspection,
     AudioNormalizationOptions, AudioNormalizationResult,
     AudioToolchainVersion, CoreError, CurrentContext, ExecutionProgress, MaterialRegistration,
     NemoRepository, ProgressCallback, SelectedReference, TranscriptionEngine,
@@ -77,6 +78,69 @@ pub struct IngestOutcome {
     pub material: Material,
     pub created: bool,
     pub session_linked: bool,
+}
+
+/// Résumé de la préparation d'une capture audio locale.
+#[derive(Debug, Clone, Serialize)]
+pub struct AudioCaptureStarted {
+    pub capture_id: String,
+    pub job_reference: String,
+    pub run_id: String,
+    pub course_name: String,
+    pub session_title: String,
+    pub session_reference: String,
+    pub source_kind: String,
+    pub device: AudioInputDevice,
+    pub manifest_path: String,
+}
+
+/// Session de capture active, gardée opaque hors de la couche applicative.
+pub struct ActiveAudioCapture {
+    session: Option<Box<dyn AudioCaptureSession>>,
+    manifest: AudioCaptureManifest,
+}
+
+/// Résultat de la finalisation puis de l'import d'une capture audio.
+#[derive(Debug, Clone, Serialize)]
+pub struct AudioCaptureOutcome {
+    pub capture_id: String,
+    pub job: ProcessingJob,
+    pub run: ProcessingRun,
+    pub audio: AudioCaptureResult,
+    pub ingest: IngestOutcome,
+    pub manifest_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AudioCaptureManifest {
+    schema_version: u32,
+    artifact_kind: String,
+    capture_id: String,
+    state: String,
+    session_id: String,
+    session_title: String,
+    course_id: String,
+    source_kind: String,
+    started_at: String,
+    updated_at: String,
+    process_id: u32,
+    job_id: String,
+    run_id: String,
+    device_id: Option<String>,
+    device_name: String,
+    sample_rate_hz: u32,
+    channels: u16,
+    input_sample_format: String,
+    partial_path: String,
+    ready_path: String,
+    manifest_path: String,
+    frames_written: u64,
+    duration_ms: Option<u64>,
+    size_bytes: Option<u64>,
+    sha256: Option<String>,
+    material_id: Option<String>,
+    material_path: Option<String>,
+    failure: Option<String>,
 }
 
 /// Détail d'un job et de l'historique ordonné de ses tentatives.
@@ -223,11 +287,23 @@ impl NemoApp {
         audio_engine: Arc<dyn AudioEngine>,
         transcription_engine: Arc<dyn TranscriptionEngine>,
     ) -> Result<Self, AppError> {
+        Self::from_vault_with_all_engines(
+            vault,
+            audio_engine,
+            Arc::new(CpalAudioCaptureEngine::new()),
+            transcription_engine,
+        )
+    }
+
+    fn from_vault_with_all_engines(
+        vault: Vault,
+        audio_engine: Arc<dyn AudioEngine>,
+        audio_capture_engine: Arc<dyn AudioCaptureEngine>,
+        transcription_engine: Arc<dyn TranscriptionEngine>,
+    ) -> Result<Self, AppError> {
         let store = Arc::new(SqliteStore::open(vault.database_path())?);
         let repository: Arc<dyn NemoRepository> = store.clone();
         let search_repository: Arc<dyn SearchRepository> = store.clone();
-        let audio_capture_engine: Arc<dyn AudioCaptureEngine> =
-            Arc::new(CpalAudioCaptureEngine::new());
         Ok(Self {
             vault,
             store,
@@ -237,6 +313,19 @@ impl NemoApp {
             audio_capture_engine,
             transcription_engine,
         })
+    }
+
+    #[cfg(test)]
+    fn from_vault_with_capture_engine(
+        vault: Vault,
+        audio_capture_engine: Arc<dyn AudioCaptureEngine>,
+    ) -> Result<Self, AppError> {
+        Self::from_vault_with_all_engines(
+            vault,
+            Arc::new(FfmpegAudioEngine::new()),
+            audio_capture_engine,
+            Arc::new(WhisperCliEngine::new()),
+        )
     }
 
     /// Vault actuellement ouvert.
@@ -616,6 +705,391 @@ impl NemoApp {
     /// Liste les périphériques d'entrée audio visibles par le système.
     pub fn list_audio_input_devices(&self) -> Result<Vec<AudioInputDevice>, AppError> {
         Ok(self.audio_capture_engine.list_input_devices()?)
+    }
+
+    /// Prépare un job/run et démarre une capture liée à une séance explicite.
+    pub fn begin_audio_capture(
+        &self,
+        session_reference: &str,
+        source_kind: &str,
+        device_id: Option<&str>,
+    ) -> Result<(AudioCaptureStarted, ActiveAudioCapture), AppError> {
+        let source_kind = SourceKind::from_str(source_kind.trim())?;
+        let session = self.resolve_session(session_reference)?;
+        if session.status == SessionStatus::Archived {
+            return Err(CoreError::Conflict(
+                "impossible d'enregistrer dans une séance archivée".to_owned(),
+            )
+            .into());
+        }
+        let course = self.repository.get_course(session.course_id)?.ok_or_else(|| {
+            CoreError::NotFound {
+                entity: "cours",
+                reference: session.course_id.to_string(),
+            }
+        })?;
+        if course.status == CourseStatus::Archived {
+            return Err(CoreError::Conflict(
+                "impossible d'enregistrer dans un cours archivé".to_owned(),
+            )
+            .into());
+        }
+
+        let devices = self.audio_capture_engine.list_input_devices()?;
+        let device = match device_id {
+            Some(requested) => devices
+                .into_iter()
+                .find(|device| device.id.as_deref() == Some(requested))
+                .ok_or_else(|| {
+                    CoreError::NotFound {
+                        entity: "périphérique d'entrée audio",
+                        reference: requested.to_owned(),
+                    }
+                })?,
+            None => devices.into_iter().find(|device| device.is_default).ok_or_else(|| {
+                CoreError::Conflict(
+                    "aucun périphérique d'entrée audio par défaut disponible ; indique --device".to_owned(),
+                )
+            })?,
+        };
+        let configuration = device.default_config.clone().ok_or_else(|| {
+            CoreError::Conflict(format!(
+                "configuration d'entrée indisponible pour `{}` : {}",
+                device.name,
+                device.configuration_error.as_deref().unwrap_or("raison inconnue"),
+            ))
+        })?;
+
+        let capture_id = Uuid::now_v7().to_string();
+        let relative_directory = Path::new(".nemo").join("captures").join(&capture_id);
+        self.vault.ensure_directory(&relative_directory)?;
+        let partial_relative = relative_directory.join("capture.partial.wav");
+        let ready_relative = relative_directory.join("capture.ready.wav");
+        let manifest_relative = relative_directory.join("capture.json");
+        let partial_path = self.vault.resolve_relative(&partial_relative)?;
+        let ready_path = self.vault.resolve_relative(&ready_relative)?;
+        let manifest_path = manifest_relative.to_string_lossy().replace('\\', "/");
+        let now = Utc::now().to_rfc3339();
+
+        let job = self.create_processing_job(
+            ProcessingTarget::Session(session.id),
+            ProcessingJobType::AudioCapture,
+        )?;
+        let job_reference = job.id.short_ref();
+        let metadata = RunMetadata::new(
+            "cpal",
+            Some("0.18.2".to_owned()),
+            None,
+            serde_json::json!({
+                "capture_id": capture_id.clone(),
+                "device_id": device.id.clone(),
+                "device_name": device.name.clone(),
+                "sample_rate_hz": configuration.sample_rate_hz,
+                "channels": configuration.channels,
+                "input_sample_format": configuration.sample_format.clone(),
+                "source_kind": source_kind.as_str(),
+            }),
+            None,
+            manifest_path.clone(),
+            Some("1".to_owned()),
+        )?;
+        let run = self.start_processing_attempt(&job_reference, metadata)?;
+
+        let manifest = AudioCaptureManifest {
+            schema_version: 1,
+            artifact_kind: "audio_capture".to_owned(),
+            capture_id: capture_id.clone(),
+            state: "recording".to_owned(),
+            session_id: session.id.to_string(),
+            session_title: session.title.clone(),
+            course_id: course.id.to_string(),
+            source_kind: source_kind.as_str().to_owned(),
+            started_at: now.clone(),
+            updated_at: now,
+            process_id: std::process::id(),
+            job_id: job.id.to_string(),
+            run_id: run.id.to_string(),
+            device_id: device.id.clone(),
+            device_name: device.name.clone(),
+            sample_rate_hz: configuration.sample_rate_hz,
+            channels: configuration.channels,
+            input_sample_format: configuration.sample_format.clone(),
+            partial_path: partial_relative.to_string_lossy().replace('\\', "/"),
+            ready_path: ready_relative.to_string_lossy().replace('\\', "/"),
+            manifest_path: manifest_path.clone(),
+            frames_written: 0,
+            duration_ms: None,
+            size_bytes: None,
+            sha256: None,
+            material_id: None,
+            material_path: None,
+            failure: None,
+        };
+        if let Err(error) = self.write_audio_capture_manifest(&manifest) {
+            let _job_result = self.fail_processing_job(
+                &job_reference,
+                "audio_capture_manifest_failed",
+                &error.to_string(),
+            );
+            return Err(error);
+        }
+        if let Err(error) =
+            self.update_processing_progress(&job_reference, ProcessingStage::Capture, 0.0)
+        {
+            let mut failed_manifest = manifest;
+            failed_manifest.state = "failed".to_owned();
+            failed_manifest.failure = Some(error.to_string());
+            failed_manifest.updated_at = Utc::now().to_rfc3339();
+            let _manifest_result = self.write_audio_capture_manifest(&failed_manifest);
+            let _job_result = self.fail_processing_job(
+                &job_reference,
+                "audio_capture_initialization_failed",
+                &error.to_string(),
+            );
+            return Err(error);
+        }
+
+        let mut options = AudioCaptureOptions::new(partial_path, ready_path);
+        options.device_id = device.id.clone();
+        let capture_session = match self.audio_capture_engine.start_capture(options) {
+            Ok(session) => session,
+            Err(error) => {
+                let mut failed_manifest = manifest;
+                failed_manifest.state = "failed".to_owned();
+                failed_manifest.failure = Some(error.to_string());
+                failed_manifest.updated_at = Utc::now().to_rfc3339();
+                let _manifest_result = self.write_audio_capture_manifest(&failed_manifest);
+                self.fail_processing_job(&job_reference, "audio_capture_start_failed", &error.to_string())?;
+                return Err(error.into());
+            }
+        };
+
+        let started = AudioCaptureStarted {
+            capture_id,
+            job_reference,
+            run_id: run.id.to_string(),
+            course_name: course.name,
+            session_title: session.title,
+            session_reference: session.id.short_ref(),
+            source_kind: source_kind.as_str().to_owned(),
+            device,
+            manifest_path,
+        };
+        Ok((started, ActiveAudioCapture { session: Some(capture_session), manifest }))
+    }
+
+    /// Met en pause le flux et synchronise les informations de capture connues.
+    pub fn pause_audio_capture(&self, capture: &mut ActiveAudioCapture) -> Result<u64, AppError> {
+        let session = capture.session.as_mut().ok_or_else(|| {
+            CoreError::Conflict("la capture est déjà terminée".to_owned())
+        })?;
+        session.check_status()?;
+        session.pause()?;
+        capture.manifest.state = "paused".to_owned();
+        capture.manifest.frames_written = session.frames_written();
+        capture.manifest.updated_at = Utc::now().to_rfc3339();
+        self.write_audio_capture_manifest(&capture.manifest)?;
+        Ok(capture.manifest.frames_written)
+    }
+
+    /// Reprend le flux et synchronise les informations de capture connues.
+    pub fn resume_audio_capture(&self, capture: &mut ActiveAudioCapture) -> Result<u64, AppError> {
+        let session = capture.session.as_mut().ok_or_else(|| {
+            CoreError::Conflict("la capture est déjà terminée".to_owned())
+        })?;
+        session.check_status()?;
+        session.resume()?;
+        capture.manifest.state = "recording".to_owned();
+        capture.manifest.frames_written = session.frames_written();
+        capture.manifest.updated_at = Utc::now().to_rfc3339();
+        self.write_audio_capture_manifest(&capture.manifest)?;
+        Ok(capture.manifest.frames_written)
+    }
+
+    /// Renvoie le nombre de frames écrites par le writer, sans inventer de pourcentage.
+    pub fn audio_capture_frames_written(
+        &self,
+        capture: &ActiveAudioCapture,
+    ) -> Result<u64, AppError> {
+        let session = capture.session.as_ref().ok_or_else(|| {
+            CoreError::Conflict("la capture est déjà terminée".to_owned())
+        })?;
+        session.check_status()?;
+        Ok(session.frames_written())
+    }
+
+    /// Arrête normalement, valide, importe et lie la capture à sa séance.
+    /// En cas d'échec d'import, le fichier `.ready.wav` et le manifeste sont conservés.
+    pub fn stop_audio_capture(
+        &self,
+        mut capture: ActiveAudioCapture,
+    ) -> Result<AudioCaptureOutcome, AppError> {
+        let session = capture.session.take().ok_or_else(|| {
+            CoreError::Conflict("la capture est déjà terminée".to_owned())
+        })?;
+        let stop_result = match session.check_status() {
+            Ok(()) => session.stop(),
+            Err(error) => {
+                drop(session);
+                Err(error)
+            }
+        };
+        let audio = match stop_result {
+            Ok(audio) => audio,
+            Err(error) => {
+                capture.manifest.state = "interrupted".to_owned();
+                capture.manifest.failure = Some(error.to_string());
+                capture.manifest.updated_at = Utc::now().to_rfc3339();
+                let _manifest_result = self.write_audio_capture_manifest(&capture.manifest);
+                let failure = ProcessingFailure::new("audio_capture_interrupted", error.to_string())?;
+                self.interrupt_processing_job(&capture.manifest.job_id, Some(failure))?;
+                return Err(error.into());
+            }
+        };
+
+        let expected_ready = match self.vault.resolve_relative(&capture.manifest.ready_path) {
+            Ok(path) => path,
+            Err(error) => {
+                let message = format!("chemin de capture finalisé invalide : {error}");
+                self.mark_audio_capture_failed(
+                    &mut capture.manifest,
+                    "audio_capture_invalid_output",
+                    &message,
+                )?;
+                return Err(error.into());
+            }
+        };
+        if audio.output_path != expected_ready {
+            let message = "le moteur a publié un fichier hors du répertoire de staging attendu";
+            self.mark_audio_capture_failed(
+                &mut capture.manifest,
+                "audio_capture_invalid_output",
+                message,
+            )?;
+            return Err(CoreError::Conflict(message.to_owned()).into());
+        }
+        let inspection = match Vault::inspect_file(&expected_ready) {
+            Ok(inspection) => inspection,
+            Err(error) => {
+                let message = format!("impossible de vérifier le fichier de capture finalisé : {error}");
+                self.mark_audio_capture_failed(
+                    &mut capture.manifest,
+                    "audio_capture_invalid_wav",
+                    &message,
+                )?;
+                return Err(error.into());
+            }
+        };
+        if inspection.kind != FileKind::Audio {
+            let message = "le fichier finalisé ne possède pas une signature audio reconnue";
+            self.mark_audio_capture_failed(
+                &mut capture.manifest,
+                "audio_capture_invalid_wav",
+                message,
+            )?;
+            return Err(CoreError::Conflict(message.to_owned()).into());
+        }
+        if let Err(error) = validate_pcm_capture_wav(&expected_ready, &audio) {
+            let message = format!("validation du WAV finalisé impossible : {error}");
+            self.mark_audio_capture_failed(
+                &mut capture.manifest,
+                "audio_capture_invalid_wav",
+                &message,
+            )?;
+            return Err(CoreError::Conflict(message).into());
+        }
+        let fingerprint = match Vault::fingerprint_file(&expected_ready) {
+            Ok(fingerprint) => fingerprint,
+            Err(error) => {
+                let message = format!("impossible de calculer l'empreinte du WAV : {error}");
+                self.mark_audio_capture_failed(
+                    &mut capture.manifest,
+                    "audio_capture_fingerprint_failed",
+                    &message,
+                )?;
+                return Err(error.into());
+            }
+        };
+        if fingerprint.size_bytes != audio.size_bytes || audio.frames_written == 0 {
+            let message = "taille ou nombre de frames incohérent dans le fichier de capture";
+            self.mark_audio_capture_failed(
+                &mut capture.manifest,
+                "audio_capture_invalid_output",
+                message,
+            )?;
+            return Err(CoreError::Conflict(message.to_owned()).into());
+        }
+
+        capture.manifest.state = "ready".to_owned();
+        capture.manifest.device_id = audio.device_id.clone();
+        capture.manifest.device_name.clone_from(&audio.device_name);
+        capture.manifest.input_sample_format.clone_from(&audio.input_sample_format);
+        capture.manifest.sample_rate_hz = audio.sample_rate_hz;
+        capture.manifest.channels = audio.channels;
+        capture.manifest.frames_written = audio.frames_written;
+        capture.manifest.duration_ms = Some(audio.duration_ms);
+        capture.manifest.size_bytes = Some(fingerprint.size_bytes);
+        capture.manifest.sha256 = Some(fingerprint.sha256.clone());
+        capture.manifest.updated_at = Utc::now().to_rfc3339();
+        self.write_audio_capture_manifest(&capture.manifest)?;
+        self.succeed_processing_job(
+            &capture.manifest.job_id,
+            Some(capture.manifest.ready_path.clone()),
+            RunValidationState::Valid,
+        )?;
+
+        let ingest = self.ingest_add(
+            &expected_ready,
+            &capture.manifest.source_kind,
+            None,
+            Some(&capture.manifest.session_id),
+        )?;
+        capture.manifest.state = "imported".to_owned();
+        capture.manifest.material_id = Some(ingest.material.id.to_string());
+        capture.manifest.material_path = Some(ingest.material.stored_path.clone());
+        capture.manifest.updated_at = Utc::now().to_rfc3339();
+        self.write_audio_capture_manifest(&capture.manifest)?;
+        self.vault.remove_file(&capture.manifest.ready_path)?;
+
+        let job_details = self.show_processing_job(&capture.manifest.job_id)?;
+        let run = job_details.runs.into_iter().last().ok_or_else(|| {
+            CoreError::Persistence("run de capture absent après finalisation".to_owned())
+        })?;
+        Ok(AudioCaptureOutcome {
+            capture_id: capture.manifest.capture_id,
+            job: job_details.job,
+            run,
+            audio,
+            ingest,
+            manifest_path: capture.manifest.manifest_path,
+        })
+    }
+
+    fn mark_audio_capture_failed(
+        &self,
+        manifest: &mut AudioCaptureManifest,
+        code: &str,
+        message: &str,
+    ) -> Result<(), AppError> {
+        manifest.state = "failed".to_owned();
+        manifest.failure = Some(message.to_owned());
+        manifest.updated_at = Utc::now().to_rfc3339();
+        let manifest_result = self.write_audio_capture_manifest(manifest);
+        let job_result = self.fail_processing_job(&manifest.job_id, code, message);
+        manifest_result?;
+        job_result?;
+        Ok(())
+    }
+
+    fn write_audio_capture_manifest(
+        &self,
+        manifest: &AudioCaptureManifest,
+    ) -> Result<(), AppError> {
+        let bytes = serde_json::to_vec_pretty(manifest).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation du manifeste de capture : {error}"))
+        })?;
+        self.vault.write_atomic(&manifest.manifest_path, &bytes)?;
+        Ok(())
     }
 
     /// Inspecte les métadonnées techniques d'une ressource audio importée.
@@ -1853,6 +2327,50 @@ impl NemoApp {
     }
 }
 
+fn validate_pcm_capture_wav(path: &Path, result: &AudioCaptureResult) -> Result<(), AppError> {
+    let mut file = fs::File::open(path).map_err(|error| CoreError::External {
+        component: "audio-capture",
+        operation: "open_finalized_wav",
+        message: error.to_string(),
+    })?;
+    let mut header = [0_u8; 44];
+    file.read_exact(&mut header).map_err(|error| {
+        CoreError::Conflict(format!("en-tête WAV de capture incomplet : {error}"))
+    })?;
+    let file_size = file.metadata().map_err(|error| CoreError::External {
+        component: "audio-capture",
+        operation: "inspect_finalized_wav",
+        message: error.to_string(),
+    })?.len();
+    let data_size = u32::from_le_bytes([header[40], header[41], header[42], header[43]]);
+    let expected_data_size = result
+        .frames_written
+        .checked_mul(u64::from(result.channels))
+        .and_then(|samples| samples.checked_mul(2))
+        .ok_or_else(|| CoreError::Conflict("taille WAV de capture hors limites".to_owned()))?;
+    let is_pcm16_wav = &header[0..4] == b"RIFF"
+        && &header[8..12] == b"WAVE"
+        && &header[12..16] == b"fmt "
+        && u32::from_le_bytes([header[16], header[17], header[18], header[19]]) == 16
+        && u16::from_le_bytes([header[20], header[21]]) == 1
+        && u16::from_le_bytes([header[22], header[23]]) == result.channels
+        && u32::from_le_bytes([header[24], header[25], header[26], header[27]])
+            == result.sample_rate_hz
+        && u16::from_le_bytes([header[34], header[35]]) == 16
+        && &header[36..40] == b"data";
+    let sizes_match = u64::from(data_size) == expected_data_size
+        && file_size == 44_u64.saturating_add(u64::from(data_size))
+        && u64::from(u32::from_le_bytes([header[4], header[5], header[6], header[7]]))
+            == file_size.saturating_sub(8);
+    if !is_pcm16_wav || !sizes_match || result.channels == 0 || result.sample_rate_hz == 0 {
+        return Err(CoreError::Conflict(
+            "le WAV finalisé ne correspond pas au contrat PCM16 ou au nombre de frames déclaré".to_owned(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
 fn take_one<T>(mut values: Vec<T>, reference: &str, entity: &'static str) -> Result<T, CoreError> {
     if values.len() != 1 {
         return Err(CoreError::NotFound { entity, reference: reference.to_owned() });
@@ -2262,9 +2780,11 @@ mod tests {
     use super::NemoApp;
     use chrono::NaiveDate;
     use nemo_core::{
-        AudioEngine, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
-        AudioStreamInfo, AudioToolchainVersion, CoreError, CoreResult, SelectedReference,
-        TranscriptionEngine, TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
+        AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession,
+        AudioEngine, AudioInputConfiguration, AudioInputDevice, AudioInspection,
+        AudioNormalizationOptions, AudioNormalizationResult, AudioStreamInfo,
+        AudioToolchainVersion, CoreError, CoreResult, SelectedReference, TranscriptionEngine,
+        TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
     };
     use nemo_vault::Vault;
     use std::{path::Path, sync::Arc};
@@ -2336,6 +2856,110 @@ mod tests {
     }
 
     #[derive(Debug)]
+    struct FakeAudioCaptureEngine;
+
+    struct FakeAudioCaptureSession {
+        partial_path: std::path::PathBuf,
+        ready_path: std::path::PathBuf,
+    }
+
+    impl AudioCaptureSession for FakeAudioCaptureSession {
+        fn check_status(&self) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn pause(&mut self) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn resume(&mut self) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn frames_written(&self) -> u64 {
+            16
+        }
+
+        fn stop(self: Box<Self>) -> CoreResult<AudioCaptureResult> {
+            let wav = tiny_test_wav();
+            std::fs::write(&self.ready_path, &wav).map_err(|error| CoreError::External {
+                component: "fake-audio-capture",
+                operation: "write_ready",
+                message: error.to_string(),
+            })?;
+            let _remove_partial_result = std::fs::remove_file(&self.partial_path);
+            Ok(AudioCaptureResult {
+                output_path: self.ready_path.clone(),
+                device_id: Some("fake:microphone-1".to_owned()),
+                device_name: "Microphone de test".to_owned(),
+                input_sample_format: "F32".to_owned(),
+                sample_rate_hz: 16_000,
+                channels: 1,
+                frames_written: 16,
+                duration_ms: 1,
+                size_bytes: wav.len() as u64,
+            })
+        }
+    }
+
+    impl AudioCaptureEngine for FakeAudioCaptureEngine {
+        fn list_input_devices(&self) -> CoreResult<Vec<AudioInputDevice>> {
+            Ok(vec![AudioInputDevice {
+                id: Some("fake:microphone-1".to_owned()),
+                name: "Microphone de test".to_owned(),
+                is_default: true,
+                default_config: Some(AudioInputConfiguration {
+                    sample_rate_hz: 16_000,
+                    channels: 1,
+                    sample_format: "F32".to_owned(),
+                }),
+                configuration_error: None,
+            }])
+        }
+
+        fn start_capture(
+            &self,
+            options: AudioCaptureOptions,
+        ) -> CoreResult<Box<dyn AudioCaptureSession>> {
+            std::fs::write(&options.partial_path, tiny_test_wav()).map_err(|error| {
+                CoreError::External {
+                    component: "fake-audio-capture",
+                    operation: "create_partial",
+                    message: error.to_string(),
+                }
+            })?;
+            Ok(Box::new(FakeAudioCaptureSession {
+                partial_path: options.partial_path,
+                ready_path: options.ready_path,
+            }))
+        }
+    }
+
+    fn tiny_test_wav() -> Vec<u8> {
+        let channels = 1_u16;
+        let sample_rate = 16_000_u32;
+        let samples = [0_i16; 16];
+        let data_size = (samples.len() * 2) as u32;
+        let mut wav = Vec::with_capacity(44 + data_size as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_size).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes());
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * u32::from(channels) * 2).to_le_bytes());
+        wav.extend_from_slice(&(channels * 2).to_le_bytes());
+        wav.extend_from_slice(&16_u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_size.to_le_bytes());
+        for sample in samples {
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        wav
+    }
+
+    #[derive(Debug)]
     struct FakeTranscriptionEngine;
 
     impl TranscriptionEngine for FakeTranscriptionEngine {
@@ -2391,6 +3015,88 @@ mod tests {
         assert_eq!(app.current_context()?.session_id, Some(session.id));
         assert_eq!(app.list_courses(None)?.len(), 1);
         assert_eq!(app.list_sessions(None)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn audio_capture_creates_job_manifest_and_imports_into_explicit_session()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::DEFAULT_TIMEZONE)?;
+        let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Capture", None)?;
+        let date = NaiveDate::from_ymd_opt(2026, 11, 9).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+        })?;
+        let session = app.create_session(&course.id.short_ref(), Some(date), None)?;
+
+        let (started, mut capture) = app.begin_audio_capture(
+            &session.id.short_ref(),
+            "professor_lecture",
+            None,
+        )?;
+        assert_eq!(started.session_reference, session.id.short_ref());
+        assert_eq!(started.device.name, "Microphone de test");
+        let active_job = app.show_processing_job(&started.job_reference)?;
+        assert_eq!(active_job.job.job_type, nemo_domain::ProcessingJobType::AudioCapture);
+        assert_eq!(active_job.job.state, nemo_domain::JobState::Running);
+        assert_eq!(active_job.job.stage, Some(nemo_domain::ProcessingStage::Capture));
+
+        assert_eq!(app.pause_audio_capture(&mut capture)?, 16);
+        assert_eq!(app.resume_audio_capture(&mut capture)?, 16);
+        let outcome = app.stop_audio_capture(capture)?;
+        assert_eq!(outcome.job.state, nemo_domain::JobState::Succeeded);
+        assert_eq!(outcome.run.state, nemo_domain::ProcessingRunState::Succeeded);
+        assert_eq!(outcome.run.validation_state, nemo_domain::RunValidationState::Valid);
+        assert_eq!(outcome.ingest.material.media_kind, nemo_domain::MediaKind::Audio);
+        assert!(outcome.ingest.created);
+        assert!(outcome.ingest.session_linked);
+
+        let stored = app.vault().resolve_relative(&outcome.ingest.material.stored_path)?;
+        assert!(stored.is_file());
+        let manifest_path = app.vault().resolve_relative(&outcome.manifest_path)?;
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+        assert_eq!(manifest["state"].as_str(), Some("imported"));
+        let expected_material_id = outcome.ingest.material.id.to_string();
+        assert_eq!(manifest["material_id"].as_str(), Some(expected_material_id.as_str()));
+        let ready_path = app.vault().resolve_relative(
+            format!(".nemo/captures/{}/capture.ready.wav", started.capture_id),
+        )?;
+        assert!(!ready_path.exists(), "le ready de staging est retiré après import vérifié");
+        Ok(())
+    }
+
+    #[test]
+    fn failed_capture_import_keeps_ready_file_for_explicit_recovery()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::DEFAULT_TIMEZONE)?;
+        let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Capture", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let (started, capture) = app.begin_audio_capture(
+            &session.id.short_ref(),
+            "professor_lecture",
+            None,
+        )?;
+        app.archive_course(&course.id.short_ref())?;
+
+        assert!(app.stop_audio_capture(capture).is_err());
+        let ready_path = app.vault().resolve_relative(
+            format!(".nemo/captures/{}/capture.ready.wav", started.capture_id),
+        )?;
+        assert!(ready_path.is_file(), "le ready reste disponible si l'import échoue");
+        let manifest_path = app.vault().resolve_relative(&started.manifest_path)?;
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest_path)?)?;
+        assert_eq!(manifest["state"].as_str(), Some("ready"));
+        assert_eq!(
+            app.show_processing_job(&started.job_reference)?.job.state,
+            nemo_domain::JobState::Succeeded,
+        );
         Ok(())
     }
 
