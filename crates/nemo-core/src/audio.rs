@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::CoreResult;
+use crate::{CoreResult, ExecutionProgress, ProgressCallback};
 
 /// Métadonnées normalisées d'un flux audio rapportées par un adaptateur.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,7 +87,30 @@ pub struct AudioToolchainVersion {
 pub trait AudioEngine: Send + Sync {
     fn versions(&self) -> CoreResult<AudioToolchainVersion>;
 
+    /// Variante observable des contrôles de version des outils externes.
+    fn versions_with_progress(
+        &self,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<AudioToolchainVersion> {
+        progress(ExecutionProgress::activity("Vérification des versions des outils audio"));
+        let versions = self.versions()?;
+        progress(ExecutionProgress::activity("Versions des outils audio vérifiées"));
+        Ok(versions)
+    }
+
     fn inspect(&self, input: &Path) -> CoreResult<AudioInspection>;
+
+    /// Variante observable pour les outils d'inspection qui peuvent être lents.
+    fn inspect_with_progress(
+        &self,
+        input: &Path,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<AudioInspection> {
+        progress(ExecutionProgress::activity("Inspection audio en cours"));
+        let result = self.inspect(input)?;
+        progress(ExecutionProgress::activity("Inspection audio terminée"));
+        Ok(result)
+    }
 
     fn normalize(
         &self,
@@ -95,11 +118,90 @@ pub trait AudioEngine: Send + Sync {
         output: &Path,
         options: AudioNormalizationOptions,
     ) -> CoreResult<AudioNormalizationResult>;
+
+    /// Variante observable. Les adaptateurs qui disposent d'une progression native
+    /// la publient ; les autres annoncent au minimum le démarrage et la fin.
+    fn normalize_with_progress(
+        &self,
+        input: &Path,
+        output: &Path,
+        options: AudioNormalizationOptions,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<AudioNormalizationResult> {
+        progress(ExecutionProgress::activity("Démarrage de la normalisation audio"));
+        let result = self.normalize(input, output, options)?;
+        progress(ExecutionProgress::activity("Normalisation audio terminée"));
+        Ok(result)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::AudioNormalizationOptions;
+    use std::path::Path;
+
+    use super::{
+        AudioEngine, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
+        AudioStreamInfo, AudioToolchainVersion,
+    };
+    use crate::{CoreResult, ExecutionProgress};
+
+    struct FakeAudioEngine;
+
+    impl AudioEngine for FakeAudioEngine {
+        fn versions(&self) -> CoreResult<AudioToolchainVersion> {
+            Ok(AudioToolchainVersion { ffmpeg: "ffmpeg test".to_owned(), ffprobe: "ffprobe test".to_owned() })
+        }
+
+        fn inspect(&self, _input: &Path) -> CoreResult<AudioInspection> {
+            Ok(AudioInspection {
+                format_name: "wav".to_owned(),
+                duration_ms: 1_000,
+                size_bytes: 44,
+                audio_streams: vec![AudioStreamInfo {
+                    stream_index: 0,
+                    codec_name: "pcm_s16le".to_owned(),
+                    sample_rate_hz: 16_000,
+                    channels: 1,
+                    channel_layout: Some("mono".to_owned()),
+                    sample_format: Some("s16".to_owned()),
+                    bit_rate_bps: Some(256_000),
+                }],
+            })
+        }
+
+        fn normalize(
+            &self,
+            _input: &Path,
+            _output: &Path,
+            options: AudioNormalizationOptions,
+        ) -> CoreResult<AudioNormalizationResult> {
+            Ok(AudioNormalizationResult {
+                format_name: "wav".to_owned(),
+                duration_ms: 1_000,
+                size_bytes: 44,
+                codec_name: "pcm_s16le".to_owned(),
+                sample_rate_hz: options.sample_rate_hz,
+                channels: options.channels,
+            })
+        }
+    }
+
+    #[test]
+    fn fallback_normalization_reports_activity_without_inventing_percentages() {
+        let mut events = Vec::<ExecutionProgress>::new();
+        let result = {
+            let mut callback = |event| events.push(event);
+            FakeAudioEngine.normalize_with_progress(
+                Path::new("input.wav"),
+                Path::new("output.wav"),
+                AudioNormalizationOptions::default(),
+                &mut callback,
+            )
+        };
+        assert!(result.is_ok());
+        assert!(events.len() >= 2);
+        assert!(events.iter().all(|event| event.percent.is_none()));
+    }
 
     #[test]
     fn whisper_default_is_pcm_interoperability_format() {

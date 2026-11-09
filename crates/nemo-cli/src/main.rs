@@ -1,10 +1,16 @@
-use std::{fs, path::{Path, PathBuf}, process::ExitCode};
+use std::{
+    fs,
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Instant,
+};
 
 use anyhow::{bail, Context, Result};
 use chrono::NaiveDate;
 use clap::{Args, Parser, Subcommand};
 use nemo_app::{JobState, NemoApp, TranscriptionOutcome, short_ref_from_str};
-use nemo_core::{SelectedReference, TranscriptionOptions};
+use nemo_core::{ExecutionProgress, SelectedReference, TranscriptionOptions};
 use serde::Serialize;
 use tracing_subscriber::EnvFilter;
 
@@ -488,10 +494,26 @@ fn run() -> Result<()> {
                 }
                 Command::Audio { command } => match command {
                     AudioCommand::Inspect { reference } => {
-                        emit(cli.json, &app.inspect_audio(&reference)?)?;
+                        let started_at = Instant::now();
+                        let stderr_is_terminal = io::stderr().is_terminal();
+                        let mut tick = 0_usize;
+                        let mut report = |event: ExecutionProgress| {
+                            render_progress_event(event, started_at, &mut tick, cli.json, stderr_is_terminal);
+                        };
+                        let result = app.inspect_audio_with_progress(&reference, &mut report);
+                        finish_progress_line(stderr_is_terminal, cli.json);
+                        emit(cli.json, &result?)?;
                     }
                     AudioCommand::Normalize { reference } => {
-                        emit(cli.json, &app.normalize_audio(&reference)?)?;
+                        let started_at = Instant::now();
+                        let stderr_is_terminal = io::stderr().is_terminal();
+                        let mut tick = 0_usize;
+                        let mut report = |event: ExecutionProgress| {
+                            render_progress_event(event, started_at, &mut tick, cli.json, stderr_is_terminal);
+                        };
+                        let result = app.normalize_audio_with_progress(&reference, &mut report);
+                        finish_progress_line(stderr_is_terminal, cli.json);
+                        emit(cli.json, &result?)?;
                     }
                 },
                 Command::Transcribe(args) => {
@@ -508,7 +530,20 @@ fn run() -> Result<()> {
                         initial_prompt: args.prompt,
                         lexicon_terms,
                     };
-                    let outcome = app.transcribe_audio(&args.reference, &model, options)?;
+                    let started_at = Instant::now();
+                    let stderr_is_terminal = io::stderr().is_terminal();
+                    let mut tick = 0_usize;
+                    let mut report = |event: ExecutionProgress| {
+                        render_progress_event(event, started_at, &mut tick, cli.json, stderr_is_terminal);
+                    };
+                    let result = app.transcribe_audio_with_progress(
+                        &args.reference,
+                        &model,
+                        options,
+                        &mut report,
+                    );
+                    finish_progress_line(stderr_is_terminal, cli.json);
+                    let outcome = result?;
                     if cli.json {
                         emit(true, &outcome)?;
                     } else {
@@ -549,6 +584,60 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+
+fn render_progress_event(
+    event: ExecutionProgress,
+    started_at: Instant,
+    tick: &mut usize,
+    json: bool,
+    stderr_is_terminal: bool,
+) {
+    let elapsed = started_at.elapsed();
+    let elapsed_ms = elapsed.as_millis();
+    if json {
+        let value = serde_json::json!({
+            "type": "progress",
+            "elapsed_ms": elapsed_ms,
+            "percent": event.percent,
+            "message": event.message,
+        });
+        eprintln!("{}", value);
+        return;
+    }
+
+    if stderr_is_terminal {
+        const SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
+        let symbol = SPINNER[*tick % SPINNER.len()];
+        *tick = tick.wrapping_add(1);
+        let seconds = elapsed.as_secs();
+        let elapsed_label = format!("{:02}:{:02}", seconds / 60, seconds % 60);
+        match event.percent {
+            Some(percent) => eprint!(
+                "\r\x1b[2K{symbol} {} [{percent:3}%] · {elapsed_label}",
+                event.message
+            ),
+            None => eprint!("\r\x1b[2K{symbol} {} · {elapsed_label}", event.message),
+        }
+        let _flush_result = io::stderr().flush();
+    } else {
+        let seconds = elapsed.as_secs();
+        match event.percent {
+            Some(percent) => eprintln!(
+                "[{:02}:{:02}] {} [{percent:3}%]",
+                seconds / 60,
+                seconds % 60,
+                event.message
+            ),
+            None => eprintln!("[{:02}:{:02}] {}", seconds / 60, seconds % 60, event.message),
+        }
+    }
+}
+
+fn finish_progress_line(stderr_is_terminal: bool, json: bool) {
+    if stderr_is_terminal && !json {
+        eprintln!();
+    }
+}
 
 fn print_transcription_summary(outcome: &TranscriptionOutcome) {
     let language = outcome.transcription.detected_language.as_deref().unwrap_or("inconnue");

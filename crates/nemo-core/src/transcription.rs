@@ -2,7 +2,7 @@ use std::{collections::HashSet, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CoreError, CoreResult};
+use crate::{CoreError, CoreResult, ExecutionProgress, ProgressCallback};
 
 /// Options portables d'une transcription ASR.
 ///
@@ -193,6 +193,14 @@ pub trait TranscriptionEngine: Send + Sync {
     /// Version du moteur effectivement exécuté.
     fn version(&self) -> CoreResult<String>;
 
+    /// Variante observable du contrôle de version du moteur externe.
+    fn version_with_progress(&self, progress: &mut ProgressCallback<'_>) -> CoreResult<String> {
+        progress(ExecutionProgress::activity("Vérification de la version du moteur de transcription ASR"));
+        let version = self.version()?;
+        progress(ExecutionProgress::activity("Version du moteur de transcription ASR vérifiée"));
+        Ok(version)
+    }
+
     /// Transcrit un WAV PCM normalisé et écrit la sortie brute du moteur dans `output_json`.
     /// La destination doit être un nouveau fichier `.json` dans un dossier existant.
     fn transcribe(
@@ -202,11 +210,68 @@ pub trait TranscriptionEngine: Send + Sync {
         output_json: &Path,
         options: TranscriptionOptions,
     ) -> CoreResult<TranscriptionOutput>;
+
+    /// Variante observable. Les adaptateurs qui exposent un pourcentage natif
+    /// le transmettent ; le fallback garantit au minimum les états début/fin.
+    fn transcribe_with_progress(
+        &self,
+        input_audio: &Path,
+        model_path: &Path,
+        output_json: &Path,
+        options: TranscriptionOptions,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<TranscriptionOutput> {
+        progress(ExecutionProgress::activity("Démarrage du moteur de transcription"));
+        let result = self.transcribe(input_audio, model_path, output_json, options)?;
+        progress(ExecutionProgress::activity("Transcription terminée"));
+        Ok(result)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{TranscriptionOptions, TranscriptionOutput, TranscriptionSegment};
+    use std::path::Path;
+
+    use super::{
+        TranscriptionEngine, TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
+    };
+    use crate::{CoreResult, ExecutionProgress};
+
+    struct FakeTranscriptionEngine;
+
+    impl TranscriptionEngine for FakeTranscriptionEngine {
+        fn version(&self) -> CoreResult<String> {
+            Ok("fake-asr 1.0".to_owned())
+        }
+
+        fn transcribe(
+            &self,
+            _input_audio: &Path,
+            _model_path: &Path,
+            _output_json: &Path,
+            _options: TranscriptionOptions,
+        ) -> CoreResult<TranscriptionOutput> {
+            Ok(TranscriptionOutput { detected_language: Some("fr".to_owned()), segments: Vec::new() })
+        }
+    }
+
+    #[test]
+    fn fallback_transcription_reports_activity_without_inventing_percentages() {
+        let mut events = Vec::<ExecutionProgress>::new();
+        let result = {
+            let mut callback = |event| events.push(event);
+            FakeTranscriptionEngine.transcribe_with_progress(
+                Path::new("input.wav"),
+                Path::new("model.bin"),
+                Path::new("output.json"),
+                TranscriptionOptions::default(),
+                &mut callback,
+            )
+        };
+        assert!(result.is_ok());
+        assert!(events.len() >= 2);
+        assert!(events.iter().all(|event| event.percent.is_none()));
+    }
 
     #[test]
     fn defaults_to_auto_language_and_four_cpu_threads() {

@@ -1,0 +1,70 @@
+# Progression des traitements externes
+
+Nemo doit rendre visible toute opération externe susceptible de durer plus qu'une
+simple commande de consultation. Les adaptateurs qui exécutent un processus long
+utilisent le contrat `nemo_core::ExecutionProgress` et son `ProgressCallback`.
+
+## Sémantique des événements
+
+- `percent: Some(n)` représente un pourcentage mesuré et fourni par le moteur. Nemo
+  ne transforme pas une durée écoulée en pourcentage fictif.
+- `percent: None` indique une étape ou une activité. Pour un sous-processus qui
+  tourne encore, l'adaptateur émet périodiquement un battement de vie avec le temps
+  écoulé. Cela prouve que le processus n'est pas terminé ; cela ne garantit pas à
+  lui seul qu'il progresse en calcul ou qu'il n'est pas bloqué.
+- Une réussite n'est signalée qu'après le code de sortie attendu et la validation
+  de la sortie. Un échec de processus, un timeout ou une sortie invalide reste une
+  erreur et ne doit jamais être présenté comme un succès.
+
+## Affichage CLI
+
+En terminal interactif, Nemo affiche une ligne réécrite avec un indicateur animé,
+le pourcentage lorsqu'il existe, l'étape et le temps écoulé. En sortie redirigée,
+les événements sont des lignes lisibles sur `stderr`.
+
+Le pourcentage est toujours relatif à l'étape/outillage explicitement affiché
+(par exemple « normalisation FFmpeg » puis « reconnaissance audio Whisper ») ;
+le temps écoulé, lui, couvre toute la commande Nemo. Nemo ne présente pas encore
+un pourcentage global pondéré entre plusieurs moteurs successifs.
+
+Avec `--json`, chaque événement de progression est émis comme un objet JSON
+indépendant (NDJSON) sur `stderr`. Le résultat métier final reste sur `stdout` et
+peut donc être consommé comme JSON sans mélange avec la progression.
+
+`--quiet` ne désactive pas le suivi d'une opération longue : il retire les messages
+non essentiels, pas les informations nécessaires pour savoir qu'un traitement
+est en cours ou a échoué.
+
+## Intégrations actuelles
+
+- **Whisper.cpp** : `--print-progress` est activé lorsqu'un callback est fourni.
+  L'adaptateur analyse uniquement les événements natifs `progress = N%` envoyés sur
+  `stderr`. Il continue à drainer `stdout` et `stderr`, limite la mémoire conservée,
+  applique un timeout et publie un battement de vie chaque seconde.
+- **FFmpeg** : la normalisation utilise `-progress pipe:1 -nostats`. Les lignes
+  `out_time_us` (ou le champ historique `out_time_ms`) sont rapprochées de la durée
+  connue pour calculer un pourcentage. Le 100 % n'est annoncé qu'à la fin du
+  processus ; l'application termine ensuite les vérifications et la publication
+  atomique du WAV.
+- **FFprobe** : l'inspection et les vérifications de sortie ne fournissent pas de
+  pourcentage pertinent. L'adaptateur annonce les étapes et émet des battements de
+  vie, sans fabriquer de progression numérique.
+- **Interrogation des versions** : les commandes de version FFmpeg, FFprobe et
+  Whisper sont elles aussi observables et bornées par un timeout.
+
+Les pourcentages réellement reçus des moteurs sont persistés dans la progression
+SQLite des jobs. Les battements de vie sont des événements d'affichage éphémères :
+ils ne sont pas écrits en base à chaque seconde afin d'éviter des écritures SQLite
+inutiles. Le job conserve donc le dernier pourcentage durable, consultable avec
+`nemo jobs show`. La détection et la récupération automatiques d'un processus Nemo
+interrompu restent distinctes de ces événements de progression.
+
+## Règle pour les nouveaux adaptateurs
+
+Tout nouvel adaptateur d'exécution longue (OCR, LLM, conversion, export ou autre)
+qui prend en charge une progression doit implémenter la variante `*_with_progress`
+correspondante. Il doit publier les pourcentages natifs lorsqu'ils existent, sinon
+au moins le démarrage, des battements de vie et la fin/erreur. Les callbacks sont
+synchrones et ne doivent pas bloquer le thread de lecture du sous-processus. Les
+lecteurs de pipes drainent les flux en parallèle, avec des limites de mémoire et
+un timeout explicite.

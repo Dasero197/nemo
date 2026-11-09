@@ -3,8 +3,9 @@ use std::{path::Path, process::Command, str::FromStr, sync::Arc};
 use chrono::{NaiveDate, Utc};
 use nemo_core::{
     AudioEngine, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
-    AudioToolchainVersion, CoreError, CurrentContext, MaterialRegistration, NemoRepository,
-    SelectedReference, TranscriptionEngine, TranscriptionOptions, TranscriptionOutput,
+    AudioToolchainVersion, CoreError, CurrentContext, ExecutionProgress, MaterialRegistration,
+    NemoRepository, ProgressCallback, SelectedReference, TranscriptionEngine,
+    TranscriptionOptions, TranscriptionOutput,
 };
 use nemo_core::{SearchHit, SearchRepository};
 use nemo_domain::{
@@ -546,6 +547,17 @@ impl NemoApp {
 
     /// Inspecte les métadonnées techniques d'une ressource audio importée.
     pub fn inspect_audio(&self, reference: &str) -> Result<AudioInspectOutcome, AppError> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.inspect_audio_with_progress(reference, &mut no_progress)
+    }
+
+    /// Inspecte une ressource audio en relayant les battements de vie de FFprobe.
+    pub fn inspect_audio_with_progress(
+        &self,
+        reference: &str,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<AudioInspectOutcome, AppError> {
+        progress(ExecutionProgress::activity("Préparation de l'inspection audio"));
         let material = self.resolve_audio_material(reference)?;
         let source_path = self.vault.resolve_relative(&material.stored_path)?;
         let fingerprint = Vault::fingerprint_file(&source_path)?;
@@ -555,7 +567,8 @@ impl NemoApp {
             )
             .into());
         }
-        let inspection = self.audio_engine.inspect(&source_path)?;
+        progress(ExecutionProgress::activity("Vérification de la ressource audio"));
+        let inspection = self.audio_engine.inspect_with_progress(&source_path, progress)?;
         Ok(AudioInspectOutcome {
             material_id: material.id,
             original_name: material.original_name,
@@ -568,6 +581,17 @@ impl NemoApp {
     /// La préparation est tracée par un job de transcription et un run immuable. Le fichier
     /// dérivé est publié atomiquement dans un dossier propre à cette tentative.
     pub fn normalize_audio(&self, reference: &str) -> Result<AudioNormalizationOutcome, AppError> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.normalize_audio_with_progress(reference, &mut no_progress)
+    }
+
+    /// Normalise une ressource tout en relayant les événements de l'adaptateur audio.
+    pub fn normalize_audio_with_progress(
+        &self,
+        reference: &str,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<AudioNormalizationOutcome, AppError> {
+        progress(ExecutionProgress::activity("Préparation de la normalisation audio"));
         let material = self.resolve_audio_material(reference)?;
         let source_path = self.vault.resolve_relative(&material.stored_path)?;
         let input_fingerprint = Vault::fingerprint_file(&source_path)?;
@@ -580,7 +604,7 @@ impl NemoApp {
             .into());
         }
 
-        let versions: AudioToolchainVersion = self.audio_engine.versions()?;
+        let versions: AudioToolchainVersion = self.audio_engine.versions_with_progress(progress)?;
         let options = AudioNormalizationOptions::default().validate()?;
         let material_directory = Path::new(&material.stored_path).parent().ok_or_else(|| {
             CoreError::Conflict("chemin de ressource audio invalide".to_owned())
@@ -629,13 +653,46 @@ impl NemoApp {
         let processing_result = (|| -> Result<(AudioNormalizationResult, String, u64), AppError> {
             self.vault.ensure_directory(&run_directory)?;
             self.update_processing_progress(&job_reference, ProcessingStage::Inspect, 0.05)?;
-            let source_inspection = self.audio_engine.inspect(&source_path)?;
+            let source_inspection = self.audio_engine.inspect_with_progress(&source_path, progress)?;
             if source_inspection.audio_streams.is_empty() {
                 return Err(CoreError::Conflict("aucun flux audio exploitable dans la ressource".to_owned()).into());
             }
             self.update_processing_progress(&job_reference, ProcessingStage::Normalize, 0.10)?;
             let output_path = self.vault.resolve_relative(&output_relative)?;
-            let normalized = self.audio_engine.normalize(&source_path, &output_path, options)?;
+            let mut progress_error = None;
+            let mut last_percent = 0_u8;
+            let normalized = {
+                let mut report_audio_progress = |event: ExecutionProgress| {
+                    if let Some(percent) = event.percent {
+                        if percent > last_percent {
+                            let mapped = 0.10 + (f64::from(percent) * 0.80 / 100.0);
+                            if let Err(error) = self.update_processing_progress(
+                                &job_reference,
+                                ProcessingStage::Normalize,
+                                mapped.min(0.90),
+                            ) {
+                                if progress_error.is_none() {
+                                    progress_error = Some(error.to_string());
+                                }
+                            }
+                            last_percent = percent;
+                        }
+                    }
+                    progress(event);
+                };
+                self.audio_engine.normalize_with_progress(
+                    &source_path,
+                    &output_path,
+                    options,
+                    &mut report_audio_progress,
+                )?
+            };
+            if let Some(error) = progress_error {
+                progress(ExecutionProgress::activity(format!(
+                    "Attention : progression FFmpeg non enregistrée en base ({}) ; le traitement continue",
+                    truncate_failure_message(&error),
+                )));
+            }
             self.update_processing_progress(&job_reference, ProcessingStage::Normalize, 0.95)?;
 
             // Vérifie une seconde fois l'original : un fichier externe modifié pendant
@@ -726,6 +783,19 @@ impl NemoApp {
         model_path: &Path,
         options: TranscriptionOptions,
     ) -> Result<TranscriptionOutcome, AppError> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.transcribe_audio_with_progress(reference, model_path, options, &mut no_progress)
+    }
+
+    /// Transcrit une ressource et relaie la progression de la normalisation puis de l'ASR.
+    pub fn transcribe_audio_with_progress(
+        &self,
+        reference: &str,
+        model_path: &Path,
+        options: TranscriptionOptions,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<TranscriptionOutcome, AppError> {
+        progress(ExecutionProgress::activity("Préparation de la transcription"));
         let options = options.validate()?;
         let material = self.resolve_audio_material(reference)?;
         let model_metadata = std::fs::symlink_metadata(model_path).map_err(|error| {
@@ -748,11 +818,11 @@ impl NemoApp {
             .map(|value| value.to_string_lossy().into_owned())
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| CoreError::Conflict("nom de fichier du modèle Whisper absent".to_owned()))?;
-        let engine_version = self.transcription_engine.version()?;
+        let engine_version = self.transcription_engine.version_with_progress(progress)?;
 
         // Cette opération crée et vérifie le WAV d'interopérabilité en conservant
         // l'original. Son job/run reste séparé du run ASR ci-dessous.
-        let normalized = self.normalize_audio(reference)?;
+        let normalized = self.normalize_audio_with_progress(reference, progress)?;
         let normalized_audio_absolute = self.vault.resolve_relative(&normalized.output_path)?;
         let normalized_fingerprint = Vault::fingerprint_file(&normalized_audio_absolute)?;
         if normalized_fingerprint.sha256 != normalized.output_sha256
@@ -821,12 +891,41 @@ impl NemoApp {
             self.vault.ensure_directory(&run_directory)?;
             self.update_processing_progress(&job_reference, ProcessingStage::Transcribe, 0.10)?;
             let raw_output_absolute = self.vault.resolve_relative(&raw_output_relative)?;
-            let transcription = self.transcription_engine.transcribe(
-                &normalized_audio_absolute,
-                model_path,
-                &raw_output_absolute,
-                options.clone(),
-            )?;
+            let mut progress_error = None;
+            let mut last_percent = 0_u8;
+            let transcription = {
+                let mut report_asr_progress = |event: ExecutionProgress| {
+                    if let Some(percent) = event.percent {
+                        if percent > last_percent {
+                            let mapped = 0.10 + (f64::from(percent) * 0.80 / 100.0);
+                            if let Err(error) = self.update_processing_progress(
+                                &job_reference,
+                                ProcessingStage::Transcribe,
+                                mapped.min(0.90),
+                            ) {
+                                if progress_error.is_none() {
+                                    progress_error = Some(error.to_string());
+                                }
+                            }
+                            last_percent = percent;
+                        }
+                    }
+                    progress(event);
+                };
+                self.transcription_engine.transcribe_with_progress(
+                    &normalized_audio_absolute,
+                    model_path,
+                    &raw_output_absolute,
+                    options.clone(),
+                    &mut report_asr_progress,
+                )?
+            };
+            if let Some(error) = progress_error {
+                progress(ExecutionProgress::activity(format!(
+                    "Attention : progression Whisper non enregistrée en base ({}) ; le traitement continue",
+                    truncate_failure_message(&error),
+                )));
+            }
             transcription.validate()?;
             let normalized_after = Vault::fingerprint_file(&normalized_audio_absolute)?;
             if normalized_after.sha256 != normalized_fingerprint.sha256
@@ -1941,11 +2040,20 @@ mod tests {
         let model = dir.path().join("ggml-test.bin");
         std::fs::write(&model, b"test model bytes")?;
 
-        let outcome = app.transcribe_audio(
-            &imported.material.id.short_ref(),
-            &model,
-            TranscriptionOptions::default(),
-        )?;
+        let mut progress_events = Vec::new();
+        let outcome = {
+            let mut progress = |event| progress_events.push(event);
+            app.transcribe_audio_with_progress(
+                &imported.material.id.short_ref(),
+                &model,
+                TranscriptionOptions::default(),
+                &mut progress,
+            )?
+        };
+        assert!(progress_events.iter().any(|event| event.message.contains("Inspection audio")));
+        assert!(progress_events.iter().any(|event| event.message.contains("normalisation audio")
+            || event.message.contains("Normalisation audio")));
+        assert!(progress_events.iter().any(|event| event.message.contains("moteur de transcription")));
         assert_eq!(outcome.job.state, nemo_domain::JobState::Succeeded);
         assert_eq!(outcome.run.state, nemo_domain::ProcessingRunState::Succeeded);
         assert_eq!(outcome.run.engine, "whisper.cpp");

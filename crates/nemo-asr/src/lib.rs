@@ -8,6 +8,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs,
     io::{self, Read},
+    sync::mpsc::{self, SyncSender},
     path::Path,
     process::{Command, ExitStatus, Stdio},
     thread::{self, JoinHandle},
@@ -15,8 +16,8 @@ use std::{
 };
 
 use nemo_core::{
-    CoreError, CoreResult, TranscriptionEngine, TranscriptionOptions, TranscriptionOutput,
-    TranscriptionSegment,
+    CoreError, CoreResult, ExecutionProgress, ProgressCallback, TranscriptionEngine,
+    TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
 };
 use serde_json::Value;
 
@@ -60,6 +61,7 @@ impl WhisperCliEngine {
         model_path: &Path,
         output_json: &Path,
         options: TranscriptionOptions,
+        mut progress: Option<&mut ProgressCallback<'_>>,
     ) -> CoreResult<TranscriptionOutput> {
         validate_regular_file(input_audio, "audio")?;
         validate_regular_file(model_path, "modèle")?;
@@ -69,8 +71,11 @@ impl WhisperCliEngine {
         let mut command = Command::new(&self.program);
         command
             .arg("--no-gpu")
-            .arg("--no-prints")
-            .arg("--output-json")
+            .arg("--no-prints");
+        if progress.is_some() {
+            command.arg("--print-progress");
+        }
+        command.arg("--output-json")
             .arg("--output-file")
             .arg(&output_prefix)
             .arg("--threads")
@@ -88,9 +93,22 @@ impl WhisperCliEngine {
             .arg("--file")
             .arg(input_audio);
 
-        if let Err(error) = run_command(command, self.timeout, "transcribe") {
+        if let Some(callback) = progress.as_mut() {
+            callback(ExecutionProgress::activity("Démarrage de Whisper et chargement du modèle"));
+        }
+        if let Err(error) = run_command_with_progress(
+            command,
+            self.timeout,
+            "transcribe",
+            progress.as_deref_mut(),
+        ) {
             let _remove_partial_result = fs::remove_file(output_json);
             return Err(error);
+        }
+        if let Some(callback) = progress.as_mut() {
+            callback(ExecutionProgress::activity(
+                "Whisper a terminé ; lecture et validation du résultat JSON",
+            ));
         }
 
         let metadata = match fs::symlink_metadata(output_json) {
@@ -146,7 +164,12 @@ impl WhisperCliEngine {
             ));
         }
         match parse_whisper_json(&bytes) {
-            Ok(output) => Ok(output),
+            Ok(output) => {
+                if let Some(callback) = progress.as_mut() {
+                    callback(ExecutionProgress::activity("Transcription Whisper validée"));
+                }
+                Ok(output)
+            }
             Err(error) => {
                 let _remove_invalid_result = fs::remove_file(output_json);
                 Err(error)
@@ -160,16 +183,21 @@ impl TranscriptionEngine for WhisperCliEngine {
         let mut command = Command::new(&self.program);
         command.arg("--version");
         let output = run_command(command, self.timeout.min(Duration::from_secs(15)), "version")?;
-        let version_bytes = if output.stdout.bytes.is_empty() { &output.stderr.bytes } else { &output.stdout.bytes };
-        let version = String::from_utf8_lossy(version_bytes)
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        if version.is_empty() {
-            return Err(external_error("version", "whisper-cli n'a retourné aucune version"));
-        }
+        parse_version_output(&output)
+    }
+
+    fn version_with_progress(&self, progress: &mut ProgressCallback<'_>) -> CoreResult<String> {
+        progress(ExecutionProgress::activity("Interrogation de whisper-cli --version"));
+        let mut command = Command::new(&self.program);
+        command.arg("--version");
+        let output = run_command_with_progress(
+            command,
+            self.timeout.min(Duration::from_secs(15)),
+            "version",
+            Some(&mut *progress),
+        )?;
+        let version = parse_version_output(&output)?;
+        progress(ExecutionProgress::activity(format!("Moteur Whisper détecté : {version}")));
         Ok(version)
     }
 
@@ -181,8 +209,34 @@ impl TranscriptionEngine for WhisperCliEngine {
         options: TranscriptionOptions,
     ) -> CoreResult<TranscriptionOutput> {
         let options = options.validate()?;
-        self.execute_transcription(input_audio, model_path, output_json, options)
+        self.execute_transcription(input_audio, model_path, output_json, options, None)
     }
+
+    fn transcribe_with_progress(
+        &self,
+        input_audio: &Path,
+        model_path: &Path,
+        output_json: &Path,
+        options: TranscriptionOptions,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<TranscriptionOutput> {
+        let options = options.validate()?;
+        self.execute_transcription(input_audio, model_path, output_json, options, Some(progress))
+    }
+}
+
+fn parse_version_output(output: &CommandOutput) -> CoreResult<String> {
+    let version_bytes = if output.stdout.bytes.is_empty() { &output.stderr.bytes } else { &output.stdout.bytes };
+    let version = String::from_utf8_lossy(version_bytes)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if version.is_empty() {
+        return Err(external_error("version", "whisper-cli n'a retourné aucune version"));
+    }
+    Ok(version)
 }
 
 fn validate_regular_file(path: &Path, label: &str) -> CoreResult<()> {
@@ -297,7 +351,16 @@ struct CommandOutput {
     stderr: CapturedBytes,
 }
 
-fn run_command(mut command: Command, timeout: Duration, operation: &'static str) -> CoreResult<CommandOutput> {
+fn run_command(command: Command, timeout: Duration, operation: &'static str) -> CoreResult<CommandOutput> {
+    run_command_with_progress(command, timeout, operation, None)
+}
+
+fn run_command_with_progress(
+    mut command: Command,
+    timeout: Duration,
+    operation: &'static str,
+    mut progress: Option<&mut ProgressCallback<'_>>,
+) -> CoreResult<CommandOutput> {
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .stdout(Stdio::piped())
@@ -313,13 +376,35 @@ fn run_command(mut command: Command, timeout: Duration, operation: &'static str)
         external_error(operation, "flux stderr indisponible")
     })?;
     let stdout_reader = spawn_reader(stdout, MAX_STDOUT_BYTES);
-    let stderr_reader = spawn_reader(stderr, MAX_STDERR_BYTES);
-    let deadline = Instant::now() + timeout;
+    let (progress_sender, progress_receiver) = mpsc::sync_channel(64);
+    let stderr_reader = spawn_line_reader(stderr, MAX_STDERR_BYTES, progress_sender);
+    let started_at = Instant::now();
+    let mut last_heartbeat = started_at;
+    let deadline = started_at + timeout;
     let mut timed_out = false;
     let status: ExitStatus = loop {
+        for line in progress_receiver.try_iter() {
+            if let Some(percent) = parse_whisper_progress(&line) {
+                if let Some(callback) = progress.as_mut() {
+                    callback(ExecutionProgress::percentage(percent, "Reconnaissance audio Whisper"));
+                }
+            }
+        }
+
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < deadline => {
+                if progress.is_some() && last_heartbeat.elapsed() >= Duration::from_secs(1) {
+                    let elapsed = format_elapsed(started_at.elapsed());
+                    if let Some(callback) = progress.as_mut() {
+                        callback(ExecutionProgress::activity(format!(
+                            "Processus Whisper toujours actif · temps écoulé {elapsed}"
+                        )));
+                    }
+                    last_heartbeat = Instant::now();
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
             Ok(None) => {
                 timed_out = true;
                 let _kill_result = child.kill();
@@ -338,6 +423,14 @@ fn run_command(mut command: Command, timeout: Duration, operation: &'static str)
     };
     let stdout = join_reader(stdout_reader, operation)?;
     let stderr = join_reader(stderr_reader, operation)?;
+    // Traite les derniers événements reçus juste avant la fermeture du processus.
+    for line in progress_receiver.try_iter() {
+        if let Some(percent) = parse_whisper_progress(&line) {
+            if let Some(callback) = progress.as_mut() {
+                callback(ExecutionProgress::percentage(percent, "Reconnaissance audio Whisper"));
+            }
+        }
+    }
     if timed_out {
         return Err(external_error(
             operation,
@@ -345,8 +438,7 @@ fn run_command(mut command: Command, timeout: Duration, operation: &'static str)
         ));
     }
     // La sortie standard peut contenir la transcription texte complète : elle est
-    // drainée mais volontairement bornée en mémoire et sa troncature n'invalide pas
-    // le JSON écrit dans le fichier. Seul stderr sert au diagnostic d'un échec.
+    // drainée mais volontairement bornée en mémoire. Seul stderr sert au diagnostic.
     if !status.success() {
         let stderr_text = String::from_utf8_lossy(&stderr.bytes).trim().to_owned();
         let detail = if stderr_text.is_empty() { "aucun détail stderr" } else { &stderr_text };
@@ -357,6 +449,66 @@ fn run_command(mut command: Command, timeout: Duration, operation: &'static str)
         ));
     }
     Ok(CommandOutput { stdout, stderr })
+}
+
+fn parse_whisper_progress(line: &str) -> Option<u8> {
+    let (_, value) = line.split_once("progress =")?;
+    let value = value.trim().trim_end_matches('%').trim();
+    let percent = value.parse::<u8>().ok()?;
+    (percent <= 100).then_some(percent)
+}
+
+fn format_elapsed(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn spawn_line_reader<R>(
+    mut reader: R,
+    maximum_bytes: usize,
+    sender: SyncSender<String>,
+) -> JoinHandle<io::Result<CapturedBytes>>
+where
+    R: Read + Send + 'static,
+{
+    const MAX_LINE_BYTES: usize = 4 * 1024;
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut line = Vec::new();
+        let mut buffer = [0_u8; 8 * 1024];
+        let mut truncated = false;
+        loop {
+            let count = reader.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            let remaining = maximum_bytes.saturating_sub(bytes.len());
+            let retained = count.min(remaining);
+            bytes.extend_from_slice(&buffer[..retained]);
+            truncated |= retained < count;
+
+            for byte in &buffer[..count] {
+                if *byte == b'\n' || *byte == b'\r' {
+                    if !line.is_empty() {
+                        let message = String::from_utf8_lossy(&line).into_owned();
+                        if message.contains("progress =") {
+                            let _send_result = sender.try_send(message);
+                        }
+                        line.clear();
+                    }
+                } else if line.len() < MAX_LINE_BYTES {
+                    line.push(*byte);
+                }
+            }
+        }
+        if !line.is_empty() {
+            let message = String::from_utf8_lossy(&line).into_owned();
+            if message.contains("progress =") {
+                let _send_result = sender.try_send(message);
+            }
+        }
+        Ok(CapturedBytes { bytes, truncated })
+    })
 }
 
 fn spawn_reader<R>(mut reader: R, maximum_bytes: usize) -> JoinHandle<io::Result<CapturedBytes>>
@@ -404,9 +556,9 @@ mod tests {
         time::Duration,
     };
 
-    use nemo_core::{TranscriptionEngine, TranscriptionOptions};
+    use nemo_core::{ExecutionProgress, TranscriptionEngine, TranscriptionOptions};
 
-    use super::{WhisperCliEngine, parse_whisper_json};
+    use super::{WhisperCliEngine, parse_whisper_json, parse_whisper_progress};
 
     const WHISPER_JSON: &str = r#"{
         "result": {"language": "fr"},
@@ -441,6 +593,74 @@ mod tests {
     fn accepts_a_valid_empty_transcription_for_silence() -> Result<(), Box<dyn std::error::Error>> {
         let output = parse_whisper_json(br#"{"result":{"language":"fr"},"transcription":[]}"#)?;
         assert!(output.segments.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn version_probe_emits_a_heartbeat_when_the_external_command_is_slow()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let executable = dir.path().join("slow-whisper-version");
+        write_executable(
+            &executable,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then sleep 1.2; echo 'whisper-cli test 1.0'; exit 0; fi\nexit 1\n",
+        )?;
+        let engine = WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(4));
+        let mut events = Vec::new();
+        let version = {
+            let mut callback = |event| events.push(event);
+            engine.version_with_progress(&mut callback)?
+        };
+        assert_eq!(version, "whisper-cli test 1.0");
+        assert!(events.iter().any(|event| event.percent.is_none()
+            && event.message.contains("toujours actif")));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_native_whisper_progress_without_accepting_invalid_values() {
+        assert_eq!(
+            parse_whisper_progress("whisper_print_progress_callback: progress =  45%"),
+            Some(45),
+        );
+        assert_eq!(parse_whisper_progress("progress = 100%"), Some(100));
+        assert_eq!(parse_whisper_progress("progress = 101%"), None);
+        assert_eq!(parse_whisper_progress("unrelated diagnostic"), None);
+    }
+
+    #[test]
+    fn reports_native_whisper_progress_and_process_heartbeats()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("audio.wav");
+        let model = dir.path().join("model.bin");
+        let output_json = dir.path().join("transcript.json");
+        let executable = dir.path().join("fake-whisper-progress");
+        fs::write(&input, b"RIFF test WAV")?;
+        fs::write(&model, b"model fixture")?;
+        write_executable(
+            &executable,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'whisper-cli test 1.0'; exit 0; fi\nout=\nprint_progress=0\nno_prints=0\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --output-file) out=\"$2\"; shift 2 ;;\n    --print-progress) print_progress=1; shift ;;\n    --no-prints) no_prints=1; shift ;;\n    *) shift ;;\n  esac\ndone\n[ \"$print_progress\" -eq 1 ] || exit 8\n[ \"$no_prints\" -eq 1 ] || exit 9\nprintf 'whisper_print_progress_callback: progress =  25%%\n' >&2\nsleep 1.2\nprintf 'whisper_print_progress_callback: progress =  75%%\n' >&2\ncat > \"${{out}}.json\" <<'JSON'\n{WHISPER_JSON}\nJSON\n"
+            ),
+        )?;
+        let engine = WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(5));
+        let mut events: Vec<ExecutionProgress> = Vec::new();
+        let output = {
+            let mut callback = |event| events.push(event);
+            engine.transcribe_with_progress(
+                &input,
+                &model,
+                &output_json,
+                TranscriptionOptions::default(),
+                &mut callback,
+            )?
+        };
+        assert_eq!(output.segments.len(), 2);
+        assert!(events.iter().any(|event| event.percent == Some(25)));
+        assert!(events.iter().any(|event| event.percent == Some(75)));
+        assert!(events.iter().any(|event| event.percent.is_none()
+            && event.message.contains("toujours actif")));
         Ok(())
     }
 
