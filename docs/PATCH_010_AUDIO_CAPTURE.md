@@ -1,6 +1,6 @@
 # Patch 010 — Capture audio locale CPAL et récupération crash-safe
 
-**Statut :** 010-A implémenté ; 010-B (session CPAL, file SPSC et writer WAV) codé, validation cible requise ; 010-C (orchestration/récupération) restant
+**Statut :** 010-A livré ; 010-B validé automatiquement sur Fedora 44 (86 tests workspace, Clippy strict et rustdoc réussis) ; validation manuelle du microphone et 010-C (orchestration/récupération) restants
 **Base de code :** `63a0063` + spécification 010 versionnée dans `d8274a3` (`patch/phase2-audio-capture`)
 **Phase :** Phase 2 — audio et transcription
 **Formatage :** différé ; aucun `cargo fmt` pendant ce patch.

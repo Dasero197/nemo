@@ -136,17 +136,19 @@ Le vault sépare les sources et artefacts versionnables de sa base active : `.ne
 La licence de distribution de Nemo n'est pas définie par le cahier des charges. Aucun octroi de licence n'est présumé dans ce socle ; choisir explicitement une licence avant publication ou redistribution.
 
 
-## Périphériques audio (Phase 2 — incrément 010-A)
+## Audio local (Phase 2 — incréments 010-A et 010-B)
 
-Lister les sources d'entrée visibles par le système sans démarrer d'enregistrement :
+Lister les sources d'entrée visibles par le système :
 
 ```bash
 nemo audio devices
 nemo --json audio devices
 ```
 
-L'identifiant stable est fourni par le backend lorsque disponible. La capture et la récupération
-crash-safe sont ajoutées dans les sous-incréments suivants.
+L'identifiant stable est fourni par le backend lorsque disponible. Le moteur CPAL, la session
+contrôlable et le writer WAV crash-safe sont implémentés et validés automatiquement. Les commandes
+applicatives `nemo ingest record` et `nemo ingest recover`, l'import et l'orchestration des jobs
+restent à livrer dans le sous-incrément 010-C ; une validation avec un microphone réel reste requise.
 
 ## Recherche locale (Phase 1)
 
