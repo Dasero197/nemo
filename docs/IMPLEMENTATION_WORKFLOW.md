@@ -105,3 +105,18 @@ Les exécutables `ffmpeg` et `ffprobe` doivent être dans `PATH`. `nemo doctor` 
 Le patch 006 introduit le port `TranscriptionEngine` dans `nemo-core`, le crate adaptateur externe `nemo-asr`, la composition de la transcription dans `nemo-app` et `nemo transcribe` dans la CLI. Il ne télécharge ni binaire ni modèle automatiquement. `scripts/install-whisper.cpp.sh` construit la version upstream épinglée ; `scripts/download-whisper-model.sh` télécharge explicitement un modèle GGML pris en charge.
 
 Les tests de `nemo-asr` utilisent un exécutable simulé : ils ne téléchargent pas de poids et ne prétendent pas mesurer la qualité/performance ASR. Après les contrôles automatisés, comparer `base` et `small-q5_1` sur des extraits autorisés représentatifs, conserver une transcription de référence corrigée, mesurer le RTF et relever la mémoire sur la machine cible. Ne pas fixer un modèle par défaut avant ces mesures.
+
+
+## Patch 007 — contexte et lexique Whisper
+
+Le patch 007 ajoute un contexte initial et un lexique technique facultatifs à `nemo transcribe`. Les limites sont validées avant l'exécution ; le prompt effectivement transmis est conservé dans l'artefact canonique. Le fichier de lexique est UTF-8, un terme par ligne.
+
+## Patch 008 — progression d'exécution
+
+Le patch 008 ajoute `ExecutionProgress` dans `nemo-core`. Les adaptateurs publient les pourcentages réellement fournis par FFmpeg/Whisper et des événements d'activité lorsqu'aucun pourcentage fiable n'existe. Les événements sont visibles dans le terminal ou en NDJSON sur `stderr`; les pourcentages mesurés sont persistés dans les jobs.
+
+## Patch 009 — révisions de transcription
+
+Le patch 009 ajoute `nemo transcript edit <JOB_REF> <RUN_REF>`. Chaque enregistrement crée un JSON de révision immuable et approuvé, chaîné à la révision précédente. Le transcript brut, les horodatages, le nombre/l'ordre des segments et les métadonnées locuteur/confiance restent protégés. La recherche FTS5 utilise la dernière révision approuvée.
+
+La clôture de ce patch exige le test du cycle complet (édition, persistance, rechargement, chaînage, rejet d'un brouillon obsolète et immutabilité du brut), puis `NEMO_SKIP_FORMAT=1 ./scripts/verify.sh` et le rapport Git. Elle ne signifie pas que toute la Phase 2 est terminée : la capture CPAL, les benchmarks ASR et l'évaluation du débruitage restent ouverts.

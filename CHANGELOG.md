@@ -35,3 +35,24 @@
 - Add `nemo transcribe` with language/thread/model options and persisted processing job/run artifacts.
 - Add explicit whisper.cpp build and GGML model download scripts pinned to upstream v1.9.5.
 - Record model, normalized audio, raw JSON and canonical transcript fingerprints; retain source audio unchanged.
+
+## Unreleased — patch 007
+
+- Add optional initial context and a bounded, deduplicated technical lexicon to Whisper transcription options.
+- Parse UTF-8 lexicon files and validate language, thread, prompt and term limits before invoking Whisper.
+- Persist the exact effective prompt and lexicon in the canonical transcription artifact.
+
+## Unreleased — patch 008
+
+- Add a common execution-progress contract for long-running local adapters.
+- Report native Whisper and FFmpeg percentages, plus stage/activity heartbeats for FFprobe and version checks.
+- Render terminal progress and emit NDJSON progress events on `stderr` while preserving result output on `stdout`.
+- Persist measured percentages in processing jobs without writing heartbeat events to SQLite.
+
+## Unreleased — patch 009
+
+- Add `nemo transcript edit <JOB_REF> <RUN_REF>` with an external editor and a protected JSON edit format.
+- Create immutable, approved, UUIDv7-linked transcription revisions without modifying raw transcripts or previous revisions.
+- Preserve timestamps, segment order/count and speaker/confidence metadata; reject empty text and stale drafts.
+- Update the FTS5 document for the transcript run to use the latest human-approved revision.
+- Add end-to-end coverage for revision persistence, reload, chaining, stale-draft rejection and raw-artifact immutability.

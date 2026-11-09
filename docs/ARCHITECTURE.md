@@ -81,3 +81,10 @@ CPAL et le débruitage restent des incréments dédiés.
 `nemo-app` compose les ports audio et ASR. `transcribe_audio` crée d'abord une dérivation WAV auditable (job/run de normalisation), puis un job/run ASR distinct. Il conserve le JSON brut et un transcript canonique versionné, les timestamps en millisecondes, la langue détectée, la version du moteur, l'identité et les empreintes du modèle et des sources. Les empreintes du modèle et du WAV sont revérifiées après l'exécution. Le transcript ne remplace ni ne modifie la ressource originale. Le texte des segments est indexé sous `transcript:<run-id>` dans FTS5 afin que `nemo find` puisse le retrouver ; le texte de très grande taille n'est pas copié intégralement dans l'index.
 
 Le build de whisper.cpp et le téléchargement des modèles restent des opérations explicites, hors de Cargo. La version upstream est épinglée à `v1.9.5`; l'intégration n'ajoute aucune dépendance native C/C++ au workspace Rust.
+
+
+## Évolutions ASR et traitements (patchs 007–009)
+
+Le patch 007 enrichit les options de transcription avec un contexte initial et un lexique technique facultatifs ; leur composition et leurs limites sont validées dans `nemo-core`, puis les options effectives sont conservées dans l'artefact canonique. Le patch 008 ajoute un contrat de progression commun : les adaptateurs FFmpeg et Whisper publient leurs pourcentages natifs et les autres étapes émettent des événements d'activité sans fabriquer de pourcentage. Le patch 009 permet la correction humaine dans `nemo transcript edit` ; chaque correction est un artefact JSON approuvé, immuable et chaîné, tandis que le transcript brut et les runs antérieurs sont conservés. FTS5 pointe vers la dernière révision approuvée du run.
+
+La capture CPAL n'est toujours pas intégrée. La prochaine tranche Phase 2 doit ajouter l'énumération des périphériques et une capture crash-safe, avant la clôture de cette phase.

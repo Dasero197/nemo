@@ -8,5 +8,6 @@ pub use error::AppError;
 pub use nemo_domain::{JobState, short_ref_from_str};
 pub use service::{
     AudioInspectOutcome, AudioNormalizationOutcome, CheckStatus, DEFAULT_TIMEZONE, DoctorCheck,
-    DoctorReport, IngestOutcome, NemoApp, ProcessingJobDetails, TodaySummary, TranscriptionOutcome,
+    DoctorReport, IngestOutcome, NemoApp, ProcessingJobDetails, TodaySummary, TranscriptionEditDraft,
+    TranscriptionOutcome, TranscriptionRevisionOutcome, TranscriptionSegmentEdit,
 };

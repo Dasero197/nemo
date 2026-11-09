@@ -1,23 +1,25 @@
-use std::{path::Path, process::Command, str::FromStr, sync::Arc};
+use std::{fs, path::Path, process::Command, str::FromStr, sync::Arc};
 
 use chrono::{NaiveDate, Utc};
 use nemo_core::{
     AudioEngine, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
     AudioToolchainVersion, CoreError, CurrentContext, ExecutionProgress, MaterialRegistration,
     NemoRepository, ProgressCallback, SelectedReference, TranscriptionEngine,
-    TranscriptionOptions, TranscriptionOutput,
+    TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
 };
 use nemo_core::{SearchHit, SearchRepository};
 use nemo_domain::{
     AcademicYear, Course, CourseStatus, JobId, JobState, Material, MaterialId, MediaKind,
-    ProcessingFailure, ProcessingJob, ProcessingJobType, ProcessingRun, ProcessingStage,
-    ProcessingTarget, RunMetadata, RunValidationState, Session, SessionStatus, SourceKind,
+    ProcessingFailure, ProcessingJob, ProcessingJobType, ProcessingRun, ProcessingRunState,
+    ProcessingStage, ProcessingTarget, RunMetadata, RunValidationState, Session, SessionStatus,
+    SourceKind,
 };
 use nemo_store::SqliteStore;
 use nemo_asr::WhisperCliEngine;
 use nemo_media::FfmpegAudioEngine;
 use nemo_vault::{FileKind, Vault, VaultConfig};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::AppError;
 
@@ -120,6 +122,60 @@ pub struct TranscriptionOutcome {
     pub model_size_bytes: u64,
     pub audio_duration_ms: u64,
     pub transcription: TranscriptionOutput,
+}
+
+/// Données proposées à l'éditeur. Les horodatages sont affichés pour le contexte,
+/// mais doivent rester strictement identiques lors de l'enregistrement.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TranscriptionSegmentEdit {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    pub speaker_label: Option<String>,
+    pub confidence: Option<f32>,
+}
+
+/// Brouillon chargé depuis le run brut ou sa dernière révision approuvée.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TranscriptionEditDraft {
+    pub job_reference: String,
+    pub run_reference: String,
+    pub run_id: String,
+    pub material_id: String,
+    pub transcript_path: String,
+    pub transcript_sha256: String,
+    pub parent_revision_id: Option<String>,
+    pub detected_language: Option<String>,
+    pub segments: Vec<TranscriptionSegmentEdit>,
+}
+
+/// Résultat de la création d'une révision de transcription immuable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TranscriptionRevisionOutcome {
+    pub revision_id: String,
+    pub parent_revision_id: Option<String>,
+    pub run_id: String,
+    pub revision_path: String,
+    pub revision_sha256: String,
+    pub revision_size_bytes: u64,
+    pub segment_count: usize,
+    pub review_state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct StoredTranscriptionRevision {
+    schema_version: u32,
+    artifact_kind: String,
+    revision_id: String,
+    created_at: String,
+    review_state: String,
+    source_run_id: String,
+    source_transcript_path: String,
+    source_transcript_sha256: String,
+    material_id: String,
+    parent_revision_id: Option<String>,
+    detected_language: Option<String>,
+    segments: Vec<TranscriptionSegment>,
 }
 
 /// Composition des adaptateurs et des cas d'usage.
@@ -1073,6 +1129,219 @@ impl NemoApp {
         })
     }
 
+    /// Charge un run de transcription réussi et sa dernière révision approuvée éventuelle.
+    pub fn load_transcription_edit_draft(
+        &self,
+        job_reference: &str,
+        run_reference: &str,
+    ) -> Result<TranscriptionEditDraft, AppError> {
+        let details = self.show_processing_job(job_reference)?;
+        let wanted_run = run_reference.trim();
+        if wanted_run.is_empty() {
+            return Err(CoreError::Conflict("référence de run vide".to_owned()).into());
+        }
+        let run = details
+            .runs
+            .iter()
+            .find(|candidate| {
+                candidate.id.short_ref().eq_ignore_ascii_case(wanted_run)
+                    || candidate.id.to_string().eq_ignore_ascii_case(wanted_run)
+            })
+            .ok_or_else(|| {
+                CoreError::NotFound { entity: "run", reference: wanted_run.to_owned() }
+            })?;
+        if run.state != ProcessingRunState::Succeeded {
+            return Err(CoreError::Conflict(
+                "seul un run de transcription terminé avec succès peut être corrigé".to_owned(),
+            )
+            .into());
+        }
+        let transcript_path = run.output_path.as_deref().ok_or_else(|| {
+            CoreError::Conflict("le run ne référence aucun artefact de transcription".to_owned())
+        })?;
+        let transcript_relative = Path::new(transcript_path);
+        let transcript_absolute = self.vault.resolve_relative(transcript_relative)?;
+        let transcript_bytes = fs::read(&transcript_absolute).map_err(|error| {
+            CoreError::Persistence(format!("lecture du transcript brut impossible : {error}"))
+        })?;
+        let fingerprint = Vault::fingerprint_file(&transcript_absolute)?;
+        let artifact: serde_json::Value = serde_json::from_slice(&transcript_bytes).map_err(|error| {
+            CoreError::Persistence(format!("JSON du transcript brut invalide : {error}"))
+        })?;
+        if artifact.get("artifact_kind").and_then(serde_json::Value::as_str)
+            != Some("transcription")
+        {
+            return Err(CoreError::Conflict(
+                "l'artefact du run n'est pas une transcription brute reconnue".to_owned(),
+            )
+            .into());
+        }
+        let material_id = artifact
+            .get("material_id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| CoreError::Persistence("material_id absent du transcript".to_owned()))?
+            .to_owned();
+        let detected_language: Option<String> = serde_json::from_value(
+            artifact.get("detected_language").cloned().unwrap_or(serde_json::Value::Null),
+        )
+        .map_err(|error| CoreError::Persistence(format!("langue du transcript invalide : {error}")))?;
+        let raw_segments: Vec<TranscriptionSegment> = serde_json::from_value(
+            artifact.get("segments").cloned().ok_or_else(|| {
+                CoreError::Persistence("segments absents du transcript brut".to_owned())
+            })?,
+        )
+        .map_err(|error| CoreError::Persistence(format!("segments du transcript invalides : {error}")))?;
+        let raw_transcription = TranscriptionOutput {
+            detected_language: detected_language.clone(),
+            segments: raw_segments,
+        };
+        raw_transcription.validate()?;
+
+        let run_id = run.id.to_string();
+        let run_short_ref = run.id.short_ref();
+        let revisions_relative = transcript_relative
+            .parent()
+            .ok_or_else(|| CoreError::Conflict("chemin du transcript sans dossier parent".to_owned()))?
+            .join("revisions");
+        let revisions_absolute = self.vault.resolve_relative(&revisions_relative)?;
+        let latest = load_latest_transcription_revision(&revisions_absolute)?;
+        let (transcription, parent_revision_id) = match latest {
+            Some(revision) => {
+                validate_stored_transcription_revision(&revision)?;
+                if revision.source_run_id != run_id
+                    || revision.source_transcript_path != transcript_path
+                    || revision.source_transcript_sha256 != fingerprint.sha256
+                    || revision.material_id != material_id
+                {
+                    return Err(CoreError::Conflict(
+                        "la dernière révision ne correspond plus au transcript source de ce run".to_owned(),
+                    )
+                    .into());
+                }
+                (
+                    TranscriptionOutput {
+                        detected_language: revision.detected_language,
+                        segments: revision.segments,
+                    },
+                    Some(revision.revision_id),
+                )
+            }
+            None => (raw_transcription, None),
+        };
+        transcription.validate()?;
+
+        let segments = transcription
+            .segments
+            .iter()
+            .map(|segment| TranscriptionSegmentEdit {
+                start_ms: segment.start_ms,
+                end_ms: segment.end_ms,
+                text: segment.text.clone(),
+                speaker_label: segment.speaker_label.clone(),
+                confidence: segment.confidence,
+            })
+            .collect();
+        Ok(TranscriptionEditDraft {
+            job_reference: details.job.id.short_ref(),
+            run_reference: run_short_ref,
+            run_id,
+            material_id,
+            transcript_path: transcript_path.to_owned(),
+            transcript_sha256: fingerprint.sha256,
+            parent_revision_id,
+            detected_language: transcription.detected_language,
+            segments,
+        })
+    }
+
+    /// Crée une nouvelle révision approuvée sans modifier le transcript brut ni les révisions précédentes.
+    pub fn save_transcription_revision(
+        &self,
+        draft: &TranscriptionEditDraft,
+        edits: Vec<TranscriptionSegmentEdit>,
+    ) -> Result<TranscriptionRevisionOutcome, AppError> {
+        // Relecture pour détecter une modification concurrente depuis l'ouverture de l'éditeur.
+        let current = self.load_transcription_edit_draft(&draft.job_reference, &draft.run_reference)?;
+        if current.run_id != draft.run_id
+            || current.transcript_path != draft.transcript_path
+            || current.transcript_sha256 != draft.transcript_sha256
+            || current.parent_revision_id != draft.parent_revision_id
+        {
+            return Err(CoreError::Conflict(
+                "le transcript ou sa révision a changé pendant l'édition ; recharge le brouillon".to_owned(),
+            )
+            .into());
+        }
+        let mut transcription = apply_transcription_segment_edits(&current, &edits)?;
+        transcription.validate()?;
+
+        let revision_id = Uuid::now_v7().to_string();
+        let revision = StoredTranscriptionRevision {
+            schema_version: 1,
+            artifact_kind: "transcription_revision".to_owned(),
+            revision_id: revision_id.clone(),
+            created_at: Utc::now().to_rfc3339(),
+            review_state: "approved".to_owned(),
+            source_run_id: current.run_id.clone(),
+            source_transcript_path: current.transcript_path.clone(),
+            source_transcript_sha256: current.transcript_sha256.clone(),
+            material_id: current.material_id.clone(),
+            parent_revision_id: current.parent_revision_id.clone(),
+            detected_language: transcription.detected_language.clone(),
+            segments: std::mem::take(&mut transcription.segments),
+        };
+        let transcript_relative = Path::new(&current.transcript_path);
+        let revision_directory = transcript_relative
+            .parent()
+            .ok_or_else(|| CoreError::Conflict("chemin du transcript sans dossier parent".to_owned()))?
+            .join("revisions");
+        self.vault.ensure_directory(&revision_directory)?;
+        let revision_relative = revision_directory.join(format!("revision-{revision_id}.json"));
+        let revision_absolute = self.vault.resolve_relative(&revision_relative)?;
+        if revision_absolute.exists() {
+            return Err(CoreError::Conflict(
+                "collision d'identifiant de révision ; aucune donnée n'a été remplacée".to_owned(),
+            )
+            .into());
+        }
+        let bytes = serde_json::to_vec_pretty(&revision).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation de la révision impossible : {error}"))
+        })?;
+        self.vault.write_atomic(&revision_relative, &bytes)?;
+        let fingerprint = Vault::fingerprint_file(&revision_absolute)?;
+        let revision_path = revision_relative.to_string_lossy().replace('\\', "/");
+
+        // Le document FTS du run est remplacé par la version humaine approuvée.
+        // Le fichier brut et chaque révision restent, eux, conservés séparément.
+        let title = format!("Transcription corrigée — {}", current.material_id);
+        let mut content = format!("{title}\ntranscription manuelle approuvée\n");
+        const MAX_INDEXED_TRANSCRIPT_BYTES: usize = 2 * 1024 * 1024;
+        let text_bytes = revision
+            .segments
+            .iter()
+            .fold(0_usize, |total, segment| total.saturating_add(segment.text.len() + 1));
+        if text_bytes <= MAX_INDEXED_TRANSCRIPT_BYTES {
+            for segment in &revision.segments {
+                content.push_str(&segment.text);
+                content.push('\n');
+            }
+        } else {
+            content.push_str("contenu de transcription volumineux non indexé");
+        }
+        self.search_repository.index_document("transcript", &current.run_id, &title, &content)?;
+
+        Ok(TranscriptionRevisionOutcome {
+            revision_id,
+            parent_revision_id: revision.parent_revision_id,
+            run_id: current.run_id,
+            revision_path,
+            revision_sha256: fingerprint.sha256,
+            revision_size_bytes: fingerprint.size_bytes,
+            segment_count: revision.segments.len(),
+            review_state: revision.review_state,
+        })
+    }
+
     fn resolve_audio_material(&self, reference: &str) -> Result<Material, AppError> {
         let material = self.resolve_material(reference)?;
         if material.media_kind != MediaKind::Audio {
@@ -1772,6 +2041,205 @@ fn check_executable(name: &str) -> DoctorCheck {
     }
 }
 
+fn load_latest_transcription_revision(
+    directory: &Path,
+) -> nemo_core::CoreResult<Option<StoredTranscriptionRevision>> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(CoreError::Persistence(format!(
+                "lecture du dossier des révisions impossible : {error}"
+            )));
+        }
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            CoreError::Persistence(format!("lecture d'une entrée de révision impossible : {error}"))
+        })?;
+        let file_type = entry.file_type().map_err(|error| {
+            CoreError::Persistence(format!("inspection d'une révision impossible : {error}"))
+        })?;
+        if file_type.is_symlink() {
+            return Err(CoreError::Persistence(
+                "un lien symbolique inattendu existe dans le dossier des révisions".to_owned(),
+            ));
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if file_type.is_file() && name.starts_with("revision-") && name.ends_with(".json") {
+            paths.push(entry.path());
+        }
+    }
+    paths.sort(); // Les identifiants UUIDv7 sont ordonnés par instant de création.
+    let Some(path) = paths.pop() else {
+        return Ok(None);
+    };
+    let bytes = fs::read(&path).map_err(|error| {
+        CoreError::Persistence(format!("lecture de la dernière révision impossible : {error}"))
+    })?;
+    let revision: StoredTranscriptionRevision = serde_json::from_slice(&bytes).map_err(|error| {
+        CoreError::Persistence(format!("JSON de la dernière révision invalide : {error}"))
+    })?;
+    let expected_name = format!("revision-{}.json", revision.revision_id);
+    if path.file_name().and_then(std::ffi::OsStr::to_str) != Some(expected_name.as_str()) {
+        return Err(CoreError::Persistence(
+            "l'identifiant de la révision ne correspond pas à son nom de fichier".to_owned(),
+        ));
+    }
+    Ok(Some(revision))
+}
+
+fn validate_stored_transcription_revision(
+    revision: &StoredTranscriptionRevision,
+) -> nemo_core::CoreResult<()> {
+    if revision.schema_version != 1
+        || revision.artifact_kind != "transcription_revision"
+        || revision.review_state != "approved"
+        || revision.revision_id.is_empty()
+        || revision.source_run_id.is_empty()
+        || revision.source_transcript_path.is_empty()
+        || revision.source_transcript_sha256.len() != 64
+        || revision.material_id.is_empty()
+    {
+        return Err(CoreError::Persistence(
+            "métadonnées de la révision de transcription incohérentes".to_owned(),
+        ));
+    }
+    TranscriptionOutput {
+        detected_language: revision.detected_language.clone(),
+        segments: revision.segments.clone(),
+    }
+    .validate()
+}
+
+fn apply_transcription_segment_edits(
+    draft: &TranscriptionEditDraft,
+    edits: &[TranscriptionSegmentEdit],
+) -> nemo_core::CoreResult<TranscriptionOutput> {
+    if edits.len() != draft.segments.len() {
+        return Err(CoreError::Conflict(format!(
+            "le nombre de segments a changé ({} attendu(s), {} reçu(s))",
+            draft.segments.len(),
+            edits.len()
+        )));
+    }
+    let mut segments = draft
+        .segments
+        .iter()
+        .map(|item| TranscriptionSegment {
+            start_ms: item.start_ms,
+            end_ms: item.end_ms,
+            text: item.text.clone(),
+            speaker_label: item.speaker_label.clone(),
+            confidence: item.confidence,
+        })
+        .collect::<Vec<_>>();
+    for (index, (original, edited)) in draft.segments.iter().zip(edits).enumerate() {
+        if edited.start_ms != original.start_ms || edited.end_ms != original.end_ms {
+            return Err(CoreError::Conflict(format!(
+                "les horodatages du segment {} sont protégés et ne peuvent pas être modifiés",
+                index + 1
+            )));
+        }
+        if edited.speaker_label != original.speaker_label || edited.confidence != original.confidence {
+            return Err(CoreError::Conflict(format!(
+                "les métadonnées du segment {} sont protégées et ne peuvent pas être modifiées",
+                index + 1
+            )));
+        }
+        if edited.text.trim().is_empty() {
+            return Err(CoreError::Conflict(format!(
+                "le texte du segment {} ne peut pas être vide",
+                index + 1
+            )));
+        }
+        if edited.text.chars().any(|character| character.is_control() && !character.is_whitespace()) {
+            return Err(CoreError::Conflict(format!(
+                "le texte du segment {} contient un caractère de contrôle interdit",
+                index + 1
+            )));
+        }
+        segments[index].text.clone_from(&edited.text);
+    }
+    let output = TranscriptionOutput {
+        detected_language: draft.detected_language.clone(),
+        segments,
+    };
+    output.validate()?;
+    Ok(output)
+}
+
+#[cfg(test)]
+mod transcription_revision_tests {
+    use super::{apply_transcription_segment_edits, TranscriptionEditDraft, TranscriptionSegmentEdit};
+
+    fn draft() -> TranscriptionEditDraft {
+        TranscriptionEditDraft {
+            job_reference: "job-ref".to_owned(),
+            run_reference: "run-ref".to_owned(),
+            run_id: "run-id".to_owned(),
+            material_id: "material-id".to_owned(),
+            transcript_path: "materials/transcript.json".to_owned(),
+            transcript_sha256: "a".repeat(64),
+            parent_revision_id: None,
+            detected_language: Some("fr".to_owned()),
+            segments: vec![
+                TranscriptionSegmentEdit { start_ms: 100, end_ms: 900, text: "Bonjour".to_owned(), speaker_label: Some("A".to_owned()), confidence: Some(0.9) },
+                TranscriptionSegmentEdit { start_ms: 900, end_ms: 1700, text: "le monde".to_owned(), speaker_label: None, confidence: None },
+            ],
+        }
+    }
+
+    #[test]
+    fn edits_change_only_text_and_preserve_segment_timing_and_order() {
+        let draft = draft();
+        let edits = vec![
+            TranscriptionSegmentEdit { start_ms: 100, end_ms: 900, text: "Bonsoir".to_owned(), speaker_label: Some("A".to_owned()), confidence: Some(0.9) },
+            TranscriptionSegmentEdit { start_ms: 900, end_ms: 1700, text: "tout le monde".to_owned(), speaker_label: None, confidence: None },
+        ];
+        let output = match apply_transcription_segment_edits(&draft, &edits) {
+            Ok(output) => output,
+            Err(error) => panic!("édition valide: {error}"),
+        };
+        assert_eq!(output.detected_language.as_deref(), Some("fr"));
+        assert_eq!(output.segments[0].start_ms, 100);
+        assert_eq!(output.segments[0].end_ms, 900);
+        assert_eq!(output.segments[0].text, "Bonsoir");
+        assert_eq!(output.segments[0].speaker_label.as_deref(), Some("A"));
+        assert_eq!(output.segments[0].confidence, Some(0.9));
+        assert_eq!(output.segments[1].start_ms, 900);
+        assert_eq!(output.segments[1].end_ms, 1700);
+        assert_eq!(output.segments[1].text, "tout le monde");
+    }
+
+    #[test]
+    fn rejects_timestamp_changes() {
+        let draft = draft();
+        let edits = vec![
+            TranscriptionSegmentEdit { start_ms: 101, end_ms: 900, text: "Bonjour".to_owned(), speaker_label: Some("A".to_owned()), confidence: Some(0.9) },
+            draft.segments[1].clone(),
+        ];
+        let error = match apply_transcription_segment_edits(&draft, &edits) {
+            Err(error) => error,
+            Ok(_) => panic!("temps protégés"),
+        };
+        assert!(error.to_string().contains("horodatages"));
+    }
+
+    #[test]
+    fn rejects_segment_count_changes_and_empty_text() {
+        let draft = draft();
+        assert!(apply_transcription_segment_edits(&draft, &draft.segments[..1]).is_err());
+        let edits = vec![
+            TranscriptionSegmentEdit { start_ms: 100, end_ms: 900, text: "  ".to_owned(), speaker_label: Some("A".to_owned()), confidence: Some(0.9) },
+            draft.segments[1].clone(),
+        ];
+        assert!(apply_transcription_segment_edits(&draft, &edits).is_err());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::NemoApp;
@@ -2068,8 +2536,8 @@ mod tests {
         assert_eq!(std::fs::metadata(raw_output_path)?.len(), outcome.raw_output_size_bytes);
 
         let transcript_absolute = app.vault().resolve_relative(&outcome.transcript_path)?;
-        let transcript: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(transcript_absolute)?)?;
+        let raw_transcript_before = std::fs::read(&transcript_absolute)?;
+        let transcript: serde_json::Value = serde_json::from_slice(&raw_transcript_before)?;
         assert_eq!(transcript["artifact_kind"].as_str(), Some("transcription"));
         assert_eq!(transcript["source"]["original_sha256"].as_str(), Some(imported.material.sha256.as_str()));
         assert_eq!(transcript["engine"]["version"].as_str(), Some("whisper-cli test 1.0"));
@@ -2080,6 +2548,58 @@ mod tests {
         assert!(search_hits.iter().any(|hit| {
             hit.target_type == "transcript" && hit.id == outcome.run.id.to_string()
         }));
+
+        // Vérifier le cycle complet des corrections : persistance, rechargement,
+        // chaînage, immutabilité du brut et rejet d'un brouillon devenu obsolète.
+        let first_draft = app.load_transcription_edit_draft(
+            &outcome.job.id.short_ref(),
+            &outcome.run.id.short_ref(),
+        )?;
+        assert_eq!(first_draft.segments.len(), 1);
+        let stale_draft = first_draft.clone();
+        let mut first_edits = first_draft.segments.clone();
+        first_edits[0].text = "La transcription corrigée fonctionne.".to_owned();
+        let first_revision = app.save_transcription_revision(&first_draft, first_edits)?;
+        assert_eq!(first_revision.review_state, "approved");
+        assert_eq!(first_revision.parent_revision_id, None);
+        assert_eq!(first_revision.segment_count, 1);
+        let first_revision_path = app.vault().resolve_relative(&first_revision.revision_path)?;
+        let first_revision_bytes = std::fs::read(&first_revision_path)?;
+        let first_revision_json: serde_json::Value = serde_json::from_slice(&first_revision_bytes)?;
+        assert_eq!(first_revision_json["artifact_kind"].as_str(), Some("transcription_revision"));
+        assert_eq!(first_revision_json["review_state"].as_str(), Some("approved"));
+        assert_eq!(first_revision_json["segments"][0]["text"].as_str(), Some("La transcription corrigée fonctionne."));
+
+        let reloaded_draft = app.load_transcription_edit_draft(
+            &outcome.job.id.short_ref(),
+            &outcome.run.id.short_ref(),
+        )?;
+        assert_eq!(reloaded_draft.parent_revision_id.as_deref(), Some(first_revision.revision_id.as_str()));
+        assert_eq!(reloaded_draft.segments[0].text, "La transcription corrigée fonctionne.");
+
+        let mut second_edits = reloaded_draft.segments.clone();
+        second_edits[0].text = "Deuxième version corrigée.".to_owned();
+        let second_revision = app.save_transcription_revision(&reloaded_draft, second_edits)?;
+        assert_eq!(second_revision.parent_revision_id.as_deref(), Some(first_revision.revision_id.as_str()));
+        assert_eq!(second_revision.review_state, "approved");
+        assert_eq!(std::fs::read(&first_revision_path)?, first_revision_bytes);
+
+        let stale_result = app.save_transcription_revision(&stale_draft, stale_draft.segments.clone());
+        assert!(stale_result.is_err(), "un brouillon basé sur une ancienne révision doit être refusé");
+        let latest_draft = app.load_transcription_edit_draft(
+            &outcome.job.id.short_ref(),
+            &outcome.run.id.short_ref(),
+        )?;
+        assert_eq!(latest_draft.parent_revision_id.as_deref(), Some(second_revision.revision_id.as_str()));
+        assert_eq!(latest_draft.segments[0].text, "Deuxième version corrigée.");
+
+        let raw_transcript_after = std::fs::read(&transcript_absolute)?;
+        assert_eq!(raw_transcript_after, raw_transcript_before, "le transcript brut doit rester immuable");
+        let corrected_search_hits = app.find("deuxième version corrigée", 10)?;
+        assert!(corrected_search_hits.iter().any(|hit| {
+            hit.target_type == "transcript" && hit.id == outcome.run.id.to_string()
+        }));
+
         assert_eq!(std::fs::read(&source)?, original);
         assert_eq!(app.list_processing_jobs(None, 10)?.len(), 2);
         Ok(())

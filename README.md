@@ -26,7 +26,9 @@ Premier incrément Phase 1 livré :
 - associations ressource–séance many-to-many, idempotentes et limitées au cours propriétaire ;
 - commandes `doc list`, `doc show`, `doc link` et `doc unlink`.
 
-Non livré et volontairement non simulé : import interactif, recherche dans les contenus extraits, extraction PDF/OCR, capture micro CPAL, débruitage, correction humaine/versionnement des transcriptions, digest IA, revue, quiz, web local et sauvegarde/restauration. La transcription de fichiers audio importés via whisper.cpp est livrée dans le Patch 006 ; ces fonctions restent des incréments ultérieurs du contrat.
+Incréments Phase 2 livrés après le POC ASR initial : contexte initial et lexique facultatifs pour Whisper (Patch 007), progression observable des traitements FFmpeg/Whisper et sortie NDJSON (Patch 008), puis correction humaine des segments avec révisions approuvées immuables et indexation FTS5 mise à jour (Patch 009).
+
+Non livré et volontairement non simulé : import interactif, extraction PDF/OCR, capture micro CPAL, débruitage, benchmark comparatif des modèles sur des extraits réels, intégration `whisper-rs`, digest IA, revue, quiz, web local et sauvegarde/restauration. La Phase 2 reste donc ouverte tant que la capture, les mesures ASR et l'évaluation audio prévues par la spécification ne sont pas terminées.
 
 ## Prérequis
 
