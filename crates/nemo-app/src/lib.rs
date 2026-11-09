@@ -6,6 +6,7 @@ mod service;
 
 pub use error::AppError;
 pub use nemo_domain::{JobState, short_ref_from_str};
+pub use nemo_core::{AudioInputConfiguration, AudioInputDevice};
 pub use service::{
     AudioInspectOutcome, AudioNormalizationOutcome, CheckStatus, DEFAULT_TIMEZONE, DoctorCheck,
     DoctorReport, IngestOutcome, NemoApp, ProcessingJobDetails, TodaySummary, TranscriptionEditDraft,

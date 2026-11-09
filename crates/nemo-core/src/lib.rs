@@ -2,11 +2,16 @@
 #![forbid(unsafe_code)]
 
 mod audio;
+mod audio_capture;
 mod error;
 mod ports;
 mod progress;
 mod transcription;
 
+pub use audio_capture::{
+    AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession,
+    AudioInputConfiguration, AudioInputDevice,
+};
 pub use audio::{
     AudioEngine, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
     AudioStreamInfo, AudioToolchainVersion,

@@ -42,7 +42,7 @@ La configuration TOML versionnée se trouve à la racine. La base active se trou
 
 ## Décisions non figées
 
-La capture micro CPAL, le débruitage, l'OCR, les providers LLM, les embeddings, les tâches async et le serveur web ne sont pas inclus dans les incréments livrés. Leur version, leur licence, leurs features et leur coût de compilation/exécution seront vérifiés au moment du patch qui les introduit. Les performances des modèles ASR restent à mesurer sur le matériel de référence, jamais à extrapoler.
+Le débruitage, l'OCR, les providers LLM, les embeddings, les tâches async et le serveur web ne sont pas inclus dans les incréments livrés. Leur version, leur licence, leurs features et leur coût de compilation/exécution seront vérifiés au moment du patch qui les introduit. La capture CPAL est désormais engagée dans les sous-incréments 010-A/010-B ; l'orchestration applicative et la récupération restent à livrer en 010-C. Les performances des modèles ASR restent à mesurer sur le matériel de référence, jamais à extrapoler.
 
 
 ## Recherche documentaire (patch 003)
@@ -73,6 +73,9 @@ Les dérivations audio et leurs manifestes sont ignorés par Git. Le crate `nemo
 `whisper-cli` comme processus externe, sans binding FFI, après cette normalisation. La capture
 CPAL et le débruitage restent des incréments dédiés.
 
+Le sous-incrément 010-A ajoute le port `AudioCaptureEngine` dans `nemo-core` et l’adaptateur `CpalAudioCaptureEngine` dans `nemo-media`; `nemo audio devices` énumère les entrées sans ouvrir de flux. Le sous-incrément 010-B ajoute le flux CPAL et une session contrôlable. Le callback convertit les formats natifs pris en charge vers PCM16 et pousse les frames dans une file SPSC bornée ; un thread writer distinct écrit le WAV et synchronise périodiquement le fichier `.partial`. Une erreur de callback, de périphérique, de writer ou une saturation est remontée par l’état de session, et seul un arrêt normal publie le fichier prêt à importer. Le staging dans le vault, les jobs/runs, le manifeste, les commandes `record`/`recover` et l’import sont réservés à 010-C.
+
+
 
 ## Transcription locale (Patch 006)
 
@@ -87,4 +90,4 @@ Le build de whisper.cpp et le téléchargement des modèles restent des opérati
 
 Le patch 007 enrichit les options de transcription avec un contexte initial et un lexique technique facultatifs ; leur composition et leurs limites sont validées dans `nemo-core`, puis les options effectives sont conservées dans l'artefact canonique. Le patch 008 ajoute un contrat de progression commun : les adaptateurs FFmpeg et Whisper publient leurs pourcentages natifs et les autres étapes émettent des événements d'activité sans fabriquer de pourcentage. Le patch 009 permet la correction humaine dans `nemo transcript edit` ; chaque correction est un artefact JSON approuvé, immuable et chaîné, tandis que le transcript brut et les runs antérieurs sont conservés. FTS5 pointe vers la dernière révision approuvée du run.
 
-La capture CPAL n'est toujours pas intégrée. La prochaine tranche Phase 2 doit ajouter l'énumération des périphériques et une capture crash-safe, avant la clôture de cette phase.
+L’énumération CPAL des périphériques est livrée dans 010-A et le moteur de capture/writer est codé dans 010-B, sous réserve de validation sur l’environnement cible. L’orchestration et la récupération de capture (010-C), le benchmark ASR comparatif et l’évaluation du débruitage restent requis avant la clôture de la Phase 2.

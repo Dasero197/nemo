@@ -152,6 +152,8 @@ struct JobsListArgs {
 
 #[derive(Debug, Subcommand)]
 enum AudioCommand {
+    /// Liste les périphériques d'entrée audio locaux.
+    Devices,
     /// Inspecte les flux et métadonnées audio d'une ressource importée.
     Inspect { reference: String },
     /// Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR sans modifier l'original.
@@ -515,6 +517,37 @@ fn run() -> Result<()> {
                     emit(cli.json, &serde_json::json!({"status":"rebuilt", "documents":indexed}))?;
                 }
                 Command::Audio { command } => match command {
+                    AudioCommand::Devices => {
+                        let devices = app.list_audio_input_devices()?;
+                        if cli.json {
+                            emit(true, &devices)?;
+                        } else if devices.is_empty() {
+                            println!("Aucun périphérique d'entrée audio détecté.");
+                        } else {
+                            for (index, device) in devices.iter().enumerate() {
+                                let default_marker = if device.is_default {
+                                    " [par défaut]"
+                                } else {
+                                    ""
+                                };
+                                println!("{}. {}{}", index + 1, device.name, default_marker);
+                                match device.id.as_deref() {
+                                    Some(id) => println!("   ID : {id}"),
+                                    None => println!(
+                                        "   ID : indisponible (sélection persistante impossible)"
+                                    ),
+                                }
+                                if let Some(config) = &device.default_config {
+                                    println!(
+                                        "   Configuration : {} Hz · {} canal(aux) · {}",
+                                        config.sample_rate_hz, config.channels, config.sample_format
+                                    );
+                                } else if let Some(error) = &device.configuration_error {
+                                    println!("   Configuration par défaut indisponible : {error}");
+                                }
+                            }
+                        }
+                    }
                     AudioCommand::Inspect { reference } => {
                         let started_at = Instant::now();
                         let stderr_is_terminal = io::stderr().is_terminal();
@@ -920,6 +953,23 @@ mod tests {
             "01a1b163fd385b85",
         ])?;
         assert!(matches!(retry.command, super::Command::Jobs { command: super::JobsCommand::Retry { .. } }));
+
+        let devices = Cli::try_parse_from(["nemo", "audio", "devices"])?;
+        assert!(matches!(
+            devices.command,
+            super::Command::Audio {
+                command: super::AudioCommand::Devices
+            }
+        ));
+
+        let json_devices = Cli::try_parse_from(["nemo", "--json", "audio", "devices"])?;
+        assert!(json_devices.json);
+        assert!(matches!(
+            json_devices.command,
+            super::Command::Audio {
+                command: super::AudioCommand::Devices
+            }
+        ));
 
         let inspect = Cli::try_parse_from(["nemo", "audio", "inspect", "01a1b163fd385b85"])?;
         assert!(matches!(inspect.command, super::Command::Audio { command: super::AudioCommand::Inspect { .. } }));

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — patch 010-B (en cours de validation)
+
+- Ajouter une session CPAL contrôlable (pause, reprise, arrêt) et convertir les formats d'entrée pris en charge (dont I24/U24) en PCM16.
+- Transférer les échantillons via une file SPSC bornée ; le callback ne réalise aucune opération disque ni synchronisation bloquante.
+- Écrire le WAV depuis un thread dédié, synchroniser dès le démarrage puis à chaque checkpoint le `.partial.wav`, et publier le résultat sans écraser une destination existante.
+- Exposer les erreurs de périphérique, de callback, de saturation et de writer ; ajouter des tests synthétiques du cycle du WAV.
+- Publier les exécutables factices FFprobe uniquement après écriture et changement de permissions, par renommage atomique, pour éviter la course `ETXTBSY` en test.
+- Le staging applicatif, les jobs/runs, le manifeste, les commandes `record`/`recover` et l'import restent à faire dans 010-C.
+
 ## [0.1.0] — 2026-11-06
 
 ### Added

@@ -26,6 +26,14 @@ if [[ "$(uname -s)" != "Linux" ]]; then
   warn "la plateforme cible principale est Ubuntu/Linux ; plateforme détectée: $(uname -s)"
 fi
 
+if [[ "$(uname -s)" == "Linux" ]]; then
+  if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists alsa; then
+    printf '%-18s %s\n' "ALSA dev" "$(pkg-config --modversion alsa)"
+  else
+    warn "en-têtes ALSA absents ; CPAL ne compilera pas. Ubuntu : sudo apt install libasound2-dev ; Fedora : sudo dnf install alsa-lib-devel"
+  fi
+fi
+
 if [[ ! -f Cargo.lock ]]; then
   warn "Cargo.lock absent : exécuter `cargo generate-lockfile` puis committer le fichier"
 fi

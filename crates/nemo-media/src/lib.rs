@@ -1,7 +1,7 @@
 //! Adaptateurs système pour les médias locaux.
 //!
-//! Le premier adaptateur utilise FFmpeg/FFprobe comme exécutables externes.
-//! Aucun type ni détail de ces outils ne remonte dans le domaine Nemo.
+//! Les adaptateurs couvrent la capture locale CPAL et le traitement de fichiers
+//! audio via FFmpeg/FFprobe. Aucun type d’infrastructure ne remonte dans Nemo.
 #![forbid(unsafe_code)]
 
 use std::{
@@ -16,12 +16,16 @@ use std::{
 };
 
 use nemo_core::{
-    AudioEngine, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
+    AudioEngine, AudioInspection,
+    AudioNormalizationOptions, AudioNormalizationResult,
     AudioStreamInfo, AudioToolchainVersion, CoreError, CoreResult, ExecutionProgress,
     ProgressCallback,
 };
 use serde_json::Value;
 use uuid::Uuid;
+
+mod audio_capture;
+pub use audio_capture::CpalAudioCaptureEngine;
 
 const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_NORMALIZATION_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
@@ -893,10 +897,14 @@ mod tests {
     }"#;
 
     fn write_executable(path: &Path, contents: &str) -> Result<(), Box<dyn std::error::Error>> {
-        fs::write(path, contents)?;
-        let mut permissions = fs::metadata(path)?.permissions();
+        // Publier le fixture seulement après écriture et chmod évite qu'un spawn
+        // concurrent voie un exécutable encore ouvert en écriture (ETXTBSY).
+        let temporary = path.with_extension("fixture-tmp");
+        fs::write(&temporary, contents)?;
+        let mut permissions = fs::metadata(&temporary)?.permissions();
         permissions.set_mode(0o755);
-        fs::set_permissions(path, permissions)?;
+        fs::set_permissions(&temporary, permissions)?;
+        fs::rename(temporary, path)?;
         Ok(())
     }
 

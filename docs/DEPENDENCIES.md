@@ -14,6 +14,7 @@ Les versions sont centralisées dans le `[workspace.dependencies]` du `Cargo.tom
 | `tracing`, `tracing-subscriber` | logs | configuration par `RUST_LOG` |
 | `uuid` | UUIDv7 | fonctionnalité `v7` activée |
 | `tempfile` | tests | fixtures temporaires |
+| `cpal = 0.18.2` | découverte/capture micro locale | dépendance de `nemo-media` ; Linux exige les en-têtes ALSA (`libasound2-dev` sur Ubuntu) |
 | `nemo-media` | audio Phase 2 | crate interne ; FFmpeg/FFprobe restent des exécutables système, pas des bindings natifs |
 | `nemo-asr` | transcription audio locale | crate interne ; appelle `whisper-cli` comme processus externe, sans binding FFI ni dépendance C/C++ Rust |
 

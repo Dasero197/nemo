@@ -12,7 +12,7 @@
 | SQLite, FK, migrations, FTS5 (§7.3, §8.6) | Migrations v1/v2, WAL, triggers FTS5, indexation des textes importés et recherche accent-insensible | Livré dans patch 003 |
 | Configuration et vault séparés (§9.1, §9.2) | TOML non secret, `.nemo/`, dossiers | Livré |
 | Originaux immuables, SHA-256 et provenance (§1.2, §12) | Import copie atomique, empreinte recalculée et manifeste par ressource | Livré dans patch 002 |
-| Capture audio en direct (§4.4, §5.4, §8.1) | Aucun adaptateur CPAL, file bornée, arrêt/reprise ni récupération de capture `.partial` | Reporté — prochain incrément de Phase 2 |
+| Capture audio en direct (§4.4, §5.4, §8.1) | Énumération CPAL, session pause/reprise/arrêt, conversion PCM16, file SPSC bornée, writer WAV avec checkpoints et publication sans écrasement ; orchestration, manifeste, import et récupération non encore intégrés | 010-A livré ; 010-B codé à valider sur la cible ; 010-C restant |
 | Réduction du bruit (§8.3) | Aucun moteur DeepFilterNet/RNNoise ; l'original reste protégé | Reporté — benchmark A/B requis avant toute valeur par défaut |
 | Transcription ASR (§4.5, §5.5, §8.2) | Port `TranscriptionEngine`, adaptateur externe `whisper-cli`, parsing JSON segmenté, timestamps ms, options modèle/langue/threads, prompt initial et lexique bornés, job/run et artefacts bruts/canoniques versionnés | POC livré patches 006–007 ; benchmark réel et comparaison `whisper-rs` restent à faire |
 | Progression des traitements (§7.1, §14) | Contrat `ExecutionProgress`, pourcentages natifs FFmpeg/Whisper, battements d'activité, progression CLI/NDJSON et persistance des pourcentages mesurés | Livré patch 008 |
@@ -31,4 +31,4 @@
 | Commandes de diagnostic des traitements (§5) | `nemo jobs list|show|retry|cancel`, sortie JSON et résolution par préfixe | Livré dans patch 004 ; la création est utilisée par les futurs cas d'usage applicatifs |
 | Tests / CI (§14) | Scripts stricts, tests unitaires et workflow Actions | Infrastructure livrée ; exécution cible attendue |
 
-Cette matrice décrit les éléments effectivement présents après le patch 009, pas l'achèvement de la Phase 2 ni du produit NEMO v1.0. La capture micro, les benchmarks ASR comparatifs, l'évaluation du débruitage, l'extraction PDF/OCR, le digest IA, les quiz et la sauvegarde restent au backlog et doivent être livrés dans les incréments correspondants.
+Cette matrice décrit les éléments effectivement présents dans l’arbre de travail du patch 010-B ; elle ne signifie pas que la capture est intégrée au flux applicatif ni que la Phase 2 ou le produit NEMO v1.0 sont achevés. L’orchestration/récupération de capture, les benchmarks ASR comparatifs, l’évaluation du débruitage, l’extraction PDF/OCR, le digest IA, les quiz et la sauvegarde restent à livrer dans leurs incréments correspondants.

@@ -1,7 +1,7 @@
 # Patch 010 — Capture audio locale CPAL et récupération crash-safe
 
-**Statut :** spécification de patch — à implémenter
-**Base attendue :** `63a0063` (`patch/phase2-audio-capture`)
+**Statut :** 010-A implémenté ; 010-B (session CPAL, file SPSC et writer WAV) codé, validation cible requise ; 010-C (orchestration/récupération) restant
+**Base de code :** `63a0063` + spécification 010 versionnée dans `d8274a3` (`patch/phase2-audio-capture`)
 **Phase :** Phase 2 — audio et transcription
 **Formatage :** différé ; aucun `cargo fmt` pendant ce patch.
 
@@ -80,7 +80,7 @@ La table `processing_jobs` stocke déjà le type sous forme de texte sans contra
 Créer des contrats indépendants de CPAL :
 
 - `AudioInputDevice`: identifiant de sélection opaque, nom lisible et indicateur de périphérique par défaut.
-- `AudioCaptureOptions`: périphérique optionnel, fréquence, nombre de canaux, capacité de file et intervalle de checkpoint.
+- `AudioCaptureOptions`: périphérique optionnel, chemins de staging produits par l’application, capacité de file en frames et intervalle de checkpoint. La fréquence, les canaux et le format sont ceux effectivement négociés avec le périphérique et consignés dans le résultat.
 - `AudioCaptureResult`: chemin relatif final, format, fréquence, canaux, nombre de frames, durée mesurée, taille et indicateur de récupération.
 - `AudioCaptureEngine`: énumérer les entrées et démarrer une session.
 - `AudioCaptureSession`: exposer `pause`, `resume`, un état/progrès mesuré et `stop` consommant la session pour garantir une finalisation unique.
@@ -94,7 +94,7 @@ Implémenter l'adaptateur `CpalAudioCaptureEngine` :
 
 1. Énumérer les périphériques d'entrée et obtenir leurs noms/IDs stables quand le backend les fournit.
 2. Si aucun identifiant n'est fourni, utiliser le périphérique d'entrée par défaut ; si aucun périphérique n'est disponible, retourner une erreur explicite.
-3. Lire la configuration d'entrée par défaut et son `SampleFormat` réel. Ne pas supposer que le périphérique fournit `f32` ou `i16`.
+3. Lire la configuration d'entrée par défaut et son `SampleFormat` réel. Ne pas supposer que le périphérique fournit `f32` ou `i16` ; prendre en charge les formats PCM entiers 8/16/24/32/64 bits et flottants 32/64 bits proposés par l’adaptateur.
 4. Construire un flux à la fréquence et au nombre de canaux effectivement négociés ; enregistrer ces valeurs dans les métadonnées.
 5. Convertir dans le callback uniquement les échantillons et les pousser dans la file préallouée.
 6. Le callback ne doit effectuer aucune allocation, opération disque, journalisation, attente bloquante, verrou mutex ou appel à FFmpeg.
@@ -120,7 +120,7 @@ Tous les chemins doivent être produits par Nemo et validés via les primitives 
 
 ### Pendant la capture
 
-- Créer le fichier avec `create_new`; refuser tout écrasement.
+- Créer le fichier avec `create_new`; refuser tout écrasement. Écrire l’en-tête WAV initial, le synchroniser et synchroniser le répertoire avant de démarrer le flux, afin que le nom `.partial` soit durable dès le début.
 - Écrire continuellement les samples sur disque via le writer thread.
 - Toutes les 1 à 3 secondes (configurable pour tests), appeler `WavWriter::flush()` afin de mettre à jour l'en-tête WAV.
 - Synchroniser les données sur disque à chaque checkpoint avec un handle fichier cloné conservé séparément du `WavWriter` si nécessaire.
@@ -249,7 +249,7 @@ Le patch n'est clôturable que si :
 
 Pour limiter le risque et garder des patchs testables :
 
-- **010-A — Contrats et découverte des périphériques :** dépendances, types `nemo-core`, enumeration CPAL, `nemo audio devices`, tests et documentation.
+- **010-A — Contrats et découverte des périphériques :** dépendances, types `nemo-core`, énumération CPAL, `nemo audio devices`, tests et documentation — implémenté dans ce sous-incrément.
 - **010-B — Capture et writer crash-safe :** file SPSC, callbacks CPAL, writer WAV, checkpoints, gestion d'erreur et tests sans matériel.
 - **010-C — Orchestration, jobs, CLI et récupération :** `nemo ingest record`, pause/reprise/arrêt, staging, import et `nemo ingest recover`.
 

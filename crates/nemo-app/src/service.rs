@@ -2,7 +2,8 @@ use std::{fs, path::Path, process::Command, str::FromStr, sync::Arc};
 
 use chrono::{NaiveDate, Utc};
 use nemo_core::{
-    AudioEngine, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
+    AudioCaptureEngine, AudioEngine, AudioInputDevice, AudioInspection,
+    AudioNormalizationOptions, AudioNormalizationResult,
     AudioToolchainVersion, CoreError, CurrentContext, ExecutionProgress, MaterialRegistration,
     NemoRepository, ProgressCallback, SelectedReference, TranscriptionEngine,
     TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
@@ -16,7 +17,7 @@ use nemo_domain::{
 };
 use nemo_store::SqliteStore;
 use nemo_asr::WhisperCliEngine;
-use nemo_media::FfmpegAudioEngine;
+use nemo_media::{CpalAudioCaptureEngine, FfmpegAudioEngine};
 use nemo_vault::{FileKind, Vault, VaultConfig};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -185,6 +186,7 @@ pub struct NemoApp {
     repository: Arc<dyn NemoRepository>,
     search_repository: Arc<dyn SearchRepository>,
     audio_engine: Arc<dyn AudioEngine>,
+    audio_capture_engine: Arc<dyn AudioCaptureEngine>,
     transcription_engine: Arc<dyn TranscriptionEngine>,
 }
 
@@ -224,7 +226,17 @@ impl NemoApp {
         let store = Arc::new(SqliteStore::open(vault.database_path())?);
         let repository: Arc<dyn NemoRepository> = store.clone();
         let search_repository: Arc<dyn SearchRepository> = store.clone();
-        Ok(Self { vault, store, repository, search_repository, audio_engine, transcription_engine })
+        let audio_capture_engine: Arc<dyn AudioCaptureEngine> =
+            Arc::new(CpalAudioCaptureEngine::new());
+        Ok(Self {
+            vault,
+            store,
+            repository,
+            search_repository,
+            audio_engine,
+            audio_capture_engine,
+            transcription_engine,
+        })
     }
 
     /// Vault actuellement ouvert.
@@ -599,6 +611,11 @@ impl NemoApp {
         let job = ProcessingJob::new(target, job_type);
         self.repository.create_processing_job(&job)?;
         Ok(job)
+    }
+
+    /// Liste les périphériques d'entrée audio visibles par le système.
+    pub fn list_audio_input_devices(&self) -> Result<Vec<AudioInputDevice>, AppError> {
+        Ok(self.audio_capture_engine.list_input_devices()?)
     }
 
     /// Inspecte les métadonnées techniques d'une ressource audio importée.

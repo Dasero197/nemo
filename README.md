@@ -28,7 +28,7 @@ Premier incrément Phase 1 livré :
 
 Incréments Phase 2 livrés après le POC ASR initial : contexte initial et lexique facultatifs pour Whisper (Patch 007), progression observable des traitements FFmpeg/Whisper et sortie NDJSON (Patch 008), puis correction humaine des segments avec révisions approuvées immuables et indexation FTS5 mise à jour (Patch 009).
 
-Non livré et volontairement non simulé : import interactif, extraction PDF/OCR, capture micro CPAL, débruitage, benchmark comparatif des modèles sur des extraits réels, intégration `whisper-rs`, digest IA, revue, quiz, web local et sauvegarde/restauration. La Phase 2 reste donc ouverte tant que la capture, les mesures ASR et l'évaluation audio prévues par la spécification ne sont pas terminées.
+Non livré et volontairement non simulé : capture de flux micro CPAL (seule l’énumération des périphériques est livrée), récupération crash-safe, extraction PDF/OCR, débruitage, benchmark comparatif des modèles sur des extraits réels, intégration `whisper-rs`, digest IA, revue, quiz, web local et sauvegarde/restauration. La Phase 2 reste donc ouverte tant que la capture, les mesures ASR et l'évaluation audio prévues par la spécification ne sont pas terminées.
 
 ## Prérequis
 
@@ -36,6 +36,7 @@ Non livré et volontairement non simulé : import interactif, extraction PDF/OCR
 - Rust avec `rustfmt` et `clippy` (Edition 2024 ; MSRV déclarée 1.85) ;
 - Git ;
 - FFmpeg et FFprobe dans `PATH` pour les commandes `nemo audio` et `nemo transcribe` ;
+- `libasound2-dev` sur Ubuntu pour compiler le backend CPAL de découverte/capture audio ;
 - `whisper-cli` dans `PATH` et un modèle GGML téléchargé explicitement pour `nemo transcribe` ;
 - CMake, un compilateur C/C++ et Git uniquement pour construire whisper.cpp avec le script fourni ;
 - Python 3 facultatif pour certains scripts/outils de développement.
@@ -134,6 +135,18 @@ Le vault sépare les sources et artefacts versionnables de sa base active : `.ne
 
 La licence de distribution de Nemo n'est pas définie par le cahier des charges. Aucun octroi de licence n'est présumé dans ce socle ; choisir explicitement une licence avant publication ou redistribution.
 
+
+## Périphériques audio (Phase 2 — incrément 010-A)
+
+Lister les sources d'entrée visibles par le système sans démarrer d'enregistrement :
+
+```bash
+nemo audio devices
+nemo --json audio devices
+```
+
+L'identifiant stable est fourni par le backend lorsque disponible. La capture et la récupération
+crash-safe sont ajoutées dans les sous-incréments suivants.
 
 ## Recherche locale (Phase 1)
 
