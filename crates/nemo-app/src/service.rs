@@ -111,6 +111,54 @@ pub struct AudioCaptureOutcome {
     pub manifest_path: String,
 }
 
+/// Rapport de découverte des artefacts de capture qui nécessitent une décision explicite.
+#[derive(Debug, Clone, Serialize)]
+pub struct AudioCaptureRecoveryReport {
+    pub candidates: Vec<AudioCaptureRecoveryCandidate>,
+    pub issues: Vec<AudioCaptureRecoveryIssue>,
+}
+
+/// Capture partielle ou finalisée qui peut être inspectée avant import.
+#[derive(Debug, Clone, Serialize)]
+pub struct AudioCaptureRecoveryCandidate {
+    pub capture_id: String,
+    pub manifest_state: String,
+    pub artifact_kind: String,
+    pub artifact_path: String,
+    pub session_id: String,
+    pub session_title: String,
+    pub source_kind: String,
+    pub started_at: String,
+    pub device_name: String,
+    pub sample_rate_hz: u32,
+    pub channels: u16,
+    pub frames_recoverable: u64,
+    pub duration_ms: u64,
+    pub size_bytes: u64,
+    pub job_reference: String,
+    pub job_state: Option<String>,
+    pub recoverable: bool,
+    pub warning: Option<String>,
+}
+
+/// Problème localisé pendant le balayage des répertoires de capture.
+#[derive(Debug, Clone, Serialize)]
+pub struct AudioCaptureRecoveryIssue {
+    pub capture_id: String,
+    pub message: String,
+}
+
+/// Résultat d'un import explicite d'une capture après récupération.
+#[derive(Debug, Clone, Serialize)]
+pub struct AudioCaptureRecoveryOutcome {
+    pub capture_id: String,
+    pub recovered_from_partial: bool,
+    pub frames_recovered: u64,
+    pub duration_ms: u64,
+    pub ingest: IngestOutcome,
+    pub manifest_path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AudioCaptureManifest {
     schema_version: u32,
@@ -1020,7 +1068,7 @@ impl NemoApp {
             return Err(CoreError::Conflict(message.to_owned()).into());
         }
 
-        capture.manifest.state = "ready".to_owned();
+        capture.manifest.state = "importing".to_owned();
         capture.manifest.device_id = audio.device_id.clone();
         capture.manifest.device_name.clone_from(&audio.device_name);
         capture.manifest.input_sample_format.clone_from(&audio.input_sample_format);
@@ -1038,13 +1086,24 @@ impl NemoApp {
             RunValidationState::Valid,
         )?;
 
-        let ingest = self.ingest_add(
+        let ingest = match self.ingest_add(
             &expected_ready,
             &capture.manifest.source_kind,
             None,
             Some(&capture.manifest.session_id),
-        )?;
+        ) {
+            Ok(ingest) => ingest,
+            Err(error) => {
+                capture.manifest.state = "ready".to_owned();
+                capture.manifest.process_id = 0;
+                capture.manifest.failure = Some(format!("import en attente : {error}"));
+                capture.manifest.updated_at = Utc::now().to_rfc3339();
+                let _manifest_result = self.write_audio_capture_manifest(&capture.manifest);
+                return Err(error);
+            }
+        };
         capture.manifest.state = "imported".to_owned();
+        capture.manifest.process_id = 0;
         capture.manifest.material_id = Some(ingest.material.id.to_string());
         capture.manifest.material_path = Some(ingest.material.stored_path.clone());
         capture.manifest.updated_at = Utc::now().to_rfc3339();
@@ -1062,6 +1121,494 @@ impl NemoApp {
             audio,
             ingest,
             manifest_path: capture.manifest.manifest_path,
+        })
+    }
+
+    /// Découvre les captures partial/ready et remet les opérations orphelines dans un état récupérable.
+    /// Aucun fichier n'est importé par cette opération de découverte.
+    pub fn list_audio_capture_recoveries(
+        &self,
+        session_reference: Option<&str>,
+    ) -> Result<AudioCaptureRecoveryReport, AppError> {
+        let session_filter = session_reference
+            .map(|reference| self.resolve_session(reference).map(|session| session.id.to_string()))
+            .transpose()?;
+        let captures_relative = Path::new(".nemo").join("captures");
+        let captures_root = self.vault.resolve_relative(&captures_relative)?;
+        if !captures_root.exists() {
+            return Ok(AudioCaptureRecoveryReport { candidates: Vec::new(), issues: Vec::new() });
+        }
+        let root_metadata = fs::symlink_metadata(&captures_root).map_err(|error| CoreError::External {
+            component: "audio-capture-recovery",
+            operation: "inspect_capture_root",
+            message: error.to_string(),
+        })?;
+        if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
+            return Err(CoreError::Conflict("le répertoire de capture n'est pas un dossier sûr".to_owned()).into());
+        }
+
+        let entries = fs::read_dir(&captures_root).map_err(|error| CoreError::External {
+            component: "audio-capture-recovery",
+            operation: "read_capture_root",
+            message: error.to_string(),
+        })?;
+        let mut report = AudioCaptureRecoveryReport { candidates: Vec::new(), issues: Vec::new() };
+
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    report.issues.push(AudioCaptureRecoveryIssue {
+                        capture_id: "<inconnu>".to_owned(),
+                        message: format!("lecture d'une entrée de capture impossible : {error}"),
+                    });
+                    continue;
+                }
+            };
+            let capture_id = entry.file_name().to_string_lossy().into_owned();
+            let entry_type = match entry.file_type() {
+                Ok(value) => value,
+                Err(error) => {
+                    report.issues.push(AudioCaptureRecoveryIssue {
+                        capture_id,
+                        message: format!("type d'entrée illisible : {error}"),
+                    });
+                    continue;
+                }
+            };
+            if !entry_type.is_dir() || entry_type.is_symlink() || Uuid::parse_str(&capture_id).is_err() {
+                continue;
+            }
+
+            let directory_relative = captures_relative.join(&capture_id);
+            let manifest_relative = directory_relative.join("capture.json");
+            let manifest_path = match self.vault.resolve_relative(&manifest_relative) {
+                Ok(path) => path,
+                Err(error) => {
+                    report.issues.push(AudioCaptureRecoveryIssue {
+                        capture_id,
+                        message: format!("chemin de manifeste non sûr : {error}"),
+                    });
+                    continue;
+                }
+            };
+            let manifest_bytes = match fs::read(&manifest_path) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    report.issues.push(AudioCaptureRecoveryIssue {
+                        capture_id,
+                        message: format!("lecture du manifeste impossible : {error}"),
+                    });
+                    continue;
+                }
+            };
+            let mut manifest: AudioCaptureManifest = match serde_json::from_slice(&manifest_bytes) {
+                Ok(value) => value,
+                Err(error) => {
+                    report.issues.push(AudioCaptureRecoveryIssue {
+                        capture_id,
+                        message: format!("manifeste JSON invalide : {error}"),
+                    });
+                    continue;
+                }
+            };
+            if manifest.schema_version != 1
+                || manifest.artifact_kind != "audio_capture"
+                || manifest.capture_id != capture_id
+                || manifest.manifest_path != manifest_relative.to_string_lossy().replace('\\', "/")
+                || manifest.partial_path != directory_relative.join("capture.partial.wav").to_string_lossy().replace('\\', "/")
+                || manifest.ready_path != directory_relative.join("capture.ready.wav").to_string_lossy().replace('\\', "/")
+            {
+                report.issues.push(AudioCaptureRecoveryIssue {
+                    capture_id,
+                    message: "version, identité ou chemins du manifeste incohérents".to_owned(),
+                });
+                continue;
+            }
+            if manifest.state == "imported" {
+                // Une interruption après la persistance du manifeste mais avant le
+                // nettoyage du staging ne doit pas laisser un artefact orphelin.
+                if let Some(expected_hash) = manifest.sha256.as_deref() {
+                    for relative in [&manifest.ready_path, &manifest.partial_path] {
+                        let artifact_path = self.vault.resolve_relative(relative)?;
+                        if safe_regular_file_exists(&artifact_path) {
+                            match Vault::fingerprint_file(&artifact_path) {
+                                Ok(fingerprint) if fingerprint.sha256 == expected_hash => {
+                                    self.vault.remove_file(relative)?;
+                                }
+                                Ok(_) => report.issues.push(AudioCaptureRecoveryIssue {
+                                    capture_id: capture_id.clone(),
+                                    message: "staging déjà importé mais empreinte différente ; fichier conservé".to_owned(),
+                                }),
+                                Err(error) => report.issues.push(AudioCaptureRecoveryIssue {
+                                    capture_id: capture_id.clone(),
+                                    message: format!("nettoyage du staging importé impossible : {error}"),
+                                }),
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if !matches!(manifest.state.as_str(), "recording" | "paused" | "interrupted" | "importing" | "ready" | "failed") {
+                report.issues.push(AudioCaptureRecoveryIssue {
+                    capture_id,
+                    message: format!("état de capture non pris en charge : {}", manifest.state),
+                });
+                continue;
+            }
+            if let Some(session_id) = &session_filter {
+                if &manifest.session_id != session_id {
+                    continue;
+                }
+            }
+
+            let mut warning = None;
+            let creator_is_alive = matches!(manifest.state.as_str(), "recording" | "paused" | "interrupted" | "importing")
+                && capture_process_is_running_nemo(manifest.process_id);
+            if creator_is_alive {
+                warning = Some("le processus Nemo créateur est encore actif ; aucune récupération concurrente n'est autorisée".to_owned());
+            } else if matches!(manifest.state.as_str(), "recording" | "paused" | "importing") {
+                if manifest.state == "importing" {
+                    // L'audio est déjà finalisé ; seul le processus d'import a été interrompu.
+                    manifest.state = "ready".to_owned();
+                    manifest.process_id = 0;
+                    manifest.failure.get_or_insert_with(|| "processus Nemo terminé pendant l'import ; reprise idempotente possible".to_owned());
+                } else {
+                    manifest.state = "interrupted".to_owned();
+                    manifest.failure.get_or_insert_with(|| "processus Nemo terminé avant la finalisation".to_owned());
+                }
+                manifest.updated_at = Utc::now().to_rfc3339();
+                if let Err(error) = self.write_audio_capture_manifest(&manifest) {
+                    report.issues.push(AudioCaptureRecoveryIssue {
+                        capture_id: capture_id.clone(),
+                        message: format!("mise à jour du manifeste interrompu impossible : {error}"),
+                    });
+                    continue;
+                }
+            }
+
+            // Le manifeste ne peut pas autoriser l'interruption d'un autre job/run.
+            // Un retry peut exister après l'interruption de la tentative référencée.
+            let (job_reference, job_state) = match self.show_processing_job(&manifest.job_id) {
+                Ok(details) => {
+                    let job_reference = details.job.id.short_ref();
+                    let job_state = details.job.state.to_string();
+                    match find_matching_audio_capture_run(&manifest, &details) {
+                        Some(run) => {
+                            if run.state == ProcessingRunState::Running && !creator_is_alive {
+                                let latest_is_manifest_run = details.runs.last()
+                                    .is_some_and(|latest| latest.id == run.id);
+                                if details.job.state == JobState::Running && latest_is_manifest_run {
+                                    let failure = ProcessingFailure::new(
+                                        "audio_capture_process_interrupted",
+                                        "le processus ayant ouvert la capture n'est plus actif ; run conservé pour récupération",
+                                    )?;
+                                    if let Err(error) = self.interrupt_processing_job(&manifest.job_id, Some(failure)) {
+                                        warning = Some(format!("run encore actif mais impossible à marquer interrupted : {error}"));
+                                    }
+                                } else {
+                                    warning = Some("le run de capture est encore actif mais n'est pas la tentative courante ; récupération différée".to_owned());
+                                }
+                            } else if matches!(manifest.state.as_str(), "interrupted")
+                                && run.state == ProcessingRunState::Running
+                            {
+                                warning = Some("le manifeste est interrompu mais le run reste actif ; récupération différée".to_owned());
+                            }
+                            let current_state = self.show_processing_job(&manifest.job_id)
+                                .map(|value| value.job.state.to_string())
+                                .unwrap_or(job_state);
+                            (job_reference, Some(current_state))
+                        }
+                        None => {
+                            warning = Some("le manifeste ne correspond pas au type, à la séance ou au run du job référencé".to_owned());
+                            (job_reference, Some(job_state))
+                        }
+                    }
+                }
+                Err(error) => {
+                    warning.get_or_insert_with(|| format!("job associé introuvable ou illisible : {error}"));
+                    (manifest.job_id.clone(), None)
+                }
+            };
+
+            if SourceKind::from_str(&manifest.source_kind).is_err() {
+                warning.get_or_insert_with(|| "source_kind du manifeste inconnu ; import refusé".to_owned());
+            }
+            match self.resolve_session(&manifest.session_id) {
+                Ok(session) if session.course_id.to_string() == manifest.course_id
+                    && session.status != SessionStatus::Archived => {
+                    match self.repository.get_course(session.course_id)? {
+                        Some(course) if course.status != CourseStatus::Archived => {}
+                        _ => {
+                            warning.get_or_insert_with(|| "le cours associé est absent ou archivé".to_owned());
+                        }
+                    }
+                }
+                Ok(_) => {
+                    warning.get_or_insert_with(|| "la séance est archivée ou ne correspond pas au cours du manifeste".to_owned());
+                }
+                Err(error) => {
+                    warning.get_or_insert_with(|| format!("la séance du manifeste est introuvable : {error}"));
+                }
+            }
+
+            let ready_path = match self.vault.resolve_relative(&manifest.ready_path) {
+                Ok(path) => path,
+                Err(error) => {
+                    report.issues.push(AudioCaptureRecoveryIssue {
+                        capture_id: capture_id.clone(),
+                        message: format!("chemin ready non sûr : {error}"),
+                    });
+                    continue;
+                }
+            };
+            let partial_path = match self.vault.resolve_relative(&manifest.partial_path) {
+                Ok(path) => path,
+                Err(error) => {
+                    report.issues.push(AudioCaptureRecoveryIssue {
+                        capture_id: capture_id.clone(),
+                        message: format!("chemin partial non sûr : {error}"),
+                    });
+                    continue;
+                }
+            };
+            let artifact = if safe_regular_file_exists(&ready_path) {
+                Some(("ready", ready_path, manifest.ready_path.clone()))
+            } else if safe_regular_file_exists(&partial_path) {
+                Some(("partial", partial_path, manifest.partial_path.clone()))
+            } else {
+                None
+            };
+            let Some((artifact_kind, artifact_path, relative_path)) = artifact else {
+                report.issues.push(AudioCaptureRecoveryIssue {
+                    capture_id,
+                    message: "aucun fichier capture.partial.wav ou capture.ready.wav récupérable".to_owned(),
+                });
+                continue;
+            };
+
+            let wav_info = match inspect_recovery_pcm16_wav(&artifact_path, artifact_kind == "partial") {
+                Ok(info) => info,
+                Err(error) => {
+                    report.issues.push(AudioCaptureRecoveryIssue {
+                        capture_id,
+                        message: format!("WAV non récupérable : {error}"),
+                    });
+                    continue;
+                }
+            };
+
+
+            let expected_manifest_sha = manifest.sha256.as_deref();
+            if artifact_kind == "ready" {
+                if let Some(expected) = expected_manifest_sha {
+                    match Vault::fingerprint_file(&artifact_path) {
+                        Ok(fingerprint) if fingerprint.sha256 == expected => {}
+                        Ok(_) => {
+                            warning.get_or_insert_with(|| "empreinte du fichier ready différente du manifeste".to_owned());
+                        }
+                        Err(error) => {
+                            warning.get_or_insert_with(|| format!("empreinte impossible à vérifier : {error}"));
+                        }
+                    }
+                }
+            }
+            let recoverable = !creator_is_alive && warning.is_none();
+            let duration_ms = wav_info.frames.saturating_mul(1_000) / u64::from(wav_info.sample_rate_hz);
+            report.candidates.push(AudioCaptureRecoveryCandidate {
+                capture_id,
+                manifest_state: manifest.state,
+                artifact_kind: artifact_kind.to_owned(),
+                artifact_path: relative_path,
+                session_id: manifest.session_id,
+                session_title: manifest.session_title,
+                source_kind: manifest.source_kind,
+                started_at: manifest.started_at,
+                device_name: manifest.device_name,
+                sample_rate_hz: wav_info.sample_rate_hz,
+                channels: wav_info.channels,
+                frames_recoverable: wav_info.frames,
+                duration_ms,
+                size_bytes: wav_info.checkpoint_size,
+                job_reference,
+                job_state,
+                recoverable,
+                warning,
+            });
+        }
+
+        report.candidates.sort_by(|left, right| left.started_at.cmp(&right.started_at));
+        Ok(report)
+    }
+
+    /// Importe explicitement une capture partial/ready après inspection et validation.
+    /// Le run d'origine n'est jamais réécrit : un run encore actif est interrompu lors de la découverte.
+    pub fn recover_audio_capture(
+        &self,
+        capture_id: &str,
+    ) -> Result<AudioCaptureRecoveryOutcome, AppError> {
+        let report = self.list_audio_capture_recoveries(None)?;
+        let candidate = report.candidates.into_iter()
+            .find(|candidate| candidate.capture_id == capture_id)
+            .ok_or_else(|| CoreError::NotFound {
+                entity: "capture récupérable",
+                reference: capture_id.to_owned(),
+            })?;
+        if !candidate.recoverable {
+            return Err(CoreError::Conflict(candidate.warning.unwrap_or_else(|| {
+                "cette capture ne peut pas être importée en l'état".to_owned()
+            })).into());
+        }
+
+        let directory_relative = Path::new(".nemo").join("captures").join(capture_id);
+        let manifest_relative = directory_relative.join("capture.json");
+        let manifest_path = self.vault.resolve_relative(&manifest_relative)?;
+        let manifest_bytes = fs::read(&manifest_path).map_err(|error| CoreError::External {
+            component: "audio-capture-recovery",
+            operation: "read_manifest_for_import",
+            message: error.to_string(),
+        })?;
+        let mut manifest: AudioCaptureManifest = serde_json::from_slice(&manifest_bytes)
+            .map_err(|error| CoreError::Persistence(format!("manifeste de capture invalide : {error}")))?;
+        let expected_directory = Path::new(".nemo").join("captures").join(capture_id);
+        let expected_manifest = expected_directory.join("capture.json").to_string_lossy().replace('\\', "/");
+        let expected_partial = expected_directory.join("capture.partial.wav").to_string_lossy().replace('\\', "/");
+        let expected_ready = expected_directory.join("capture.ready.wav").to_string_lossy().replace('\\', "/");
+        if manifest.capture_id != capture_id
+            || manifest.schema_version != 1
+            || manifest.artifact_kind != "audio_capture"
+            || manifest.manifest_path != expected_manifest
+            || manifest.partial_path != expected_partial
+            || manifest.ready_path != expected_ready
+            || !matches!(manifest.state.as_str(), "interrupted" | "ready" | "failed")
+        {
+            return Err(CoreError::Conflict("identité, version, état ou chemins du manifeste invalides".to_owned()).into());
+        }
+        SourceKind::from_str(&manifest.source_kind)?;
+        let session = self.resolve_session(&manifest.session_id)?;
+        if session.course_id.to_string() != manifest.course_id || session.status == SessionStatus::Archived {
+            return Err(CoreError::Conflict("la séance du manifeste ne correspond plus au cours ou est archivée".to_owned()).into());
+        }
+        let course = self.repository.get_course(session.course_id)?.ok_or_else(|| CoreError::NotFound {
+            entity: "cours", reference: manifest.course_id.clone(),
+        })?;
+        if course.status == CourseStatus::Archived {
+            return Err(CoreError::Conflict("le cours associé à la capture est archivé".to_owned()).into());
+        }
+        let job_details = self.show_processing_job(&manifest.job_id)?;
+        let matching_run = find_matching_audio_capture_run(&manifest, &job_details)
+            .ok_or_else(|| CoreError::Conflict("le manifeste ne correspond pas au type, à la séance ou au run du job référencé".to_owned()))?;
+        // Le job peut déjà porter une nouvelle tentative. Seul le run référencé
+        // par ce manifeste doit être terminé pour autoriser cette récupération.
+        if matching_run.state == ProcessingRunState::Running {
+            return Err(CoreError::Conflict("le run de capture référencé est encore actif ; récupération refusée".to_owned()).into());
+        }
+        if candidate.artifact_path != if candidate.artifact_kind == "partial" { expected_partial } else { expected_ready } {
+            return Err(CoreError::Conflict("l'artefact candidat ne correspond pas au manifeste relu".to_owned()).into());
+        }
+        manifest.state = "importing".to_owned();
+        manifest.process_id = std::process::id();
+        manifest.updated_at = Utc::now().to_rfc3339();
+        self.write_audio_capture_manifest(&manifest)?;
+
+        let recovered_from_partial = candidate.artifact_kind == "partial";
+        let source_relative = if recovered_from_partial {
+            Path::new(&manifest.partial_path)
+        } else {
+            Path::new(&manifest.ready_path)
+        };
+        let source_path = self.vault.resolve_relative(source_relative)?;
+        let wav_info = inspect_recovery_pcm16_wav(&source_path, recovered_from_partial)?;
+        let ready_relative = Path::new(&manifest.ready_path);
+        let ready_path = self.vault.resolve_relative(ready_relative)?;
+        if recovered_from_partial {
+            if ready_path.exists() {
+                return Err(CoreError::Conflict("le fichier ready existe déjà ; aucune récupération ne l'écrasera".to_owned()).into());
+            }
+            let file = fs::OpenOptions::new().write(true).open(&source_path)
+                .map_err(|error| CoreError::External {
+                    component: "audio-capture-recovery", operation: "open_partial_for_truncate", message: error.to_string(),
+                })?;
+            file.set_len(wav_info.checkpoint_size).map_err(|error| CoreError::External {
+                component: "audio-capture-recovery", operation: "truncate_uncheckpointed_tail", message: error.to_string(),
+            })?;
+            file.sync_all().map_err(|error| CoreError::External {
+                component: "audio-capture-recovery", operation: "sync_recovered_partial", message: error.to_string(),
+            })?;
+            fs::hard_link(&source_path, &ready_path).map_err(|error| CoreError::External {
+                component: "audio-capture-recovery", operation: "publish_recovered_ready_without_overwrite", message: error.to_string(),
+            })?;
+            fs::remove_file(&source_path).map_err(|error| CoreError::External {
+                component: "audio-capture-recovery", operation: "remove_recovered_partial_link", message: error.to_string(),
+            })?;
+            if let Some(parent) = ready_path.parent() {
+                if let Ok(directory) = fs::File::open(parent) {
+                    directory.sync_all().map_err(|error| CoreError::External {
+                        component: "audio-capture-recovery", operation: "sync_recovered_directory", message: error.to_string(),
+                    })?;
+                }
+            }
+        }
+
+        let wav_info = inspect_recovery_pcm16_wav(&ready_path, false)?;
+        let fingerprint = Vault::fingerprint_file(&ready_path)?;
+        if !recovered_from_partial {
+            if let Some(expected_hash) = manifest.sha256.as_deref() {
+                if expected_hash != fingerprint.sha256 {
+                    return Err(CoreError::Conflict("empreinte du fichier ready différente de celle du manifeste".to_owned()).into());
+                }
+            }
+        }
+        manifest.state = "importing".to_owned();
+        manifest.frames_written = wav_info.frames;
+        manifest.sample_rate_hz = wav_info.sample_rate_hz;
+        manifest.channels = wav_info.channels;
+        manifest.duration_ms = Some(wav_info.frames.saturating_mul(1_000) / u64::from(wav_info.sample_rate_hz));
+        manifest.size_bytes = Some(fingerprint.size_bytes);
+        manifest.sha256 = Some(fingerprint.sha256);
+        manifest.updated_at = Utc::now().to_rfc3339();
+        self.write_audio_capture_manifest(&manifest)?;
+
+        let ingest = match self.ingest_add(
+            &ready_path,
+            &manifest.source_kind,
+            None,
+            Some(&manifest.session_id),
+        ) {
+            Ok(ingest) => ingest,
+            Err(error) => {
+                manifest.state = "ready".to_owned();
+                manifest.process_id = 0;
+                manifest.failure = Some(format!("import de récupération en attente : {error}"));
+                manifest.updated_at = Utc::now().to_rfc3339();
+                let _manifest_result = self.write_audio_capture_manifest(&manifest);
+                return Err(error);
+            }
+        };
+        manifest.state = "imported".to_owned();
+        manifest.process_id = 0;
+        manifest.failure = None;
+        manifest.material_id = Some(ingest.material.id.to_string());
+        manifest.material_path = Some(ingest.material.stored_path.clone());
+        manifest.updated_at = Utc::now().to_rfc3339();
+        self.write_audio_capture_manifest(&manifest)?;
+        self.vault.remove_file(&manifest.ready_path)?;
+        let partial_path = self.vault.resolve_relative(&manifest.partial_path)?;
+        if safe_regular_file_exists(&partial_path)
+            && Vault::fingerprint_file(&partial_path)
+                .is_ok_and(|partial_fingerprint| Some(partial_fingerprint.sha256.as_str()) == manifest.sha256.as_deref())
+        {
+            self.vault.remove_file(&manifest.partial_path)?;
+        }
+
+        Ok(AudioCaptureRecoveryOutcome {
+            capture_id: capture_id.to_owned(),
+            recovered_from_partial,
+            frames_recovered: wav_info.frames,
+            duration_ms: manifest.duration_ms.unwrap_or(0),
+            ingest,
+            manifest_path: manifest.manifest_path,
         })
     }
 
@@ -2327,6 +2874,131 @@ impl NemoApp {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct RecoveryWavInfo {
+    sample_rate_hz: u32,
+    channels: u16,
+    frames: u64,
+    checkpoint_size: u64,
+}
+
+fn find_matching_audio_capture_run<'a>(
+    manifest: &AudioCaptureManifest,
+    details: &'a ProcessingJobDetails,
+) -> Option<&'a ProcessingRun> {
+    if details.job.id.to_string() != manifest.job_id
+        || details.job.job_type != ProcessingJobType::AudioCapture
+        || details.job.target.target_type() != "session"
+        || details.job.target.target_id() != manifest.session_id
+    {
+        return None;
+    }
+    details.runs.iter().find(|run| {
+        run.id.to_string() == manifest.run_id
+            && run.job_id == details.job.id
+            && run.engine == "cpal"
+            && run.input_manifest_path == manifest.manifest_path
+    })
+}
+
+fn safe_regular_file_exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+}
+
+fn capture_process_is_running_nemo(process_id: u32) -> bool {
+    if process_id == 0 {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let command_path = format!("/proc/{process_id}/cmdline");
+        let Ok(command_line) = fs::read(command_path) else {
+            return false;
+        };
+        let executable = command_line.split(|byte| *byte == 0).next().unwrap_or_default();
+        let executable = String::from_utf8_lossy(executable);
+        Path::new(executable.as_ref())
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy() == "nemo")
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        // `kill -0` vérifie l'existence du PID sans envoyer de signal.
+        Command::new("/bin/kill")
+            .arg("-0")
+            .arg(process_id.to_string())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+    #[cfg(windows)]
+    {
+        let filter = format!("PID eq {process_id}");
+        let Ok(output) = Command::new("tasklist")
+            .args(["/FI", filter.as_str(), "/FO", "CSV", "/NH"])
+            .output()
+        else {
+            // En cas d'impossibilité de vérifier, bloquer par prudence la récupération.
+            return true;
+        };
+        let expected_pid = process_id.to_string();
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .any(|line| line.split(',').any(|field| field.trim().trim_matches('"') == expected_pid))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        // Ne jamais récupérer un fichier tant que la vivacité du créateur est inconnue.
+        true
+    }
+}
+
+/// Lit le dernier checkpoint durable d'un WAV PCM16. Un partiel peut contenir
+/// une queue non checkpointée après la longueur annoncée dans son en-tête.
+fn inspect_recovery_pcm16_wav(path: &Path, allow_uncheckpointed_tail: bool) -> Result<RecoveryWavInfo, AppError> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| CoreError::External {
+        component: "audio-capture-recovery", operation: "inspect_wav_metadata", message: error.to_string(),
+    })?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(CoreError::Conflict("l'artefact de capture n'est pas un fichier régulier".to_owned()).into());
+    }
+    let mut file = fs::File::open(path).map_err(|error| CoreError::External {
+        component: "audio-capture-recovery", operation: "open_wav", message: error.to_string(),
+    })?;
+    let mut header = [0_u8; 44];
+    file.read_exact(&mut header).map_err(|error| CoreError::Conflict(format!("en-tête WAV incomplet : {error}")))?;
+    let file_size = metadata.len();
+    let channels = u16::from_le_bytes([header[22], header[23]]);
+    let sample_rate_hz = u32::from_le_bytes([header[24], header[25], header[26], header[27]]);
+    let block_align = u16::from_le_bytes([header[32], header[33]]);
+    let data_size = u32::from_le_bytes([header[40], header[41], header[42], header[43]]);
+    let checkpoint_size = 44_u64.saturating_add(u64::from(data_size));
+    let expected_block_align = channels.saturating_mul(2);
+    let header_valid = &header[0..4] == b"RIFF"
+        && &header[8..12] == b"WAVE"
+        && &header[12..16] == b"fmt "
+        && u32::from_le_bytes([header[16], header[17], header[18], header[19]]) == 16
+        && u16::from_le_bytes([header[20], header[21]]) == 1
+        && channels > 0
+        && channels <= 64
+        && sample_rate_hz > 0
+        && u32::from_le_bytes([header[28], header[29], header[30], header[31]])
+            == sample_rate_hz.saturating_mul(u32::from(channels)).saturating_mul(2)
+        && block_align == expected_block_align
+        && u16::from_le_bytes([header[34], header[35]]) == 16
+        && &header[36..40] == b"data"
+        && u64::from(u32::from_le_bytes([header[4], header[5], header[6], header[7]])) + 8
+            == checkpoint_size
+        && data_size > 0
+        && data_size % u32::from(expected_block_align) == 0
+        && file_size >= checkpoint_size
+        && (allow_uncheckpointed_tail || file_size == checkpoint_size);
+    if !header_valid {
+        return Err(CoreError::Conflict("le WAV n'est pas un PCM16 cohérent au dernier checkpoint".to_owned()).into());
+    }
+    let frames = u64::from(data_size) / u64::from(expected_block_align);
+    Ok(RecoveryWavInfo { sample_rate_hz, channels, frames, checkpoint_size })
+}
+
 fn validate_pcm_capture_wav(path: &Path, result: &AudioCaptureResult) -> Result<(), AppError> {
     let mut file = fs::File::open(path).map_err(|error| CoreError::External {
         component: "audio-capture",
@@ -3097,6 +3769,139 @@ mod tests {
             app.show_processing_job(&started.job_reference)?.job.state,
             nemo_domain::JobState::Succeeded,
         );
+        Ok(())
+    }
+
+    #[test]
+    fn orphaned_partial_capture_is_listed_imported_and_keeps_original_run_interrupted()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::DEFAULT_TIMEZONE)?;
+        let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Récupération audio", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let (started, capture) = app.begin_audio_capture(
+            &session.id.short_ref(),
+            "professor_lecture",
+            None,
+        )?;
+        drop(capture);
+
+        let report = app.list_audio_capture_recoveries(Some(&session.id.short_ref()))?;
+        assert!(report.issues.is_empty());
+        assert_eq!(report.candidates.len(), 1);
+        let candidate = &report.candidates[0];
+        assert_eq!(candidate.capture_id, started.capture_id);
+        assert_eq!(candidate.artifact_kind, "partial");
+        assert_eq!(candidate.frames_recoverable, 16);
+        assert_eq!(candidate.manifest_state, "interrupted");
+        assert!(candidate.recoverable);
+
+        let before_import = app.show_processing_job(&started.job_reference)?;
+        assert_eq!(before_import.job.state, nemo_domain::JobState::Interrupted);
+        assert_eq!(before_import.runs[0].state, nemo_domain::ProcessingRunState::Interrupted);
+
+        let recovered = app.recover_audio_capture(&started.capture_id)?;
+        assert!(recovered.recovered_from_partial);
+        assert_eq!(recovered.frames_recovered, 16);
+        assert!(recovered.ingest.created);
+        assert!(recovered.ingest.session_linked);
+        assert!(app.vault().resolve_relative(&recovered.ingest.material.stored_path)?.is_file());
+
+        let after_import = app.show_processing_job(&started.job_reference)?;
+        assert_eq!(after_import.job.state, nemo_domain::JobState::Interrupted);
+        assert_eq!(after_import.runs[0].state, nemo_domain::ProcessingRunState::Interrupted);
+        let ready = app.vault().resolve_relative(
+            format!(".nemo/captures/{}/capture.ready.wav", started.capture_id),
+        )?;
+        let partial = app.vault().resolve_relative(
+            format!(".nemo/captures/{}/capture.partial.wav", started.capture_id),
+        )?;
+        assert!(!ready.exists());
+        assert!(!partial.exists());
+        let manifest_path = app.vault().resolve_relative(&recovered.manifest_path)?;
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest_path)?)?;
+        assert_eq!(manifest["state"].as_str(), Some("imported"));
+        let expected_material_id = recovered.ingest.material.id.to_string();
+        assert_eq!(manifest["material_id"].as_str(), Some(expected_material_id.as_str()));
+        Ok(())
+    }
+
+    #[test]
+    fn orphaned_paused_capture_is_recoverable_without_reopening_its_run()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::DEFAULT_TIMEZONE)?;
+        let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Capture en pause", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let (started, mut capture) = app.begin_audio_capture(
+            &session.id.short_ref(),
+            "professor_lecture",
+            None,
+        )?;
+        app.pause_audio_capture(&mut capture)?;
+        drop(capture);
+
+        let report = app.list_audio_capture_recoveries(Some(&session.id.short_ref()))?;
+        assert_eq!(report.candidates.len(), 1);
+        assert_eq!(report.candidates[0].manifest_state, "interrupted");
+        assert!(report.candidates[0].recoverable);
+        let before = app.show_processing_job(&started.job_reference)?;
+        assert_eq!(before.job.state, nemo_domain::JobState::Interrupted);
+        assert_eq!(before.runs[0].state, nemo_domain::ProcessingRunState::Interrupted);
+
+        let recovered = app.recover_audio_capture(&started.capture_id)?;
+        assert!(recovered.ingest.session_linked);
+        let after = app.show_processing_job(&started.job_reference)?;
+        assert_eq!(after.job.state, nemo_domain::JobState::Interrupted);
+        assert_eq!(after.runs[0].state, nemo_domain::ProcessingRunState::Interrupted);
+        Ok(())
+    }
+
+    #[test]
+    fn abandoned_importing_capture_returns_to_ready_and_remains_idempotently_recoverable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::DEFAULT_TIMEZONE)?;
+        let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Import interrompu", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let (started, capture) = app.begin_audio_capture(
+            &session.id.short_ref(),
+            "professor_lecture",
+            None,
+        )?;
+        drop(capture);
+
+        let manifest_path = app.vault().resolve_relative(&started.manifest_path)?;
+        let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+        manifest["state"] = serde_json::Value::String("importing".to_owned());
+        manifest["process_id"] = serde_json::Value::from(0_u32);
+        std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+
+        let report = app.list_audio_capture_recoveries(Some(&session.id.short_ref()))?;
+        assert_eq!(report.candidates.len(), 1);
+        assert_eq!(report.candidates[0].manifest_state, "ready");
+        assert!(report.candidates[0].recoverable);
+        assert_eq!(
+            app.show_processing_job(&started.job_reference)?.job.state,
+            nemo_domain::JobState::Interrupted,
+        );
+
+        let recovered = app.recover_audio_capture(&started.capture_id)?;
+        assert!(recovered.ingest.session_linked);
+        assert!(recovered.recovered_from_partial);
+        let second_report = app.list_audio_capture_recoveries(Some(&session.id.short_ref()))?;
+        assert!(second_report.candidates.is_empty());
+        let material = app.show_material(&recovered.ingest.material.id.short_ref())?;
+        assert_eq!(material.sha256, recovered.ingest.material.sha256);
         Ok(())
     }
 

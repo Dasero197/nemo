@@ -1,7 +1,7 @@
 # Patch 010 — Capture audio locale CPAL et récupération crash-safe
 
-**Statut :** 010-A livré ; 010-B validé automatiquement sur Fedora 44 (86 tests workspace, Clippy strict et rustdoc réussis) ; validation manuelle du microphone et 010-C (orchestration/récupération) restants
-**Base de code :** `63a0063` + spécification 010 versionnée dans `d8274a3` (`patch/phase2-audio-capture`)
+**Statut :** 010-A, 010-B et 010-C1 validés sur Fedora ; 010-C2 (CLI record/recover et récupération explicite) implémenté dans un patch en attente de validation cible ; test manuel du microphone et benchmarks ASR/débruitage restants
+**Base de code :** `6952208` (`patch/phase2-audio-capture-orchestration`) ; incréments 010-A/B/C1 déjà commités
 **Phase :** Phase 2 — audio et transcription
 **Formatage :** différé ; aucun `cargo fmt` pendant ce patch.
 
@@ -26,7 +26,9 @@ La capture PC est distincte de l'import d'un enregistrement externe (par exemple
 9. Pause, reprise et arrêt contrôlés ; détection d'un débordement de file ou d'une erreur de périphérique.
 10. Détection, inspection et récupération explicite des captures partielles ou finalisées mais non importées.
 11. Intégration à `ProcessingJob` / `ProcessingRun` et import dans le cours/séance ciblé.
-12. Tests sans microphone réel au moyen de composants testables indépendamment de CPAL.
+12. Commandes CLI interactives `nemo ingest record` et `nemo ingest recover` avec import explicitement confirmé.
+13. Détection des processus encore actifs, marquage des runs orphelins `interrupted` et récupération idempotente sans réécrire le run d'origine.
+14. Tests sans microphone réel au moyen de composants testables indépendamment de CPAL.
 
 ### Exclus
 
@@ -157,7 +159,7 @@ Commandes visées :
 
 ```bash
 nemo audio devices
-nemo ingest record --session <SESSION_REF> --source professor_lecture [--device <DEVICE_ID>]
+nemo ingest record --session <SESSION_REF> [--source professor_lecture] [--device <DEVICE_ID>]
 nemo ingest recover [--session <SESSION_REF>]
 ```
 
@@ -171,7 +173,7 @@ Contrôles minimaux :
 - `r` puis Entrée : reprise ;
 - `s` puis Entrée : arrêt normal.
 
-Une TUI clavier sans Entrée peut être ajoutée si elle ne complique pas le périmètre. Le mode `--json` ou `--no-interactive` doit refuser un enregistrement sans durée/contrôle explicite, au lieu de bloquer ou d'inventer une durée.
+Le mode `--json`, `--no-interactive` ou sans terminal doit refuser un enregistrement sans durée/contrôle explicite. `recover` liste les candidats en lecture seule ; un import nécessite `--import <CAPTURE_ID>` ou la saisie explicite de l'identifiant à l'invite. Les modes JSON/non interactifs peuvent lister ou importer avec `--import`, mais ne sélectionnent jamais automatiquement une capture.
 
 Le succès doit retourner la ressource importée, son identifiant court, le job/run, la durée, le périphérique et le chemin conservé. La sortie JSON doit rester exploitable par script.
 
@@ -234,7 +236,7 @@ Le patch n'est clôturable que si :
 4. Une file saturée ou un callback en erreur ne peut pas donner lieu à un succès présenté comme complet.
 5. Les checkpoints rendent le `.partial.wav` lisible jusqu'au dernier checkpoint confirmé.
 6. Après arrêt normal, le fichier est finalisé, empreinté, importé et lié à la séance sans modifier l'original existant.
-7. Après interruption, `nemo ingest recover` détecte et propose les artefacts récupérables sans les supprimer.
+7. Après interruption, `nemo ingest recover` détecte les artefacts `.partial.wav` et `.ready.wav`, y compris les captures abandonnées en pause, et ne les importe qu'après sélection explicite.
 8. Chaque capture possède un job/run traçable et un manifeste versionné.
 9. Les tests workspace, Clippy strict, rustdoc et `verify.sh` passent avec `NEMO_SKIP_FORMAT=1`.
 10. Le patch-report et les tests manuels sont consignés ; aucune conclusion de benchmark ASR ou de débruitage n'est ajoutée à ce patch.
@@ -251,6 +253,7 @@ Pour limiter le risque et garder des patchs testables :
 
 - **010-A — Contrats et découverte des périphériques :** dépendances, types `nemo-core`, énumération CPAL, `nemo audio devices`, tests et documentation — implémenté dans ce sous-incrément.
 - **010-B — Capture et writer crash-safe :** file SPSC, callbacks CPAL, writer WAV, checkpoints, gestion d'erreur et tests sans matériel.
-- **010-C — Orchestration, jobs, CLI et récupération :** `nemo ingest record`, pause/reprise/arrêt, staging, import et `nemo ingest recover`.
+- **010-C1 — Orchestration et vault :** jobs/runs, manifeste, intégration au vault et liaison explicite à la séance — validé.
+- **010-C2 — CLI et récupération :** `nemo ingest record`, confirmation préalable, pause/reprise/arrêt, inventaire/import explicite des `.partial.wav` et `.ready.wav`, reprise après interruption — en validation.
 
 Chaque sous-incrément se termine par un commit distinct. La Phase 2 reste ouverte jusqu'aux benchmarks ASR comparatifs et à l'évaluation du débruitage.

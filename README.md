@@ -136,19 +136,30 @@ Le vault sépare les sources et artefacts versionnables de sa base active : `.ne
 La licence de distribution de Nemo n'est pas définie par le cahier des charges. Aucun octroi de licence n'est présumé dans ce socle ; choisir explicitement une licence avant publication ou redistribution.
 
 
-## Audio local (Phase 2 — incréments 010-A et 010-B)
+## Audio local (Phase 2 — incréments 010-A à 010-C)
 
 Lister les sources d'entrée visibles par le système :
 
 ```bash
 nemo audio devices
 nemo --json audio devices
+
+# Capture interactive liée à une séance explicite
+nemo ingest record --session <session-ref> [--source professor_lecture]
+
+# Lister les captures récupérables, puis importer une capture choisie
+nemo ingest recover
+nemo ingest recover --import <capture-id>
+nemo --json ingest recover --session <session-ref>
 ```
 
-L'identifiant stable est fourni par le backend lorsque disponible. Le moteur CPAL, la session
-contrôlable et le writer WAV crash-safe sont implémentés et validés automatiquement. Les commandes
-applicatives `nemo ingest record` et `nemo ingest recover`, l'import et l'orchestration des jobs
-restent à livrer dans le sous-incrément 010-C ; une validation avec un microphone réel reste requise.
+L'identifiant stable est fourni par le backend lorsque disponible. Le moteur CPAL, le writer WAV
+crash-safe et l'orchestration avec jobs/runs/vault sont implémentés. `record` demande la provenance si elle manque, exige un terminal et
+une confirmation avant l'ouverture du microphone ; `recover` liste les artefacts abandonnés et
+n'importe qu'après sélection explicite. Les captures en pause, partielles ou prêtes sont récupérées
+sans réécrire le run d'origine. Les validations automatisées C2 et un test avec microphone réel
+restent à effectuer sur la machine cible ; les benchmarks ASR et l'évaluation du débruitage restent
+également requis pour clôturer la Phase 2.
 
 ## Recherche locale (Phase 1)
 

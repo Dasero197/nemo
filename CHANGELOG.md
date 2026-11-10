@@ -66,3 +66,12 @@
 - Preserve timestamps, segment order/count and speaker/confidence metadata; reject empty text and stale drafts.
 - Update the FTS5 document for the transcript run to use the latest human-approved revision.
 - Add end-to-end coverage for revision persistence, reload, chaining, stale-draft rejection and raw-artifact immutability.
+
+
+## Unreleased — patch 010-C2
+
+- Add interactive `nemo ingest record` with explicit session/source/device, pause/resume/stop controls and a hard refusal of unbounded JSON/non-interactive recording.
+- Add `nemo ingest recover` discovery for versioned partial/ready capture manifests, including orphaned paused captures, safe WAV checkpoint inspection and explicit import by capture ID.
+- Mark abandoned recording/paused capture jobs/runs as interrupted without rewriting the original run or interrupting a later retry.
+- Promote partial WAVs only after validating the last durable checkpoint, truncate uncheckpointed tails, preserve files on import failure and keep import idempotent through source SHA-256 deduplication.
+- Add application and CLI parsing tests for interrupted/paused capture recovery; require a pre-capture confirmation and scope interactive import to the selected session.

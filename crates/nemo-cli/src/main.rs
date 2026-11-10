@@ -3,7 +3,7 @@ use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{bail, Context, Result};
@@ -295,10 +295,37 @@ struct IngestAddArgs {
     session: Option<String>,
 }
 
+#[derive(Debug, Args)]
+struct IngestRecordArgs {
+    /// Séance cible obligatoire ; le contexte courant n'est jamais utilisé implicitement.
+    #[arg(long, value_name = "SESSION")]
+    session: String,
+    /// Provenance intellectuelle ; demandée interactivement si elle est absente.
+    #[arg(long)]
+    source: Option<String>,
+    /// Identifiant exact d'un périphérique listé par `nemo audio devices`.
+    #[arg(long)]
+    device: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct IngestRecoverArgs {
+    /// Filtre les captures sur une séance.
+    #[arg(long, value_name = "SESSION")]
+    session: Option<String>,
+    /// Importe explicitement une capture par son identifiant exact.
+    #[arg(long, value_name = "CAPTURE_ID")]
+    import: Option<String>,
+}
+
 #[derive(Debug, Subcommand)]
 enum IngestCommand {
     /// Importe un fichier et calcule signature, SHA-256 et taille.
     Add(IngestAddArgs),
+    /// Enregistre le microphone dans une séance avec contrôles interactifs p/r/s.
+    Record(IngestRecordArgs),
+    /// Liste les captures récupérables ; l'import nécessite une sélection explicite.
+    Recover(IngestRecoverArgs),
 }
 
 #[derive(Debug, Args)]
@@ -459,6 +486,179 @@ fn run() -> Result<()> {
                         args.session.as_deref(),
                     )?;
                     emit(cli.json, &result)?;
+                }
+                Command::Ingest { command: IngestCommand::Record(args) } => {
+                    if cli.json || cli.no_interactive || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+                        anyhow::bail!(
+                            "`nemo ingest record` exige un terminal interactif ; --json et --no-interactive sont refusés car aucune durée bornée n'est fournie"
+                        );
+                    }
+                    let source_kind = match args.source.as_deref() {
+                        Some(source) => validate_ingest_source(source)?,
+                        None => prompt_ingest_source()?,
+                    };
+                    let session = app.show_session(&args.session)?;
+                    let course = app.show_course(&session.course_id.short_ref())?;
+                    let devices = app.list_audio_input_devices()?;
+                    if devices.is_empty() {
+                        anyhow::bail!("aucun périphérique d'entrée audio détecté ; vérifie `nemo audio devices`");
+                    }
+                    let selected_device = match args.device.as_deref() {
+                        Some(device_id) => devices.iter().find(|device| device.id.as_deref() == Some(device_id))
+                            .ok_or_else(|| anyhow::anyhow!("périphérique d'entrée `{device_id}` introuvable ; exécute `nemo audio devices`"))?,
+                        None => match devices.iter().find(|device| device.is_default) {
+                            Some(device) => device,
+                            None => {
+                                println!("Aucun périphérique par défaut. Choisis une entrée :");
+                                for (index, device) in devices.iter().enumerate() {
+                                    println!("  {}. {} [{}]", index + 1, device.name, device.id.as_deref().unwrap_or("identifiant indisponible"));
+                                }
+                                print!("Numéro du périphérique > ");
+                                io::stdout().flush()?;
+                                let mut selection = String::new();
+                                if io::stdin().read_line(&mut selection)? == 0 {
+                                    anyhow::bail!("sélection du périphérique annulée");
+                                }
+                                let index = selection.trim().parse::<usize>()
+                                    .ok().and_then(|value| value.checked_sub(1))
+                                    .filter(|index| *index < devices.len())
+                                    .ok_or_else(|| anyhow::anyhow!("numéro de périphérique invalide"))?;
+                                let device = &devices[index];
+                                if device.id.is_none() {
+                                    anyhow::bail!("le périphérique choisi ne fournit pas d'identifiant stable ; sélectionne-le via un backend qui expose un ID ou indique --device");
+                                }
+                                device
+                            }
+                        },
+                    };
+                    if selected_device.default_config.is_none() {
+                        anyhow::bail!("configuration d'entrée indisponible pour `{}` : {}", selected_device.name, selected_device.configuration_error.as_deref().unwrap_or("raison inconnue"));
+                    }
+                    println!("Préparation de la capture NEMO");
+                    println!("  Cours       : {}", course.name);
+                    println!("  Séance      : {} ({})", session.title, session.id.short_ref());
+                    println!("  Périphérique: {}", selected_device.name);
+                    if let Some(config) = &selected_device.default_config {
+                        println!("  Audio       : {} Hz · {} canal(aux) · {}", config.sample_rate_hz, config.channels, config.sample_format);
+                    } else {
+                        println!("  Configuration indisponible : {}", selected_device.configuration_error.as_deref().unwrap_or("raison inconnue"));
+                    }
+                    println!("  Source      : {source_kind}");
+                    println!("Rappel : assure-toi d'avoir l'autorisation nécessaire avant d'enregistrer les participants.");
+                    print!("Appuie sur Entrée pour démarrer la capture ; Ctrl+C pour annuler > ");
+                    io::stdout().flush()?;
+                    let mut confirmation = String::new();
+                    if io::stdin().read_line(&mut confirmation)? == 0 {
+                        anyhow::bail!("démarrage annulé avant l'ouverture du microphone");
+                    }
+                    let selected_device_id = args.device.as_deref().or(selected_device.id.as_deref());
+                    let (started, mut capture) = app.begin_audio_capture(
+                        &args.session,
+                        &source_kind,
+                        selected_device_id,
+                    )?;
+                    println!("Capture NEMO prête");
+                    println!("  Cours       : {}", started.course_name);
+                    println!("  Séance      : {} ({})", started.session_title, started.session_reference);
+                    println!("  Source      : {}", started.source_kind);
+                    println!("  Périphérique: {}", started.device.name);
+                    println!("  Job / run   : {} / {}", started.job_reference, started.run_id);
+                    println!("  Manifeste   : {}", started.manifest_path);
+                    println!("Contrôles : p + Entrée = pause ; r + Entrée = reprise ; s + Entrée = arrêt.");
+
+                    let mut paused = false;
+                    let mut active_elapsed = Duration::ZERO;
+                    let mut active_since = Some(Instant::now());
+                    loop {
+                        let elapsed = active_elapsed
+                            + active_since.map(|started| started.elapsed()).unwrap_or_default();
+                        let seconds = elapsed.as_secs();
+                        print!(
+                            "[{} · {:02}:{:02}] Commande (p/r/s) > ",
+                            if paused { "pause" } else { "capture" },
+                            seconds / 60,
+                            seconds % 60,
+                        );
+                        io::stdout().flush()?;
+                        let mut line = String::new();
+                        let bytes_read = io::stdin().read_line(&mut line)?;
+                        if bytes_read == 0 {
+                            println!("Fin de l'entrée standard : arrêt normal de la capture.");
+                            break;
+                        }
+                        match line.trim().to_ascii_lowercase().as_str() {
+                            "p" if !paused => {
+                                app.pause_audio_capture(&mut capture)?;
+                                if let Some(started) = active_since.take() {
+                                    active_elapsed += started.elapsed();
+                                }
+                                paused = true;
+                                println!("Capture en pause.");
+                            }
+                            "p" => println!("La capture est déjà en pause."),
+                            "r" if paused => {
+                                app.resume_audio_capture(&mut capture)?;
+                                active_since = Some(Instant::now());
+                                paused = false;
+                                println!("Capture reprise.");
+                            }
+                            "r" => println!("La capture est déjà active."),
+                            "s" => break,
+                            "" => continue,
+                            _ => println!("Commande inconnue. Utilise p, r ou s."),
+                        }
+                        let frames = app.audio_capture_frames_written(&capture)?;
+                        let elapsed = active_elapsed
+                            + active_since.map(|started| started.elapsed()).unwrap_or_default();
+                        println!("Temps actif : {} s · frames PCM écrites : {frames}", elapsed.as_secs());
+                    }
+                    let outcome = app.stop_audio_capture(capture)?;
+                    println!("Capture importée avec succès.");
+                    println!("  Ressource : {}", outcome.ingest.material.id.short_ref());
+                    println!("  Durée     : {} ms", outcome.audio.duration_ms);
+                    println!("  SHA-256   : {}", outcome.ingest.material.sha256);
+                    println!("  Stockage  : {}", outcome.ingest.material.stored_path);
+                }
+                Command::Ingest { command: IngestCommand::Recover(args) } => {
+                    if let Some(capture_id) = args.import.as_deref() {
+                        if let Some(session_reference) = args.session.as_deref() {
+                            let scoped = app.list_audio_capture_recoveries(Some(session_reference))?;
+                            if !scoped.candidates.iter().any(|candidate| candidate.capture_id == capture_id) {
+                                anyhow::bail!("la capture `{capture_id}` n'appartient pas à la séance `{session_reference}` ou n'est pas récupérable");
+                            }
+                        }
+                        let outcome = app.recover_audio_capture(capture_id)?;
+                        if cli.json {
+                            emit(true, &outcome)?;
+                        } else {
+                            print_recovery_outcome(&outcome);
+                        }
+                    } else {
+                        let report = app.list_audio_capture_recoveries(args.session.as_deref())?;
+                        if cli.json {
+                            emit(true, &report)?;
+                        } else {
+                            print_recovery_report(&report);
+                            if !cli.no_interactive && io::stdin().is_terminal() && io::stdout().is_terminal() && report.candidates.iter().any(|candidate| candidate.recoverable) {
+                                println!("Pour importer une capture, saisis son identifiant exact ; Entrée seule conserve les artefacts.");
+                                print!("Identifiant de capture > ");
+                                io::stdout().flush()?;
+                                let mut selected = String::new();
+                                io::stdin().read_line(&mut selected)?;
+                                let selected = selected.trim();
+                                if !selected.is_empty() {
+                                    if let Some(session_reference) = args.session.as_deref() {
+                                        let scoped = app.list_audio_capture_recoveries(Some(session_reference))?;
+                                        if !scoped.candidates.iter().any(|candidate| candidate.capture_id == selected && candidate.recoverable) {
+                                            anyhow::bail!("la capture `{selected}` n'est pas récupérable dans la séance `{session_reference}`");
+                                        }
+                                    }
+                                    let outcome = app.recover_audio_capture(selected)?;
+                                    print_recovery_outcome(&outcome);
+                                }
+                            }
+                        }
+                    }
                 }
                 Command::Doc { command } => match command {
                     DocCommand::Add(args) => {
@@ -701,6 +901,63 @@ fn run() -> Result<()> {
 }
 
 
+fn validate_ingest_source(value: &str) -> Result<String> {
+    let source = value.trim().to_ascii_lowercase();
+    match source.as_str() {
+        "professor_lecture" | "professor_material" | "exercise" | "personal_note"
+        | "external_reference" | "other" => Ok(source),
+        _ => bail!("source invalide `{value}` ; valeurs : professor_lecture, professor_material, exercise, personal_note, external_reference, other"),
+    }
+}
+
+fn prompt_ingest_source() -> Result<String> {
+    loop {
+        println!("Provenance de la ressource :");
+        println!("  professor_lecture · professor_material · exercise");
+        println!("  personal_note · external_reference · other");
+        print!("Source > ");
+        io::stdout().flush()?;
+        let mut source = String::new();
+        if io::stdin().read_line(&mut source)? == 0 {
+            bail!("saisie de la provenance annulée");
+        }
+        match validate_ingest_source(&source) {
+            Ok(source) => return Ok(source),
+            Err(error) => eprintln!("{error}"),
+        }
+    }
+}
+
+fn print_recovery_report(report: &nemo_app::AudioCaptureRecoveryReport) {
+    if report.candidates.is_empty() {
+        println!("Aucune capture récupérable détectée.");
+    }
+    for candidate in &report.candidates {
+        println!("Capture : {}", candidate.capture_id);
+        println!("  État manifeste : {} · artefact : {}", candidate.manifest_state, candidate.artifact_kind);
+        println!("  Séance         : {} ({})", candidate.session_title, candidate.session_id);
+        println!("  Démarrée       : {} · périphérique : {}", candidate.started_at, candidate.device_name);
+        println!("  Audio          : {} Hz · {} canal(aux) · {} frames · {} ms", candidate.sample_rate_hz, candidate.channels, candidate.frames_recoverable, candidate.duration_ms);
+        println!("  Taille         : {} octets · job {} ({})", candidate.size_bytes, candidate.job_reference, candidate.job_state.as_deref().unwrap_or("introuvable"));
+        println!("  Import         : {}", if candidate.recoverable { "possible après confirmation explicite" } else { "indisponible" });
+        if let Some(warning) = &candidate.warning {
+            println!("  Attention      : {warning}");
+        }
+    }
+    for issue in &report.issues {
+        eprintln!("Capture {} : {}", issue.capture_id, issue.message);
+    }
+}
+
+fn print_recovery_outcome(outcome: &nemo_app::AudioCaptureRecoveryOutcome) {
+    println!("Capture récupérée et importée.");
+    println!("  Capture   : {}", outcome.capture_id);
+    println!("  Origine   : {}", if outcome.recovered_from_partial { "partial" } else { "ready" });
+    println!("  Frames    : {} · durée : {} ms", outcome.frames_recovered, outcome.duration_ms);
+    println!("  Ressource : {}", outcome.ingest.material.id.short_ref());
+    println!("  Stockage  : {}", outcome.ingest.material.stored_path);
+}
+
 fn render_progress_event(
     event: ExecutionProgress,
     started_at: Instant,
@@ -929,6 +1186,48 @@ mod tests {
         assert!(super::parse_lexicon_contents("terme\u{0000}invalide").is_err());
         let too_many = (0..33).map(|index| format!("term-{index}\n")).collect::<String>();
         assert!(super::parse_lexicon_contents(&too_many).is_err());
+    }
+
+    #[test]
+    fn ingest_record_and_recover_parse_explicit_contract_options() -> Result<(), Box<dyn std::error::Error>> {
+        let record = Cli::try_parse_from([
+            "nemo", "ingest", "record", "--session", "01a1b163fd385b85",
+            "--source", "professor_lecture", "--device", "alsa:default",
+        ])?;
+        assert!(matches!(record.command, super::Command::Ingest {
+            command: super::IngestCommand::Record(super::IngestRecordArgs { source: Some(_), .. })
+        }));
+        let record_without_source = Cli::try_parse_from([
+            "nemo", "ingest", "record", "--session", "01a1b163fd385b85",
+        ])?;
+        assert!(matches!(record_without_source.command, super::Command::Ingest {
+            command: super::IngestCommand::Record(super::IngestRecordArgs { source: None, .. })
+        }));
+
+        let recover = Cli::try_parse_from([
+            "nemo", "ingest", "recover", "--session", "01a1b163fd385b85",
+        ])?;
+        assert!(matches!(recover.command, super::Command::Ingest {
+            command: super::IngestCommand::Recover(super::IngestRecoverArgs { import: None, .. })
+        }));
+
+        let import = Cli::try_parse_from([
+            "nemo", "--json", "ingest", "recover", "--import", "capture-uuid",
+        ])?;
+        assert!(import.json);
+        assert!(matches!(import.command, super::Command::Ingest {
+            command: super::IngestCommand::Recover(super::IngestRecoverArgs { import: Some(_), .. })
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn ingest_record_source_validation_uses_known_provenance_values() {
+        assert!(matches!(
+            super::validate_ingest_source("  PROFESSOR_LECTURE "),
+            Ok(source) if source == "professor_lecture"
+        ));
+        assert!(super::validate_ingest_source("audio_recording").is_err());
     }
 
     #[test]
