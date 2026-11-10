@@ -28,7 +28,18 @@ Premier incrément Phase 1 livré :
 
 Incréments Phase 2 livrés après le POC ASR initial : contexte initial et lexique facultatifs pour Whisper (Patch 007), progression observable des traitements FFmpeg/Whisper et sortie NDJSON (Patch 008), puis correction humaine des segments avec révisions approuvées immuables et indexation FTS5 mise à jour (Patch 009).
 
-Non livré et volontairement non simulé : capture de flux micro CPAL (seule l’énumération des périphériques est livrée), récupération crash-safe, extraction PDF/OCR, débruitage, benchmark comparatif des modèles sur des extraits réels, intégration `whisper-rs`, digest IA, revue, quiz, web local et sauvegarde/restauration. La Phase 2 reste donc ouverte tant que la capture, les mesures ASR et l'évaluation audio prévues par la spécification ne sont pas terminées.
+Consulter la transcription effective (dernière révision approuvée, ou transcript brut si aucune révision n'existe) et l'exporter :
+
+```bash
+nemo transcript show <job-ref> <run-ref>
+nemo transcript show <job-ref> <run-ref> --format srt --output cours.srt
+nemo transcript show <job-ref> <run-ref> --format vtt --output cours.vtt
+nemo --json transcript show <job-ref> <run-ref>
+```
+
+L'export refuse d'écraser un fichier existant. `--json` produit l'objet complet avec les références de provenance.
+
+Non livré et volontairement non simulé : extraction PDF/OCR, débruitage, benchmark comparatif des modèles sur des extraits réels, intégration `whisper-rs`, digest IA, revue, quiz, web local et sauvegarde/restauration. La Phase 2 reste ouverte tant que les essais matériels de capture, les mesures ASR et l'évaluation audio prévues par la spécification ne sont pas terminés.
 
 ## Prérequis
 
@@ -36,7 +47,7 @@ Non livré et volontairement non simulé : capture de flux micro CPAL (seule l�
 - Rust avec `rustfmt` et `clippy` (Edition 2024 ; MSRV déclarée 1.85) ;
 - Git ;
 - FFmpeg et FFprobe dans `PATH` pour les commandes `nemo audio` et `nemo transcribe` ;
-- `libasound2-dev` sur Ubuntu pour compiler le backend CPAL de découverte/capture audio ;
+- `alsa-lib-devel` et `pkgconf-pkg-config` sur Fedora, ou `libasound2-dev` et `pkg-config` sur Ubuntu, pour compiler le backend CPAL ALSA ;
 - `whisper-cli` dans `PATH` et un modèle GGML téléchargé explicitement pour `nemo transcribe` ;
 - CMake, un compilateur C/C++ et Git uniquement pour construire whisper.cpp avec le script fourni ;
 - Python 3 facultatif pour certains scripts/outils de développement.
@@ -157,8 +168,8 @@ L'identifiant stable est fourni par le backend lorsque disponible. Le moteur CPA
 crash-safe et l'orchestration avec jobs/runs/vault sont implémentés. `record` demande la provenance si elle manque, exige un terminal et
 une confirmation avant l'ouverture du microphone ; `recover` liste les artefacts abandonnés et
 n'importe qu'après sélection explicite. Les captures en pause, partielles ou prêtes sont récupérées
-sans réécrire le run d'origine. Les validations automatisées C2 et un test avec microphone réel
-restent à effectuer sur la machine cible ; les benchmarks ASR et l'évaluation du débruitage restent
+sans réécrire le run d'origine. Les validations automatisées C2 passent sur l'environnement de développement ; un test avec microphone réel
+reste à effectuer sur Fedora. Les benchmarks ASR et l'évaluation du débruitage restent
 également requis pour clôturer la Phase 2.
 
 ## Recherche locale (Phase 1)

@@ -1,4 +1,5 @@
 use std::{
+    fmt::Write as FmtWrite,
     fs::{self, OpenOptions},
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -192,8 +193,47 @@ struct TranscriptEditArgs {
     editor: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum TranscriptFormat {
+    /// Texte lisible avec horodatages.
+    Text,
+    /// Sous-titres SubRip.
+    Srt,
+    /// Sous-titres WebVTT.
+    Vtt,
+    /// Objet JSON complet (brouillon courant et métadonnées de provenance).
+    Json,
+}
+
+impl TranscriptFormat {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Srt => "srt",
+            Self::Vtt => "vtt",
+            Self::Json => "json",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+struct TranscriptShowArgs {
+    /// Référence du job parent (visible avec `nemo jobs show`).
+    job_reference: String,
+    /// Référence courte ou complète du run Whisper.
+    run_reference: String,
+    /// Format d'affichage ou d'export.
+    #[arg(long, value_enum, default_value = "text")]
+    format: TranscriptFormat,
+    /// Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé.
+    #[arg(long)]
+    output: Option<PathBuf>,
+}
+
 #[derive(Debug, Subcommand)]
 enum TranscriptCommand {
+    /// Affiche ou exporte la dernière version approuvée (ou le brut si aucune révision n'existe).
+    Show(TranscriptShowArgs),
     /// Ouvre les textes des segments dans un éditeur et crée une révision approuvée.
     Edit(TranscriptEditArgs),
 }
@@ -805,6 +845,34 @@ fn run() -> Result<()> {
                         print_transcription_summary(&outcome);
                     }
                 }
+                Command::Transcript { command: TranscriptCommand::Show(args) } => {
+                    let draft = app.load_transcription_edit_draft(
+                        &args.job_reference,
+                        &args.run_reference,
+                    )?;
+                    // --json est le mode d'automatisation global et prend priorité sur --format.
+                    let format = if cli.json { TranscriptFormat::Json } else { args.format };
+                    let rendered = render_transcript(&draft, format)?;
+                    if let Some(path) = args.output.as_deref() {
+                        write_new_export(path, rendered.as_bytes())?;
+                        if cli.json {
+                            emit(true, &serde_json::json!({
+                                "status": "exported",
+                                "path": path.display().to_string(),
+                                "format": format.as_str(),
+                                "segments": draft.segments.len(),
+                                "run_reference": draft.run_reference,
+                            }))?;
+                        } else {
+                            println!("Transcription exportée : {}", path.display());
+                            println!("Format : {} · segments : {}", format.as_str(), draft.segments.len());
+                        }
+                    } else if cli.json {
+                        emit(true, &draft)?;
+                    } else {
+                        print!("{rendered}");
+                    }
+                }
                 Command::Transcript { command: TranscriptCommand::Edit(args) } => {
                     if cli.no_interactive || !io::stdin().is_terminal() {
                         bail!("la correction par éditeur nécessite un terminal interactif ; retire --no-interactive");
@@ -1010,6 +1078,121 @@ fn finish_progress_line(stderr_is_terminal: bool, json: bool) {
     if stderr_is_terminal && !json {
         eprintln!();
     }
+}
+
+fn render_transcript(
+    draft: &nemo_app::TranscriptionEditDraft,
+    format: TranscriptFormat,
+) -> Result<String> {
+    let mut output = String::new();
+    match format {
+        TranscriptFormat::Json => return Ok(serde_json::to_string_pretty(draft)? + "\n"),
+        TranscriptFormat::Text => {
+            writeln!(&mut output, "TRANSCRIPTION NEMO")?;
+            writeln!(&mut output, "Ressource : {}", draft.material_id)?;
+            writeln!(
+                &mut output,
+                "Job / run : {} / {}",
+                draft.job_reference,
+                draft.run_reference,
+            )?;
+            writeln!(
+                &mut output,
+                "Langue : {}\n",
+                draft.detected_language.as_deref().unwrap_or("inconnue"),
+            )?;
+            if draft.segments.is_empty() {
+                writeln!(&mut output, "Aucun segment vocal détecté.")?;
+            }
+            for segment in &draft.segments {
+                let speaker = segment
+                    .speaker_label
+                    .as_deref()
+                    .map(clean_transcript_field)
+                    .filter(|value| !value.is_empty())
+                    .map(|value| format!("[{value}] "))
+                    .unwrap_or_default();
+                let text = clean_transcript_field(&segment.text);
+                writeln!(
+                    &mut output,
+                    "[{} → {}] {}{}",
+                    format_transcript_timestamp(segment.start_ms, '.'),
+                    format_transcript_timestamp(segment.end_ms, '.'),
+                    speaker,
+                    text,
+                )?;
+            }
+        }
+        TranscriptFormat::Srt => {
+            for (index, segment) in draft.segments.iter().enumerate() {
+                let speaker = segment
+                    .speaker_label
+                    .as_deref()
+                    .map(clean_transcript_field)
+                    .filter(|value| !value.is_empty())
+                    .map(|value| format!("[{value}] "))
+                    .unwrap_or_default();
+                writeln!(&mut output, "{}", index + 1)?;
+                writeln!(
+                    &mut output,
+                    "{} --> {}",
+                    format_transcript_timestamp(segment.start_ms, ','),
+                    format_transcript_timestamp(segment.end_ms, ','),
+                )?;
+                writeln!(&mut output, "{}{}\n", speaker, clean_transcript_field(&segment.text))?;
+            }
+        }
+        TranscriptFormat::Vtt => {
+            output.push_str("WEBVTT\n\n");
+            for segment in &draft.segments {
+                let speaker = segment
+                    .speaker_label
+                    .as_deref()
+                    .map(clean_transcript_field)
+                    .filter(|value| !value.is_empty())
+                    .map(|value| format!("[{value}] "))
+                    .unwrap_or_default();
+                writeln!(
+                    &mut output,
+                    "{} --> {}",
+                    format_transcript_timestamp(segment.start_ms, '.'),
+                    format_transcript_timestamp(segment.end_ms, '.'),
+                )?;
+                writeln!(&mut output, "{}{}\n", speaker, clean_transcript_field(&segment.text))?;
+            }
+        }
+    }
+    Ok(output)
+}
+
+fn format_transcript_timestamp(milliseconds: u64, decimal_separator: char) -> String {
+    let hours = milliseconds / 3_600_000;
+    let minutes = (milliseconds / 60_000) % 60;
+    let seconds = (milliseconds / 1_000) % 60;
+    let millis = milliseconds % 1_000;
+    format!("{hours:02}:{minutes:02}:{seconds:02}{decimal_separator}{millis:03}")
+}
+
+fn clean_transcript_field(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn write_new_export(path: &Path, contents: &[u8]) -> Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)
+        .with_context(|| format!("création du fichier d'export {} (un fichier existant ne sera pas écrasé)", path.display()))?;
+    if let Err(error) = file.write_all(contents).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _remove_incomplete_export = fs::remove_file(path);
+        return Err(error).with_context(|| format!("écriture de l'export {}", path.display()));
+    }
+    Ok(())
 }
 
 fn print_transcription_summary(outcome: &TranscriptionOutcome) {
@@ -1228,6 +1411,77 @@ mod tests {
             Ok(source) if source == "professor_lecture"
         ));
         assert!(super::validate_ingest_source("audio_recording").is_err());
+    }
+
+    #[test]
+    fn transcript_show_parses_format_and_output_options() -> Result<(), Box<dyn std::error::Error>> {
+        let parsed = Cli::try_parse_from([
+            "nemo", "transcript", "show", "job-ref", "run-ref",
+            "--format", "srt", "--output", "/tmp/course.srt",
+        ])?;
+        let super::Command::Transcript { command: super::TranscriptCommand::Show(args) } = parsed.command else {
+            return Err("commande transcript show attendue".into());
+        };
+        assert!(matches!(args.format, super::TranscriptFormat::Srt));
+        assert_eq!(args.output, Some(std::path::PathBuf::from("/tmp/course.srt")));
+        Ok(())
+    }
+
+    #[test]
+    fn transcript_export_formats_preserve_timestamps_and_clean_segment_lines() {
+        let draft = nemo_app::TranscriptionEditDraft {
+            job_reference: "job-ref".to_owned(),
+            run_reference: "run-ref".to_owned(),
+            run_id: "run-id".to_owned(),
+            material_id: "material-id".to_owned(),
+            transcript_path: "derived/transcripts/run/transcript.json".to_owned(),
+            transcript_sha256: "a".repeat(64),
+            parent_revision_id: None,
+            detected_language: Some("fr".to_owned()),
+            segments: vec![nemo_app::TranscriptionSegmentEdit {
+                start_ms: 1_250,
+                end_ms: 2_480,
+                text: "Bonjour\n tout le monde".to_owned(),
+                speaker_label: Some("Professeur".to_owned()),
+                confidence: Some(0.9),
+            }],
+        };
+        let srt = match super::render_transcript(&draft, super::TranscriptFormat::Srt) {
+            Ok(value) => value,
+            Err(error) => panic!("format SRT valide attendu : {error}"),
+        };
+        assert!(srt.contains("00:00:01,250 --> 00:00:02,480"));
+        assert!(srt.contains("[Professeur] Bonjour tout le monde"));
+
+        let vtt = match super::render_transcript(&draft, super::TranscriptFormat::Vtt) {
+            Ok(value) => value,
+            Err(error) => panic!("format VTT valide attendu : {error}"),
+        };
+        assert!(vtt.starts_with("WEBVTT\n\n"));
+        assert!(vtt.contains("00:00:01.250 --> 00:00:02.480"));
+
+        let text = match super::render_transcript(&draft, super::TranscriptFormat::Text) {
+            Ok(value) => value,
+            Err(error) => panic!("format texte valide attendu : {error}"),
+        };
+        assert!(text.contains("Langue : fr"));
+        assert!(text.contains("[00:00:01.250 → 00:00:02.480] [Professeur] Bonjour tout le monde"));
+    }
+
+    #[test]
+    fn transcript_export_refuses_to_overwrite_an_existing_file() -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!("nemo-transcript-export-test-{nonce}"));
+        std::fs::create_dir(&directory)?;
+        let path = directory.join("transcript.txt");
+        super::write_new_export(&path, b"premier export")?;
+        let second = super::write_new_export(&path, b"ne doit pas remplacer le premier");
+        assert!(second.is_err());
+        assert_eq!(std::fs::read(&path)?, b"premier export");
+        std::fs::remove_dir_all(directory)?;
+        Ok(())
     }
 
     #[test]

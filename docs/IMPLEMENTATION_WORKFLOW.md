@@ -4,7 +4,7 @@
 
 1. Le contrat NEMO v1.0 et les décisions RETENU / À MESURER / REPORTÉ fixent le comportement attendu. Le patch 004 ajoute le cycle de vie persistant des jobs et runs ; il ne déclenche aucun moteur ASR/OCR/LLM.
 2. Chaque patch a un périmètre étroit et une branche Git dédiée (pas de branche par cours ou séance).
-3. Le développeur exécute les scripts localement sur Ubuntu avec Rust installé.
+3. Le développeur exécute les scripts localement sur Fedora (environnement courant) ou Ubuntu avec Rust installé.
 4. Il transmet le rapport Git, les sorties de `cargo check`, Clippy et tests, ainsi que tout échec intégral.
 5. Le patch suivant n'est préparé qu'après analyse des résultats et résolution des régressions bloquantes.
 
@@ -120,3 +120,19 @@ Le patch 008 ajoute `ExecutionProgress` dans `nemo-core`. Les adaptateurs publie
 Le patch 009 ajoute `nemo transcript edit <JOB_REF> <RUN_REF>`. Chaque enregistrement crée un JSON de révision immuable et approuvé, chaîné à la révision précédente. Le transcript brut, les horodatages, le nombre/l'ordre des segments et les métadonnées locuteur/confiance restent protégés. La recherche FTS5 utilise la dernière révision approuvée.
 
 La clôture de ce patch exige le test du cycle complet (édition, persistance, rechargement, chaînage, rejet d'un brouillon obsolète et immutabilité du brut), puis `NEMO_SKIP_FORMAT=1 ./scripts/verify.sh` et le rapport Git. Elle ne signifie pas que toute la Phase 2 est terminée : la capture CPAL, les benchmarks ASR et l'évaluation du débruitage restent ouverts.
+
+## Consultation et export des transcriptions
+
+Après `nemo transcribe`, relever les références du job et du run dans le résumé ou
+avec `nemo jobs show <job-ref>`. La CLI permet ensuite de consulter la version
+courante (dernière révision approuvée si elle existe, sinon source brute) et de
+l'exporter en texte, SRT, WebVTT ou JSON :
+
+```bash
+nemo transcript show <job-ref> <run-ref>
+nemo transcript show <job-ref> <run-ref> --format srt --output cours.srt
+nemo transcript show <job-ref> <run-ref> --format vtt --output cours.vtt
+nemo --json transcript show <job-ref> <run-ref>
+```
+
+L'export vers un chemin refuse l'écrasement d'un fichier existant.

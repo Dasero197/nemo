@@ -222,9 +222,9 @@ Les tests automatisés ne doivent pas exiger de microphone ou de serveur audio.
 - commandes pause/reprise/arrêt ;
 - format JSON stable.
 
-### Validation manuelle Ubuntu 24.04
+### Validation manuelle Fedora / Ubuntu 24.04
 
-Sur la machine cible, effectuer une capture courte (30 à 60 secondes), une pause/reprise, un arrêt normal, une capture plus longue, puis une interruption forcée contrôlée sur une capture de test afin de vérifier la récupération du dernier checkpoint. Ne jamais utiliser une capture de cours réelle sans autorisation.
+Sur la machine Fedora de développement (et Ubuntu 24.04 si cette plateforme est testée), effectuer une capture courte (30 à 60 secondes), une pause/reprise, un arrêt normal, une capture plus longue, puis une interruption forcée contrôlée sur une capture de test afin de vérifier la récupération du dernier checkpoint. Ne jamais utiliser une capture de cours réelle sans autorisation.
 
 ## 9. Critères d'acceptation
 
