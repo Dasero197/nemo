@@ -11,14 +11,24 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
 clap.workspace = true
 directories.workspace = true
 nemo-app = { path = "../nemo-app" }
 nemo-core = { path = "../nemo-core" }
+nemo-docs = { path = "../nemo-docs" }
+nemo-domain = { path = "../nemo-domain" }
+nemo-export = { path = "../nemo-export" }
+nemo-llm = { path = "../nemo-llm" }
+nemo-web = { path = "../nemo-web" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+toml.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

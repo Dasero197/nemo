@@ -1,9 +1,16 @@
 use crate::CoreResult;
 use nemo_domain::{
     AcademicYear, Course, CourseId, JobId, JobState, Material, MaterialId, ProcessingJob,
-    ProcessingRun, Session, SessionId, YearId,
+    ProcessingRun, ReviewIteration, ReviewIterationId, Session, SessionId, Topic, TopicId,
+    TopicRelation, TopicSuggestion, TopicSuggestionId, TopicSuggestionReviewAction,
+    TopicSuggestionState, QuestionId, QuestionVersionId, QuizQuestion, QuestionVersion,
+    QuestionPayload, QuestionState, QuestionVersionState, QuestionVersionReviewAction, QuizPlanId, QuizSessionId, YearId,
 };
 use serde::Serialize;
+use nemo_quiz::{
+    GradedAnswer, QuizAnswer, QuizHistorySnapshot, QuizPlanRecord, QuizSession,
+    QuizSessionDetails,
+};
 
 /// Référence typée enregistrée dans l'historique de navigation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -43,6 +50,8 @@ pub trait ContextRepository: Send + Sync {
     fn current_context(&self) -> CoreResult<CurrentContext>;
     fn set_current_course(&self, id: CourseId) -> CoreResult<()>;
     fn set_current_session(&self, id: SessionId) -> CoreResult<()>;
+    /// Efface le contexte actif sans supprimer l'historique des sélections récentes.
+    fn clear_current_context(&self) -> CoreResult<()>;
     fn record_selection(&self, selected: SelectedReference) -> CoreResult<()>;
     fn recent_selections(&self, limit: usize) -> CoreResult<Vec<SelectedReference>>;
 }
@@ -115,9 +124,127 @@ pub trait SearchRepository: Send + Sync {
     fn rebuild_search_index(&self) -> CoreResult<usize>;
 }
 
+/// Port de gestion de la taxonomie canonique et des associations de topics.
+pub trait TopicRepository: Send + Sync {
+    fn create_topic(&self, topic: &Topic) -> CoreResult<()>;
+    fn get_topic(&self, id: TopicId) -> CoreResult<Option<Topic>>;
+    fn list_topics(&self, course_id: CourseId) -> CoreResult<Vec<Topic>>;
+    fn update_topic(&self, topic: &Topic) -> CoreResult<()>;
+    /// Fusionne `source` dans `target` de manière atomique en préservant les liens.
+    fn merge_topics(&self, source: TopicId, target: TopicId) -> CoreResult<Topic>;
+    fn create_topic_relation(&self, relation: &TopicRelation) -> CoreResult<()>;
+    fn list_topic_relations(&self, topic_id: TopicId) -> CoreResult<Vec<TopicRelation>>;
+    fn attach_topic_to_session(&self, topic_id: TopicId, session_id: SessionId) -> CoreResult<()>;
+    fn detach_topic_from_session(&self, topic_id: TopicId, session_id: SessionId) -> CoreResult<()>;
+    fn attach_topic_to_material(&self, topic_id: TopicId, material_id: MaterialId) -> CoreResult<()>;
+    fn detach_topic_from_material(&self, topic_id: TopicId, material_id: MaterialId) -> CoreResult<()>;
+    /// Persiste un run d'assistance et ses propositions validées dans une transaction.
+    #[allow(clippy::too_many_arguments)]
+    fn create_topic_suggestion_run(
+        &self,
+        run_id: &str,
+        provider: &str,
+        model: &str,
+        input_manifest_path: &str,
+        output_path: Option<&str>,
+        validation_state: &str,
+        created_at: &str,
+        suggestions: &[TopicSuggestion],
+    ) -> CoreResult<()>;
+    /// Liste les propositions du cours, éventuellement filtrées par état.
+    fn list_topic_suggestions(
+        &self,
+        course_id: Option<CourseId>,
+        state: Option<TopicSuggestionState>,
+    ) -> CoreResult<Vec<TopicSuggestion>>;
+    fn get_topic_suggestion(&self, id: TopicSuggestionId) -> CoreResult<Option<TopicSuggestion>>;
+    /// Accepte une proposition et crée/associe la notion atomiquement.
+    fn accept_topic_suggestion(
+        &self,
+        id: TopicSuggestionId,
+        proposed_topic: Option<&Topic>,
+    ) -> CoreResult<TopicSuggestion>;
+    fn reject_topic_suggestion(&self, id: TopicSuggestionId) -> CoreResult<TopicSuggestion>;
+    /// Applique une série de décisions de revue dans une seule transaction.
+    fn apply_topic_suggestion_review_actions(
+        &self,
+        actions: &[TopicSuggestionReviewAction],
+    ) -> CoreResult<Vec<TopicSuggestion>>;
+}
+
+/// Port de persistance des questions et de leurs versions immuables.
+pub trait QuestionRepository: Send + Sync {
+    /// Crée une question en brouillon et sa première version dans une transaction.
+    fn create_question_draft(
+        &self,
+        course_id: CourseId,
+        payload: &QuestionPayload,
+    ) -> CoreResult<(QuizQuestion, QuestionVersion)>;
+    fn get_question(&self, id: QuestionId) -> CoreResult<Option<QuizQuestion>>;
+    fn list_questions(
+        &self,
+        course_id: Option<CourseId>,
+        state: Option<QuestionState>,
+        limit: usize,
+    ) -> CoreResult<Vec<QuizQuestion>>;
+    fn get_question_version(&self, id: QuestionVersionId) -> CoreResult<Option<QuestionVersion>>;
+    fn list_question_versions(&self, question_id: QuestionId) -> CoreResult<Vec<QuestionVersion>>;
+    /// Crée une nouvelle version sans modifier les précédentes.
+    fn create_question_revision(
+        &self,
+        question_id: QuestionId,
+        payload: &QuestionPayload,
+    ) -> CoreResult<QuestionVersion>;
+    /// Applique une transition contrôlée ; l'approbation active la version atomiquement.
+    fn transition_question_version(
+        &self,
+        version_id: QuestionVersionId,
+        next_state: QuestionVersionState,
+    ) -> CoreResult<QuestionVersion>;
+    /// Applique les décisions humaines approve/reject d'une itération dans une transaction unique.
+    fn apply_question_version_review_actions(
+        &self,
+        actions: &[QuestionVersionReviewAction],
+    ) -> CoreResult<Vec<QuestionVersion>>;
+    /// Archive une question et toutes ses versions dans une transaction unique.
+    fn archive_question(&self, question_id: QuestionId) -> CoreResult<QuizQuestion>;
+}
+
+/// Port de persistance des plans immuables, sessions et réponses de quiz.
+pub trait QuizRepository: Send + Sync {
+    /// Enregistre un plan avec ses versions de questions exactes ; rejouer le même ID est idempotent.
+    fn create_quiz_plan(&self, record: &QuizPlanRecord) -> CoreResult<()>;
+    fn get_quiz_plan(&self, id: QuizPlanId) -> CoreResult<Option<QuizPlanRecord>>;
+    /// Démarre une session liée à un plan enregistré ; rejouer le même ID est idempotent.
+    fn create_quiz_session(&self, session: &QuizSession) -> CoreResult<QuizSessionDetails>;
+    fn get_quiz_session(&self, id: QuizSessionId) -> CoreResult<Option<QuizSessionDetails>>;
+    /// Enregistre une réponse une seule fois et la corrige depuis la version figée du plan.
+    fn record_quiz_answer(&self, session_id: QuizSessionId, answer: &QuizAnswer) -> CoreResult<GradedAnswer>;
+    /// Termine atomiquement la session après réception de toutes les réponses.
+    fn complete_quiz_session(&self, id: QuizSessionId) -> CoreResult<QuizSessionDetails>;
+    /// Abandonne une session en cours sans l'inclure dans les statistiques de performance.
+    fn abandon_quiz_session(&self, id: QuizSessionId) -> CoreResult<QuizSession>;
+    fn list_quiz_sessions(&self, course_id: Option<CourseId>, limit: usize) -> CoreResult<Vec<QuizSession>>;
+    /// Reconstruit les agrégats uniquement depuis les réponses des sessions terminées.
+    fn quiz_history(&self, course_id: CourseId) -> CoreResult<QuizHistorySnapshot>;
+}
+
+/// Port générique de persistance des itérations de revue humaine.
+pub trait ReviewIterationRepository: Send + Sync {
+    /// Crée une itération ; un index SQL interdit une deuxième itération ouverte.
+    fn create_review_iteration(&self, iteration: &ReviewIteration) -> CoreResult<()>;
+    fn get_review_iteration(&self, id: ReviewIterationId) -> CoreResult<Option<ReviewIteration>>;
+    /// Retourne l'unique itération active, suspendue ou en attente de confirmation.
+    fn current_review_iteration(&self) -> CoreResult<Option<ReviewIteration>>;
+    /// Liste les itérations les plus récentes, y compris terminées et annulées.
+    fn list_review_iterations(&self, limit: usize) -> CoreResult<Vec<ReviewIteration>>;
+    /// Sauvegarde une révision avec contrôle optimiste de la révision précédente.
+    fn save_review_iteration(&self, iteration: &ReviewIteration) -> CoreResult<ReviewIteration>;
+}
+
 /// Contrat agrégé consommé par les cas d'usage.
-pub trait NemoRepository: AcademicRepository + ContextRepository + MaterialRepository + ProcessingJobRepository {}
-impl<T> NemoRepository for T where T: AcademicRepository + ContextRepository + MaterialRepository + ProcessingJobRepository {}
+pub trait NemoRepository: AcademicRepository + ContextRepository + MaterialRepository + TopicRepository + QuestionRepository + QuizRepository + ReviewIterationRepository + ProcessingJobRepository {}
+impl<T> NemoRepository for T where T: AcademicRepository + ContextRepository + MaterialRepository + TopicRepository + QuestionRepository + QuizRepository + ReviewIterationRepository + ProcessingJobRepository {}
 
 
 /// Port de persistance des jobs et de leurs tentatives immuables.

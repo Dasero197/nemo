@@ -351,6 +351,21 @@ struct CommandOutput {
     stderr: CapturedBytes,
 }
 
+// `ETXTBSY` peut être transitoire lorsqu'un exécutable est encore ouvert
+// en écriture au moment du lancement. Ne réessayer que cette erreur précise :
+// les erreurs de configuration et de permissions doivent rester immédiates.
+fn is_text_file_busy(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(26) // ETXTBSY sur les systèmes Unix ciblés.
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 fn run_command(command: Command, timeout: Duration, operation: &'static str) -> CoreResult<CommandOutput> {
     run_command_with_progress(command, timeout, operation, None)
 }
@@ -362,11 +377,23 @@ fn run_command_with_progress(
     mut progress: Option<&mut ProgressCallback<'_>>,
 ) -> CoreResult<CommandOutput> {
     let program = command.get_program().to_string_lossy().into_owned();
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| external_error(operation, format!("démarrage de {program} : {error}")))?;
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut retries_remaining = 10;
+    let mut child = loop {
+        match command.spawn() {
+            Ok(child) => break child,
+            Err(error) if is_text_file_busy(&error) && retries_remaining > 0 => {
+                retries_remaining -= 1;
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => {
+                return Err(external_error(
+                    operation,
+                    format!("démarrage de {program} : {error}"),
+                ));
+            }
+        }
+    };
     let stdout = child.stdout.take().ok_or_else(|| {
         let _kill_result = child.kill();
         external_error(operation, "flux stdout indisponible")
@@ -551,6 +578,7 @@ fn external_error(operation: &'static str, message: impl Into<String>) -> CoreEr
 mod tests {
     use std::{
         fs,
+        io::Write,
         os::unix::fs::{PermissionsExt, symlink},
         path::Path,
         time::Duration,
@@ -569,10 +597,21 @@ mod tests {
     }"#;
 
     fn write_executable(path: &Path, contents: &str) -> Result<(), Box<dyn std::error::Error>> {
-        fs::write(path, contents)?;
-        let mut permissions = fs::metadata(path)?.permissions();
+        // Publish the script only after its contents and executable bit are ready.
+        // This avoids a transient ETXTBSY when tests launch freshly-written scripts
+        // on filesystems that expose the destination while it is still being created.
+        let staging_path = path.with_extension("tmp");
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging_path)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        let mut permissions = file.metadata()?.permissions();
         permissions.set_mode(0o755);
-        fs::set_permissions(path, permissions)?;
+        file.set_permissions(permissions)?;
+        drop(file);
+        fs::rename(staging_path, path)?;
         Ok(())
     }
 
@@ -614,6 +653,28 @@ mod tests {
         assert_eq!(version, "whisper-cli test 1.0");
         assert!(events.iter().any(|event| event.percent.is_none()
             && event.message.contains("toujours actif")));
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn version_probe_retries_transient_etxtbsy() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let executable = dir.path().join("temporarily-busy-whisper");
+        write_executable(&executable, "#!/bin/sh\necho 'whisper-cli retry 1.0'\n")?;
+
+        // Linux interdit l'exécution tant qu'un descripteur d'écriture est ouvert.
+        // Le second thread le ferme pendant que le lanceur effectue ses retries.
+        let writer = fs::OpenOptions::new().write(true).open(&executable)?;
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(75));
+            drop(writer);
+        });
+        let engine = WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(2));
+        let version = engine.version();
+        assert!(releaser.join().is_ok(), "le thread de libération du fichier doit se terminer");
+
+        assert_eq!(version?, "whisper-cli retry 1.0");
         Ok(())
     }
 

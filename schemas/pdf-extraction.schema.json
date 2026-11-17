@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "nemo://schemas/pdf-extraction.schema.json",
+  "title": "Nemo PDF extraction artifact",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "artifact_kind",
+    "material_id",
+    "source",
+    "engine",
+    "options",
+    "extraction"
+  ],
+  "properties": {
+    "schema_version": {"const": 2},
+    "artifact_kind": {"const": "pdf_extraction"},
+    "material_id": {"type": "string", "minLength": 1},
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["original_path", "sha256", "size_bytes"],
+      "properties": {
+        "original_path": {"type": "string", "minLength": 1},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "size_bytes": {"type": "integer", "minimum": 1}
+      }
+    },
+    "engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": {"const": "poppler+pdfimages+pdftoppm+tesseract"}
+      }
+    },
+    "options": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ocr", "ocr_languages", "ocr_strategy", "low_text_char_threshold"],
+      "properties": {
+        "ocr": {"type": "boolean"},
+        "ocr_languages": {"type": "string", "pattern": "^[a-zA-Z]{3}(\\+[a-zA-Z]{3})*$"},
+        "ocr_strategy": {"const": "embedded_images_then_low_text_page_render"},
+        "low_text_char_threshold": {"const": 24}
+      }
+    },
+    "extraction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_path", "pages", "native_pages", "ocr_pages", "mixed_pages", "ocr_attempted_pages", "embedded_images_detected", "empty_pages"],
+      "properties": {
+        "source_path": {"type": "string", "minLength": 1},
+        "pages": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/page"}
+        },
+        "native_pages": {"type": "integer", "minimum": 0},
+        "ocr_pages": {"type": "integer", "minimum": 0},
+        "mixed_pages": {"type": "integer", "minimum": 0},
+        "ocr_attempted_pages": {"type": "integer", "minimum": 0},
+        "embedded_images_detected": {"type": "integer", "minimum": 0, "maximum": 512},
+        "empty_pages": {"type": "integer", "minimum": 0}
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["page_number", "text", "extraction_method", "blocks", "ocr_attempted", "duplicate_blocks_suppressed"],
+      "properties": {
+        "page_number": {"type": "integer", "minimum": 1},
+        "text": {"type": "string"},
+        "extraction_method": {"enum": ["native", "ocr", "mixed", "empty"]},
+        "blocks": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/block"}
+        },
+        "ocr_attempted": {"type": "boolean"},
+        "duplicate_blocks_suppressed": {"type": "integer", "minimum": 0}
+      }
+    },
+    "block": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["block_index", "origin", "text", "possible_overlap_with_native"],
+      "properties": {
+        "block_index": {"type": "integer", "minimum": 1},
+        "origin": {"enum": ["native", "ocr"]},
+        "image_index": {"type": "integer", "minimum": 1},
+        "text": {"type": "string", "minLength": 1},
+        "possible_overlap_with_native": {"type": "boolean"}
+      }
+    }
+  }
+}

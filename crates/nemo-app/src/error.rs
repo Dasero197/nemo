@@ -4,6 +4,8 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum AppError {
     #[error(transparent)]
+    Backup(#[from] crate::backup::BackupError),
+    #[error(transparent)]
     Domain(#[from] nemo_domain::DomainError),
     #[error(transparent)]
     Core(#[from] nemo_core::CoreError),
@@ -11,4 +13,10 @@ pub enum AppError {
     Store(#[from] nemo_store::StoreError),
     #[error(transparent)]
     Vault(#[from] nemo_vault::VaultError),
+    #[error(transparent)]
+    Document(#[from] nemo_docs::DocumentError),
+    #[error(transparent)]
+    Llm(#[from] nemo_llm::LlmError),
+    #[error(transparent)]
+    Export(#[from] nemo_export::ExportError),
 }

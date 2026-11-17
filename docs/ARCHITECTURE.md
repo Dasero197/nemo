@@ -17,6 +17,7 @@ nemo-cli ───────▶ nemo-app ───────▶ nemo-core �
 - `nemo-vault` : création et accès sûr au stockage de fichiers, configuration non secrète et empreintes.
 - `nemo-media` : adaptateur d'inspection et de normalisation audio via FFmpeg/FFprobe ; dépend du port `nemo-core`, jamais du domaine.
 - `nemo-asr` : adaptateur de transcription local qui exécute `whisper-cli` et traduit son JSON vers les types de `nemo-core` ; aucun binding FFI ni type Whisper ne franchit le port.
+- `nemo-quiz` : moteur métier pur de sélection, diversité et correction QCM ; il reçoit des candidats versionnés et des agrégats d’historique, sans dépendre du stockage ou de l’IA.
 - `nemo-app` : orchestration des cas d'usage ; composition des adaptateurs.
 - `nemo-cli` : parsing, affichage et codes de sortie.
 
@@ -32,7 +33,7 @@ Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, ma
 
 ## SQLite
 
-La migration `0001_foundation.sql` installe le schéma de base prévu pour les évolutions ultérieures : année, cours, séance, ressources, association many-to-many, jobs/runs, blocs extraits, thèmes, digests, preuves, questions, quiz et historique. Les fonctionnalités qui n'ont pas encore de cas d'usage ne sont pas exposées par le CLI.
+La migration `0001_foundation.sql` installe le schéma de base prévu pour les évolutions ultérieures : année, cours, séance, ressources, association many-to-many, jobs/runs, blocs extraits, thèmes, digests, preuves, questions, quiz et historique. Les fonctionnalités qui n'ont pas encore de cas d'usage ne sont pas exposées par le CLI. Le moteur pur `nemo-quiz` reste indépendant de SQLite. Le port `QuizRepository` du crate `nemo-core` est implémenté par `nemo-store` : migration 0008, plans immuables, sessions, réponses liées à leur version UUID exacte et agrégats d'historique par question/thème. L'orchestration applicative et les commandes CLI sont ajoutées dans un incrément séparé.
 
 `SqliteStore::open` active les clés étrangères, WAL et `synchronous=NORMAL`, applique les migrations et expose des diagnostics d'intégrité et de disponibilité FTS5. `SearchRepository` conserve les documents canoniques dans `search_documents` ; les triggers maintiennent la projection FTS5 utilisée par `nemo find`.
 

@@ -22,5 +22,5 @@ pub use transcription::{TranscriptionEngine, TranscriptionOptions, Transcription
 pub use ports::{
     AcademicRepository, ContextRepository, CurrentContext, MaterialRegistration,
     MaterialRepository, NemoRepository, ProcessingJobRepository, SearchHit, SearchRepository,
-    SelectedReference,
+    QuestionRepository, QuizRepository, ReviewIterationRepository, SelectedReference, TopicRepository,
 };

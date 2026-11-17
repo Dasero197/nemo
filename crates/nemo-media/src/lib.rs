@@ -549,6 +549,20 @@ struct CapturedBytes {
     truncated: bool,
 }
 
+// `ETXTBSY` peut être transitoire lorsqu'un exécutable est encore ouvert
+// en écriture au moment de son lancement. Ne réessayer que cette erreur précise.
+fn is_text_file_busy(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(26) // ETXTBSY sur les systèmes Unix ciblés.
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 fn run_command(
     command: Command,
     timeout: Duration,
@@ -597,13 +611,24 @@ fn run_command_observed(
     progress_duration_ms: Option<u64>,
 ) -> CoreResult<CommandOutput> {
     let program = command.get_program().to_string_lossy().into_owned();
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            external_error(component, operation, format!("démarrage de {program} : {error}"))
-        })?;
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut retries_remaining = 10;
+    let mut child = loop {
+        match command.spawn() {
+            Ok(child) => break child,
+            Err(error) if is_text_file_busy(&error) && retries_remaining > 0 => {
+                retries_remaining -= 1;
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => {
+                return Err(external_error(
+                    component,
+                    operation,
+                    format!("démarrage de {program} : {error}"),
+                ));
+            }
+        }
+    };
     let stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {
@@ -906,6 +931,14 @@ mod tests {
         fs::set_permissions(&temporary, permissions)?;
         fs::rename(temporary, path)?;
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_text_file_busy_is_classified_as_a_transient_spawn_error() {
+        assert!(super::is_text_file_busy(&std::io::Error::from_raw_os_error(26)));
+        assert!(!super::is_text_file_busy(&std::io::Error::from_raw_os_error(2)));
+        assert!(!super::is_text_file_busy(&std::io::Error::from_raw_os_error(13)));
     }
 
     #[test]

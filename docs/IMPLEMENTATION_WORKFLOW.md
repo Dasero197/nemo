@@ -136,3 +136,16 @@ nemo --json transcript show <job-ref> <run-ref>
 ```
 
 L'export vers un chemin refuse l'écrasement d'un fichier existant.
+
+
+## État fonctionnel en novembre 2026
+
+- Patch 012 : extraction PDF native par page, OCR Tesseract opt-in sur pages sans texte natif.
+- Patch 013 : première préparation persistée d'un paquet de contexte PDF traçable (`nemo digest prepare`).
+- Patch 014 : paquet de contexte v2, ajout des fichiers texte et des seules transcriptions approuvées, collecte des termes de lexique mémorisés et exclusions explicites par ressource. Aucun appel LLM n'est encore effectué.
+- Patchs 015–017 : contrat LLM, registre multi-provider et adaptateurs HTTP Anthropic, Gemini, OpenAI-compatible, Ollama et llama.cpp.
+- Patch 018 : `nemo digest run`, job/run immuable, requête et réponse brute auditées, validation locale des preuves.
+- Patchs 019/019a : defaults séparés du contexte courant, résolution des choix uniques et sélection implicite de la séance/cours.
+- Patch 020 : revue humaine append-only des éléments, corrections qui repassent en attente, approbation/rejet et adoption Markdown versionnée limitée aux éléments approuvés.
+- Patch 027 : `nemo runs diff`, comparaison des éléments par ID et mesure déterministe de la couverture des sources entre deux générations réussies.
+- Étapes restantes pour Phase 4 après le patch 027 : coffre keyring/Secret Service, test de connectivité provider et gestion des topics (taxonomie, alias, relations et suggestions soumises à revue).

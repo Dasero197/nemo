@@ -36,6 +36,12 @@ impl Vault {
         let requested = path.as_ref();
         fs::create_dir_all(requested).map_err(|source| io_error(requested, source))?;
         let root = fs::canonicalize(requested).map_err(|source| io_error(requested, source))?;
+        let restore_marker = root.join(".nemo-restore-in-progress");
+        match fs::symlink_metadata(&restore_marker) {
+            Ok(_) => return Err(VaultError::RestoreInProgress(restore_marker)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(io_error(&restore_marker, source)),
+        }
         let config_path = root.join(CONFIG_FILE);
         if config_path.exists() {
             return Err(VaultError::AlreadyInitialized(root));
@@ -71,6 +77,12 @@ impl Vault {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, VaultError> {
         let requested = path.as_ref();
         let root = fs::canonicalize(requested).map_err(|source| io_error(requested, source))?;
+        let restore_marker = root.join(".nemo-restore-in-progress");
+        match fs::symlink_metadata(&restore_marker) {
+            Ok(_) => return Err(VaultError::RestoreInProgress(restore_marker)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(io_error(&restore_marker, source)),
+        }
         let config_path = root.join(CONFIG_FILE);
         let raw =
             fs::read_to_string(&config_path).map_err(|source| io_error(&config_path, source))?;
@@ -316,6 +328,27 @@ mod tests {
     fn rejects_unknown_timezone() -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         assert!(Vault::initialize(temp.path().join("vault"), "Mars/Olympus").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_to_open_a_vault_with_an_incomplete_restore_marker()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let vault = Vault::initialize(temp.path().join("vault"), "Africa/Porto-Novo")?;
+        let marker = vault.root().join(".nemo-restore-in-progress");
+        std::fs::write(&marker, b"restore-id")?;
+        assert!(matches!(Vault::open(vault.root()), Err(VaultError::RestoreInProgress(_))));
+        std::fs::remove_file(marker)?;
+        assert!(Vault::open(vault.root()).is_ok());
+
+        let incomplete = temp.path().join("incomplete");
+        std::fs::create_dir(&incomplete)?;
+        std::fs::write(incomplete.join(".nemo-restore-in-progress"), b"restore-id")?;
+        assert!(matches!(
+            Vault::initialize(&incomplete, "Africa/Porto-Novo"),
+            Err(VaultError::RestoreInProgress(_))
+        ));
         Ok(())
     }
 

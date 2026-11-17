@@ -1,4 +1,125 @@
+## Unreleased — patch 061 (Digest v2 – fondation pédagogique)
+
+- Versionne le contrat de digest en v2 avec finalités pédagogiques (`memorize`, `understand`, `apply`, `revise`, `prepare_exam`), importance (`essential`, `important`, `supplementary`) et représentations facultatives `compact` / `detailed`.
+- Ajoute les catégories `essential_point`, `comprehension_question`, `application`, `key_command`, `comparison`, `exam_guidance` et `revision_checklist` afin de séparer les contenus pédagogiques au lieu de les inférer depuis une mise en page.
+- Conserve la lecture des digests v1 et leur schéma historique ; les nouvelles générations utilisent le prompt et le schéma v2.
+- Documente le modèle de sélection PDF, le niveau de détail, les thèmes TOML, l'API de composants Typst déclarative, les commandes Git directes `nemo history -- ...` et le report explicite de la gestion académique.
+- Ajoute des tests de compatibilité v1, de métadonnées v2, de variantes facultatives, de limites et de nouvelles catégories.
+
+## Unreleased — patch 062 (modèle documentaire PDF)
+
+- Ajoute le crate `nemo-export` avec le catalogue des catégories exportables, les profils PDF, les filtres de sélection et les niveaux de détail.
+- Définit le modèle documentaire à partir des contenus approuvés du digest et couvre les catégories inconnues, dupliquées ou indisponibles.
+
+## Unreleased — patch 063 (catalogue PDF dans la CLI)
+
+- Ajoute `nemo build --format pdf --list-elements` pour afficher le catalogue dynamique du dernier digest de la séance et préparer une sélection par profil, filtres et niveau de détail.
+- Calcule le catalogue dans `nemo-app` depuis l'état de revue courant ; les éléments en attente, rejetés ou non pris en charge restent exclus.
+- Documente la sortie CLI et JSON ; la génération PDF demeure reportée au moteur de rendu des prochains incréments.
+
+## Unreleased — patch 064 (thème et rendu Typst)
+
+- Ajoute la validation du thème TOML intégré et des paramètres bornés de page, typographie, couleurs, colonnes et dispositions.
+- Rend `ApprovedDigestDocument` en source Typst déterministe ; le texte et les preuves restent des données littérales, sans exécuter de template ni appeler le compileur.
+- Ajoute `nemo build --format typst --output ...` et `--theme-file`; refuse les fichiers de sortie existants et les thèmes symboliques, trop grands ou invalides.
+- Préserve toujours le contenu canonique des commandes clés, même si une variante compacte ou détaillée est présente.
+
+## Unreleased — patch 065 (compilation PDF et templates Typst)
+
+- Compile les exports PDF via le binaire Typst, dans un répertoire de staging avec racine de fichiers restreinte et délai maximal.
+- Publie chaque PDF depuis un fichier temporaire après vérification de son en-tête et de son marqueur final ; refuse tout écrasement.
+- Ajoute les modules de données Typst normalisés et le kit Nemo pour les templates personnalisés.
+- Ajoute `nemo build --format pdf`, `--theme` et les commandes `nemo pdf theme list|init|validate`.
+- Refuse les imports de packages Typst et les assets symboliques, code Typst/WASM ou dépassant les limites ; conserve `--format typst` et `--theme-file`.
+- Ajoute les tests de thème, d'isolation, d'échec/délai, de publication atomique et une compilation réelle avec Typst 0.15.1.
+
+## Unreleased — patch 066 (manifeste d'export PDF)
+
+- Génère le sidecar JSON `<pdf>.manifest.json`, sans écraser un manifeste ou PDF déjà présent.
+- Trace le digest et sa révision, la sélection et le profil, le thème/template, la version Typst et les empreintes SHA-256 du PDF, des assets et du thème/template.
+- Enrichit les preuves avec le nom d'origine des ressources du cours, tout en conservant leurs identifiants dans le document et le manifeste.
+- Expose le chemin du manifeste dans la sortie CLI et JSON et ajoute des tests de contenu, d'empreintes et de refus d'écrasement.
+
+## Unreleased — Phase 6, patch 054
+
+- Sérialise les soumissions concurrentes et les lectures d'état du quiz web pour empêcher les doubles réponses et les vues incohérentes.
+- Authentifie avant la lecture du corps, borne les payloads JSON à 8 Kio et refuse les champs/options inconnus, les doublons et les cardinalités invalides.
+- Déplace les cas d'usage synchrones SQLite hors des handlers async avec `spawn_blocking`.
+- Ajoute des tests HTTP d'intégration couvrant sécurité, TTL, erreurs, routes, correction et persistance, concurrence, les trois types de questions, le passage d'une question et le bind loopback.
+
 # Changelog
+
+## Unreleased — Phase 5, patch 052
+
+- Branche le moteur déterministe et la persistance SQLite sur les cas d'usage `NemoApp` et les commandes `nemo quiz` / `nemo stats`.
+- Ajoute le démarrage, la reprise, la consultation et l'abandon explicite des sessions ; les réponses sont corrigées localement et persistées avec la version exacte.
+- Calcule les statistiques par question et par notion, avec filtres de cours/notions et exclusion des sessions incomplètes ou abandonnées.
+- Ajoute l'export Anki TSV des versions actives approuvées, avec tags, échappement des champs et refus d'écraser un fichier existant.
+- Ajoute un test applicatif traversant cours, notion, source, revue d'une question, quiz, correction, persistance, statistiques et export.
+
+## Unreleased — Phase 5, patch 042
+- Ajoute le crate indépendant `nemo-quiz` pour la sélection déterministe et la correction QCM, sans dépendance IA ni infrastructure.
+- Construit un pool limité au cours, aux questions actives, à leur version active approuvée exacte, aux thèmes demandés et à l'intervalle anti-répétition.
+- Priorise les thèmes faibles, les erreurs antérieures et les questions anciennes ; ajoute une pénalité gloutonne pour diversifier la couverture des thèmes, sans classement par difficulté.
+- Conserve dans le plan les candidats autorisés, les versions exactes, la couverture, les exclusions et les justifications ; valide les propositions d'ordre assistées contre le pool déterministe et revalide l'intégrité des plans relus.
+- Rejette les horodatages d'approbation incohérents ou futurs, borne les filtres à 64 thèmes et refuse de corriger un plan vide ou altéré.
+- Corrige mono-réponse, vrai/faux et multi-sélection par comparaison exacte de la clé approuvée ; une réponse partielle n'obtient pas de crédit partiel et une question passée est incorrecte.
+- Ajoute des tests de stabilité, périmètre, approbation, priorité, diversité, répétition, intégrité de proposition et correction.
+- La persistance SQLite des plans, sessions, réponses et agrégats est livrée au patch 045 ; son intégration applicative et CLI déterministe est livrée au patch 052.
+
+## Unreleased — Phase 5, patch 041
+
+- Branche les versions de questions sur le moteur générique de revue : `nemo iter start questions --course <course-ref>`.
+- Présente la dernière version brouillon de chaque question avec son énoncé, ses options, la clé de réponse, l'explication, les thèmes et les preuves.
+- Ajoute les décisions `approve`, `reject`, `defer` et `respond` ; elles restent provisoires jusqu'à la confirmation du récapitulatif et peuvent être suspendues/reprises.
+- Applique les approbations/rejets dans une transaction SQLite groupée ; seule la dernière version est révisable, une version devenue obsolète bloque et annule tout le lot.
+- Une approbation active le pointeur vers la version immuable ; un rejet conserve l'historique et ne désactive pas une version précédemment approuvée.
+- Ajoute les tests d'intégrité SQLite, les tests d'application et la couverture du parsing CLI.
+
+## Livré — Phase 5, patch 037
+
+- Ajout des contrats métier des questions (`single_choice`, `multi_select`, `true_false`), options, preuves documentaires/audio, états de question et versions immuables.
+- Validation stricte des bonnes réponses, des identifiants d'options, des preuves, des thèmes et des payloads désérialisés.
+- Ajout du port `QuestionRepository` et de la persistance SQLite transactionnelle pour créer une question brouillon, lister/relire ses versions et créer une nouvelle version sans modifier les précédentes.
+- Ajout de la migration 0007 : index de consultation, contenu/options versionnés protégés contre les modifications, transitions d'état contrôlées et pointeur actif réservé à une version approuvée.
+- Le CLI CRUD est livré au patch 039 ; l'adaptateur `nemo iter` des questions est livré au patch 041. Le moteur pur de sélection/correction déterministes arrive au patch 042 ; la persistance des sessions, tentatives et statistiques est livrée au patch 045, puis le parcours applicatif/CLI au patch 052.
+
+## Livré — patch 033 (moteur générique de revue interactive)
+
+- Ajouter `ReviewIteration`, ses états/choix/payloads génériques, la persistance SQLite optimiste et un index unique qui autorise une seule itération ouverte ou suspendue par vault.
+- Ajouter la CLI `nemo iter` : démarrer, afficher, choisir, répondre, corriger, appliquer un choix groupé, revoir le récapitulatif, suspendre, reprendre, confirmer et annuler.
+- Conserver chaque choix/réponse après chaque élément ; une reprise restaure le curseur et affiche la dernière sélection ; une révision ne perd pas les réponses antérieures.
+- Ajouter les adaptateurs des suggestions IA de topics et des éléments de digest ; les mutations métier restent différées au récapitulatif confirmé.
+- Ajouter la réponse libre `respond`, les corrections de digest (contenu/LaTeX/explication), les motifs de rejet et la confirmation groupée idempotente.
+- Ajouter `nemo iter history` pour retrouver les décisions, avis, motifs et corrections après clôture d'une itération.
+- Corriger le test store de patch 032 en déclarant `uuid` comme dépendance de développement et supprimer l'import applicatif inutilisé.
+- Ajouter tests domaine, SQLite, application et parsing CLI ; documenter le contrat dans `docs/REVIEW_ITERATIONS.md`.
+
+## Livré — patch 028 (taxonomie manuelle des topics)
+
+- Ajouter les entités domaine `Topic` et `TopicRelation`, leurs identifiants stables, les états de revue et les validations de nom, slug, alias, relation et confiance.
+- Ajouter le port `TopicRepository` et la persistance SQLite des topics, hiérarchie, alias, relations orientées et associations aux séances, ressources et questions en réutilisant les tables de fondation existantes.
+- Exposer `nemo topics list|new|rename|merge|relate|relations|attach|detach`, avec résolution déterministe par ID, préfixe, nom, slug ou alias et recours au cours courant sans modifier le contexte.
+- Préserver l'ancien nom et l'ancien slug lors d'un renommage ; effectuer une fusion transactionnelle qui conserve nom, slug, alias, description, associations, relations et références de suggestions, en refusant les cycles de hiérarchie et les cours archivés.
+- Préserver la provenance manuelle lors de la consolidation d'associations, et interdire les liens entre cours différents.
+- Ajouter des tests domaine, SQLite, application et parsing CLI couvrant les invariants, les collisions, les associations, les relations, la fusion, les cycles et les cours archivés.
+
+## Livré — patch 027 (diff entre runs digest)
+
+- Ajouter `nemo runs diff <run-ref>` pour comparer un run validé au précédent run réussi de la même séance.
+- Rapprocher les éléments par ID exact et classer les ajouts, suppressions, modifications et éléments inchangés, sans heuristique de similarité.
+- Comparer les sources disponibles et citées, calculer la couverture et détailler les variations du nombre de preuves par ressource.
+- Garder la comparaison en lecture seule et exposer un rapport complet compatible `--json`.
+- Ajouter un test d'intégration sur deux runs successifs et un test de parsing CLI.
+
+## Livré — patch 024 (OCR complémentaire des PDF mixtes)
+
+- Détecter les pages contenant des images avec `pdfimages -list` quand l'OCR explicite est activé.
+- Extraire et OCRiser les images incorporées individuellement ; conserver séparément les blocs natifs et OCR.
+- Utiliser un rendu de page via `pdftoppm` en secours pour les pages sans image et avec très peu de texte natif.
+- Supprimer les doublons normalisés exacts et les phrases OCR longues clairement incluses dans le texte natif ; signaler les chevauchements partiels sans supprimer les blocs concernés.
+- Enrichir l'artefact PDF v2, les statistiques par page et la sortie CLI ; `doctor` vérifie également `pdfimages` et `pdftoppm`. Borner à 512 le nombre d'images et à 512 Mio leur volume total extrait.
+- Ajouter des tests de parsing des images, de sélection des pages OCR, de fusion native/OCR et de dédoublonnage prudent.
 
 ## Unreleased — patch 010-B (validation automatisée réussie sur Fedora 44)
 
@@ -75,3 +196,43 @@
 - Mark abandoned recording/paused capture jobs/runs as interrupted without rewriting the original run or interrupting a later retry.
 - Promote partial WAVs only after validating the last durable checkpoint, truncate uncheckpointed tails, preserve files on import failure and keep import idempotent through source SHA-256 deduplication.
 - Add application and CLI parsing tests for interrupted/paused capture recovery; require a pre-capture confirmation and scope interactive import to the selected session.
+
+
+## Livré — patch 032 (suggestions IA de topics et revue humaine)
+
+- Ajouter le contrat `TopicSuggestion` versionné, son identifiant et ses états `pending`, `accepted`, `rejected`, avec preuves, raison et confiance indicative.
+- Réutiliser le paquet déterministe préparé pour les digests ; limiter le modèle aux topics autorisés du cours et aux sources reliées à la séance.
+- Valider localement la sortie structurée : un seul type de cible, IDs de topics autorisés, labels bornés/non dupliqués, scores bornés et preuves de source/page/timestamp/extrait réellement présentes.
+- Conserver prompt, requête, entrée autorisée, réponse brute, propositions et manifeste dans un répertoire de run immuable ; historiser aussi les tentatives invalides/échouées.
+- Ajouter les commandes `nemo topics suggest`, `suggestions`, `accept` et `reject`. Les propositions ne modifient jamais la taxonomie avant acceptation humaine.
+- Persister les suggestions dans `tag_suggestions` via la migration SQLite 0005, avec raison et preuves sérialisées ; valider la séance, le cours, les sources liées et le topic cible dans la transaction.
+- Accepter atomiquement une suggestion existante ou créer un nouveau topic approuvé puis l'associer ; préserver une association manuelle préexistante et son absence de confiance IA.
+- Ajouter des tests domaine, validation LLM, SQLite et application couvrant preuves hors séance, IDs hors périmètre, doublons, revue, immutabilité du contexte et préservation de la provenance manuelle.
+
+
+## Patch 039 — CLI de la banque de questions
+
+- Ajoute `nemo questions new/list/show/versions/revise/archive`.
+- Charge les payloads JSON de taille bornée sans suivre les liens symboliques ; calcule les bonnes réponses depuis les options.
+- Ajoute les cas d'usage applicatifs de création, consultation, révision et archivage.
+- Archive toutes les versions en une transaction SQLite, sans supprimer l'historique.
+- Ajoute le schéma JSON d'entrée et les tests des contrats CLI/app/repository.
+- La revue des versions via `nemo iter` est réservée à l'incrément suivant ; aucune approbation directe n'est exposée ici.
+
+## Unreleased — patch 053 (première tranche phase 6)
+
+- Ajouter `nemo-web`, un serveur Axum à la demande pour une session de quiz Nemo.
+- Ajouter une interface HTML/CSS/JavaScript responsive embarquée, sans CDN ni service distant.
+- Lier le serveur à `127.0.0.1` par défaut ; n'écouter sur les interfaces LAN qu'avec `nemo quiz web --lan`.
+- Générer un jeton UUIDv4 éphémère, transmis dans le fragment URL puis envoyé via Bearer ; appliquer un TTL et un arrêt à la fin du quiz ou avec Ctrl+C.
+- Réutiliser les sessions et la correction de `nemo-app` ; ne jamais sérialiser la clé de réponse avant l'enregistrement de la tentative.
+- Ajouter les tests de durée, d'authentification, d'expiration et de non-divulgation de la clé.
+
+
+## Unreleased — patch 055 (tests bout en bout du quiz web)
+
+- Exercer le serveur Axum sur un vrai socket TCP, et non uniquement via le routeur Tower en mémoire.
+- Vérifier l'interface statique, les en-têtes de sécurité, le refus des routes hors périmètre et l'authentification de l'API.
+- Parcourir un quiz complet en HTTP, vérifier l'absence de clé de correction avant réponse et recharger la session persistée après l'arrêt.
+- Tester l'arrêt effectif du serveur à la fin du quiz et à l'expiration du TTL.
+- Vérifier la structure de la matrice QR produite pour l'URL complète d'accès.

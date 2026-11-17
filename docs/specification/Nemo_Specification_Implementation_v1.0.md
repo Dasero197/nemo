@@ -1,8 +1,8 @@
 # NEMO
 ## Spécification fonctionnelle et dossier de conception technique
 
-**Version :** 1.0 — spécification de référence pour l'implémentation  
-**Date :** 6 novembre 2026  
+**Version :** 1.1 — spécification de référence mise à jour au patch 061
+**Date :** 17 novembre 2026
 **Statut :** baseline fonctionnelle et technique validée — décisions retenues, points à mesurer et fonctions reportées explicitement séparés  
 **Produit :** Nemo (nom de travail ; NNemo reste une solution de repli si le nom ou le binaire est déjà occupé)
 
@@ -222,6 +222,8 @@ Le fait qu'un fichier soit un audio ne signifie pas que sa provenance est « enr
 6. Les incertitudes et affirmations insuffisamment soutenues sont signalées.
 7. L'utilisateur ouvre `nemo review <run>` et approuve, corrige ou rejette les éléments.
 8. Une correction approuvée est prioritaire et reste intacte lors d'une nouvelle génération. Une nouvelle génération crée un nouveau run et propose un diff, elle ne remplace pas l'ancien.
+9. Digest v2 ajoute les finalités `memorize`, `understand`, `apply`, `revise`, `prepare_exam`, une importance `essential`, `important` ou `supplementary`, et des représentations facultatives `compact` / `detailed`. Le contenu canonique reste la référence et toute affirmation demeure sourcée.
+10. Les nouveaux types `essential_point`, `comprehension_question`, `application`, `key_command`, `comparison`, `exam_guidance` et `revision_checklist` rendent explicites des contenus auparavant difficiles à classer. Les digests v1 demeurent lisibles ; aucune migration destructive n'est effectuée.
 
 ### 4.9 Réviser
 
@@ -305,7 +307,11 @@ nemo find <QUERY>
 
 nemo task add|list|done|edit <...>       # phase académique ultérieure
 nemo build <SESSION_REF> --format md|pdf|anki-tsv|obsidian
+nemo build <SESSION_REF> --format pdf [--profile essential|understanding|practice|exam|complete]
+  [--include KIND,KIND,... | --exclude KIND,KIND,...] [--detail-level compact|standard|detailed] [--theme THEME]
+nemo pdf theme list|init|validate <THEME>
 nemo history status|log|diff|checkpoint|sync|restore
+nemo history -- <GIT_ARGUMENTS...>
 nemo backup [--exclude-media] [--verify]
 nemo backup list
 nemo backup verify <BACKUP_REF>
@@ -323,6 +329,8 @@ Le CLI doit être agréable à utiliser sans obliger l'utilisateur à mémoriser
 - `nemo process <session>` peut exécuter les étapes déterministes disponibles (inspection, extraction native, transcription si moteur installé, OCR si demandé) puis s'arrêter avant le digest. `--through digest` demande explicitement le provider IA et déclenche le digest.
 - `nemo jobs` affiche les travaux en attente/en cours/échoués ; `retry` reprend une étape sans dupliquer les artefacts valides.
 - `--quiet`, `--json`, `--no-interactive` et `--yes` sont disponibles de manière cohérente pour les scripts, avec garde-fous sur les opérations destructrices.
+- L'export PDF sépare la sélection pédagogique (`--profile`, `--include` ou `--exclude`), le niveau de détail (`--detail-level`) et la présentation (`--theme`). `--include` et `--exclude` sont mutuellement exclusifs ; la liste des types disponibles est calculée depuis le digest approuvé.
+- `nemo history -- <arguments>` transmet directement les arguments restants à Git, depuis la racine du vault, sans interprétation par Nemo ni passage par un shell. Les commandes simplifiées Nemo restent disponibles.
 - Chaque commande affiche clairement son mode (`déterministe`, `assisté IA`, `génération IA`) et la portée des éléments consultés ou envoyés.
 
 ### 5.2 Résolution de la sélection courante
@@ -356,8 +364,10 @@ Proposition de workspace (les noms peuvent être ajustés lors du premier `cargo
 | `nemo-docs` | Extraction PDF/texte, OCR, extraction pages/blocs | core/domain + outils optionnels |
 | `nemo-llm` | Abstraction fournisseurs, prompts, schémas et validation | core/domain + reqwest/serde |
 | `nemo-quiz` | Sélection, correction, planification de révision | core/domain |
-| `nemo-export` | Markdown, Typst/PDF, formats d'échange | core/domain |
+| `nemo-export` | Modèle documentaire normalisé, Markdown, Typst/PDF et formats d'échange ; kit de composants de template | nemo-llm (types de digest), sans accès au stockage |
 | `nemo-web` | Serveur local et API de quiz/revue | app + axum |
+
+Le modèle documentaire est construit uniquement à partir des éléments explicitement approuvés par la dernière révision de revue. Le catalogue dynamique ne montre que les catégories présentes et approuvées. Les profils `essential`, `understanding`, `practice`, `exam` et `complete` sélectionnent des catégories ; `--include` remplace le profil et `--exclude` retire des catégories du profil. Ces filtres sont mutuellement exclusifs. `--detail-level compact|standard|detailed` choisit une représentation facultative sans supprimer le contenu canonique. Le modèle normalisé conserve toujours la provenance. Voir `docs/PDF_EXPORT_MODEL.md`.
 
 Ne pas créer tous les crates le premier jour. Créer d'abord `domain`, `core`, `store`, `vault`, `app`, `cli`. Les adaptateurs spécialisés arrivent quand leur contrat est clair. Le but est de permettre le remplacement d'un moteur sans propager ses types dans le domaine.
 
@@ -777,6 +787,7 @@ Commandes d'historique à fournir :
 - `nemo history diff [REF]` : affiche ce qui a changé ;
 - `nemo history sync` : pousse vers le remote configuré après présentation de la destination et des changements ;
 - `nemo history restore <REF>` : restaure un artefact/version sans écraser automatiquement la base ou les sources ; les opérations de restauration complètes passent par `nemo restore`.
+- `nemo history -- <GIT_ARGUMENTS...>` : transmet directement tout ce qui suit le séparateur `--` au binaire Git, sans parser les sous-commandes ni les options avec Nemo et sans passer par un shell. Le processus est exécuté depuis la racine du vault ; stdout, stderr et le code de sortie sont relayés.
 
 La création automatique de commit doit être paramétrable, documentée et désactivée pour toute opération risquant d'inclure des secrets ou des binaires non prévus. Les branches par cours/séance ne sont pas nécessaires pour l'historisation normale. L'utilisateur peut toujours créer ses branches Git manuellement pour un travail de conception séparé.
 
@@ -996,15 +1007,21 @@ Le quiz iPhone via QR peut être une version MVP+ après le quiz CLI. Les tâche
 
 **Sortie :** quiz mobile sur réseau local.
 
-### Phase 7 — Sauvegarde, PDF et gestion académique
+### Phase 7 — Sauvegarde, export documentaire et historique
 
-- Typst pour PDF propre.
-- Git helper pour commits propres et synchronisation.
-- SQLite Backup API, sauvegarde complète des médias, restauration testée.
-- Tasks/devoirs/évaluations et tableau de bord académique.
-- FSRS si l'historique le justifie.
+- SQLite Backup API, sauvegarde complète des médias, catalogue, vérification et restauration testée.
+- Digest v2 : finalités pédagogiques, importance sourcée et variantes de détail facultatives, avec lecture rétrocompatible des digests v1.
+- Génération Markdown/Typst/PDF depuis les seuls digests approuvés, profils pédagogiques, filtres include/exclude, niveau de détail indépendant et provenance conservée.
+- Kit de templates Typst déclaratif avec données normalisées, composants documentaires stables et thèmes TOML ; templates avancés personnalisables par l'utilisateur.
+- Historisation Git avec checkpoints simples, synchronisation explicite et passthrough direct `nemo history -- <git-args>`.
+- Renforcement transversal : stockage de secrets système, contrôle d'espace disque, tests réels et validation des parcours locaux.
+- FSRS uniquement si l'historique réel et le modèle de notation le justifient.
 
-**Sortie :** assistant académique personnel consolidé.
+**Sortie :** vault portable, sauvegardé, versionné et capable de produire des supports documentaires personnalisés.
+
+### Phase ultérieure — Gestion académique (explicitement reportée)
+
+La gestion de tâches, devoirs, TP, projets, échéances, examens, notes, évaluations et tableau de bord académique constitue une branche fonctionnelle distincte. Elle ne bloque pas l'achèvement de la phase 7 et ne doit pas être anticipée dans les incréments d'export et d'historique.
 
 ## 16. Risques et mesures de réduction
 

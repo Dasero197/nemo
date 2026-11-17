@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#172033">
+  <title>Nemo — Quiz</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand-mark" aria-hidden="true">N</div>
+      <div>
+        <p class="eyebrow">NEMO · RÉVISION</p>
+        <h1>Quiz</h1>
+      </div>
+      <span id="connection" class="connection">Connexion…</span>
+    </header>
+
+    <section id="status" class="status" role="status" aria-live="polite">
+      Connexion sécurisée à la session…
+    </section>
+
+    <section id="quiz" class="quiz-card" hidden>
+      <div class="progress-row">
+        <span id="progress-label">Question 1</span>
+        <span id="progress-count">0 / 0</span>
+      </div>
+      <div class="progress-track"><progress id="progress-bar" class="progress-bar" max="100" value="0">0%</progress></div>
+      <p id="question-type" class="eyebrow"></p>
+      <h2 id="prompt" class="prompt"></h2>
+      <form id="answer-form">
+        <fieldset id="options" class="options">
+          <legend class="sr-only">Choix de réponse</legend>
+        </fieldset>
+        <div class="actions">
+          <button id="submit" class="primary" type="submit">Valider</button>
+          <button id="pass" class="secondary" type="button">Passer</button>
+        </div>
+      </form>
+      <section id="feedback" class="feedback" aria-live="polite" hidden>
+        <h3 id="feedback-title"></h3>
+        <p id="feedback-explanation"></p>
+        <button id="continue" class="primary" type="button">Continuer</button>
+      </section>
+    </section>
+
+    <section id="result" class="result-card" hidden>
+      <p class="eyebrow">SESSION TERMINÉE</p>
+      <h2>Révision terminée</h2>
+      <p id="score" class="score"></p>
+      <p>Les réponses et le résultat sont enregistrés dans ton coffre Nemo.</p>
+    </section>
+    <footer>Serveur local temporaire · Aucun service distant</footer>
+  </main>
+</body>
+</html>

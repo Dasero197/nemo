@@ -18,4 +18,6 @@ pub enum VaultError {
     UnsafePath(String),
     #[error("configuration TOML : {0}")]
     Toml(String),
+    #[error("restauration Nemo incomplète détectée dans `{0}` ; termine ou supprime ce dossier avant de l'ouvrir")]
+    RestoreInProgress(PathBuf),
 }

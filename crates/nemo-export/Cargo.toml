@@ -1,0 +1,15 @@
+[package]
+name = "nemo-export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+nemo-llm = { path = "../nemo-llm" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

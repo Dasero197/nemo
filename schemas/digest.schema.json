@@ -1,0 +1,270 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nemo.local/schemas/digest-v2.schema.json",
+  "title": "Nemo Digest v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "items"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "items": {
+        "$ref": "#/$defs/item"
+      }
+    }
+  },
+  "$defs": {
+    "item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "content",
+        "review_state",
+        "topic_ids",
+        "evidence",
+        "purposes",
+        "importance",
+        "presentation"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "course_outline",
+            "section",
+            "summary",
+            "definition",
+            "formula",
+            "example",
+            "exercise",
+            "professor_emphasis",
+            "uncertainty",
+            "glossary_entry",
+            "flashcard_draft",
+            "question_draft",
+            "essential_point",
+            "comprehension_question",
+            "application",
+            "key_command",
+            "comparison",
+            "exam_guidance",
+            "revision_checklist"
+          ]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        "review_state": {
+          "type": "string",
+          "enum": [
+            "needs_review",
+            "unsupported"
+          ]
+        },
+        "topic_ids": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/evidence"
+          }
+        },
+        "latex": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "explanation": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "purposes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "memorize",
+              "understand",
+              "apply",
+              "revise",
+              "prepare_exam"
+            ]
+          }
+        },
+        "importance": {
+          "type": "string",
+          "enum": [
+            "essential",
+            "important",
+            "supplementary"
+          ]
+        },
+        "presentation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "compact",
+            "detailed"
+          ],
+          "properties": {
+            "compact": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 4000
+            },
+            "detailed": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 20000
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "formula"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "latex",
+              "explanation"
+            ]
+          }
+        }
+      ]
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resource_id"
+      ],
+      "properties": {
+        "resource_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "page_number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "start_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "quote_or_excerpt": {
+          "type": "string",
+          "maxLength": 4000
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "page_number"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "start_ms"
+                ]
+              },
+              {
+                "required": [
+                  "end_ms"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "start_ms",
+            "end_ms"
+          ],
+          "not": {
+            "required": [
+              "page_number"
+            ]
+          }
+        },
+        {
+          "required": [
+            "quote_or_excerpt"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "page_number"
+                ]
+              },
+              {
+                "required": [
+                  "start_ms"
+                ]
+              },
+              {
+                "required": [
+                  "end_ms"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

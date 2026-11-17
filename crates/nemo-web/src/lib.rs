@@ -1,0 +1,1352 @@
+//! Serveur web local éphémère pour les sessions de quiz Nemo.
+//!
+//! Le serveur ne possède aucune règle de sélection ou de correction : il appelle
+//! les cas d'usage existants de `nemo-app` et n'expose jamais la clé de réponse
+//! avant l'enregistrement de la tentative correspondante.
+#![forbid(unsafe_code)]
+
+use std::{
+    collections::HashSet,
+    io,
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use axum::{
+    body::{to_bytes, Body},
+    extract::State,
+    http::{header, HeaderMap, HeaderValue, Response, StatusCode},
+    response::IntoResponse,
+    routing::{get, post},
+    Json, Router,
+};
+use nemo_app::{NemoApp, QuizAnswer, QuizSessionState};
+use nemo_domain::{QuestionType, QuizSessionId};
+use qrcode::QrCode;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use tokio::{
+    net::TcpListener,
+    sync::{watch, Mutex},
+};
+use uuid::Uuid;
+use chrono::Utc;
+
+pub const DEFAULT_WEB_TTL_MINUTES: u64 = 30;
+pub const MAX_WEB_TTL_MINUTES: u64 = 1_440;
+const MAX_ANSWER_BODY_BYTES: usize = 8 * 1024;
+
+/// Paramètres explicites du serveur de quiz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebQuizOptions {
+    /// Expose le serveur sur les interfaces IPv4 locales. Désactivé par défaut.
+    pub lan: bool,
+    /// Durée de vie du serveur et du jeton, en minutes.
+    pub ttl_minutes: u64,
+}
+
+impl Default for WebQuizOptions {
+    fn default() -> Self {
+        Self {
+            lan: false,
+            ttl_minutes: DEFAULT_WEB_TTL_MINUTES,
+        }
+    }
+}
+
+impl WebQuizOptions {
+    fn validate(self) -> Result<Duration, WebQuizError> {
+        if !(1..=MAX_WEB_TTL_MINUTES).contains(&self.ttl_minutes) {
+            return Err(WebQuizError::InvalidTtl);
+        }
+        Ok(Duration::from_secs(self.ttl_minutes.saturating_mul(60)))
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum WebQuizError {
+    #[error("la durée --ttl doit être comprise entre 1 et 1440 minutes")]
+    InvalidTtl,
+    #[error("la session de quiz est introuvable ou inaccessible : {0}")]
+    App(String),
+    #[error("le serveur web de quiz ne peut pas démarrer : {0}")]
+    Io(#[from] io::Error),
+    #[error("impossible de créer le QR code : {0}")]
+    Qr(String),
+    #[error("impossible de démarrer le runtime Tokio : {0}")]
+    Runtime(String),
+    #[error("la session demandée n'est pas en cours")]
+    SessionNotInProgress,
+}
+
+/// Démarre et maintient le serveur jusqu'à la fin du quiz, l'expiration TTL ou Ctrl+C.
+/// La valeur du jeton n'est jamais placée dans une query string : elle est transmise
+/// dans le fragment URL, puis envoyée aux seules routes API via Authorization.
+pub fn run_quiz_web(
+    app: NemoApp,
+    session_reference: &str,
+    options: WebQuizOptions,
+    json_output: bool,
+) -> Result<(), WebQuizError> {
+    let ttl = options.validate()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| WebQuizError::Runtime(error.to_string()))?;
+
+    runtime.block_on(async move {
+        let server = BoundWebQuizServer::bind(app, session_reference, options, ttl).await?;
+        let qr = render_qr(server.access_url())?;
+        if json_output {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "status": "running",
+                    "url": server.access_url(),
+                    "lan": options.lan,
+                    "ttl_minutes": options.ttl_minutes,
+                    "session": session_reference,
+                })
+            );
+            eprintln!("QR code du quiz web :\n{qr}");
+        } else {
+            println!("Quiz web Nemo — session {session_reference}");
+            println!("Adresse : {}", server.access_url());
+            println!("Expiration : {} minute(s)", options.ttl_minutes);
+            println!("Scanne ce QR code avec l'iPhone ou ouvre l'adresse ci-dessus :\n{qr}");
+            println!("Le serveur s'arrête à la fin du quiz, à l'expiration ou avec Ctrl+C.");
+        }
+        server.serve().await
+    })
+}
+
+struct BoundWebQuizServer {
+    listener: TcpListener,
+    router: Router,
+    access_url: String,
+    shutdown_receiver: watch::Receiver<bool>,
+    expires_at: Instant,
+}
+
+impl BoundWebQuizServer {
+    async fn bind(
+        app: NemoApp,
+        session_reference: &str,
+        options: WebQuizOptions,
+        ttl: Duration,
+    ) -> Result<Self, WebQuizError> {
+        let app = Arc::new(app);
+        let app_for_lookup = Arc::clone(&app);
+        let reference = session_reference.to_owned();
+        let details = tokio::task::spawn_blocking(move || {
+            app_for_lookup.show_quiz_session(&reference)
+        })
+        .await
+        .map_err(|error| WebQuizError::Runtime(error.to_string()))?
+        .map_err(|error| WebQuizError::App(error.to_string()))?;
+        if details.session.state != QuizSessionState::InProgress {
+            return Err(WebQuizError::SessionNotInProgress);
+        }
+        let session_id = details.session.id;
+        let token = Uuid::new_v4().to_string();
+        let advertised_ip = if options.lan {
+            Some(detect_lan_ipv4()?)
+        } else {
+            None
+        };
+        let bind_ip = advertised_ip.unwrap_or(Ipv4Addr::LOCALHOST);
+        let listener = TcpListener::bind(SocketAddr::from((bind_ip, 0))).await?;
+        let port = listener.local_addr()?.port();
+        let host = advertised_ip.unwrap_or(Ipv4Addr::LOCALHOST);
+        let access_url = format!("http://{host}:{port}/#token={token}");
+        let (shutdown_sender, shutdown_receiver) = watch::channel(false);
+        let expires_at = Instant::now() + ttl;
+        let state = Arc::new(WebState {
+            app,
+            session_id,
+            token,
+            expires_at,
+            shutdown_sender,
+            answer_lock: Mutex::new(()),
+        });
+        let router = build_router(state);
+
+        Ok(Self {
+            listener,
+            router,
+            access_url,
+            shutdown_receiver,
+            expires_at,
+        })
+    }
+
+    fn access_url(&self) -> &str {
+        &self.access_url
+    }
+
+    async fn serve(self) -> Result<(), WebQuizError> {
+        let shutdown = wait_for_shutdown(self.shutdown_receiver, self.expires_at);
+        axum::serve(self.listener, self.router)
+            .with_graceful_shutdown(shutdown)
+            .await
+            .map_err(WebQuizError::Io)
+    }
+}
+
+async fn wait_for_shutdown(
+    mut shutdown_receiver: watch::Receiver<bool>,
+    expires_at: Instant,
+) {
+    let expires_at = tokio::time::Instant::from_std(expires_at);
+    tokio::select! {
+        _ = tokio::time::sleep_until(expires_at) => {},
+        _ = tokio::signal::ctrl_c() => {},
+        changed = shutdown_receiver.changed() => {
+            let _ = changed;
+        },
+    }
+}
+
+struct WebState {
+    app: Arc<NemoApp>,
+    session_id: QuizSessionId,
+    token: String,
+    expires_at: Instant,
+    shutdown_sender: watch::Sender<bool>,
+    /// Sérialise les écritures et les lectures qui doivent voir un état cohérent.
+    answer_lock: Mutex<()>,
+}
+
+fn build_router(state: Arc<WebState>) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/app.js", get(app_js))
+        .route("/style.css", get(style_css))
+        .route("/api/quiz", get(get_quiz))
+        .route("/api/answer", post(submit_answer))
+        .with_state(state)
+}
+
+#[derive(Debug, Serialize)]
+struct QuizView {
+    session_ref: String,
+    question_count: usize,
+    answered_count: usize,
+    current_index: usize,
+    completed: bool,
+    score: Option<QuizScoreView>,
+    questions: Vec<QuizQuestionView>,
+}
+
+#[derive(Debug, Serialize)]
+struct QuizQuestionView {
+    id: String,
+    question_type: QuestionType,
+    prompt: String,
+    options: Vec<QuizOptionView>,
+    answered: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct QuizOptionView {
+    key: String,
+    text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct QuizScoreView {
+    correct_count: usize,
+    total_count: usize,
+    percentage: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubmitAnswerRequest {
+    question_id: String,
+    option_ids: Vec<String>,
+    #[serde(default)]
+    elapsed_ms: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+struct AnswerFeedback {
+    is_correct: bool,
+    correct_option_ids: Vec<String>,
+    explanation: String,
+    completed: bool,
+    score: Option<QuizScoreView>,
+}
+
+#[derive(Debug, Serialize)]
+struct ErrorBody {
+    error: &'static str,
+}
+
+struct ApiError {
+    status: StatusCode,
+    message: &'static str,
+}
+
+impl ApiError {
+    const fn unauthorized() -> Self {
+        Self { status: StatusCode::UNAUTHORIZED, message: "Jeton absent ou invalide." }
+    }
+
+    const fn expired() -> Self {
+        Self { status: StatusCode::GONE, message: "Cette session web a expiré." }
+    }
+
+    const fn invalid_answer() -> Self {
+        Self { status: StatusCode::UNPROCESSABLE_ENTITY, message: "La réponse ne correspond pas à la question attendue." }
+    }
+
+    const fn conflict() -> Self {
+        Self { status: StatusCode::CONFLICT, message: "Cette session de quiz n'accepte plus de réponse." }
+    }
+
+    const fn bad_request() -> Self {
+        Self { status: StatusCode::BAD_REQUEST, message: "Le corps JSON de la réponse est invalide." }
+    }
+
+    const fn payload_too_large() -> Self {
+        Self { status: StatusCode::PAYLOAD_TOO_LARGE, message: "La réponse envoyée est trop volumineuse." }
+    }
+
+    const fn internal() -> Self {
+        Self { status: StatusCode::INTERNAL_SERVER_ERROR, message: "Opération impossible pour cette session." }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response<Body> {
+        let mut response = (self.status, Json(ErrorBody { error: self.message })).into_response();
+        let _ = response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
+    }
+}
+
+async fn index() -> Response<Body> {
+    asset_response("text/html; charset=utf-8", include_str!("../assets/index.html"))
+}
+
+async fn app_js() -> Response<Body> {
+    asset_response("text/javascript; charset=utf-8", include_str!("../assets/app.js"))
+}
+
+async fn style_css() -> Response<Body> {
+    asset_response("text/css; charset=utf-8", include_str!("../assets/style.css"))
+}
+
+fn asset_response(content_type: &'static str, content: &'static str) -> Response<Body> {
+    let mut response = Response::new(Body::from(content));
+    let _ = response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    let _ = response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let _ = response.headers_mut().insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    let _ = response.headers_mut().insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    let _ = response.headers_mut().insert(
+        "content-security-policy",
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        ),
+    );
+    response
+}
+
+async fn get_quiz(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+) -> Result<Response<Body>, ApiError> {
+    authorize(&state, &headers)?;
+    let _answer_guard = state.answer_lock.lock().await;
+    authorize(&state, &headers)?;
+    let details = load_session_details(&state).await?;
+    Ok(json_no_store(build_quiz_view(&details)))
+}
+
+async fn submit_answer(
+    State(state): State<Arc<WebState>>,
+    request: axum::http::Request<Body>,
+) -> Result<Response<Body>, ApiError> {
+    // L'authentification intervient avant toute lecture ou désérialisation du corps.
+    let headers = request.headers().clone();
+    authorize(&state, &headers)?;
+    let body = to_bytes(request.into_body(), MAX_ANSWER_BODY_BYTES)
+        .await
+        .map_err(|_| ApiError::payload_too_large())?;
+    let request: SubmitAnswerRequest =
+        serde_json::from_slice(&body).map_err(|_| ApiError::bad_request())?;
+
+    let _answer_guard = state.answer_lock.lock().await;
+    authorize(&state, &headers)?;
+    let details = load_session_details(&state).await?;
+    if details.session.state != QuizSessionState::InProgress {
+        return Err(ApiError::conflict());
+    }
+    let answered = details.answers.iter().map(|answer| answer.question_id).collect::<HashSet<_>>();
+    if details.answers.iter().any(|answer| answer.question_id.to_string() == request.question_id) {
+        return Err(ApiError::conflict());
+    }
+    let next_question = details
+        .plan
+        .ordered_questions
+        .iter()
+        .find(|question| !answered.contains(&question.question_id))
+        .ok_or_else(ApiError::conflict)?;
+    let selected_unique = request.option_ids.iter().collect::<HashSet<_>>();
+    let option_is_unknown = request.option_ids.iter().any(|selected| {
+        !next_question.payload.options.iter().any(|option| option.key.as_str() == selected.as_str())
+    });
+    let single_choice_has_many = matches!(
+        next_question.payload.question_type,
+        QuestionType::SingleChoice | QuestionType::TrueFalse
+    ) && request.option_ids.len() > 1;
+    if request.question_id != next_question.question_id.to_string()
+        || request.option_ids.len() > 8
+        || selected_unique.len() != request.option_ids.len()
+        || request.option_ids.iter().any(|option_id| option_id.is_empty() || option_id.len() > 24)
+        || option_is_unknown
+        || single_choice_has_many
+    {
+        return Err(ApiError::invalid_answer());
+    }
+
+    let answer = QuizAnswer {
+        question_id: next_question.question_id,
+        version_id: next_question.version_id,
+        selected_option_ids: request.option_ids,
+        elapsed_ms: request.elapsed_ms,
+        answered_at: Utc::now(),
+    };
+    let app = Arc::clone(&state.app);
+    let session_id = state.session_id;
+    let graded = tokio::task::spawn_blocking(move || app.answer_quiz(session_id, &answer))
+        .await
+        .map_err(|_| ApiError::internal())?
+        .map_err(|_| ApiError::invalid_answer())?;
+
+    let updated = load_session_details(&state).await?;
+    let completed = updated.answers.len() == updated.plan.ordered_questions.len();
+    let final_details = if completed {
+        let app = Arc::clone(&state.app);
+        let session_id = state.session_id;
+        let completed_details = tokio::task::spawn_blocking(move || app.finish_quiz(session_id))
+            .await
+            .map_err(|_| ApiError::internal())?
+            .map_err(|_| ApiError::internal())?;
+        let _ = state.shutdown_sender.send(true);
+        Some(completed_details)
+    } else {
+        None
+    };
+    let score = final_details.as_ref().and_then(|details| {
+        details.session.grade.as_ref().map(|grade| QuizScoreView {
+            correct_count: grade.correct_count,
+            total_count: grade.total_count,
+            percentage: grade.percentage(),
+        })
+    });
+    Ok(json_no_store(AnswerFeedback {
+        is_correct: graded.is_correct,
+        correct_option_ids: graded.correct_option_ids,
+        explanation: graded.explanation,
+        completed,
+        score,
+    }))
+}
+
+async fn load_session_details(state: &WebState) -> Result<nemo_app::QuizSessionDetails, ApiError> {
+    let app = Arc::clone(&state.app);
+    let reference = state.session_id.to_string();
+    tokio::task::spawn_blocking(move || app.show_quiz_session(&reference))
+        .await
+        .map_err(|_| ApiError::internal())?
+        .map_err(|_| ApiError::internal())
+}
+
+fn authorize(state: &WebState, headers: &HeaderMap) -> Result<(), ApiError> {
+    if Instant::now() >= state.expires_at {
+        return Err(ApiError::expired());
+    }
+    let supplied = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or_else(ApiError::unauthorized)?;
+    if constant_time_eq(supplied.as_bytes(), state.token.as_bytes()) {
+        Ok(())
+    } else {
+        Err(ApiError::unauthorized())
+    }
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter()
+        .zip(right)
+        .fold(0_u8, |difference, (left_byte, right_byte)| difference | (left_byte ^ right_byte))
+        == 0
+}
+
+fn build_quiz_view(details: &nemo_app::QuizSessionDetails) -> QuizView {
+    let answered = details.answers.iter().map(|answer| answer.question_id).collect::<HashSet<_>>();
+    let questions = details
+        .plan
+        .ordered_questions
+        .iter()
+        .map(|question| QuizQuestionView {
+            id: question.question_id.to_string(),
+            question_type: question.payload.question_type,
+            prompt: question.payload.prompt.clone(),
+            options: question.payload.options.iter().map(|option| QuizOptionView {
+                key: option.key.clone(),
+                text: option.text.clone(),
+            }).collect(),
+            answered: answered.contains(&question.question_id),
+        })
+        .collect::<Vec<_>>();
+    let current_index = details
+        .plan
+        .ordered_questions
+        .iter()
+        .position(|question| !answered.contains(&question.question_id))
+        .unwrap_or(details.plan.ordered_questions.len());
+    let score = details.session.grade.as_ref().map(|grade| QuizScoreView {
+        correct_count: grade.correct_count,
+        total_count: grade.total_count,
+        percentage: grade.percentage(),
+    });
+    QuizView {
+        session_ref: details.session.id.short_ref(),
+        question_count: questions.len(),
+        answered_count: answered.len(),
+        current_index,
+        completed: details.session.state == QuizSessionState::Completed,
+        score,
+        questions,
+    }
+}
+
+fn json_no_store<T>(value: T) -> Response<Body>
+where
+    T: Serialize,
+{
+    let mut response = Json(value).into_response();
+    let _ = response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn detect_lan_ipv4() -> io::Result<Ipv4Addr> {
+    // connect() ne transmet pas de paquet UDP : il demande seulement à l'OS
+    // quelle interface serait utilisée pour cette destination IPv4.
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 80))?;
+    match socket.local_addr()?.ip() {
+        std::net::IpAddr::V4(address) if address.is_private() => Ok(address),
+        _ => Err(io::Error::new(io::ErrorKind::AddrNotAvailable, "aucune adresse IPv4 privée détectée pour le réseau local")),
+    }
+}
+
+fn render_qr(url: &str) -> Result<String, WebQuizError> {
+    let code = QrCode::new(url.as_bytes()).map_err(|error| WebQuizError::Qr(error.to_string()))?;
+    Ok(code.render::<char>().quiet_zone(true).module_dimensions(2, 1).build())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{Method, Request};
+    use std::error::Error;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tower::ServiceExt;
+
+    const TEST_TOKEN: &str = "test-secret-token";
+
+    fn create_test_quiz(
+        directory: &tempfile::TempDir,
+    ) -> Result<(NemoApp, QuizSessionId), Box<dyn Error>> {
+        create_test_quiz_with_type(directory, QuestionType::SingleChoice)
+    }
+
+    fn create_test_quiz_with_type(
+        directory: &tempfile::TempDir,
+        question_type: QuestionType,
+    ) -> Result<(NemoApp, QuizSessionId), Box<dyn Error>> {
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Apprentissage automatique", None)?;
+        app.use_reference(&course.id.short_ref())?;
+        let topic = app.create_topic(
+            "Régularisation", Some(&course.id.short_ref()), None, Vec::new(), None,
+        )?;
+        let source_path = directory.path().join("support.txt");
+        std::fs::write(&source_path, "La régularisation L2 pénalise les coefficients élevés.")?;
+        let material = app.ingest_add(
+            &source_path, "professor_material", Some(&course.id.short_ref()), None,
+        )?;
+        let options = match question_type {
+            QuestionType::SingleChoice => vec![
+                nemo_app::QuestionOption::new("a", "Pénaliser les coefficients élevés", true)?,
+                nemo_app::QuestionOption::new("b", "Supprimer les variables", false)?,
+            ],
+            QuestionType::MultiSelect => vec![
+                nemo_app::QuestionOption::new("a", "Pénaliser les coefficients élevés", true)?,
+                nemo_app::QuestionOption::new("b", "Réduire les coefficients", true)?,
+                nemo_app::QuestionOption::new("c", "Supprimer les observations", false)?,
+            ],
+            QuestionType::TrueFalse => vec![
+                nemo_app::QuestionOption::new("true", "Vrai", true)?,
+                nemo_app::QuestionOption::new("false", "Faux", false)?,
+            ],
+        };
+        let payload = nemo_app::QuestionPayload::new(
+            question_type,
+            "Quel est l'effet de la régularisation L2 ?",
+            options,
+            "La pénalité L2 limite l'amplitude des coefficients.",
+            vec![topic.id],
+            vec![nemo_app::QuestionEvidence::new(
+                material.material.id,
+                None,
+                Some(0),
+                Some(1_000),
+                Some("pénalise les coefficients élevés".to_owned()),
+            )?],
+        )?;
+        let (_question, version) = app.create_question_draft(payload, Some(&course.id.short_ref()))?;
+        app.start_question_review_iteration(Some(&course.id.short_ref()))?;
+        app.choose_review_iteration_item(&version.id.to_string(), "approve", None)?;
+        app.confirm_review_iteration()?;
+        let details = app.start_quiz(Some(&course.id.short_ref()), &[], 1, 0)?;
+        Ok((app, details.session.id))
+    }
+
+    fn test_router(
+        app: NemoApp,
+        session_id: QuizSessionId,
+        token: &str,
+        expires_at: Instant,
+    ) -> Router {
+        let (shutdown_sender, _shutdown_receiver) = watch::channel(false);
+        build_router(Arc::new(WebState {
+            app: Arc::new(app),
+            session_id,
+            token: token.to_owned(),
+            expires_at,
+            shutdown_sender,
+            answer_lock: Mutex::new(()),
+        }))
+    }
+
+    fn build_test_request(
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        body: Body,
+    ) -> Result<Request<Body>, Box<dyn Error>> {
+        let mut builder = Request::builder().method(method).uri(path);
+        if let Some(token) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        Ok(builder.body(body)?)
+    }
+
+    async fn call(router: Router, request: Request<Body>) -> Response<Body> {
+        match router.oneshot(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        }
+    }
+
+    async fn read_json(response: Response<Body>) -> Result<serde_json::Value, Box<dyn Error>> {
+        let body = to_bytes(response.into_body(), 64 * 1024).await?;
+        Ok(serde_json::from_slice(&body)?)
+    }
+
+    fn spawn_http_server(
+        server: BoundWebQuizServer,
+    ) -> io::Result<(SocketAddr, tokio::task::JoinHandle<Result<(), WebQuizError>>)> {
+        let address = server.listener.local_addr()?;
+        let task = tokio::spawn(server.serve());
+        Ok((address, task))
+    }
+
+    async fn network_request(
+        address: SocketAddr,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<&str>,
+    ) -> Result<(u16, String, String), Box<dyn Error>> {
+        let mut stream = tokio::net::TcpStream::connect(address).await?;
+        let authorization = token.map_or_else(String::new, |value| {
+            format!("Authorization: Bearer {value}\r\n")
+        });
+        let content_type = if body.is_some() {
+            "Content-Type: application/json\r\n"
+        } else {
+            ""
+        };
+        let body = body.unwrap_or_default();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n{authorization}{content_type}Content-Length: {}\r\n\r\n{body}",
+            body.len(),
+        );
+        stream.write_all(request.as_bytes()).await?;
+
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response)).await??;
+        let response = String::from_utf8(response)?;
+        let (headers, raw_body) = response.split_once("\r\n\r\n").ok_or_else(|| {
+            io::Error::other("réponse HTTP sans séparateur d'en-têtes")
+        })?;
+        let status = headers
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse::<u16>().ok())
+            .ok_or_else(|| io::Error::other("statut HTTP absent ou invalide"))?;
+        let body = if headers.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+            decode_chunked_body(raw_body)?
+        } else {
+            raw_body.to_owned()
+        };
+        Ok((status, headers.to_owned(), body))
+    }
+
+    fn decode_chunked_body(body: &str) -> Result<String, Box<dyn Error>> {
+        let mut remaining = body.as_bytes();
+        let mut decoded = Vec::new();
+        loop {
+            let line_end = remaining
+                .windows(2)
+                .position(|window| window == b"\r\n")
+                .ok_or_else(|| io::Error::other("taille de fragment HTTP invalide"))?;
+            let size_line = std::str::from_utf8(&remaining[..line_end])?;
+            let size = usize::from_str_radix(size_line.split(';').next().unwrap_or_default(), 16)?;
+            remaining = &remaining[line_end + 2..];
+            if size == 0 {
+                break;
+            }
+            if remaining.len() < size + 2 || &remaining[size..size + 2] != b"\r\n" {
+                return Err(io::Error::other("fragment HTTP tronqué").into());
+            }
+            decoded.extend_from_slice(&remaining[..size]);
+            remaining = &remaining[size + 2..];
+        }
+        Ok(String::from_utf8(decoded)?)
+    }
+
+    #[test]
+    fn ttl_is_bounded_and_zero_is_rejected() -> Result<(), WebQuizError> {
+        assert_eq!(WebQuizOptions::default().validate()?.as_secs(), DEFAULT_WEB_TTL_MINUTES * 60);
+        assert!(WebQuizOptions { lan: false, ttl_minutes: 0 }.validate().is_err());
+        assert!(WebQuizOptions { lan: false, ttl_minutes: MAX_WEB_TTL_MINUTES + 1 }.validate().is_err());
+        let minimum = WebQuizOptions { lan: false, ttl_minutes: 1 }.validate()?;
+        let maximum = WebQuizOptions { lan: false, ttl_minutes: MAX_WEB_TTL_MINUTES }.validate()?;
+        assert_eq!(minimum.as_secs(), 60);
+        assert_eq!(maximum.as_secs(), MAX_WEB_TTL_MINUTES * 60);
+        Ok(())
+    }
+
+    #[test]
+    fn bearer_tokens_are_compared_without_prefix_shortcuts() {
+        assert!(constant_time_eq(b"a-long-random-token", b"a-long-random-token"));
+        assert!(!constant_time_eq(b"a-long-random-token", b"a-long-random-tokeN"));
+        assert!(!constant_time_eq(b"short", b"a-long-random-token"));
+    }
+
+    #[test]
+    fn api_requires_a_valid_unexpired_bearer_token() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let (shutdown_sender, _shutdown_receiver) = watch::channel(false);
+        let mut state = WebState {
+            app: Arc::new(app),
+            session_id: QuizSessionId::new(),
+            token: "test-secret-token".to_owned(),
+            expires_at: Instant::now() + Duration::from_secs(60),
+            shutdown_sender,
+            answer_lock: Mutex::new(()),
+        };
+        let empty_headers = HeaderMap::new();
+        assert_eq!(
+            authorize(&state, &empty_headers).err().map(|error| error.status),
+            Some(StatusCode::UNAUTHORIZED),
+        );
+
+        let mut wrong_headers = HeaderMap::new();
+        assert!(wrong_headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer wrong-token")).is_none());
+        assert_eq!(
+            authorize(&state, &wrong_headers).err().map(|error| error.status),
+            Some(StatusCode::UNAUTHORIZED),
+        );
+
+        let mut valid_headers = HeaderMap::new();
+        assert!(valid_headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer test-secret-token")).is_none());
+        assert!(authorize(&state, &valid_headers).is_ok());
+
+        state.expires_at = Instant::now() - Duration::from_secs(1);
+        assert_eq!(
+            authorize(&state, &valid_headers).err().map(|error| error.status),
+            Some(StatusCode::GONE),
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn quiz_view_hides_answer_keys_for_all_question_types() -> Result<(), Box<dyn Error>> {
+        for question_type in [
+            QuestionType::SingleChoice,
+            QuestionType::MultiSelect,
+            QuestionType::TrueFalse,
+        ] {
+            let directory = tempfile::tempdir()?;
+            let (app, session_id) = create_test_quiz_with_type(&directory, question_type)?;
+            let details = app.show_quiz_session(&session_id.to_string())?;
+            let view = build_quiz_view(&details);
+            let serialized = serde_json::to_string(&view)?;
+
+            assert_eq!(view.question_count, 1);
+            assert_eq!(view.questions[0].question_type, question_type);
+            assert!(serialized.contains("Quel est l'effet de la régularisation L2 ?"));
+            let expected_visible_option = match question_type {
+                QuestionType::SingleChoice | QuestionType::MultiSelect => {
+                    "Pénaliser les coefficients élevés"
+                }
+                QuestionType::TrueFalse => "Vrai",
+            };
+            assert!(serialized.contains(expected_visible_option));
+            assert!(!serialized.contains("correct_option_ids"));
+            assert!(!serialized.contains("is_correct"));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn quiz_api_is_authenticated_scoped_and_does_not_leak_answer_keys() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (app, session_id) = create_test_quiz(&directory)?;
+        let router = test_router(
+            app,
+            session_id,
+            TEST_TOKEN,
+            Instant::now() + Duration::from_secs(60),
+        );
+
+        let unauthorized = call(
+            router.clone(),
+            build_test_request(Method::GET, "/api/quiz", None, Body::empty())?,
+        ).await;
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        let response = call(
+            router.clone(),
+            build_test_request(Method::GET, "/api/quiz", Some(TEST_TOKEN), Body::empty())?,
+        ).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers().get(header::CACHE_CONTROL).and_then(|value| value.to_str().ok()), Some("no-store"));
+        let view = read_json(response).await?;
+        assert_eq!(view["question_count"], 1);
+        assert_eq!(view["answered_count"], 0);
+        assert_eq!(view["questions"][0]["prompt"], "Quel est l'effet de la régularisation L2 ?");
+        assert!(view["questions"][0].get("correct_option_ids").is_none());
+        let serialized = serde_json::to_string(&view)?;
+        assert!(!serialized.contains("correct_option_ids"));
+        assert!(!serialized.contains("is_correct"));
+
+        let admin_route = call(
+            router.clone(),
+            build_test_request(Method::GET, "/api/admin", Some(TEST_TOKEN), Body::empty())?,
+        ).await;
+        assert_eq!(admin_route.status(), StatusCode::NOT_FOUND);
+
+        let page = call(
+            router,
+            build_test_request(Method::GET, "/", None, Body::empty())?,
+        ).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        assert_eq!(page.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()), Some("text/html; charset=utf-8"));
+        assert_eq!(page.headers().get("x-content-type-options").and_then(|value| value.to_str().ok()), Some("nosniff"));
+        assert!(page.headers().contains_key("content-security-policy"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn answer_api_authenticates_before_parsing_and_bounds_json_payloads() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (app, session_id) = create_test_quiz(&directory)?;
+        let router = test_router(
+            app,
+            session_id,
+            TEST_TOKEN,
+            Instant::now() + Duration::from_secs(60),
+        );
+
+        let unauthorized = call(
+            router.clone(),
+            build_test_request(Method::POST, "/api/answer", None, Body::from("not-json"))?,
+        ).await;
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        let wrong_token = call(
+            router.clone(),
+            build_test_request(Method::POST, "/api/answer", Some("wrong-token"), Body::from("not-json"))?,
+        ).await;
+        assert_eq!(wrong_token.status(), StatusCode::UNAUTHORIZED);
+
+        let malformed = call(
+            router.clone(),
+            build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), Body::from("{"))?,
+        ).await;
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+
+        let unknown_field = call(
+            router.clone(),
+            build_test_request(
+                Method::POST,
+                "/api/answer",
+                Some(TEST_TOKEN),
+                Body::from(r#"{"question_id":"q","option_ids":[],"admin":true}"#),
+            )?,
+        ).await;
+        assert_eq!(unknown_field.status(), StatusCode::BAD_REQUEST);
+
+        let oversized = call(
+            router.clone(),
+            build_test_request(
+                Method::POST,
+                "/api/answer",
+                Some(TEST_TOKEN),
+                Body::from(vec![b'x'; MAX_ANSWER_BODY_BYTES + 1]),
+            )?,
+        ).await;
+        assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let view_response = call(
+            router,
+            build_test_request(Method::GET, "/api/quiz", Some(TEST_TOKEN), Body::empty())?,
+        ).await;
+        let view = read_json(view_response).await?;
+        assert_eq!(view["answered_count"], 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn answer_api_rejects_wrong_question_duplicate_unknown_and_multiple_single_choice_options() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (app, session_id) = create_test_quiz(&directory)?;
+        let details = app.show_quiz_session(&session_id.to_string())?;
+        let question_id = details.plan.ordered_questions[0].question_id.to_string();
+        let router = test_router(
+            app,
+            session_id,
+            TEST_TOKEN,
+            Instant::now() + Duration::from_secs(60),
+        );
+
+        let cases = [
+            serde_json::json!({ "question_id": "wrong-question", "option_ids": ["a"] }),
+            serde_json::json!({ "question_id": question_id, "option_ids": ["a", "a"] }),
+            serde_json::json!({ "question_id": question_id, "option_ids": ["unknown"] }),
+            serde_json::json!({ "question_id": question_id, "option_ids": ["a", "b"] }),
+        ];
+        for payload in cases {
+            let response = call(
+                router.clone(),
+                build_test_request(
+                    Method::POST,
+                    "/api/answer",
+                    Some(TEST_TOKEN),
+                    Body::from(payload.to_string()),
+                )?,
+            ).await;
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        }
+
+        let view_response = call(
+            router,
+            build_test_request(Method::GET, "/api/quiz", Some(TEST_TOKEN), Body::empty())?,
+        ).await;
+        let view = read_json(view_response).await?;
+        assert_eq!(view["answered_count"], 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn correct_answer_is_persisted_quiz_finishes_and_replay_is_rejected() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (app, session_id) = create_test_quiz(&directory)?;
+        let details = app.show_quiz_session(&session_id.to_string())?;
+        let question_id = details.plan.ordered_questions[0].question_id.to_string();
+        let router = test_router(
+            app,
+            session_id,
+            TEST_TOKEN,
+            Instant::now() + Duration::from_secs(60),
+        );
+        let payload = serde_json::json!({
+            "question_id": question_id,
+            "option_ids": ["a"],
+            "elapsed_ms": 1250,
+        }).to_string();
+
+        let response = call(
+            router.clone(),
+            build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), Body::from(payload.clone()))?,
+        ).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let feedback = read_json(response).await?;
+        assert_eq!(feedback["is_correct"].as_bool(), Some(true));
+        assert_eq!(feedback["completed"].as_bool(), Some(true));
+        assert_eq!(feedback["correct_option_ids"][0], "a");
+        assert_eq!(feedback["score"]["correct_count"], 1);
+        assert_eq!(feedback["score"]["total_count"], 1);
+
+        let replay = call(
+            router.clone(),
+            build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), Body::from(payload))?,
+        ).await;
+        assert_eq!(replay.status(), StatusCode::CONFLICT);
+
+        let view_response = call(
+            router,
+            build_test_request(Method::GET, "/api/quiz", Some(TEST_TOKEN), Body::empty())?,
+        ).await;
+        let view = read_json(view_response).await?;
+        assert_eq!(view["completed"].as_bool(), Some(true));
+        assert_eq!(view["answered_count"], 1);
+        assert_eq!(view["score"]["correct_count"], 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn simultaneous_submissions_for_one_question_are_serialized() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (app, session_id) = create_test_quiz(&directory)?;
+        let details = app.show_quiz_session(&session_id.to_string())?;
+        let question_id = details.plan.ordered_questions[0].question_id.to_string();
+        let router = test_router(
+            app,
+            session_id,
+            TEST_TOKEN,
+            Instant::now() + Duration::from_secs(60),
+        );
+        let body = Body::from(serde_json::json!({
+            "question_id": question_id,
+            "option_ids": ["a"],
+        }).to_string());
+        let first_request = build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), body)?;
+        let second_request = build_test_request(
+            Method::POST,
+            "/api/answer",
+            Some(TEST_TOKEN),
+            Body::from(serde_json::json!({
+                "question_id": question_id,
+                "option_ids": ["a"],
+            }).to_string()),
+        )?;
+        let (first, second) = tokio::join!(
+            call(router.clone(), first_request),
+            call(router, second_request),
+        );
+        let statuses = [first.status(), second.status()];
+        assert!(statuses.contains(&StatusCode::OK));
+        assert!(statuses.contains(&StatusCode::CONFLICT));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shutdown_signal_fires_when_ttl_expires() -> Result<(), Box<dyn Error>> {
+        let (_shutdown_sender, shutdown_receiver) = watch::channel(false);
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            wait_for_shutdown(shutdown_receiver, Instant::now() + Duration::from_millis(10)),
+        ).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shutdown_signal_fires_after_quiz_completion_notification() -> Result<(), Box<dyn Error>> {
+        let (shutdown_sender, shutdown_receiver) = watch::channel(false);
+        let shutdown_task = tokio::spawn(wait_for_shutdown(
+            shutdown_receiver,
+            Instant::now() + Duration::from_secs(30),
+        ));
+        assert!(shutdown_sender.send(true).is_ok());
+        tokio::time::timeout(Duration::from_secs(1), shutdown_task).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn server_binds_to_loopback_by_default_and_generates_a_fragment_token_url() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (app, session_id) = create_test_quiz(&directory)?;
+        let reference = session_id.to_string();
+        let server = BoundWebQuizServer::bind(
+            app,
+            &reference,
+            WebQuizOptions::default(),
+            Duration::from_secs(60),
+        ).await?;
+        assert_eq!(server.listener.local_addr()?.ip(), std::net::IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert!(server.access_url.starts_with("http://127.0.0.1:"));
+        assert!(server.access_url.contains("/#token="));
+        Ok(())
+    }
+
+    #[test]
+    fn qr_renderer_returns_a_consistent_terminal_matrix_for_the_access_url() -> Result<(), Box<dyn Error>> {
+        let url = "http://192.168.1.42:43127/#token=01234567-89ab-cdef-0123-456789abcdef";
+        let rendered = render_qr(url)?;
+        let rows = rendered.lines().collect::<Vec<_>>();
+        let widths = rows.iter().map(|row| row.chars().count()).collect::<HashSet<_>>();
+
+        assert!(rows.len() > 20, "la matrice QR est anormalement courte");
+        assert_eq!(widths.len(), 1, "les lignes du QR doivent avoir une largeur constante");
+        assert!(rendered.chars().any(|character| character != ' ' && character != '\n'));
+        assert!(!rendered.contains("01234567-89ab-cdef-0123-456789abcdef"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_http_server_serves_the_quiz_persists_the_answer_and_stops_on_completion() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (app, session_id) = create_test_quiz(&directory)?;
+        let session_reference = session_id.to_string();
+        let server = BoundWebQuizServer::bind(
+            app,
+            &session_reference,
+            WebQuizOptions::default(),
+            Duration::from_secs(60),
+        ).await?;
+        // Le serveur génère un jeton par instance. Le scénario réseau doit
+        // utiliser celui publié dans le fragment URL, comme le navigateur.
+        let server_token = server
+            .access_url
+            .split_once("#token=")
+            .map(|(_, token)| token)
+            .filter(|token| Uuid::parse_str(token).is_ok())
+            .ok_or_else(|| io::Error::other("jeton UUID absent de l'URL d'accès"))?
+            .to_owned();
+        let (address, server_task) = spawn_http_server(server)?;
+
+        let (status, headers, html) = network_request(address, "GET", "/", None, None).await?;
+        assert_eq!(status, StatusCode::OK.as_u16());
+        assert!(html.contains("Nemo — Quiz"));
+        assert!(headers.to_ascii_lowercase().contains("content-security-policy"));
+        assert!(headers.to_ascii_lowercase().contains("x-content-type-options"));
+
+        let (status, _, javascript) = network_request(address, "GET", "/app.js", None, None).await?;
+        assert_eq!(status, StatusCode::OK.as_u16());
+        assert!(javascript.contains("Authorization"));
+        let (status, _, stylesheet) = network_request(address, "GET", "/style.css", None, None).await?;
+        assert_eq!(status, StatusCode::OK.as_u16());
+        assert!(stylesheet.contains(".shell"));
+
+        let (status, _, _) = network_request(address, "GET", "/api/admin", Some(&server_token), None).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND.as_u16());
+        let (status, _, _) = network_request(address, "GET", "/api/quiz", None, None).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED.as_u16());
+
+        let (status, _, quiz_body) = network_request(
+            address,
+            "GET",
+            "/api/quiz",
+            Some(&server_token),
+            None,
+        ).await?;
+        assert_eq!(status, StatusCode::OK.as_u16());
+        let quiz: serde_json::Value = serde_json::from_str(&quiz_body)?;
+        assert_eq!(quiz["question_count"].as_u64(), Some(1));
+        assert_eq!(quiz["answered_count"].as_u64(), Some(0));
+        assert!(quiz["questions"][0].get("correct_option_ids").is_none());
+        assert!(quiz["questions"][0].get("is_correct").is_none());
+        let question_id = quiz["questions"][0]["id"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("identifiant de question absent"))?;
+
+        let answer = serde_json::json!({
+            "question_id": question_id,
+            "option_ids": ["a"],
+            "elapsed_ms": 420,
+        }).to_string();
+        let (status, _, feedback_body) = network_request(
+            address,
+            "POST",
+            "/api/answer",
+            Some(&server_token),
+            Some(&answer),
+        ).await?;
+        assert_eq!(status, StatusCode::OK.as_u16());
+        let feedback: serde_json::Value = serde_json::from_str(&feedback_body)?;
+        assert_eq!(feedback["is_correct"].as_bool(), Some(true));
+        assert_eq!(feedback["completed"].as_bool(), Some(true));
+        assert_eq!(feedback["score"]["correct_count"].as_u64(), Some(1));
+
+        tokio::time::timeout(Duration::from_secs(2), server_task).await???;
+        let persisted_app = NemoApp::open(directory.path().join("vault"))?;
+        let persisted = persisted_app.show_quiz_session(&session_reference)?;
+        assert_eq!(persisted.session.state, QuizSessionState::Completed);
+        assert_eq!(persisted.answers.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_http_server_closes_when_its_ttl_expires() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (app, session_id) = create_test_quiz(&directory)?;
+        let session_reference = session_id.to_string();
+        let server = BoundWebQuizServer::bind(
+            app,
+            &session_reference,
+            WebQuizOptions::default(),
+            Duration::from_millis(30),
+        ).await?;
+        let (_address, server_task) = spawn_http_server(server)?;
+
+        tokio::time::timeout(Duration::from_secs(1), server_task).await???;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn multi_select_question_accepts_multiple_distinct_valid_options() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (app, session_id) = create_test_quiz_with_type(&directory, QuestionType::MultiSelect)?;
+        let details = app.show_quiz_session(&session_id.to_string())?;
+        let question_id = details.plan.ordered_questions[0].question_id.to_string();
+        let router = test_router(
+            app,
+            session_id,
+            TEST_TOKEN,
+            Instant::now() + Duration::from_secs(60),
+        );
+        let response = call(
+            router,
+            build_test_request(
+                Method::POST,
+                "/api/answer",
+                Some(TEST_TOKEN),
+                Body::from(serde_json::json!({
+                    "question_id": question_id,
+                    "option_ids": ["a", "b"],
+                }).to_string()),
+            )?,
+        ).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let feedback = read_json(response).await?;
+        assert_eq!(feedback["is_correct"].as_bool(), Some(true));
+        assert_eq!(feedback["correct_option_ids"].as_array().map(Vec::len), Some(2));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn true_false_question_accepts_one_boolean_option() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (app, session_id) = create_test_quiz_with_type(&directory, QuestionType::TrueFalse)?;
+        let details = app.show_quiz_session(&session_id.to_string())?;
+        let question_id = details.plan.ordered_questions[0].question_id.to_string();
+        let router = test_router(
+            app,
+            session_id,
+            TEST_TOKEN,
+            Instant::now() + Duration::from_secs(60),
+        );
+        let response = call(
+            router,
+            build_test_request(
+                Method::POST,
+                "/api/answer",
+                Some(TEST_TOKEN),
+                Body::from(serde_json::json!({
+                    "question_id": question_id,
+                    "option_ids": ["true"],
+                }).to_string()),
+            )?,
+        ).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let feedback = read_json(response).await?;
+        assert_eq!(feedback["is_correct"].as_bool(), Some(true));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn passing_a_question_is_persisted_as_an_incorrect_answer() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (app, session_id) = create_test_quiz(&directory)?;
+        let details = app.show_quiz_session(&session_id.to_string())?;
+        let question_id = details.plan.ordered_questions[0].question_id.to_string();
+        let router = test_router(
+            app,
+            session_id,
+            TEST_TOKEN,
+            Instant::now() + Duration::from_secs(60),
+        );
+        let response = call(
+            router,
+            build_test_request(
+                Method::POST,
+                "/api/answer",
+                Some(TEST_TOKEN),
+                Body::from(serde_json::json!({
+                    "question_id": question_id,
+                    "option_ids": [],
+                }).to_string()),
+            )?,
+        ).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let feedback = read_json(response).await?;
+        assert_eq!(feedback["is_correct"].as_bool(), Some(false));
+        assert_eq!(feedback["completed"].as_bool(), Some(true));
+        assert_eq!(feedback["score"]["correct_count"], 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn web_server_refuses_a_completed_quiz_session() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (app, session_id) = create_test_quiz(&directory)?;
+        let details = app.show_quiz_session(&session_id.to_string())?;
+        let question = &details.plan.ordered_questions[0];
+        app.answer_quiz(session_id, &QuizAnswer {
+            question_id: question.question_id,
+            version_id: question.version_id,
+            selected_option_ids: vec!["a".to_owned()],
+            elapsed_ms: Some(500),
+            answered_at: Utc::now(),
+        })?;
+        app.finish_quiz(session_id)?;
+        let reference = session_id.to_string();
+        let result = BoundWebQuizServer::bind(
+            app,
+            &reference,
+            WebQuizOptions::default(),
+            Duration::from_secs(60),
+        ).await;
+        assert!(matches!(result, Err(WebQuizError::SessionNotInProgress)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn expired_token_is_rejected_by_the_http_api() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (app, session_id) = create_test_quiz(&directory)?;
+        let router = test_router(
+            app,
+            session_id,
+            TEST_TOKEN,
+            Instant::now() - Duration::from_secs(1),
+        );
+        let response = call(
+            router,
+            build_test_request(Method::GET, "/api/quiz", Some(TEST_TOKEN), Body::empty())?,
+        ).await;
+        assert_eq!(response.status(), StatusCode::GONE);
+        Ok(())
+    }
+
+}

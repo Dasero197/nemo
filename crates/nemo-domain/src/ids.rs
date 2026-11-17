@@ -73,6 +73,14 @@ define_id!(SessionId);
 define_id!(MaterialId);
 define_id!(JobId);
 define_id!(RunId);
+define_id!(TopicId);
+define_id!(TopicRelationId);
+define_id!(TopicSuggestionId);
+define_id!(QuestionId);
+define_id!(QuestionVersionId);
+define_id!(QuizPlanId);
+define_id!(QuizSessionId);
+define_id!(ReviewIterationId);
 
 /// Construit la référence courte canonique depuis un UUID sérialisé.
 ///

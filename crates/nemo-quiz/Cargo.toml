@@ -1,0 +1,14 @@
+[package]
+name = "nemo-quiz"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono.workspace = true
+nemo-domain = { path = "../nemo-domain" }
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
