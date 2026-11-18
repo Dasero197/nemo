@@ -40,6 +40,20 @@
 - Enrichit les preuves avec le nom d'origine des ressources du cours, tout en conservant leurs identifiants dans le document et le manifeste.
 - Expose le chemin du manifeste dans la sortie CLI et JSON et ajoute des tests de contenu, d'empreintes et de refus d'écrasement.
 
+## Unreleased — patch 067 (passthrough Git)
+
+- Ajoute `nemo history -- <git-args...>`, exécuté depuis la racine du vault sans shell.
+- Préserve les arguments, stdout/stderr et le code de sortie de Git ; refuse `--json` pour ne pas altérer les flux natifs.
+- Ajoute des tests du séparateur `--`, des arguments contenant des espaces, du répertoire d'exécution et du code retour.
+
+## Unreleased — patch 068 (commandes d'historique Git)
+
+- Ajoute `nemo history status|log|diff|checkpoint|sync|restore`, avec sortie JSON dédiée et aperçu humain.
+- Le checkpoint n'ajoute que les chemins texte autorisés, refuse un index déjà modifié, et demande confirmation avant commit ; les bases, secrets et binaires sont exclus.
+- La synchronisation cible seulement l'upstream configuré, actualise sa référence et présente destination/commits avant confirmation du push.
+- La restauration copie un artefact texte autorisé vers une nouvelle destination hors du vault sans écrasement.
+- Ajoute des tests d'intégration avec dépôts Git locaux pour les checkpoints filtrés, la restauration sûre, la synchronisation et le passthrough.
+
 ## Unreleased — Phase 6, patch 054
 
 - Sérialise les soumissions concurrentes et les lectures d'état du quiz web pour empêcher les doubles réponses et les vues incohérentes.

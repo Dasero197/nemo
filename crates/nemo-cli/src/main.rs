@@ -1,9 +1,10 @@
 use std::{
+    ffi::{OsStr, OsString},
     fmt::Write as FmtWrite,
     fs::{self, OpenOptions},
     io::{self, BufRead, IsTerminal, Write},
     path::{Path, PathBuf},
-    process::ExitCode,
+    process::{ExitCode, Stdio},
     str::FromStr,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -30,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use tracing_subscriber::EnvFilter;
 
 mod pdf_export;
+mod history;
 
 #[derive(Debug, Parser)]
 #[command(name = "nemo", version, about = "Assistant académique local-first", long_about = None)]
@@ -46,7 +48,7 @@ struct Cli {
     /// Interdit les questions interactives ; les paramètres requis doivent être fournis.
     #[arg(long, global = true)]
     no_interactive: bool,
-    /// Autorise les opérations explicitement destructrices (aucune dans cet incrément).
+    /// Confirme les opérations qui affichent un aperçu et demandent normalement un accord.
     #[arg(long, global = true)]
     yes: bool,
     #[command(subcommand)]
@@ -65,6 +67,8 @@ enum Command {
     Backup(BackupArgs),
     /// Prévalide ou restaure un snapshot vers un nouveau dossier.
     Restore(RestoreArgs),
+    /// Consulte et gère l'historique Git du vault.
+    History(history::HistoryArgs),
     /// Configuration utilisateur et configuration du vault.
     Config {
         #[command(subcommand)]
@@ -1095,7 +1099,7 @@ enum DocCommand {
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("erreur: {error:#}");
             ExitCode::from(2)
@@ -1103,7 +1107,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<()> {
+fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     let filter = if cli.quiet { "warn" } else { "info" };
     let _subscriber_result = tracing_subscriber::fmt()
@@ -1141,6 +1145,30 @@ fn run() -> Result<()> {
                 println!("SQLite : migrations jusqu'à {} · {} document(s) FTS5 reconstruits",
                     report.database_migration_version, report.search_documents_reindexed);
             }
+        }
+        Command::History(args) => {
+            let vault_path = vault_path.context(
+                "impossible de déterminer le répertoire utilisateur ; passe --vault PATH",
+            )?;
+            let app = NemoApp::open(&vault_path).with_context(|| {
+                format!("ouverture du vault {}; exécute `nemo init --vault {}`", vault_path.display(), vault_path.display())
+            })?;
+            if let Some(command) = args.command {
+                return history::run(
+                    app.vault().root(),
+                    command,
+                    cli.json,
+                    cli.no_interactive,
+                    cli.yes,
+                );
+            }
+            if args.git_args.is_empty() {
+                bail!("utilise `nemo history status|log|diff|checkpoint|sync|restore` ou `nemo history -- <arguments Git>`");
+            }
+            if cli.json {
+                bail!("--json n'est pas compatible avec `nemo history --` : la sortie de Git est relayée sans modification");
+            }
+            return run_git_history(app.vault().root(), &args.git_args);
         }
         Command::Init(args) => {
             let path = vault_path.clone().context(
@@ -2632,15 +2660,36 @@ fn run() -> Result<()> {
                 | Command::Init(_)
                 | Command::Doctor(_)
                 | Command::Restore(_)
+                | Command::History(_)
                 | Command::Pdf { .. } => {
                     anyhow::bail!("commande interne non routée")
                 }
             }
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
+fn run_git_history(vault_root: &Path, git_args: &[OsString]) -> Result<ExitCode> {
+    run_git_history_with_binary(vault_root, git_args, OsStr::new("git"))
+}
+
+fn run_git_history_with_binary(
+    vault_root: &Path,
+    git_args: &[OsString],
+    binary: &OsStr,
+) -> Result<ExitCode> {
+    let status = std::process::Command::new(binary)
+        .args(git_args)
+        .current_dir(vault_root)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .with_context(|| format!("impossible de lancer Git depuis {}", vault_root.display()))?;
+    let code = status.code().unwrap_or(1);
+    Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+}
 
 fn run_quiz_flow(
     app: &NemoApp,
@@ -4640,6 +4689,7 @@ fn parse_lexicon_contents(content: &str) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    use std::ffi::OsString;
     use nemo_app::{QuestionEvidence, QuestionOption, QuestionType};
     use nemo_domain::{MaterialId, TopicId};
     use nemo_llm::ProviderRegistry;
@@ -4665,6 +4715,111 @@ mod tests {
         assert!(args.default_provider);
         assert!(Cli::try_parse_from(["nemo", "setup", "--provider", "openai"]).is_err());
         assert!(Cli::try_parse_from(["nemo", "setup", "--skip-provider", "--provider", "openai", "--model", "x"]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn history_passthrough_requires_separator_and_preserves_git_arguments() -> Result<(), Box<dyn std::error::Error>> {
+        let parsed = Cli::try_parse_from([
+            "nemo",
+            "history",
+            "--",
+            "status",
+            "--short",
+            "path with spaces",
+        ])?;
+        let super::Command::History(args) = parsed.command else {
+            return Err("commande history attendue".into());
+        };
+        assert_eq!(
+            args.git_args,
+            [
+                OsString::from("status"),
+                OsString::from("--short"),
+                OsString::from("path with spaces")
+            ]
+        );
+        assert!(args.command.is_none());
+        assert!(matches!(
+            Cli::try_parse_from(["nemo", "history", "status"])?.command,
+            super::Command::History(super::history::HistoryArgs {
+                command: Some(super::history::HistoryCommand::Status),
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn history_high_level_commands_parse_with_expected_options() -> Result<(), Box<dyn std::error::Error>> {
+        let log = Cli::try_parse_from(["nemo", "history", "log", "--limit", "25"])?;
+        assert!(matches!(
+            log.command,
+            super::Command::History(super::history::HistoryArgs {
+                command: Some(super::history::HistoryCommand::Log { limit: 25 }),
+                ..
+            })
+        ));
+        let diff = Cli::try_parse_from(["nemo", "history", "diff", "HEAD~2"])?;
+        assert!(matches!(
+            diff.command,
+            super::Command::History(super::history::HistoryArgs {
+                command: Some(super::history::HistoryCommand::Diff { reference: Some(ref value) }),
+                ..
+            }) if value == "HEAD~2"
+        ));
+        let restore = Cli::try_parse_from([
+            "nemo",
+            "history",
+            "restore",
+            "HEAD",
+            "prompts/digest.md",
+            "--to",
+            "/tmp/digest.md",
+        ])?;
+        assert!(matches!(
+            restore.command,
+            super::Command::History(super::history::HistoryArgs {
+                command: Some(super::history::HistoryCommand::Restore { .. }),
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from(["nemo", "history", "log", "--limit", "101"]).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn history_passthrough_uses_vault_root_and_relays_git_exit_code() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir()?;
+        let vault_root = directory.path().join("vault");
+        std::fs::create_dir(&vault_root)?;
+        let fake_git = directory.path().join("git-fixture");
+        std::fs::write(
+            &fake_git,
+            "#!/bin/sh\n{\n  printf 'cwd=%s\\n' \"$PWD\"\n  for argument do printf 'arg=%s\\n' \"$argument\"; done\n} > invocation.txt\nexit 37\n",
+        )?;
+        let mut permissions = std::fs::metadata(&fake_git)?.permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(&fake_git, permissions)?;
+
+        let git_args = [
+            OsString::from("status"),
+            OsString::from("--short"),
+            OsString::from("argument with spaces; still one argument"),
+        ];
+        let exit_code =
+            super::run_git_history_with_binary(&vault_root, &git_args, fake_git.as_os_str())?;
+        assert_eq!(exit_code, super::ExitCode::from(37));
+        assert_eq!(
+            std::fs::read_to_string(vault_root.join("invocation.txt"))?,
+            format!(
+                "cwd={}\narg=status\narg=--short\narg=argument with spaces; still one argument\n",
+                vault_root.display()
+            )
+        );
         Ok(())
     }
 

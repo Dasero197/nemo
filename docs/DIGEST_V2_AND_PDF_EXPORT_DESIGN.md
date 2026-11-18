@@ -245,19 +245,24 @@ L'export n'appelle pas le fournisseur LLM. La génération IA du digest et l'exp
 
 ## 6. Historique Git et gestion académique
 
-Les commandes Nemo de haut niveau (`nemo history status|checkpoint|log|diff|sync|restore`) restent disponibles. Le passthrough `nemo history -- <git-args...>` transmet directement les arguments après `--` au binaire Git, depuis la racine du vault, sans shell. Les sorties et codes de retour Git sont préservés.
+Les commandes Nemo de haut niveau (`nemo history status|checkpoint|log|diff|sync|restore`) et le passthrough `nemo history -- <git-args...>` sont implémentés. Les commandes de lecture fournissent des données JSON dédiées ; le passthrough transmet les arguments après `--` directement au binaire Git, depuis la racine du vault, sans shell, et relaie stdout, stderr ainsi que le code de sortie.
+
+Les checkpoints ajoutent uniquement des fichiers texte sous une allowlist de chemins versionnables (configuration non secrète, prompts/schémas/glossaire, notes Markdown adoptées et manifestes). Ils refusent les changements déjà indexés, ignorent les fichiers binaires et la base `.nemo`, puis présentent les fichiers retenus/exclus avant confirmation. La synchronisation rafraîchit l'upstream configuré et montre la destination ainsi que les commits avant le push. La restauration Git ne modifie jamais le vault : elle copie un artefact texte autorisé vers une nouvelle destination extérieure, sans écrasement. Les options non interactives exigent `--yes` pour confirmer un commit ou un push.
 
 La gestion académique (tâches, devoirs, TP, projets, échéances, examens, notes, évaluations et tableau de bord) est explicitement reportée à une branche fonctionnelle ultérieure. Elle n'est pas un prérequis à l'achèvement des travaux généraux de sauvegarde, export, historique et révision.
 
-## 7. Ordre de réalisation
+## 7. Plan de clôture révisé — 18 novembre 2026
 
-1. Patch 061 : Digest v2, compatibilité v1 et contrats/documentation.
-2. Patch 062 : crate `nemo-export`, modèle documentaire normalisé, catalogue, profils, filtres et niveau de détail.
-3. Patch 063 : intégration du catalogue au `nemo-app` et au CLI, avec profils, filtres et niveau de détail.
-4. Patch 064 : thème TOML validé et renderer Typst intégré ; la CLI peut écrire une source `.typ` sans compiler ni exécuter de template.
-5. Patch 065 : compilation PDF atomique, templates `.typ` personnalisés, kit déclaratif et commandes de gestion des thèmes ; compilation isolée avec racine de fichiers restreinte.
-6. Patch 066 : manifeste sidecar d'export avec les empreintes du PDF, du thème/template et des assets, et enrichissement des titres de provenance ; tests visuels et durcissement PDF restent à réaliser.
-7. Ensuite : historique Git, durcissement transversal et évaluation FSRS.
-8. Après achèvement des fonctionnalités générales : campagne E2E complète et documentation d'utilisation.
+Les patches 061–066 livrent le modèle Digest v2, la sélection d'export, le rendu et la compilation PDF, les thèmes/templates, le manifeste et les titres de provenance. Le manifeste et le parcours de compilation ont passé les tests automatisés et une compilation Typst réelle ; l'acceptation visuelle est regroupée avec les essais manuels.
+
+1. **Clôturer l'export PDF (patch 066)** : compléter les contrôles automatisés d'intégrité et de publication du PDF ; conserver l'inspection visuelle pour l'étape 5.
+2. **Historique Git (patchs 067–068)** : commandes de consultation, checkpoint, sync et restauration ainsi que le passthrough sont implémentés et couverts par des tests locaux ; le contrôle des parcours réels reste inclus dans l'étape 5.
+3. **E2E et documentation** : réaliser les scénarios automatisés de bout en bout couvrant les principaux parcours locaux et compléter le guide utilisateur.
+4. **Durcissement transversal** : traiter les secrets système, les frontières de sécurité, les erreurs et les cas de récupération ; intégrer les constats automatisés avant les essais manuels.
+4 bis. **Sorties CLI humaines** : garder `--json` comme contrat machine et rendre les sorties humaines pretty par défaut, cohérentes entre commandes, avec couleurs accessibles, tableaux lisibles, emphases et indicateurs de progression adaptés au terminal.
+5. **Acceptation utilisateur et corrections** : après les étapes 1–4 bis, tester sur la machine cible (microphone, ASR, PDF/OCR, quiz iPhone, sauvegarde/restauration), consigner les défauts observés et les corriger.
+6. **Finition** : formatage Rust global, vérification complète sans mode de report, revue de la documentation et rapport final.
+
+FSRS reste conditionnel à la validation du modèle d'événements et de notation. La gestion académique (devoirs, TP, projets, échéances, examens, notes et tableau de bord) reste reportée à une branche ultérieure et ne bloque pas la clôture générale.
 
 La gestion académique reste reportée.
