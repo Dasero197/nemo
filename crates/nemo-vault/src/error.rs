@@ -20,4 +20,10 @@ pub enum VaultError {
     Toml(String),
     #[error("restauration Nemo incomplète détectée dans `{0}` ; termine ou supprime ce dossier avant de l'ouvrir")]
     RestoreInProgress(PathBuf),
+    #[error("espace disque insuffisant sur `{path}` : {available_bytes} octets disponibles, {required_bytes} estimés nécessaires")]
+    InsufficientSpace {
+        path: PathBuf,
+        required_bytes: u64,
+        available_bytes: u64,
+    },
 }

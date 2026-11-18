@@ -6538,6 +6538,14 @@ impl NemoApp {
             Ok(()) => checks.push(ok_check("vault_writable", "écriture dans .nemo possible")),
             Err(error) => checks.push(error_check("vault_writable", error.to_string())),
         }
+        match self.vault.available_space_bytes() {
+            Ok(bytes) => checks.push(ok_check("disk_space", format!("{bytes} octets disponibles sur le volume du vault"))),
+            Err(error) => checks.push(DoctorCheck {
+                name: "disk_space".to_owned(),
+                status: CheckStatus::Warning,
+                detail: format!("espace disponible non vérifié : {error}"),
+            }),
+        }
         match self.store.integrity_check() {
             Ok(value) if value.eq_ignore_ascii_case("ok") => {
                 checks.push(ok_check("sqlite_integrity", "PRAGMA integrity_check: ok"))
@@ -9438,6 +9446,32 @@ mod tests {
         assert_eq!(app.list_materials(None, Some(&session_a.id.short_ref()))?.len(), 1);
         assert_eq!(app.list_materials(None, Some(&session_b.id.short_ref()))?.len(), 1);
         assert_eq!(app.list_materials(Some(&course.id.short_ref()), None)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn lab_report_is_stored_as_a_distinct_digest_source_kind() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Travaux pratiques", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let report_path = directory.path().join("rapport-tp.txt");
+        std::fs::write(&report_path, "Résultats et observations du TP.")?;
+
+        let report = app.ingest_add(
+            &report_path,
+            "lab_report",
+            Some(&course.id.short_ref()),
+            Some(&session.id.short_ref()),
+        )?;
+
+        assert_eq!(report.material.source_kind, nemo_domain::SourceKind::LabReport);
+        assert_eq!(report.material.original_name, "rapport-tp.txt");
+        let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+        assert_eq!(packet.chunks.len(), 1);
+        assert_eq!(packet.chunks[0].source_kind, "lab_report");
         Ok(())
     }
 

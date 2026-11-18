@@ -54,6 +54,46 @@
 - La restauration copie un artefact texte autorisé vers une nouvelle destination hors du vault sans écrasement.
 - Ajoute des tests d'intégration avec dépôts Git locaux pour les checkpoints filtrés, la restauration sûre, la synchronisation et le passthrough.
 
+## Unreleased — patch 069 (parcours E2E CLI et guide de validation)
+
+- Ajoute un test d'intégration qui lance le vrai binaire Nemo et traverse init, contexte année/cours/séance, import, recherche FTS5, revue d'une question, quiz déterministe, backup, vérification et restauration.
+- Vérifie que le dry-run ne crée pas la destination, que l'import laisse l'original intact et que les données restaurées restent consultables.
+- Documente la couverture automatisée, les limites sans dépendances externes et les scénarios réels réservés à l'acceptation utilisateur.
+
+## Unreleased — patch 070 (trousseau de secrets et repli environnement)
+
+- Résout les identifiants des fournisseurs d'abord via le trousseau système (Secret Service sous Linux), puis depuis la variable d'environnement configurée.
+- Ajoute `nemo config providers set-credential` avec saisie masquée et confirmation, et `remove-credential` sans exposer de valeur secrète.
+- N'écrit aucun secret dans les arguments CLI ou les fichiers TOML ; ajoute des tests de priorité/repli indépendants d'un trousseau système.
+
+## Unreleased — patch 071 (contrôle d'espace disque estimé)
+
+- Affiche l'espace disponible dans `nemo doctor` et vérifie l'espace avant les écritures atomiques de taille connue dans le vault.
+- Prévalide la taille des imports, sauvegardes et restaurations avant de commencer la copie ; les sauvegardes/restaurations ajoutent une marge estimée de 5 % et 4 Kio par fichier.
+- Rapporte explicitement l'espace disponible et la taille estimée requise ; l'estimation ne garantit pas les écritures à croissance indéterminée ni les changements concurrents du volume.
+
+## Unreleased — patch 072 (sorties pretty et ouverture explicite)
+
+- Rend les sorties génériques et plusieurs vues dédiées plus lisibles (doctor, sauvegardes, périphériques audio, quiz, revues et questions), avec tableaux, libellés, emphases et statuts colorés ; `--json` reste inchangé et les couleurs respectent `NO_COLOR`.
+- Ajoute `nemo open <fichier>` et `--open` aux exports PDF/Typst et aux exports de transcription ; aucune ouverture n'est automatique.
+- Valide les cibles comme fichiers réguliers non symboliques et lance l'application système sans shell.
+- Étend le parcours E2E pour vérifier les sorties tabulaires humaines de `quiz sessions` et `backup list`.
+- L'harmonisation de toutes les sorties spécialisées et la validation visuelle sur le terminal cible restent à poursuivre.
+
+## Unreleased — patch 073 (rapports de TP et import depuis le réseau local)
+
+- Distingue la provenance `lab_report` des supports/énoncés `exercise` et la conserve dans les ressources ainsi que dans les chunks préparés pour le digest.
+- Ajoute une migration SQLite qui étend la contrainte des provenances sans perdre les matériaux, liens ou références existants.
+- Ajoute `ingest add --upload` et `doc add --upload` : serveur temporaire lié à l'interface LAN, port éphémère, URL/QR avec jeton à usage unique, sélecteur d'un seul fichier sans filtre de format, progression, plafond 512 Mio et arrêt dès réception.
+- Garde l'import existant après transfert : nom d'origine, détection par signature et liaison au cours/séance de la commande ; le transfert accepte aussi les enregistrements audio.
+- Si l'import Nemo échoue après le transfert, conserve le fichier temporaire et indique son chemin pour permettre une nouvelle tentative ; la page se ferme lorsque le navigateur l'autorise et propose un bouton de fermeture sinon.
+
+## Unreleased — patch 074 (guide CLI et onboarding setup)
+
+- Complète le parcours de démarrage du README et indexe toutes les commandes et sous-commandes CLI ; corrige les états de fonctionnalités qui n'étaient plus à jour.
+- `setup` propose désormais, en mode interactif et de façon facultative, la saisie masquée d'un secret fournisseur et son stockage direct dans le trousseau ; la commande `set-credential` reste disponible pour les usages non interactifs et les modifications ultérieures.
+- Ajoute un test E2E qui crée/réouvre un vault, configure un fournisseur local et vérifie le défaut, la configuration et le diagnostic SQLite.
+
 ## Unreleased — Phase 6, patch 054
 
 - Sérialise les soumissions concurrentes et les lectures d'état du quiz web pour empêcher les doubles réponses et les vues incohérentes.

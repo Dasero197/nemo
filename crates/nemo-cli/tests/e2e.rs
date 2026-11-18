@@ -1,0 +1,327 @@
+use std::{
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+
+fn string_args(values: &[&str]) -> Vec<OsString> {
+    values.iter().map(OsString::from).collect()
+}
+
+fn run_nemo(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Result<Value> {
+    let mut command_args =
+        vec![OsString::from("--vault"), vault.as_os_str().to_owned(), OsString::from("--json")];
+    command_args.extend(args);
+    let output: Output = Command::new(env!("CARGO_BIN_EXE_nemo"))
+        .args(&command_args)
+        .env("XDG_CONFIG_HOME", config_home)
+        .output()
+        .context("lancement du binaire Nemo")?;
+    if !output.status.success() {
+        bail!(
+            "`nemo {}` a échoué (code {}) : {}",
+            command_args
+                .iter()
+                .skip(3)
+                .map(|argument| argument.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(" "),
+            output.status.code().unwrap_or(1),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    serde_json::from_slice(&output.stdout).with_context(|| {
+        format!("sortie JSON Nemo invalide : {}", String::from_utf8_lossy(&output.stdout))
+    })
+}
+
+fn run_nemo_human(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Result<String> {
+    let mut command_args = vec![
+        OsString::from("--vault"),
+        vault.as_os_str().to_owned(),
+    ];
+    command_args.extend(args);
+    let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
+        .args(&command_args)
+        .env("XDG_CONFIG_HOME", config_home)
+        .output()
+        .context("lancement du binaire Nemo en mode humain")?;
+    if !output.status.success() {
+        bail!(
+            "`nemo {}` a échoué (code {}) : {}",
+            command_args
+                .iter()
+                .skip(2)
+                .map(|argument| argument.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(" "),
+            output.status.code().unwrap_or(1),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn required_string<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
+    value[field]
+        .as_str()
+        .with_context(|| format!("champ JSON `{field}` absent ou invalide dans {value}"))
+}
+
+#[test]
+fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let restored_vault = workspace.path().join("restored-vault");
+    let config_home = workspace.path().join("config");
+    let source = workspace.path().join("lecture.txt");
+    let source_text = "Nemo integration end to end search phrase for deterministic local testing.";
+    fs::write(&source, source_text)?;
+
+    let initialized = run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    assert_eq!(required_string(&initialized, "status")?, "initialized");
+
+    let year = run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    let year_id = required_string(&year, "id")?;
+    let course =
+        run_nemo(&vault, &config_home, string_args(&["course", "new", "Integration testing"]))?;
+    let course_id = required_string(&course, "id")?;
+    let session = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&[
+            "session",
+            "new",
+            "--course",
+            course_id,
+            "--date",
+            "2026-11-18",
+            "--title",
+            "E2E local workflow",
+        ]),
+    )?;
+    let session_id = required_string(&session, "id")?;
+    assert_eq!(session["course_id"], course_id);
+
+    let mut ingest_args = string_args(&["ingest", "add"]);
+    ingest_args.push(source.as_os_str().to_owned());
+    ingest_args.extend(string_args(&["--source", "professor_material", "--session", session_id]));
+    let ingested = run_nemo(&vault, &config_home, ingest_args)?;
+    assert_eq!(ingested["material"]["source_kind"], "professor_material");
+    assert_eq!(fs::read_to_string(source)?, source_text);
+    let material_id = required_string(&ingested["material"], "id")?;
+    let report_path = workspace.path().join("rapport-tp.txt");
+    fs::write(&report_path, "Rapport du TP : observations et résultat mesuré.")?;
+    let report = run_nemo(
+        &vault,
+        &config_home,
+        vec![
+            OsString::from("ingest"),
+            OsString::from("add"),
+            report_path.as_os_str().to_owned(),
+            OsString::from("--source"),
+            OsString::from("lab_report"),
+            OsString::from("--session"),
+            OsString::from(session_id),
+        ],
+    )?;
+    assert_eq!(report["material"]["source_kind"], "lab_report");
+
+    let search = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["find", "integration deterministic", "--limit", "5"]),
+    )?;
+    assert!(
+        search.as_array().is_some_and(|hits| !hits.is_empty()),
+        "expected the imported text to be searchable: {search}"
+    );
+    let materials =
+        run_nemo(&vault, &config_home, string_args(&["doc", "list", "--course", course_id]))?;
+    assert_eq!(materials.as_array().map(Vec::len), Some(2));
+
+    let topic = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["topics", "new", "Search workflows", "--course", course_id]),
+    )?;
+    let topic_id = required_string(&topic, "id")?;
+    let question_input = workspace.path().join("question.json");
+    fs::write(
+        &question_input,
+        serde_json::to_vec(&serde_json::json!({
+            "question_type": "single_choice",
+            "prompt": "Which artifact contains the indexed lesson text?",
+            "options": [
+                {"key": "a", "text": "The imported text resource", "is_correct": true},
+                {"key": "b", "text": "The active SQLite database file", "is_correct": false},
+            ],
+            "explanation": "The resource is indexed while the database stores Nemo state.",
+            "topic_ids": [topic_id],
+            "evidence": [{
+                "material_id": material_id,
+                "page_number": 1,
+                "start_ms": null,
+                "end_ms": null,
+                "quote_or_excerpt": "deterministic local testing",
+            }],
+        }))?,
+    )?;
+    let mut question_args = string_args(&["questions", "new", "--input"]);
+    question_args.push(question_input.as_os_str().to_owned());
+    question_args.extend(string_args(&["--course", course_id]));
+    let created_question = run_nemo(&vault, &config_home, question_args)?;
+    let question_id = required_string(&created_question["question"], "id")?;
+    let review = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["iter", "start", "questions", "--course", course_id]),
+    )?;
+    assert_eq!(review["state"], "in_progress");
+    run_nemo(&vault, &config_home, string_args(&["iter", "all", "approve"]))?;
+    run_nemo(&vault, &config_home, string_args(&["iter", "confirm", "--yes"]))?;
+    let active_questions = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["questions", "list", "--course", course_id, "--state", "active"]),
+    )?;
+    assert_eq!(active_questions.as_array().map(Vec::len), Some(1));
+    assert_eq!(active_questions[0]["question"]["id"], question_id);
+
+    let quiz = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["quiz", "--course", course_id, "--count", "1", "--answer", "a"]),
+    )?;
+    assert_eq!(quiz["session"]["state"], "completed");
+    assert_eq!(quiz["session"]["grade"]["correct_count"], 1);
+    assert_eq!(quiz["answers"].as_array().map(Vec::len), Some(1));
+    let quiz_session_id = required_string(&quiz["session"], "id")?;
+    let human_sessions = run_nemo_human(
+        &vault,
+        &config_home,
+        string_args(&["quiz", "sessions", "--course", course_id]),
+    )?;
+    assert!(human_sessions.contains("+"));
+    assert!(human_sessions.contains("État"));
+    assert!(human_sessions.contains("completed"));
+
+    let backup = run_nemo(&vault, &config_home, string_args(&["backup", "--verify"]))?;
+    let backup_path = PathBuf::from(required_string(&backup["backup"], "path")?);
+    assert_eq!(backup["verification"]["database_present"], true);
+    let human_backups = run_nemo_human(
+        &vault,
+        &config_home,
+        string_args(&["backup", "list"]),
+    )?;
+    assert!(human_backups.contains("Sauvegardes locales"));
+    assert!(human_backups.contains("Manifest"));
+    assert!(human_backups.contains(required_string(&backup["backup"], "backup_id")?));
+    let dry_run = run_nemo(
+        &vault,
+        &config_home,
+        vec![
+            OsString::from("restore"),
+            backup_path.as_os_str().to_owned(),
+            OsString::from("--to"),
+            restored_vault.as_os_str().to_owned(),
+            OsString::from("--dry-run"),
+        ],
+    )?;
+    assert_eq!(dry_run["dry_run"], true);
+    assert!(!restored_vault.exists(), "dry-run must not create the destination");
+
+    let restored = run_nemo(
+        &vault,
+        &config_home,
+        vec![
+            OsString::from("restore"),
+            backup_path.as_os_str().to_owned(),
+            OsString::from("--to"),
+            restored_vault.as_os_str().to_owned(),
+        ],
+    )?;
+    assert_eq!(restored["dry_run"], false);
+    let restored_search = run_nemo(
+        &restored_vault,
+        &config_home,
+        string_args(&["find", "integration deterministic", "--limit", "5"]),
+    )?;
+    assert!(
+        restored_search.as_array().is_some_and(|hits| !hits.is_empty()),
+        "restored database and search index should remain usable: {restored_search}"
+    );
+    let restored_sessions = run_nemo(
+        &restored_vault,
+        &config_home,
+        string_args(&["session", "list", "--course", course_id]),
+    )?;
+    assert_eq!(restored_sessions.as_array().map(Vec::len), Some(1));
+    assert_eq!(restored_sessions[0]["id"], session_id);
+    let restored_quizzes = run_nemo(
+        &restored_vault,
+        &config_home,
+        string_args(&["quiz", "sessions", "--course", course_id]),
+    )?;
+    assert_eq!(restored_quizzes.as_array().map(Vec::len), Some(1));
+    assert_eq!(restored_quizzes[0]["id"], quiz_session_id);
+    assert_eq!(restored_quizzes[0]["state"], "completed");
+    assert_eq!(year_id.len(), 36);
+    Ok(())
+}
+
+#[test]
+fn cli_setup_creates_and_reopens_a_vault_and_configures_a_local_provider() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+
+    let initialized = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["setup", "--timezone", "UTC", "--skip-provider"]),
+    )?;
+    assert_eq!(required_string(&initialized, "timezone")?, "UTC");
+    assert!(!initialized["credential_stored_in_keyring"].as_bool().unwrap_or(true));
+    assert!(required_string(&initialized, "database")?.ends_with("/.nemo/state.sqlite3"));
+
+    let reopened =
+        run_nemo(&vault, &config_home, string_args(&["setup", "--skip-provider"]))?;
+    assert_eq!(required_string(&reopened, "timezone")?, "UTC");
+
+    let configured = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&[
+            "setup",
+            "--provider",
+            "ollama",
+            "--model",
+            "setup-smoke-model",
+            "--default-provider",
+        ]),
+    )?;
+    assert_eq!(required_string(&configured["provider"], "id")?, "ollama-main");
+    assert_eq!(required_string(&configured, "default_provider")?, "ollama-main");
+
+    let providers =
+        run_nemo(&vault, &config_home, string_args(&["config", "providers", "list"]))?;
+    assert_eq!(required_string(&providers, "default_provider")?, "ollama-main");
+    assert_eq!(providers["providers"][0]["model"], "setup-smoke-model");
+    let defaults =
+        run_nemo(&vault, &config_home, string_args(&["config", "defaults", "show"]))?;
+    assert_eq!(defaults["configured"]["digest.provider"], "ollama-main");
+
+    let doctor = run_nemo(&vault, &config_home, string_args(&["doctor"]))?;
+    assert!(
+        doctor["checks"].as_array().is_some_and(|checks| checks
+            .iter()
+            .any(|check| check["name"] == "sqlite_integrity" && check["status"] == "ok")),
+        "doctor did not report SQLite integrity for the configured vault: {doctor}"
+    );
+    Ok(())
+}

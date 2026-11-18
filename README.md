@@ -1,6 +1,6 @@
 # Nemo
 
-Assistant académique local-first, Rust, CLI d'abord. Ce dépôt couvre les fondations des Phases 0 à 2, l'extraction documentaire de la Phase 3 et les premières fonctions de digest/LLM, de taxonomie manuelle et de suggestions IA de topics avec revue humaine en Phase 4, ainsi qu'une banque de questions versionnée avec revue humaine en Phase 5 de la spécification NEMO v1.0 (06/11/2026).
+Assistant académique local-first, Rust, CLI d'abord. Ce dépôt couvre les fondations des Phases 0 à 2, l'extraction documentaire de la Phase 3, les fonctions de digest/LLM et de taxonomie avec revue humaine de la Phase 4, la banque de questions et les quiz déterministes de la Phase 5, ainsi que le quiz web local, l'import temporaire depuis un appareil du réseau, les sauvegardes, l'export PDF et l'historisation Git.
 
 > La spécification complète est conservée dans `docs/specification/`. En cas d'écart, le contrat validé prévaut ; toute modification de contrat doit être explicite et documentée.
 
@@ -34,10 +34,11 @@ Consulter la transcription effective (dernière révision approuvée, ou transcr
 nemo transcript show <job-ref> <run-ref>
 nemo transcript show <job-ref> <run-ref> --format srt --output cours.srt
 nemo transcript show <job-ref> <run-ref> --format vtt --output cours.vtt
+nemo transcript show <job-ref> <run-ref> --format srt --output cours.srt --open
 nemo --json transcript show <job-ref> <run-ref>
 ```
 
-L'export refuse d'écraser un fichier existant. `--json` produit l'objet complet avec les références de provenance.
+L'export refuse d'écraser un fichier existant. `--open` ouvre explicitement le fichier exporté avec l'application système associée et exige `--output`. `--json` produit l'objet complet avec les références de provenance.
 
 Phase 3 (patchs 012, 023 et 024) : extraction PDF par page via Poppler, jobs/runs immuables, artefacts versionnés et indexation FTS5. Avec `--ocr`, Nemo détecte les pages qui contiennent des images intégrées et OCRise ces images séparément ; les pages sans image et avec très peu de texte natif peuvent être rendues puis OCRisées comme dérivation de page. `nemo extract <resource-ref> [--ocr]` conserve les blocs `native` et `ocr` séparément, signale les chevauchements textuels possibles et ne supprime que les doublons normalisés sûrs. L'option reste désactivée par défaut et `--output` n'écrase jamais un fichier existant.
 
@@ -45,11 +46,15 @@ Préparation et génération du digest (patchs 013–018) : `nemo digest prepare
 
 Revue et adoption (patch 020) : `nemo review <run-ref>` affiche les éléments, leurs preuves et leurs états. `approve <item-id>`, `reject <item-id> [--reason ...]` et `edit <item-id> [--content ...] [--latex ...] [--explanation ...]` créent une nouvelle révision immuable de revue ; toute correction, même après approbation/rejet, repasse obligatoirement en attente. `nemo review <run-ref> adopt` écrit une note Markdown versionnée ne contenant que les éléments approuvés et l'indexe dans FTS5. Le JSON du digest généré n'est jamais modifié, et une réadoption identique est idempotente.
 
-Export PDF pédagogique (patchs 061–066) : `nemo build <session-ref> --format pdf --list-elements` inspecte les catégories approuvées ; `nemo build <session-ref> --format pdf [--profile exam] [--output support.pdf] [--theme academic]` compile un PDF du digest approuvé. Sans `--output`, le nom `nemo-<référence-courte-de-séance>.pdf` est utilisé ; chaque PDF est accompagné de son manifeste `*.pdf.manifest.json` et ni l'un ni l'autre n'est écrasé. Le manifeste JSON trace le digest, la révision, la sélection, la version Typst, les titres/identifiants de ressources ainsi que les empreintes du PDF, du thème/template et des assets. Le compilateur Typst doit être installé séparément et accessible dans `PATH`. `nemo pdf theme init|list|validate` gère les thèmes locaux sous la configuration utilisateur ; `--theme-file` applique un thème TOML au renderer intégré.
+Export PDF pédagogique (patchs 061–066) : `nemo build <session-ref> --format pdf --list-elements` inspecte les catégories approuvées ; `nemo build <session-ref> --format pdf [--profile exam] [--output support.pdf] [--theme academic] [--open]` compile un PDF du digest approuvé et peut l'ouvrir explicitement. Sans `--output`, le nom `nemo-<référence-courte-de-séance>.pdf` est utilisé ; chaque PDF est accompagné de son manifeste `*.pdf.manifest.json` et ni l'un ni l'autre n'est écrasé. Le manifeste JSON trace le digest, la révision, la sélection, la version Typst, les titres/identifiants de ressources ainsi que les empreintes du PDF, du thème/template et des assets. Le compilateur Typst doit être installé séparément et accessible dans `PATH`. `nemo pdf theme init|list|validate` gère les thèmes locaux sous la configuration utilisateur ; `--theme-file` applique un thème TOML au renderer intégré.
+
+Les listes et les principales vues dédiées (diagnostic, sauvegardes, périphériques audio, quiz et revues) utilisent des tableaux ou des libellés structurés ; `--json` conserve les données structurées destinées aux scripts. Les couleurs sont désactivées avec `NO_COLOR`. Pour ouvrir explicitement un autre fichier existant, utilise `nemo open <chemin>` ; Nemo refuse les répertoires et les liens symboliques et ne passe jamais par un shell. L'harmonisation des vues restantes est en cours.
 
 Historique Git : `nemo history status`, `nemo history log --limit 20` et `nemo history diff [REF]` consultent le dépôt propre au vault. `nemo history checkpoint [--message "..."]` n'inclut que les métadonnées et documents texte explicitement autorisés (configuration non secrète, prompts/schémas, manifestes, notes Markdown adoptées) ; il exclut la base `.nemo`, les médias et les fichiers binaires. Il affiche les fichiers retenus/exclus et demande confirmation ; en mode non interactif, passe `--yes` après avoir examiné l'aperçu. Les changements déjà indexés bloquent le checkpoint afin qu'ils ne soient pas committés par surprise.
 
 `nemo history sync` actualise le remote upstream configuré, présente la destination et les commits, puis demande confirmation avant le push ; `--yes` confirme explicitement en mode non interactif. `nemo history restore <REF> <CHEMIN> --to <NOUVEAU_FICHIER>` copie un artefact texte autorisé vers une destination hors du vault qui ne doit pas déjà exister. `--json` fournit des objets structurés pour ces commandes Nemo ; l'option reste refusée avec le passthrough `nemo history -- <arguments Git>`, exécuté sans shell depuis la racine du vault. Git doit être installé et le vault doit être la racine de son propre dépôt ; initialise-le au besoin avec `nemo history -- init`.
+
+`nemo doctor` indique l'espace disponible sur le volume du vault. Les copies d'import, sauvegarde et restauration sont prévalidées contre l'espace disponible ; pour sauvegarde/restauration, l'estimation ajoute 5 % et 4 Kio par fichier afin de tenir compte des métadonnées et allocations. Les opérations dont la taille ne peut pas être estimée à l'avance (par exemple une capture de durée ouverte) restent dépendantes de l'espace disponible pendant leur exécution.
 
 Comparaison des générations (patch 027) : `nemo runs diff <run-ref>` compare un run validé au précédent run réussi de la même séance. Les éléments sont rapprochés uniquement par leur ID : un ID nouveau est un ajout, un ID absent est une suppression et un ID commun dont le contenu/provenance change est une modification. La comparaison affiche également les ressources disponibles dans chaque paquet, celles effectivement citées, le pourcentage entier de couverture et les variations du nombre de preuves. Les runs échoués sont ignorés pour le choix du précédent ; aucune donnée, revue, note ou sélection courante n'est modifiée. `--json` fournit le rapport complet. Si aucun run antérieur valide n'existe, la commande échoue explicitement.
 
@@ -109,11 +114,17 @@ nemo config providers add llama-local --kind llama-cpp --model <local-model-id> 
 
 nemo config providers list
 nemo config providers use ollama-local
+
+# Pour un profil distant : saisie masquée, confirmation, stockage dans le trousseau système
+nemo config providers set-credential claude-main
+nemo config providers remove-credential claude-main
 ```
 
-Les profils décrivent le protocole et le modèle. Les adaptateurs HTTP natifs (Anthropic, Gemini, OpenAI, compatible OpenAI, Ollama et llama.cpp) sont intégrés et testés via des serveurs HTTP simulés. Une API qui ne respecte aucun protocole pris en charge nécessitera un nouvel adaptateur `LlmProvider`, sans modifier les entités ni le domaine. Les endpoints distants exigent HTTPS ; HTTP n'est accepté que sur loopback pour les runtimes locaux. Le support du trousseau système (Secret Service/keyring) sera branché au résolveur de secrets dédié ; le fallback par variable d'environnement est défini ici.
+Les profils décrivent le protocole et le modèle. Les adaptateurs HTTP natifs (Anthropic, Gemini, OpenAI, compatible OpenAI, Ollama et llama.cpp) sont intégrés et testés via des serveurs HTTP simulés. Une API qui ne respecte aucun protocole pris en charge nécessitera un nouvel adaptateur `LlmProvider`, sans modifier les entités ni le domaine. Les endpoints distants exigent HTTPS ; HTTP n'est accepté que sur loopback pour les runtimes locaux. Les identifiants sont pris en charge par le trousseau système et par variable d'environnement.
 
-Non livré et volontairement non simulé : débruitage, benchmark comparatif des modèles sur des extraits réels, intégration `whisper-rs`, sessions de quiz interactives et tentatives persistées, statistiques, web local et sauvegarde/restauration. La banque de questions est versionnée (patch 037), son CLI CRUD est disponible (patch 039), ses versions se valident via le moteur générique `nemo iter` (patch 041) et le moteur métier pur de sélection/correction déterministes est introduit dans `nemo-quiz` (patch 042). Le branchement SQLite/application, le parcours CLI et les agrégats d'historique restent à livrer. Les suggestions IA de topics sont livrées dans le patch 032 ; leur revue humaine est intégrée au moteur générique `nemo iter` livré dans le patch 033. La taxonomie manuelle, les alias, relations et associations de topics sont livrés ; la Phase 2 reste ouverte tant que les essais matériels de capture, les mesures ASR et l'évaluation audio prévues par la spécification ne sont pas terminés.
+Les identifiants sont résolus d'abord depuis le trousseau système (Secret Service sous Linux), puis depuis la variable configurée avec `--api-key-env`. `set-credential` saisit la valeur sans l'afficher et ne la place ni dans les arguments, ni dans `providers.toml` ; `remove-credential` retire uniquement l'entrée du trousseau. Un trousseau verrouillé ou inaccessible produit une erreur explicite si aucun fallback d'environnement n'est disponible.
+
+Les fonctions d'ingestion, de recherche, de transcription locale, d'extraction PDF/OCR, de digest avec revue, de taxonomie, de banque de questions, de quiz, de sauvegarde/restauration, d'export PDF et d'historique Git sont implémentées. « Implémenté » ne signifie pas que tous les parcours ont déjà été validés sur les appareils et documents réels de l'utilisateur. Restent notamment les essais du transfert depuis téléphone/ordinateur, de la capture micro, les mesures comparatives ASR, des PDF réels et de leur rendu, de la restauration d'une sauvegarde déplacée, du trousseau système sur la machine cible et du parcours web sur téléphone. Le débruitage et la gestion académique (devoirs, échéances, notes et tableau de bord) ne font pas partie des fonctions livrées ; la gestion académique reste reportée à une branche ultérieure.
 
 ## Prérequis
 
@@ -127,9 +138,61 @@ Non livré et volontairement non simulé : débruitage, benchmark comparatif des
 - CMake, un compilateur C/C++ et Git uniquement pour construire whisper.cpp avec le script fourni ;
 - Python 3 facultatif pour certains scripts/outils de développement.
 
-FFmpeg/FFprobe et `whisper-cli` ne sont pas requis pour compiler le workspace. Ils sont nécessaires à l'inspection/normalisation et à la transcription locale. Poppler, Tesseract et un runtime LLM restent hors du périmètre livré.
+FFmpeg/FFprobe et `whisper-cli` ne sont pas requis pour compiler le workspace. Ils sont nécessaires à l'inspection/normalisation et à la transcription locale. Poppler, Tesseract, Typst et les runtimes LLM sont des outils externes : ils ne sont pas compilés ni installés par Nemo, et seuls les parcours qui les utilisent en ont besoin.
 
-## Démarrage
+## Installation et mise à jour (Linux)
+
+Depuis un clone du dépôt, l'installateur compile la CLI en mode release (`--locked`) et l'installe pour l'utilisateur courant dans `~/.local/bin/nemo`, sans `sudo` :
+
+```bash
+./scripts/install.sh
+nemo --version
+```
+
+Il ajoute `~/.local/bin` au démarrage du shell utilisateur (Bash, Zsh ou Fish) si nécessaire ; ouvre un nouveau terminal après l'installation. `--no-path` désactive cette modification si ton environnement gère déjà le `PATH`. Le script remplace atomiquement le binaire Nemo existant après compilation réussie ; il n'installe pas Whisper, FFmpeg, Poppler, Typst ni de modèle IA.
+
+Pour mettre à jour l'installation, récupère d'abord la révision voulue dans le clone, puis relance `./scripts/install.sh`. Le script construit le checkout courant et ne fait pas de `git pull` automatique, afin de ne pas écraser des modifications locales. Le dépôt ne publie pas encore de tags ni de releases binaires : l'installation compile donc depuis les sources ; le téléchargement d'un binaire GitHub Release n'est pas encore disponible.
+
+## Premier démarrage et configuration
+
+Pour un usage normal, commence par `setup` plutôt que par `init`. Dans un terminal où le binaire `nemo` est installé, lance :
+
+```bash
+nemo setup
+```
+
+Si tu utilises le dépôt sans binaire installé, lance la même commande depuis la racine du workspace avec `cargo run -p nemo-cli -- setup --vault "$HOME/Documents/NemoVault"`.
+
+L'assistant guide la création ou l'ouverture d'un vault, le choix du fuseau horaire pour un nouveau vault et, si souhaité, la configuration d'un profil IA. Un fournisseur est facultatif : import, organisation, recherche, audio/ASR local (avec les outils requis), quiz et sauvegardes peuvent être utilisés sans fournisseur IA. Un fournisseur est nécessaire pour générer un digest ou demander des suggestions IA.
+
+Exemple sans fournisseur IA :
+
+```bash
+nemo setup --vault "$HOME/Documents/NemoVault"
+nemo doctor
+```
+
+Exemple de configuration non interactive et reproductible :
+
+```bash
+nemo --no-interactive setup \
+  --vault "$HOME/Documents/NemoVault" \
+  --timezone Africa/Porto-Novo \
+  --skip-provider
+```
+
+Pour configurer également un fournisseur, l'identifiant du modèle dépend du fournisseur et doit être exact :
+
+```bash
+nemo setup --vault "$HOME/Documents/NemoVault" \
+  --provider anthropic --model <identifiant-exact-du-modele> --default-provider
+```
+
+En mode interactif, l'assistant propose aussi, pour les fournisseurs distants, de saisir la clé de façon masquée et de l'enregistrer dans le trousseau système ; cette étape est facultative (réponds « non » si la variable d'environnement est déjà configurée). Pour ajouter/remplacer la clé plus tard, utilise `nemo config providers set-credential anthropic-main` ; la commande demande la clé deux fois sans l'afficher. En mode non interactif, définis la variable d'environnement référencée par `--api-key-env` via le gestionnaire de secrets de ton environnement. **Ne place jamais une clé dans les arguments d'une commande, le README ou un fichier TOML.** Pour Ollama ou llama.cpp, installe et démarre d'abord le runtime local et télécharge/charge le modèle ; l'option `--base-url` permet de préciser un endpoint local ou compatible.
+
+`setup` ne teste pas l'accès réseau ni la validité distante d'un modèle : le premier appel IA les vérifiera. `nemo doctor --full` contrôle les dépendances disponibles localement. Un vault déjà créé conserve son fuseau horaire ; `setup --timezone` est réservé aux nouveaux vaults. Les profils déjà configurés sont conservés. Pour consulter ou changer la configuration plus tard, utilise `nemo config show`, `nemo config providers list` et `nemo config defaults show`.
+
+## Démarrage depuis les sources
 
 Depuis la racine du dépôt :
 
@@ -155,6 +218,8 @@ cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" today
 
 # Importer un support sans modifier l'original
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" ingest add ~/Downloads/support.pdf --source professor_material --session <session-ref>
+# Importer un rapport de TP depuis le téléphone (un fichier, tous formats dont audio)
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" ingest add --upload --source lab_report --session <session-ref>
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" doc list --course <course-ref>
 
 # Extraction PDF par page ; l'OCR reste explicite et facultatif
@@ -165,6 +230,8 @@ cargo run -p nemo-cli -- --json --vault "$HOME/Documents/NemoVault" extract <res
 
 `NEMO_VAULT` peut remplacer `--vault`. Sans ces deux options, Nemo utilise le répertoire de données utilisateur renvoyé par `directories`.
 
+La provenance `exercise` désigne un énoncé ou support de TP ; `lab_report` désigne un compte rendu et ses résultats. Ces catégories restent distinctes dans les ressources et le paquet transmis au digest. `ingest add --upload` (également disponible avec `doc add`) remplace le chemin local : Nemo affiche une URL et un QR à usage unique pour le réseau local. Le navigateur ne choisit aucune provenance et n'impose aucun filtre de format ; il envoie un seul fichier, y compris un enregistrement audio. La taille maximale est de 512 Mio, le lien expire après 15 minutes et le serveur s'arrête après réception. Nemo reprend ensuite l'import normal, détecte le format par signature et associe le fichier à la provenance/cible fournies dans la commande.
+
 ### Sortie JSON
 
 Ajoute `--json` pour les intégrations shell :
@@ -173,6 +240,45 @@ Ajoute `--json` pour les intégrations shell :
 nemo --vault "$HOME/Documents/NemoVault" --json year list
 nemo --json --vault "$HOME/Documents/NemoVault" today
 ```
+
+`--json` est destiné aux scripts et conserve une sortie structurée ; sans cette option, Nemo privilégie les sorties lisibles. `NO_COLOR` désactive les couleurs.
+
+### Référence de toutes les commandes CLI
+
+Cette liste couvre les commandes et sous-commandes déclarées par la CLI. Les options exactes sont données par `nemo <commande> --help` ; les options globales (`--vault`/`NEMO_VAULT`, `--json`, `--quiet`, `--no-interactive` et `--yes`) sont également décrites par `nemo --help`.
+
+| Commande | Actions et sous-commandes |
+|---|---|
+| `setup` | Assistant de création du vault, fuseau et profil IA facultatif ; voir le parcours ci-dessus. |
+| `init`, `doctor`, `open` | Initialise un vault ; diagnostique l'environnement (`--full` pour les contrôles spécialisés) ; ouvre explicitement un fichier local. |
+| `backup` | `backup` crée une sauvegarde ; `backup list` catalogue les sauvegardes ; `backup verify <ref>` vérifie un snapshot. |
+| `restore` | Prévalide ou restaure une sauvegarde dans un nouveau dossier. |
+| `history` | `history status`, `history log`, `history diff`, `history checkpoint`, `history sync`, `history restore` ; `nemo history -- <arguments-git>` transmet aussi directement des arguments à Git. |
+| `config` | `config show` ; `config defaults show`, `config defaults set`, `config defaults reset` ; `config providers list`, `config providers add`, `config providers remove`, `config providers use`, `config providers set-credential`, `config providers remove-credential`. Les secrets ne sont jamais des arguments de commande. |
+| `year` | `year new`, `year list`, `year use`, `year show`. |
+| `course` | `course new`, `course list`, `course show`, `course rename`, `course archive`. |
+| `session` | `session new`, `session list`, `session show`, `session rename`, `session archive`. |
+| `use`, `status`, `today` | `use` sélectionne le contexte ; `status` affiche l'état courant ; `today` affiche la vue du jour. |
+| `context` | `context show` consulte le contexte courant ; `context clear` l'efface. |
+| `ingest` | `ingest add` importe depuis un chemin local ou `--upload` ; `ingest record` capture l'audio ; `ingest recover` inspecte ou importe une capture récupérable. |
+| `doc` | `doc add`, `doc list`, `doc show`, `doc link`, `doc unlink` gèrent les ressources et leurs liens aux séances. |
+| `find`, `index` | `find` recherche du contenu indexé ; `index rebuild` reconstruit l'index FTS5. |
+| `audio` | `audio devices`, `audio inspect`, `audio normalize`. |
+| `transcribe`, `extract` | `transcribe` transcrit une ressource audio avec Whisper local ; `extract` extrait un PDF, avec OCR facultatif. |
+| `digest` | `digest prepare` assemble le contexte ; `digest run` demande une génération au fournisseur configuré. |
+| `review` | `review <run-ref>` affiche un run ; `review approve`, `review reject`, `review edit`, `review adopt` gèrent la revue humaine et l'adoption. |
+| `runs` | `runs diff` compare les runs digest d'une séance. |
+| `topics` | `topics list`, `topics new`, `topics rename`, `topics merge`, `topics relate`, `topics relations`, `topics attach`, `topics detach`, `topics suggest`, `topics suggestions`, `topics accept`, `topics reject`. |
+| `questions` | `questions new`, `questions list`, `questions show`, `questions versions`, `questions revise`, `questions archive`. |
+| `quiz` | `quiz` démarre un quiz ; `quiz resume`, `quiz abandon`, `quiz show`, `quiz sessions`, `quiz export-anki`, `quiz web`. |
+| `stats` | `stats` affiche les statistiques locales par question et notion. |
+| `iter` | Démarre ou pilote une revue persistante : `iter start`, `iter show`, `iter history`, `iter resume`, `iter pause`, `iter choose`, `iter respond`, `iter correct`, `iter all`, `iter revise`, `iter confirm`, `iter cancel`. |
+| `transcript` | `transcript show` consulte/exporte une transcription ; `transcript edit` crée une révision corrigée sans modifier le run brut. |
+| `jobs` | `jobs list`, `jobs show`, `jobs retry`, `jobs cancel` consultent et pilotent les traitements. |
+| `build`, `pdf` | `build` liste les éléments ou génère un export PDF/Typst ; `pdf theme init`, `pdf theme list`, `pdf theme validate` gèrent les thèmes. |
+| `help` | Affiche l'aide globale ou celle d'une commande. |
+
+Guides détaillés : [fournisseurs IA et identifiants](docs/LLM_PROVIDERS.md), [defaults et contexte](docs/CLI_DEFAULTS_AND_CONTEXT.md), [topics](docs/TOPICS.md), [revues itératives](docs/REVIEW_ITERATIONS.md), [questions](docs/QUESTIONS.md), [moteur de quiz](docs/QUIZ_ENGINE.md), [export PDF](docs/PDF_EXPORT_MODEL.md) et [validation E2E](docs/E2E_VALIDATION.md). Ces guides expliquent les flux spécialisés ; l'aide `--help` reste la référence pour chaque option.
 
 ## Structure
 
@@ -221,9 +327,19 @@ Le workflow de patch n'exécute pas `cargo fmt` et ne reformate pas automatiquem
 
 Voir `docs/IMPLEMENTATION_WORKFLOW.md` pour le protocole précis et les commandes de retour.
 
+## Tests E2E et validation utilisateur
+
+Le parcours CLI automatisé utilise un vault temporaire et n'appelle aucun fournisseur externe :
+
+```bash
+cargo test -p nemo-cli --test e2e
+```
+
+Il couvre la création du contexte académique, l'import/recherche d'un texte, la revue d'une question, un quiz, puis backup, vérification, prévalidation et restauration. La procédure complète, ses limites et les essais manuels restant à réaliser sont décrits dans [docs/E2E_VALIDATION.md](./docs/E2E_VALIDATION.md).
+
 ## Données et confidentialité
 
-Le vault sépare les sources et artefacts versionnables de sa base active : `.nemo/state.sqlite3` est exclu de Git. Les profils fournisseurs sont conservés dans la configuration utilisateur, séparément du vault. Seuls les noms de variables d'environnement sont persistés pour référencer les secrets ; la valeur de la clé API ne doit jamais être placée dans un TOML, une commande ou le vault. Le résolveur par environnement est fourni dans cet incrément ; le branchement du trousseau système (Secret Service/keyring) et les adaptateurs réseau sont les incréments suivants. Les originaux ne doivent pas être altérés par les futurs pipelines.
+Le vault sépare les sources et artefacts versionnables de sa base active : `.nemo/state.sqlite3` est exclu de Git. Les profils fournisseurs et les defaults sont conservés dans la configuration utilisateur, séparément du vault. Les identifiants sont lus depuis le trousseau système, avec repli possible vers la variable d'environnement configurée ; aucune clé API ne doit être placée dans un TOML, une commande ou le vault. Les adaptateurs réseau intégrés sont Anthropic, Gemini, OpenAI, OpenAI-compatible, Ollama et llama.cpp. Les originaux importés ne sont jamais modifiés.
 
 ## Licence du projet
 
@@ -282,7 +398,7 @@ nemo jobs retry <job-ref>
 nemo jobs cancel <job-ref>
 ```
 
-La commande `retry` remet en file uniquement un job `failed` ou `interrupted`, si sa limite de tentatives n'est pas atteinte. À la migration, un job historique resté `running` devient `interrupted`, car l'ancien schéma ne conservait pas de résultat d'exécution vérifiable. La création et l'exécution des jobs sont exposées aux cas d'usage de `nemo-app` ; les traitements audio de normalisation et de transcription les utilisent désormais. L'extraction documentaire et le pipeline `process` complet restent à venir.
+La commande `retry` remet en file uniquement un job `failed` ou `interrupted`, si sa limite de tentatives n'est pas atteinte. À la migration, un job historique resté `running` devient `interrupted`, car l'ancien schéma ne conservait pas de résultat d'exécution vérifiable. La normalisation audio, la transcription et l'extraction documentaire utilisent les jobs/runs persistés. Un pipeline générique qui orchestre automatiquement toutes les étapes de traitement n'est pas exposé par la CLI.
 
 
 ## Audio local — fondation Phase 2 (Patch 005)

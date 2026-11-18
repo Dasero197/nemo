@@ -7,17 +7,18 @@ rust-version.workspace = true
 [dependencies]
 chrono.workspace = true
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+http-body-util = "0.1.5"
 nemo-app = { path = "../nemo-app" }
 nemo-domain = { path = "../nemo-domain" }
 qrcode = { version = "0.14.1", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
-tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
-tempfile.workspace = true
 tower = { version = "0.5.3", features = ["util"] }
 
 [lints]

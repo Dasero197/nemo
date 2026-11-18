@@ -17,7 +17,7 @@ Les fournisseurs compatibles OpenAI utilisent volontairement le mode JSON portab
 
 ## Configuration CLI
 
-Les profils sont sauvegardés dans le répertoire de configuration utilisateur (`providers.toml`), pas dans `nemo-vault.toml` :
+Les profils sont sauvegardés dans le répertoire de configuration utilisateur (`providers.toml`), pas dans `nemo-vault.toml`. `nemo setup` peut configurer le vault et le profil, puis proposer une saisie masquée de la clé pour l'enregistrer dans le trousseau ; hors mode interactif, ou pour la mise à jour ultérieure, utilise la commande dédiée :
 
 ```bash
 nemo config providers add <id> --kind <type> --model <model-id>   [--base-url <https-url>] [--api-key-env <ENV_NAME>] [--default]
@@ -37,7 +37,7 @@ nemo config providers add local --kind ollama --model gemma4:e2b
 nemo config providers add llama --kind llama-cpp --model local-model   --base-url http://127.0.0.1:8080/v1
 ```
 
-Les clés API ne sont pas des arguments de commande et aucun champ de profil n'accepte une valeur secrète. `--api-key-env` ne stocke que le nom de la variable, par exemple `ANTHROPIC_API_KEY`. Le résolveur d'identifiants lit cette variable au moment de la construction de l'adaptateur. Le port `CredentialResolver` permet de brancher un coffre système sans modifier les adaptateurs. Le secret reste uniquement en mémoire pendant les appels. Gemini utilise l'en-tête `x-goog-api-key` plutôt qu'un paramètre d'URL afin de ne pas exposer la clé dans les journaux d'accès.
+Les clés API ne sont pas des arguments de commande et aucun champ de profil n'accepte une valeur secrète. `--api-key-env` ne stocke que le nom de la variable, par exemple `ANTHROPIC_API_KEY`. Le résolveur consulte d'abord le trousseau système (Secret Service sous Linux), puis cette variable d'environnement en repli. `nemo config providers set-credential <id>` saisit le secret de façon masquée, demande une confirmation et le stocke dans le trousseau ; `remove-credential` le supprime. Le secret reste uniquement en mémoire pendant les appels. Gemini utilise l'en-tête `x-goog-api-key` plutôt qu'un paramètre d'URL afin de ne pas exposer la clé dans les journaux d'accès.
 
 Les endpoints distants doivent utiliser HTTPS. HTTP n'est accepté que pour les hôtes loopback (`localhost`, `127.0.0.1`, `::1`) utilisés par les runtimes locaux. Les redirections HTTP sont désactivées pour empêcher le transfert accidentel d'une clé vers un autre hôte. Les corps de réponse sont bornés ; les corps d'erreur ne sont pas recopiés dans les erreurs Nemo afin de ne pas exposer d'éventuels secrets renvoyés par un gateway.
 
@@ -58,9 +58,11 @@ Les endpoints distants doivent utiliser HTTPS. HTTP n'est accepté que pour les 
 - Patch 017 : adaptateurs HTTP Anthropic, Gemini, OpenAI, OpenAI-compatible, Ollama et llama.cpp ; tests de protocole via serveur HTTP local simulé.
 - Patch 018 : orchestration `nemo digest run`, création d'un job `digest` et d'un run SQLite, stockage immuable de la requête, de la réponse brute, du digest validé et du manifeste. La sortie passe la validation locale des preuves avant d'être marquée `needs_review`.
 - Patch 020 : revue humaine versionnée (`show`, `approve`, `reject`, `edit`) et adoption idempotente des seuls éléments approuvés en notes Markdown indexées. Les snapshots JSON sont append-only et chaînés par SHA-256 ; le manifeste des nouveaux runs enregistre aussi le SHA-256 du digest et la revue refuse un artefact modifié. Les anciens manifests sans empreinte restent lisibles pour compatibilité. Le digest et les réponses brutes restent immuables.
-- À venir : coffre keyring/Secret Service, commande de test de connectivité et diff entre runs digest.
+- Patch 027 : comparaison en lecture seule des runs digest avec `nemo runs diff`.
+- Patch 070 : trousseau keyring/Secret Service, saisie masquée, suppression et repli contrôlé vers la variable d'environnement.
+- À valider sur la machine cible : présence/configuration du service Secret Service et connectivité réelle vers le fournisseur/modèle choisi. Nemo ne fait pas de test réseau pendant `setup`.
 
-La configuration d'un profil ne suffit pas à garantir la disponibilité distante du service ou la validité d'un modèle : ces éléments seront vérifiés par une commande de test dédiée et au premier appel explicite.
+La configuration d'un profil ne garantit pas la disponibilité distante du service ou la validité du modèle. La vérification effective a lieu au premier appel explicite ; aucune commande de test de connectivité dédiée n'est encore disponible.
 
 ## Exécution d'un digest
 

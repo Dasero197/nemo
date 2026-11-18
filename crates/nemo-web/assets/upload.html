@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#172033">
+  <title>Nemo — Import de fichier</title>
+  <link rel="stylesheet" href="/upload.css">
+  <script src="/upload.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand-mark" aria-hidden="true">N</div>
+      <div>
+        <p class="eyebrow">NEMO · IMPORT LOCAL</p>
+        <h1>Envoyer un fichier</h1>
+      </div>
+      <span class="connection">Lien temporaire</span>
+    </header>
+
+    <section class="card">
+      <p class="hint">Sélectionne un seul fichier, quel que soit son format. L’envoi démarre immédiatement et cette page ne permet aucune autre action.</p>
+      <label class="picker" for="file">Choisir le fichier</label>
+      <input id="file" type="file" aria-label="Choisir le fichier à envoyer">
+      <p id="file-name" class="file-name" aria-live="polite">Aucun fichier sélectionné</p>
+      <div id="progress-area" hidden>
+        <progress id="progress" max="100" value="0"></progress>
+        <p id="progress-label" aria-live="polite">En attente…</p>
+      </div>
+      <p id="status" class="status" role="status" aria-live="polite">Choisis le fichier à importer dans Nemo.</p>
+      <button id="close-page" class="close-button" type="button" hidden>Fermer cette page</button>
+    </section>
+    <footer>Connexion directe au Nemo de ton réseau local · aucun service distant</footer>
+  </main>
+</body>
+</html>

@@ -256,8 +256,9 @@ impl ProviderAdapter {
         self.credential.as_deref().ok_or_else(|| {
             let variable = self.profile.credential_env.as_deref().unwrap_or("non configurée");
             LlmError::InvalidRequest(format!(
-                "le fournisseur `{}` exige une clé API ; configurer --api-key-env (variable {variable})",
-                self.profile.id
+                "le fournisseur `{}` exige une clé API ; utiliser `nemo config providers set-credential {}` ou configurer --api-key-env (variable {variable})",
+                self.profile.id,
+                self.profile.id,
             ))
         })
     }

@@ -13,7 +13,8 @@ pub mod adapters;
 pub mod providers;
 pub use adapters::ProviderAdapter;
 pub use providers::{
-    CredentialResolver, DefaultSource, DefaultsRegistry, EnvironmentCredentialResolver,
+    delete_provider_credential, store_provider_credential, CredentialResolver, DefaultSource,
+    DefaultsRegistry, EnvironmentCredentialResolver, KeyringCredentialResolver,
     ProviderConfigError, ProviderKind, ProviderProfile, ProviderProtocol, ProviderRegistry,
     ResolvedDefault,
 };

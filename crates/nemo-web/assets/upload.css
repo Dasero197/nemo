@@ -1,0 +1,29 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #182235;
+  background: #f3f5f9;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; min-height: 100vh; }
+.shell { width: min(100% - 24px, 620px); margin: 0 auto; padding: 22px 0; }
+.topbar { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+.brand-mark { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 13px; color: #fff; background: #243653; font-size: 20px; font-weight: 800; }
+.eyebrow { margin: 0 0 5px; color: #65728a; font-size: 11px; font-weight: 800; letter-spacing: .12em; }
+h1 { margin: 0; font-size: clamp(22px, 5vw, 28px); }
+.connection { margin-left: auto; border-radius: 999px; padding: 7px 10px; color: #176548; background: #e2f4eb; font-size: 12px; font-weight: 700; }
+.card { border: 1px solid #e0e5ee; border-radius: 18px; padding: clamp(20px, 5vw, 32px); background: #fff; box-shadow: 0 10px 32px rgba(25, 39, 65, .06); }
+.card > p { line-height: 1.5; }
+.hint { color: #526079; }
+.picker { display: block; margin-top: 22px; border-radius: 12px; padding: 15px; color: white; background: #243d68; text-align: center; font-weight: 750; cursor: pointer; }
+input[type="file"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+input[type="file"]:focus-visible + .file-name { outline: 3px solid #5579c2; }
+.file-name { overflow-wrap: anywhere; color: #34445f; font-weight: 650; }
+progress { width: 100%; height: 10px; accent-color: #315ba8; }
+.status { margin: 18px 0 0; border-radius: 12px; padding: 13px; color: #44516a; background: #f2f5fa; }
+.status.error { color: #8f3030; background: #fbe8e8; }
+.status.success { color: #176548; background: #e2f4eb; }
+.close-button { margin-top: 12px; border: 0; border-radius: 10px; padding: 11px 15px; color: #fff; background: #243d68; font: inherit; font-weight: 700; cursor: pointer; }
+footer { padding: 18px 8px 0; color: #7b879b; text-align: center; font-size: 12px; }
+[hidden] { display: none !important; }

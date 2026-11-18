@@ -138,7 +138,7 @@ La ressource est indépendante de la séance : une ressource peut être liée à
 
 Les deux classifications suivantes sont distinctes :
 
-- `source_kind` : `professor_lecture`, `professor_material`, `exercise`, `personal_note`, `external_reference`, `other` ;
+- `source_kind` : `professor_lecture`, `professor_material`, `exercise`, `lab_report`, `personal_note`, `external_reference`, `other` ;
 - `media_kind` : `audio`, `pdf`, `image`, `document`, `text`, `other`.
 
 Le fait qu'un fichier soit un audio ne signifie pas que sa provenance est « enregistrement du professeur ». Il faut préserver ces deux dimensions séparément.
@@ -163,15 +163,16 @@ Le fait qu'un fichier soit un audio ne signifie pas que sa provenance est « enr
 
 ### 4.3 Importer un support
 
-1. `nemo ingest add <chemin> --source professor_material` détecte le type de fichier par signature/MIME autant que possible, et non seulement par extension.
-2. L'utilisateur confirme le cours/séance cible si elle n'est pas déterminée explicitement.
-3. Nemo demande ou confirme `source_kind`, conserve le nom d'origine, la taille, la date connue, l'empreinte SHA-256 et les métadonnées disponibles.
-4. La ressource est stockée dans la bibliothèque du cours et liée à la ou aux séances choisies.
-5. Si plusieurs séances sont concernées, l'utilisateur peut les sélectionner en une fois ou exécuter `doc link` plus tard.
-6. L'import ne déclenche pas un OCR ou une génération LLM coûteuse sans consentement explicite ou option de configuration.
-7. Si `--session` est absent et qu'aucun contexte courant fiable n'existe, l'assistant interactif propose explicitement : créer une nouvelle séance, choisir une séance existante ou importer seulement dans la bibliothèque du cours. Il n'invente jamais la cible.
-8. En mode non interactif (`--no-interactive`), toutes les informations nécessaires doivent être fournies par options ; sinon la commande échoue avec une suggestion de syntaxe.
-9. `source_kind` est demandé s'il manque. Les tags de contenu (`topics`) sont un axe distinct et peuvent être enrichis plus tard par l'IA.
+1. `nemo ingest add <chemin> --source professor_material` détecte le type de fichier par signature/MIME autant que possible, et non seulement par extension. La provenance `exercise` (énoncé/support de TP) est distincte de `lab_report` (compte rendu/résultats de TP) afin que les deux soient transmis séparément au digest.
+2. `nemo ingest add --upload --source <source> [--session <ref>|--course <ref>]` remplace le chemin local par un transfert depuis un appareil du réseau local. Le terminal affiche une URL temporaire et un QR avec jeton à usage unique ; la page web propose seulement de choisir et transférer un fichier (tous formats, y compris les enregistrements audio), sans choix de provenance. Le transfert est unique, borné à 512 Mio, expiré au bout de 15 minutes et le serveur s'arrête dès sa réception ; Nemo reprend alors l'import normal et inspecte la signature du contenu.
+3. L'utilisateur confirme le cours/séance cible si elle n'est pas déterminée explicitement.
+4. Nemo conserve le nom d'origine, la taille, la date connue, l'empreinte SHA-256 et les métadonnées disponibles.
+5. La ressource est stockée dans la bibliothèque du cours et liée à la ou aux séances choisies.
+6. Si plusieurs séances sont concernées, l'utilisateur peut les sélectionner en une fois ou exécuter `doc link` plus tard.
+7. L'import ne déclenche pas un OCR ou une génération LLM coûteuse sans consentement explicite ou option de configuration.
+8. Si `--session` est absent et qu'aucun contexte courant fiable n'existe, l'assistant interactif propose explicitement : créer une nouvelle séance, choisir une séance existante ou importer seulement dans la bibliothèque du cours. Il n'invente jamais la cible.
+9. En mode non interactif (`--no-interactive`), toutes les informations nécessaires doivent être fournies par options ; sinon la commande échoue avec une suggestion de syntaxe.
+10. `source_kind` est donné par l'utilisateur ou la commande ; les tags de contenu (`topics`) sont un axe distinct et peuvent être enrichis plus tard par l'IA.
 
 ### 4.4 Enregistrer un cours en direct
 

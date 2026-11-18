@@ -43,6 +43,7 @@ const MIGRATION_5: &str = include_str!("../migrations/0005_topic_suggestion_revi
 const MIGRATION_6: &str = include_str!("../migrations/0006_review_iterations.sql");
 const MIGRATION_7: &str = include_str!("../migrations/0007_question_version_integrity.sql");
 const MIGRATION_8: &str = include_str!("../migrations/0008_quiz_attempt_persistence.sql");
+const MIGRATION_9: &str = include_str!("../migrations/0009_lab_report_source.sql");
 
 /// Ligne de version active relue lors de la validation d'un plan de quiz.
 struct StoredQuizQuestionVersion {
@@ -312,6 +313,35 @@ impl SqliteStore {
                 params![Utc::now().to_rfc3339()],
             )?;
             transaction.commit()?;
+        }
+
+        let lab_report_migration_applied = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 9)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !lab_report_migration_applied {
+            connection.pragma_update(None, "foreign_keys", "OFF")?;
+            let migration_result = (|| {
+                let transaction = connection.unchecked_transaction()?;
+                transaction.execute_batch(MIGRATION_9)?;
+                transaction.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES (9, ?1)",
+                    params![Utc::now().to_rfc3339()],
+                )?;
+                transaction.commit()?;
+                Ok::<(), StoreError>(())
+            })();
+            let foreign_keys_result = connection.pragma_update(None, "foreign_keys", "ON");
+            migration_result?;
+            foreign_keys_result?;
+            let mut statement = connection.prepare("PRAGMA foreign_key_check")?;
+            let mut rows = statement.query([])?;
+            if rows.next()?.is_some() {
+                return Err(StoreError::Migration(
+                    "la migration des provenances de ressources a créé des références invalides".to_owned(),
+                ));
+            }
         }
         Ok(())
     }
@@ -3694,7 +3724,7 @@ mod tests {
         }
 
         let store = SqliteStore::open(&path)?;
-        assert_eq!(store.migration_version()?, 8);
+        assert_eq!(store.migration_version()?, 9);
         let connection = rusqlite::Connection::open(&path)?;
         let attempt_count: i64 = connection.query_row(
             "SELECT attempt_count FROM processing_jobs WHERE id='legacy-job'",
@@ -3730,7 +3760,7 @@ mod tests {
     fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
-        assert_eq!(store.migration_version()?, 8);
+        assert_eq!(store.migration_version()?, 9);
         assert_eq!(store.integrity_check()?, "ok");
         assert_eq!(store.foreign_key_violations()?, 0);
         assert!(store.fts5_available()?);
@@ -3779,10 +3809,77 @@ mod tests {
         }
 
         let store = SqliteStore::open(&path)?;
-        assert_eq!(store.migration_version()?, 8);
+        assert_eq!(store.migration_version()?, 9);
         let hits = store.search_documents("regularisation", 10)?;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "legacy-support.pdf");
+        Ok(())
+    }
+
+    #[test]
+    fn lab_report_migration_preserves_existing_materials_and_session_links()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("legacy.sqlite3");
+        {
+            let connection = rusqlite::Connection::open(&path)?;
+            connection.execute_batch(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
+            )?;
+            connection.execute_batch(super::MIGRATION_1)?;
+            connection.execute(
+                "INSERT INTO schema_migrations(version,applied_at) VALUES (1,'2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute_batch(super::MIGRATION_2)?;
+            connection.execute(
+                "INSERT INTO schema_migrations(version,applied_at) VALUES (2,'2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute(
+                "INSERT INTO academic_years(id,label,timezone,created_at)
+                 VALUES ('legacy-year','2026-2027','UTC','2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute(
+                "INSERT INTO courses(id,academic_year_id,name,slug,created_at,updated_at)
+                 VALUES ('legacy-course','legacy-year','TP','tp','2026-11-07T00:00:00Z','2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute(
+                "INSERT INTO sessions(id,course_id,session_date,title,created_at,updated_at)
+                 VALUES ('legacy-session','legacy-course','2026-11-07','Séance historique','2026-11-07T00:00:00Z','2026-11-07T00:00:00Z')",
+                [],
+            )?;
+            connection.execute(
+                "INSERT INTO materials(id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at)
+                 VALUES ('legacy-material','legacy-course','exercise','text','énoncé.txt','legacy/enonce.txt',?1,12,'{}','2026-11-07T00:00:00Z')",
+                ["b".repeat(64)],
+            )?;
+            connection.execute(
+                "INSERT INTO session_materials(session_id,material_id,linked_at)
+                 VALUES ('legacy-session','legacy-material','2026-11-07T00:00:00Z')",
+                [],
+            )?;
+        }
+
+        let store = SqliteStore::open(&path)?;
+        assert_eq!(store.migration_version()?, 9);
+        assert_eq!(store.foreign_key_violations()?, 0);
+        let connection = store.lock_store().map_err(std::io::Error::other)?;
+        let (source_kind, original_name): (String, String) = connection.query_row(
+            "SELECT source_kind, original_name FROM materials WHERE id='legacy-material'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let linked_material: String = connection.query_row(
+            "SELECT material_id FROM session_materials WHERE session_id='legacy-session'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(source_kind, "exercise");
+        assert_eq!(original_name, "énoncé.txt");
+        assert_eq!(linked_material, "legacy-material");
         Ok(())
     }
 
@@ -3842,7 +3939,7 @@ mod tests {
             )?;
         }
         let store = SqliteStore::open(&path)?;
-        assert_eq!(store.migration_version()?, 8);
+        assert_eq!(store.migration_version()?, 9);
         assert_eq!(store.search_documents("reseaux regularisation", 10)?.len(), 1);
         Ok(())
     }
@@ -4838,7 +4935,7 @@ mod tests {
             )?;
         }
         let store = SqliteStore::open(&path)?;
-        assert_eq!(store.migration_version()?, 8);
+        assert_eq!(store.migration_version()?, 9);
         let connection = rusqlite::Connection::open(&path)?;
         let state: String = connection.query_row(
             "SELECT state FROM quiz_sessions WHERE id=?1", rusqlite::params![incomplete_session_id.to_string()], |row| row.get(0),

@@ -173,6 +173,7 @@ impl Vault {
         contents: &[u8],
     ) -> Result<PathBuf, VaultError> {
         let destination = self.resolve_relative(relative)?;
+        self.ensure_available_space(contents.len() as u64)?;
         let parent = destination
             .parent()
             .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
@@ -210,6 +211,7 @@ impl Vault {
             return Err(VaultError::UnsafePath(source.display().to_string()));
         }
         let destination = self.resolve_relative(destination_relative)?;
+        self.ensure_available_space(metadata.len())?;
         let parent = destination
             .parent()
             .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
@@ -284,6 +286,42 @@ impl Vault {
         let probe = self.root.join(".nemo").join(format!("doctor-{}.tmp", Uuid::now_v7()));
         write_new_file(&probe, b"nemo-doctor")?;
         fs::remove_file(&probe).map_err(|source| io_error(&probe, source))
+    }
+
+    /// Espace disponible pour les écritures sur le volume du vault.
+    pub fn available_space_bytes(&self) -> Result<u64, VaultError> {
+        Self::available_space_at(&self.root)
+    }
+
+    /// Refuse une écriture dont la taille estimée dépasse l'espace disponible.
+    pub fn ensure_available_space(&self, required_bytes: u64) -> Result<(), VaultError> {
+        Self::ensure_available_space_at(&self.root, required_bytes)
+    }
+
+    /// Espace disponible sur le volume contenant un chemin existant.
+    pub fn available_space_at(path: impl AsRef<Path>) -> Result<u64, VaultError> {
+        let path = path.as_ref();
+        fs2::available_space(path).map_err(|source| io_error(path, source))
+    }
+
+    /// Vérifie un prérequis d'écriture sur le volume contenant `path`.
+    pub fn ensure_available_space_at(
+        path: impl AsRef<Path>,
+        required_bytes: u64,
+    ) -> Result<(), VaultError> {
+        if required_bytes == 0 {
+            return Ok(());
+        }
+        let path = path.as_ref();
+        let available_bytes = Self::available_space_at(path)?;
+        if required_bytes > available_bytes {
+            return Err(VaultError::InsufficientSpace {
+                path: path.to_path_buf(),
+                required_bytes,
+                available_bytes,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -369,6 +407,18 @@ mod tests {
         let fingerprint = Vault::fingerprint_file(vault.root().join("notes/test.md"))?;
         assert_eq!(fingerprint.size_bytes, 4);
         assert_eq!(fingerprint.sha256.len(), 64);
+        Ok(())
+    }
+
+    #[test]
+    fn reports_available_space_and_rejects_an_impossible_write() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let vault = Vault::initialize(temp.path().join("vault"), "Africa/Porto-Novo")?;
+        assert!(vault.available_space_bytes()? > 0);
+        assert!(matches!(
+            vault.ensure_available_space(u64::MAX),
+            Err(VaultError::InsufficientSpace { .. })
+        ));
         Ok(())
     }
 }

@@ -9,13 +9,17 @@ use std::{
     collections::HashSet,
     io,
     net::{Ipv4Addr, SocketAddr, UdpSocket},
-    sync::Arc,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use axum::{
     body::{to_bytes, Body},
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{header, HeaderMap, HeaderValue, Response, StatusCode},
     response::IntoResponse,
     routing::{get, post},
@@ -23,10 +27,13 @@ use axum::{
 };
 use nemo_app::{NemoApp, QuizAnswer, QuizSessionState};
 use nemo_domain::{QuestionType, QuizSessionId};
+use http_body_util::BodyExt;
 use qrcode::QrCode;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::{
+    fs as tokio_fs,
+    io::AsyncWriteExt,
     net::TcpListener,
     sync::{watch, Mutex},
 };
@@ -36,6 +43,9 @@ use chrono::Utc;
 pub const DEFAULT_WEB_TTL_MINUTES: u64 = 30;
 pub const MAX_WEB_TTL_MINUTES: u64 = 1_440;
 const MAX_ANSWER_BODY_BYTES: usize = 8 * 1024;
+const MAX_DEVICE_UPLOAD_FILENAME_BYTES: usize = 255;
+const DEVICE_UPLOAD_TTL: Duration = Duration::from_secs(15 * 60);
+pub const MAX_DEVICE_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Paramètres explicites du serveur de quiz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +128,91 @@ pub fn run_quiz_web(
             println!("Le serveur s'arrête à la fin du quiz, à l'expiration ou avec Ctrl+C.");
         }
         server.serve().await
+    })
+}
+
+/// Fichier reçu par le serveur temporaire. Le dossier temporaire est supprimé au drop.
+pub struct UploadedFile {
+    path: PathBuf,
+    original_name: String,
+    _temporary_directory: tempfile::TempDir,
+}
+
+impl UploadedFile {
+    /// Chemin temporaire du contenu reçu.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Nom de fichier transmis par le navigateur.
+    #[must_use]
+    pub fn original_name(&self) -> &str {
+        &self.original_name
+    }
+
+    /// Conserve le fichier reçu au lieu de le supprimer à la sortie du scope.
+    #[must_use]
+    pub fn retain(self) -> PathBuf {
+        let _directory = self._temporary_directory.keep();
+        self.path
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum WebUploadError {
+    #[error("le serveur d'import temporaire n'a pas pu démarrer : {0}")]
+    Io(#[from] io::Error),
+    #[error("impossible de créer le QR code : {0}")]
+    Qr(String),
+    #[error("impossible de démarrer le runtime Tokio : {0}")]
+    Runtime(String),
+    #[error("aucun fichier n'a été reçu ; relance la commande d'import")]
+    NoUpload,
+    #[error("impossible de créer l'espace temporaire pour le fichier : {0}")]
+    Temporary(String),
+}
+
+/// Attend un unique fichier depuis un appareil du réseau local, puis arrête le serveur.
+pub fn receive_file_over_lan(
+    json_output: bool,
+) -> Result<UploadedFile, WebUploadError> {
+    let temporary_directory =
+        tempfile::tempdir().map_err(|error| WebUploadError::Temporary(error.to_string()))?;
+    let staging_directory = temporary_directory.path().to_path_buf();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| WebUploadError::Runtime(error.to_string()))?;
+    let staging_directory_for_server = staging_directory.clone();
+
+    let original_name = runtime.block_on(async move {
+        let server = BoundDeviceUpload::bind(&staging_directory_for_server).await?;
+        let qr = render_qr(server.access_url())
+            .map_err(|error| WebUploadError::Qr(error.to_string()))?;
+        if json_output {
+            eprintln!("{}", serde_json::json!({
+                "event": "device_upload_waiting",
+                "url": server.access_url(),
+                "expires_in_seconds": DEVICE_UPLOAD_TTL.as_secs(),
+                "max_bytes": MAX_DEVICE_UPLOAD_BYTES,
+            }));
+            eprintln!("QR code d'import temporaire :\n{qr}");
+        } else {
+            println!("Import depuis un appareil");
+            println!("Ouvre ce lien sur le téléphone ou l'ordinateur du même réseau :");
+            println!("{}", server.access_url());
+            println!("Scanne le QR code. Sélectionne un seul fichier (maximum 512 Mio) :\n{qr}");
+            println!("Le serveur s'arrêtera dès que le transfert sera terminé, ou dans 15 minutes.");
+        }
+        server.serve().await
+    })?;
+
+    let path = staging_directory.join(&original_name);
+    Ok(UploadedFile {
+        path,
+        original_name,
+        _temporary_directory: temporary_directory,
     })
 }
 
@@ -205,6 +300,290 @@ async fn wait_for_shutdown(
         changed = shutdown_receiver.changed() => {
             let _ = changed;
         },
+    }
+}
+
+struct BoundDeviceUpload {
+    listener: TcpListener,
+    router: Router,
+    access_url: String,
+    state: Arc<DeviceUploadState>,
+    shutdown_receiver: watch::Receiver<bool>,
+    expires_at: Instant,
+}
+
+impl BoundDeviceUpload {
+    async fn bind(staging_directory: &Path) -> Result<Self, WebUploadError> {
+        let advertised_ip = detect_lan_ipv4()?;
+        let listener = TcpListener::bind(SocketAddr::from((advertised_ip, 0))).await?;
+        let port = listener.local_addr()?.port();
+        let token = Uuid::new_v4().to_string();
+        let access_url = format!("http://{advertised_ip}:{port}/#token={token}");
+        let expires_at = Instant::now() + DEVICE_UPLOAD_TTL;
+        let (shutdown_sender, shutdown_receiver) = watch::channel(false);
+        let state = Arc::new(DeviceUploadState {
+            token,
+            expires_at,
+            shutdown_sender,
+            staging_directory: staging_directory.to_path_buf(),
+            max_bytes: MAX_DEVICE_UPLOAD_BYTES,
+            upload_state: AtomicU8::new(0),
+            uploaded_name: Mutex::new(None),
+        });
+        let router = build_upload_router(Arc::clone(&state));
+        Ok(Self {
+            listener,
+            router,
+            access_url,
+            state,
+            shutdown_receiver,
+            expires_at,
+        })
+    }
+
+    fn access_url(&self) -> &str {
+        &self.access_url
+    }
+
+    async fn serve(self) -> Result<String, WebUploadError> {
+        let state = Arc::clone(&self.state);
+        axum::serve(self.listener, self.router)
+            .with_graceful_shutdown(wait_for_shutdown(self.shutdown_receiver, self.expires_at))
+            .await?;
+        state
+            .uploaded_name
+            .lock()
+            .await
+            .take()
+            .ok_or(WebUploadError::NoUpload)
+    }
+}
+
+struct DeviceUploadState {
+    token: String,
+    expires_at: Instant,
+    shutdown_sender: watch::Sender<bool>,
+    staging_directory: PathBuf,
+    max_bytes: u64,
+    // 0 = idle, 1 = receiving, 2 = uploaded.
+    upload_state: AtomicU8,
+    uploaded_name: Mutex<Option<String>>,
+}
+
+fn build_upload_router(state: Arc<DeviceUploadState>) -> Router {
+    Router::new()
+        .route("/", get(upload_index))
+        .route("/upload.css", get(upload_style))
+        .route("/upload.js", get(upload_script))
+        .route("/upload", post(receive_upload))
+        .layer(DefaultBodyLimit::disable())
+        .with_state(state)
+}
+
+async fn upload_index() -> Response<Body> {
+    asset_response("text/html; charset=utf-8", include_str!("../assets/upload.html"))
+}
+
+async fn upload_style() -> Response<Body> {
+    asset_response("text/css; charset=utf-8", include_str!("../assets/upload.css"))
+}
+
+async fn upload_script() -> Response<Body> {
+    asset_response("text/javascript; charset=utf-8", include_str!("../assets/upload.js"))
+}
+
+struct UploadApiError {
+    status: StatusCode,
+    message: &'static str,
+}
+
+impl UploadApiError {
+    const fn unauthorized() -> Self {
+        Self { status: StatusCode::UNAUTHORIZED, message: "Lien d'import invalide." }
+    }
+
+    const fn expired() -> Self {
+        Self { status: StatusCode::GONE, message: "Le lien d'import a expiré. Relance la commande dans Nemo." }
+    }
+
+    const fn conflict() -> Self {
+        Self { status: StatusCode::CONFLICT, message: "Ce lien est réservé à un seul fichier." }
+    }
+
+    const fn invalid_file() -> Self {
+        Self { status: StatusCode::BAD_REQUEST, message: "Nom de fichier invalide." }
+    }
+
+    const fn too_large() -> Self {
+        Self { status: StatusCode::PAYLOAD_TOO_LARGE, message: "Le fichier dépasse la limite de 512 Mio." }
+    }
+
+    const fn receive_failed() -> Self {
+        Self { status: StatusCode::INTERNAL_SERVER_ERROR, message: "Impossible de recevoir le fichier ; tu peux réessayer avec ce lien." }
+    }
+}
+
+impl IntoResponse for UploadApiError {
+    fn into_response(self) -> Response<Body> {
+        let mut response = (
+            self.status,
+            Json(serde_json::json!({"error": self.message})),
+        )
+            .into_response();
+        let _ = response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
+    }
+}
+
+async fn receive_upload(
+    State(state): State<Arc<DeviceUploadState>>,
+    request: axum::http::Request<Body>,
+) -> Result<Response<Body>, UploadApiError> {
+    let headers = request.headers();
+    authorize_upload(&state, headers)?;
+    if let Some(length) = headers.get(header::CONTENT_LENGTH) {
+        let length = length
+            .to_str()
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or_else(UploadApiError::invalid_file)?;
+        if length > state.max_bytes {
+            return Err(UploadApiError::too_large());
+        }
+    }
+    let encoded_name = headers
+        .get("x-nemo-filename")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(UploadApiError::invalid_file)?;
+    let file_name = decode_upload_filename(encoded_name)?;
+    state
+        .upload_state
+        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        .map_err(|_| UploadApiError::conflict())?;
+
+    let destination = state.staging_directory.join(&file_name);
+    let mut output = match tokio_fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&destination)
+        .await
+    {
+        Ok(output) => output,
+        Err(_) => {
+            state.upload_state.store(0, Ordering::Release);
+            return Err(UploadApiError::receive_failed());
+        }
+    };
+    let mut body = request.into_body();
+    let mut bytes_received = 0_u64;
+    let deadline = tokio::time::Instant::from_std(state.expires_at);
+    let receive_result = async {
+        while let Some(frame) = tokio::time::timeout_at(deadline, body.frame())
+            .await
+            .map_err(|_| UploadApiError::expired())?
+        {
+            let frame = frame.map_err(|_| UploadApiError::invalid_file())?;
+            let Ok(chunk) = frame.into_data() else {
+                continue;
+            };
+            let chunk_size = u64::try_from(chunk.len()).map_err(|_| UploadApiError::too_large())?;
+            bytes_received = bytes_received
+                .checked_add(chunk_size)
+                .ok_or_else(UploadApiError::too_large)?;
+            if bytes_received > state.max_bytes {
+                return Err(UploadApiError::too_large());
+            }
+            output
+                .write_all(&chunk)
+                .await
+                .map_err(|_| UploadApiError::receive_failed())?;
+        }
+        output
+            .sync_all()
+            .await
+            .map_err(|_| UploadApiError::receive_failed())?;
+        Ok::<(), UploadApiError>(())
+    }
+    .await;
+
+    if let Err(error) = receive_result {
+        drop(output);
+        let _remove_partial = tokio_fs::remove_file(&destination).await;
+        state.upload_state.store(0, Ordering::Release);
+        return Err(error);
+    }
+    drop(output);
+    *state.uploaded_name.lock().await = Some(file_name.clone());
+    state.upload_state.store(2, Ordering::Release);
+    let _shutdown_signal = state.shutdown_sender.send(true);
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "status": "uploaded",
+            "filename": file_name,
+            "size_bytes": bytes_received,
+        })),
+    )
+        .into_response())
+}
+
+fn authorize_upload(
+    state: &DeviceUploadState,
+    headers: &HeaderMap,
+) -> Result<(), UploadApiError> {
+    if Instant::now() >= state.expires_at {
+        return Err(UploadApiError::expired());
+    }
+    let supplied = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or_else(UploadApiError::unauthorized)?;
+    if constant_time_eq(supplied.as_bytes(), state.token.as_bytes()) {
+        Ok(())
+    } else {
+        Err(UploadApiError::unauthorized())
+    }
+}
+
+fn decode_upload_filename(value: &str) -> Result<String, UploadApiError> {
+    if value.len() > MAX_DEVICE_UPLOAD_FILENAME_BYTES.saturating_mul(3) {
+        return Err(UploadApiError::invalid_file());
+    }
+    let mut decoded = Vec::with_capacity(value.len());
+    let mut bytes = value.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = bytes.next().and_then(hex_value).ok_or_else(UploadApiError::invalid_file)?;
+            let low = bytes.next().and_then(hex_value).ok_or_else(UploadApiError::invalid_file)?;
+            decoded.push((high << 4) | low);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    let filename = String::from_utf8(decoded).map_err(|_| UploadApiError::invalid_file())?;
+    let path = Path::new(&filename);
+    if filename.is_empty()
+        || filename.len() > MAX_DEVICE_UPLOAD_FILENAME_BYTES
+        || filename == "."
+        || filename == ".."
+        || filename.chars().any(char::is_control)
+        || filename.contains(['/', '\\'])
+        || path.file_name().and_then(|name| name.to_str()) != Some(filename.as_str())
+    {
+        return Err(UploadApiError::invalid_file());
+    }
+    Ok(filename)
+}
+
+fn hex_value(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -339,8 +718,8 @@ async fn style_css() -> Response<Body> {
     asset_response("text/css; charset=utf-8", include_str!("../assets/style.css"))
 }
 
-fn asset_response(content_type: &'static str, content: &'static str) -> Response<Body> {
-    let mut response = Response::new(Body::from(content));
+fn asset_response(content_type: &'static str, content: impl Into<Body>) -> Response<Body> {
+    let mut response = Response::new(content.into());
     let _ = response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     let _ = response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     let _ = response.headers_mut().insert("x-content-type-options", HeaderValue::from_static("nosniff"));
@@ -665,6 +1044,203 @@ mod tests {
     async fn read_json(response: Response<Body>) -> Result<serde_json::Value, Box<dyn Error>> {
         let body = to_bytes(response.into_body(), 64 * 1024).await?;
         Ok(serde_json::from_slice(&body)?)
+    }
+
+    fn upload_test_router(
+        directory: &tempfile::TempDir,
+        max_bytes: u64,
+    ) -> (Router, Arc<DeviceUploadState>, watch::Receiver<bool>) {
+        let (shutdown_sender, shutdown_receiver) = watch::channel(false);
+        let state = Arc::new(DeviceUploadState {
+            token: TEST_TOKEN.to_owned(),
+            expires_at: Instant::now() + Duration::from_secs(60),
+            shutdown_sender,
+            staging_directory: directory.path().to_path_buf(),
+            max_bytes,
+            upload_state: AtomicU8::new(0),
+            uploaded_name: Mutex::new(None),
+        });
+        (build_upload_router(Arc::clone(&state)), state, shutdown_receiver)
+    }
+
+    #[test]
+    fn retaining_an_uploaded_file_keeps_it_after_the_upload_handle_is_dropped()
+    -> Result<(), Box<dyn Error>> {
+        let temporary_directory = tempfile::tempdir()?;
+        let path = temporary_directory.path().join("rapport.txt");
+        std::fs::write(&path, "rapport reçu")?;
+        let uploaded = UploadedFile {
+            path: path.clone(),
+            original_name: "rapport.txt".to_owned(),
+            _temporary_directory: temporary_directory,
+        };
+
+        let retained_path = uploaded.retain();
+        assert_eq!(std::fs::read_to_string(&retained_path)?, "rapport reçu");
+        let retained_directory = retained_path
+            .parent()
+            .ok_or_else(|| io::Error::other("le chemin conservé n'a pas de dossier parent"))?;
+        std::fs::remove_dir_all(retained_directory)?;
+        Ok(())
+    }
+
+    fn build_upload_request(
+        token: Option<&str>,
+        filename: &str,
+        body: Body,
+    ) -> Result<Request<Body>, Box<dyn Error>> {
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri("/upload")
+            .header("x-nemo-filename", filename);
+        if let Some(token) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        Ok(builder.body(body)?)
+    }
+
+    #[test]
+    fn uploaded_filenames_are_decoded_but_cannot_escape_the_staging_directory() {
+        assert_eq!(decode_upload_filename("rapport%20de%20TP%20%C3%A9t%C3%A9.pdf").ok().as_deref(),
+            Some("rapport de TP été.pdf"));
+        for invalid in ["", "%2e%2e%2Fsecret", "a%2Fb.pdf", "a%5Cb.pdf", "%00", "%ZZ"] {
+            assert!(decode_upload_filename(invalid).is_err(), "accepted invalid filename {invalid}");
+        }
+    }
+
+    #[tokio::test]
+    async fn upload_api_requires_token_receives_one_file_and_stops_accepting_more() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (router, state, mut shutdown_receiver) = upload_test_router(&directory, 100);
+        let unauthorized = call(
+            router.clone(),
+            build_upload_request(None, "rapport.pdf", Body::from("PDF"))?,
+        )
+        .await;
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        assert!(!directory.path().join("rapport.pdf").exists());
+
+        let uploaded = call(
+            router.clone(),
+            build_upload_request(
+                Some(TEST_TOKEN),
+                "rapport%20TP.pdf",
+                Body::from("contenu PDF"),
+            )?,
+        )
+        .await;
+        assert_eq!(uploaded.status(), StatusCode::CREATED);
+        let response = read_json(uploaded).await?;
+        assert_eq!(response["filename"], "rapport TP.pdf");
+        assert_eq!(response["size_bytes"], 11);
+        assert_eq!(
+            std::fs::read(directory.path().join("rapport TP.pdf"))?,
+            b"contenu PDF"
+        );
+        assert_eq!(state.upload_state.load(Ordering::Acquire), 2);
+        shutdown_receiver.changed().await?;
+        assert!(*shutdown_receiver.borrow());
+
+        let second_upload = call(
+            router,
+            build_upload_request(
+                Some(TEST_TOKEN),
+                "second.pdf",
+                Body::from("autre contenu"),
+            )?,
+        )
+        .await;
+        assert_eq!(second_upload.status(), StatusCode::CONFLICT);
+        assert!(!directory.path().join("second.pdf").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oversized_upload_is_removed_and_the_same_link_can_be_retried() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (router, state, _shutdown_receiver) = upload_test_router(&directory, 4);
+        let oversized = call(
+            router.clone(),
+            build_upload_request(
+                Some(TEST_TOKEN),
+                "audio.wav",
+                Body::from("12345"),
+            )?,
+        )
+        .await;
+        assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(!directory.path().join("audio.wav").exists());
+        assert_eq!(state.upload_state.load(Ordering::Acquire), 0);
+
+        let retry = call(
+            router,
+            build_upload_request(
+                Some(TEST_TOKEN),
+                "audio.wav",
+                Body::from("1234"),
+            )?,
+        )
+        .await;
+        assert_eq!(retry.status(), StatusCode::CREATED);
+        assert_eq!(std::fs::read(directory.path().join("audio.wav"))?, b"1234");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn upload_page_has_one_unfiltered_file_picker_and_no_other_actions() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let (router, _state, _shutdown_receiver) = upload_test_router(&directory, 100);
+        let response = call(router, Request::builder().uri("/").body(Body::empty())?).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 16 * 1024).await?;
+        let html = std::str::from_utf8(&body)?;
+        assert!(html.contains("type=\"file\""));
+        assert!(!html.contains("accept="));
+        assert!(!html.contains("multiple"));
+        assert!(!html.contains("select"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_upload_server_returns_the_file_and_stops_after_success() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let (router, _state, mut shutdown_receiver) = upload_test_router(&directory, 100);
+        let server_task = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_receiver.changed().await;
+                })
+                .await
+        });
+
+        let mut stream = tokio::net::TcpStream::connect(address).await?;
+        let body = b"rapport de TP";
+        let request = format!(
+            "POST /upload HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAuthorization: Bearer {TEST_TOKEN}\r\nX-Nemo-Filename: rapport%20TP.txt\r\nContent-Length: {}\r\n\r\n",
+            body.len(),
+        );
+        stream.write_all(request.as_bytes()).await?;
+        stream.write_all(body).await?;
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response)).await??;
+        let response = String::from_utf8(response)?;
+        assert!(response.starts_with("HTTP/1.1 201"), "{response}");
+        assert!(response.contains("\"filename\":\"rapport TP.txt\""), "{response}");
+        assert_eq!(
+            std::fs::read(directory.path().join("rapport TP.txt"))?,
+            body
+        );
+
+        tokio::time::timeout(Duration::from_secs(2), server_task).await???;
+        let stopped = tokio::time::timeout(
+            Duration::from_millis(250),
+            tokio::net::TcpStream::connect(address),
+        )
+        .await;
+        assert!(stopped.is_ok_and(|connection| connection.is_err()));
+        Ok(())
     }
 
     fn spawn_http_server(

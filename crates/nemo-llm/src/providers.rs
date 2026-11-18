@@ -37,6 +37,12 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
+    /// Indique si le protocole impose une clé API avant tout appel.
+    #[must_use]
+    pub const fn requires_api_credential(self) -> bool {
+        matches!(self, Self::Anthropic | Self::Gemini | Self::OpenAi)
+    }
+
     /// Protocole HTTP à utiliser par l'adaptateur correspondant.
     #[must_use]
     pub const fn protocol(self) -> ProviderProtocol {
@@ -513,6 +519,104 @@ impl CredentialResolver for EnvironmentCredentialResolver {
     }
 }
 
+/// Résout les identifiants depuis le coffre système, puis depuis l'environnement.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct KeyringCredentialResolver;
+
+impl CredentialResolver for KeyringCredentialResolver {
+    fn resolve(&self, profile: &ProviderProfile) -> Result<Option<String>, ProviderConfigError> {
+        let entry_result = provider_credential_entry(&profile.id);
+        let keyring_result = entry_result.map_err(|error| error.to_string()).and_then(|entry| {
+            match entry.get_password() {
+                Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
+                Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
+                Err(error) => Err(error.to_string()),
+            }
+        });
+        match keyring_result {
+            Ok(Some(value)) if !value.trim().is_empty() => Ok(Some(value)),
+            keyring_result => {
+                let environment = optional_environment_credential(profile)?;
+                resolve_credential_sources(profile, keyring_result, environment)
+            }
+        }
+    }
+}
+
+/// Enregistre un identifiant sans le placer dans la configuration Nemo.
+pub fn store_provider_credential(profile_id: &str, credential: &str) -> Result<(), ProviderConfigError> {
+    if credential.trim().is_empty() {
+        return Err(ProviderConfigError::Invalid("l'identifiant ne peut pas être vide".to_owned()));
+    }
+    provider_credential_entry(profile_id)?
+        .set_password(credential)
+        .map_err(|error| ProviderConfigError::CredentialStore(error.to_string()))
+}
+
+/// Supprime l'identifiant d'un profil. Retourne `false` si aucun identifiant n'existait.
+pub fn delete_provider_credential(profile_id: &str) -> Result<bool, ProviderConfigError> {
+    match provider_credential_entry(profile_id)?.delete_credential() {
+        Ok(()) => Ok(true),
+        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(error) => Err(ProviderConfigError::CredentialStore(error.to_string())),
+    }
+}
+
+const KEYRING_SERVICE: &str = "nemo";
+
+fn provider_credential_entry(profile_id: &str) -> Result<keyring::Entry, ProviderConfigError> {
+    if !valid_provider_id(profile_id) {
+        return Err(ProviderConfigError::Invalid("id fournisseur invalide".to_owned()));
+    }
+    keyring::Entry::new(KEYRING_SERVICE, &format!("provider:{profile_id}"))
+        .map_err(|error| ProviderConfigError::CredentialStore(error.to_string()))
+}
+
+fn optional_environment_credential(
+    profile: &ProviderProfile,
+) -> Result<Option<String>, ProviderConfigError> {
+    let Some(variable) = profile.credential_env.as_deref() else {
+        return Ok(None);
+    };
+    match env::var(variable) {
+        Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
+        Ok(_) | Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(ProviderConfigError::Invalid(format!(
+            "la variable d'identifiant `{variable}` n'est pas une chaîne UTF-8"
+        ))),
+    }
+}
+
+fn resolve_credential_sources(
+    profile: &ProviderProfile,
+    keyring: Result<Option<String>, String>,
+    environment: Option<String>,
+) -> Result<Option<String>, ProviderConfigError> {
+    match keyring {
+        Ok(Some(value)) if !value.trim().is_empty() => Ok(Some(value)),
+        Ok(_) => match environment {
+            Some(value) => Ok(Some(value)),
+            None => match profile.credential_env.as_deref() {
+                Some(variable) => Err(ProviderConfigError::MissingCredential(variable.to_owned())),
+                None if profile.kind.requires_api_credential() => {
+                    Err(ProviderConfigError::MissingProviderCredential(profile.id.clone()))
+                }
+                None => Ok(None),
+            },
+        },
+        Err(error) => match environment {
+            Some(value) => Ok(Some(value)),
+            None if profile.kind.requires_api_credential() => {
+                Err(ProviderConfigError::CredentialStore(error))
+            }
+            None if profile.credential_env.is_some() => {
+                Err(ProviderConfigError::CredentialStore(error))
+            }
+            None => Ok(None),
+        },
+    }
+}
+
 /// Erreurs de configuration indépendantes du transport HTTP.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ProviderConfigError {
@@ -522,6 +626,10 @@ pub enum ProviderConfigError {
     NotFound(String),
     #[error("identifiant absent ; définir la variable d'environnement `{0}`")]
     MissingCredential(String),
+    #[error("identifiant absent pour le profil `{0}` ; exécute `nemo config providers set-credential {0}` ou configure sa variable d'environnement")]
+    MissingProviderCredential(String),
+    #[error("coffre système indisponible : {0}")]
+    CredentialStore(String),
 }
 
 fn default_timeout_seconds() -> u64 { 120 }
@@ -616,6 +724,56 @@ mod tests {
 
     fn profile(id: &str, kind: ProviderKind) -> ProviderProfile {
         ProviderProfile::new(id.to_owned(), kind, "test-model".to_owned())
+    }
+
+    #[test]
+    fn credential_resolution_prefers_keyring_then_uses_environment_fallback() {
+        let mut profile = profile("openai-main", ProviderKind::OpenAi);
+        profile.credential_env = Some("OPENAI_API_KEY".to_owned());
+
+        assert_eq!(
+            resolve_credential_sources(
+                &profile,
+                Ok(Some("keyring-secret".to_owned())),
+                Some("environment-secret".to_owned()),
+            ),
+            Ok(Some("keyring-secret".to_owned())),
+        );
+        assert_eq!(
+            resolve_credential_sources(&profile, Ok(None), Some("environment-secret".to_owned())),
+            Ok(Some("environment-secret".to_owned())),
+        );
+        assert_eq!(
+            resolve_credential_sources(
+                &profile,
+                Err("keyring inaccessible".to_owned()),
+                Some("environment-secret".to_owned()),
+            ),
+            Ok(Some("environment-secret".to_owned())),
+        );
+    }
+
+    #[test]
+    fn missing_keyring_and_environment_credential_is_reported_without_accessing_a_store() {
+        let profile = profile("openai-main", ProviderKind::OpenAi);
+        assert_eq!(
+            resolve_credential_sources(&profile, Ok(None), None),
+            Err(ProviderConfigError::MissingProviderCredential("openai-main".to_owned())),
+        );
+        assert_eq!(
+            resolve_credential_sources(&profile, Err("keyring inaccessible".to_owned()), None),
+            Err(ProviderConfigError::CredentialStore("keyring inaccessible".to_owned())),
+        );
+    }
+
+    #[test]
+    fn optional_credentials_do_not_break_local_providers_when_keyring_is_unavailable() {
+        let local = profile("ollama-local", ProviderKind::Ollama);
+        assert_eq!(resolve_credential_sources(&local, Ok(None), None), Ok(None));
+        assert_eq!(
+            resolve_credential_sources(&local, Err("keyring inaccessible".to_owned()), None),
+            Ok(None),
+        );
     }
 
     #[test]

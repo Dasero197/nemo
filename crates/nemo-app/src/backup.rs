@@ -21,6 +21,8 @@ const MANIFEST_FILE: &str = "manifest.json";
 const MANIFEST_FORMAT_VERSION: u32 = 1;
 const DATABASE_RELATIVE_PATH: &str = ".nemo/state.sqlite3";
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+const SPACE_ESTIMATE_MARGIN_PERCENT: u64 = 5;
+const SPACE_ESTIMATE_PER_FILE_OVERHEAD_BYTES: u64 = 4 * 1024;
 
 /// Options de la sauvegarde d'un vault.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -183,6 +185,21 @@ pub(crate) fn create_backup(
     if !database_metadata.is_file() || database_metadata.file_type().is_symlink() {
         return Err(BackupError::UnsafeEntry(database_source));
     }
+
+    let (payload_bytes, payload_files) =
+        estimate_backup_payload(vault.root(), Path::new(""), options)?;
+    let database_wal = vault.root().join(".nemo/state.sqlite3-wal");
+    let database_bytes = database_metadata
+        .len()
+        .checked_add(optional_file_size(&database_wal)?)
+        .ok_or_else(|| BackupError::InvalidManifest("taille estimée hors limites".to_owned()))?;
+    let estimated_bytes = payload_bytes
+        .checked_add(database_bytes)
+        .ok_or_else(|| BackupError::InvalidManifest("taille estimée hors limites".to_owned()))?;
+    let total_files = payload_files.checked_add(1)
+        .ok_or_else(|| BackupError::InvalidManifest("nombre de fichiers estimé hors limites".to_owned()))?;
+    let required_space = estimated_space_with_overhead(estimated_bytes, total_files)?;
+    vault.ensure_available_space(required_space)?;
 
     let backups_directory = internal_directory.join("backups");
     match fs::symlink_metadata(&backups_directory) {
@@ -468,6 +485,12 @@ pub(crate) fn restore_backup(
             search_documents_reindexed: reindexed_documents,
         });
     }
+
+    let destination_parent = destination.parent().ok_or_else(|| {
+        BackupError::InvalidDestinationParent(destination.clone())
+    })?;
+    let required_space = estimated_space_with_overhead(manifest.total_bytes, manifest.files.len())?;
+    Vault::ensure_available_space_at(destination_parent, required_space)?;
 
     // create_dir réserve la destination atomiquement et refuse tout chemin préexistant.
     fs::create_dir(&destination).map_err(|source| {
@@ -868,6 +891,90 @@ fn copy_directory(
     Ok(())
 }
 
+fn estimate_backup_payload(
+    source_root: &Path,
+    relative_directory: &Path,
+    options: BackupOptions,
+) -> Result<(u64, usize), BackupError> {
+    let source_directory = source_root.join(relative_directory);
+    let mut entries = fs::read_dir(&source_directory)
+        .map_err(|source| io_error(&source_directory, source))?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|source| io_error(&source_directory, source))?;
+    entries.sort();
+    let mut total_bytes = 0_u64;
+    let mut files_count = 0_usize;
+
+    for source_path in entries {
+        let relative = source_path
+            .strip_prefix(source_root)
+            .map_err(|_| BackupError::UnsafeEntry(source_path.clone()))?;
+        let name = source_path.file_name().and_then(|value| value.to_str()).unwrap_or_default();
+        let depth = relative.components().count();
+        if depth == 1 && matches!(name, ".nemo" | ".git" | ".cache" | "models") {
+            continue;
+        }
+        if name == ".env" || (name.starts_with(".env.") && name != ".env.example") {
+            continue;
+        }
+
+        let metadata = fs::symlink_metadata(&source_path)
+            .map_err(|source| io_error(&source_path, source))?;
+        if metadata.file_type().is_symlink() {
+            return Err(BackupError::UnsafeEntry(source_path));
+        }
+        if metadata.is_dir() {
+            let (directory_bytes, directory_files) =
+                estimate_backup_payload(source_root, relative, options)?;
+            total_bytes = total_bytes.checked_add(directory_bytes)
+                .ok_or_else(|| BackupError::InvalidManifest("taille estimée hors limites".to_owned()))?;
+            files_count = files_count.checked_add(directory_files)
+                .ok_or_else(|| BackupError::InvalidManifest("nombre de fichiers estimé hors limites".to_owned()))?;
+            continue;
+        }
+        if !metadata.is_file() {
+            return Err(BackupError::UnsafeEntry(source_path));
+        }
+        if is_partial_file(&source_path) {
+            return Err(BackupError::IncompleteFile(source_path));
+        }
+        if options.exclude_media && is_media_file(relative) {
+            continue;
+        }
+        total_bytes = total_bytes.checked_add(metadata.len())
+            .ok_or_else(|| BackupError::InvalidManifest("taille estimée hors limites".to_owned()))?;
+        files_count = files_count.checked_add(1)
+            .ok_or_else(|| BackupError::InvalidManifest("nombre de fichiers estimé hors limites".to_owned()))?;
+    }
+
+    Ok((total_bytes, files_count))
+}
+
+fn optional_file_size(path: &Path) -> Result<u64, BackupError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Ok(metadata.len()),
+        Ok(_) => Err(BackupError::UnsafeEntry(path.to_path_buf())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(source) => Err(io_error(path, source)),
+    }
+}
+
+fn estimated_space_with_overhead(bytes: u64, files_count: usize) -> Result<u64, BackupError> {
+    let file_overhead = u64::try_from(files_count)
+        .ok()
+        .and_then(|count| count.checked_mul(SPACE_ESTIMATE_PER_FILE_OVERHEAD_BYTES))
+        .ok_or_else(|| BackupError::InvalidManifest("espace estimé hors limites".to_owned()))?;
+    let margin = bytes
+        .checked_mul(SPACE_ESTIMATE_MARGIN_PERCENT)
+        .map(|value| value / 100)
+        .ok_or_else(|| BackupError::InvalidManifest("espace estimé hors limites".to_owned()))?;
+    bytes
+        .checked_add(file_overhead)
+        .and_then(|value| value.checked_add(margin))
+        .ok_or_else(|| BackupError::InvalidManifest("espace estimé hors limites".to_owned()))
+}
+
 fn copy_and_fingerprint(
     source: &Path,
     destination: &Path,
@@ -1096,6 +1203,12 @@ mod tests {
     }
 
     #[test]
+    fn backup_space_estimate_accounts_for_file_overhead_and_safety_margin() {
+        assert_eq!(super::estimated_space_with_overhead(100, 2).ok(), Some(8_297));
+        assert!(super::estimated_space_with_overhead(u64::MAX, 1).is_err());
+    }
+
+    #[test]
     fn full_backup_contains_sqlite_and_all_vault_resources() -> Result<(), Box<dyn std::error::Error>> {
         let (_directory, vault, store) = fixture()?;
         fs::create_dir_all(vault.root().join("academic-years/2026-2027/courses/course/materials/one"))?;
@@ -1169,7 +1282,7 @@ mod tests {
             Err(BackupError::IncompleteFile(_))
         ));
         let backups = vault.root().join(".nemo/backups");
-        assert!(fs::read_dir(backups)?.next().is_none());
+        assert!(!backups.exists());
         Ok(())
     }
 
