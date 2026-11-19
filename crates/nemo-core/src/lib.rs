@@ -13,7 +13,7 @@ pub use audio_capture::{
     AudioInputConfiguration, AudioInputDevice,
 };
 pub use audio::{
-    AudioEngine, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
+    AudioEngine, AudioEnhancementPreset, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
     AudioStreamInfo, AudioToolchainVersion,
 };
 pub use error::{CoreError, CoreResult};

@@ -244,7 +244,7 @@ impl ProviderAdapter {
             // Ne jamais reprendre le corps d'erreur : certains gateways y recopient
             // des paramètres sensibles ou des en-têtes reçus.
             let _ = read_limited(response, MAX_ERROR_RESPONSE_BYTES);
-            return Err(LlmError::Provider(format!("réponse HTTP {}", status.as_u16())));
+            return Err(LlmError::Provider(http_provider_status_message(status.as_u16())));
         }
         let raw = read_limited(response, MAX_HTTP_RESPONSE_BYTES)?;
         let parsed: Value = serde_json::from_str(&raw)
@@ -484,6 +484,21 @@ fn normalize_schema_node(
     // L'enum, les types, les objets, les tableaux et les références fournissent le
     // squelette portable de la sortie structurée.
     Ok(Value::Object(output))
+}
+
+fn http_provider_status_message(status: u16) -> String {
+    match status {
+        400 => "réponse HTTP 400 — requête fournisseur invalide".to_owned(),
+        401 => "réponse HTTP 401 — authentification fournisseur refusée".to_owned(),
+        403 => "réponse HTTP 403 — autorisation fournisseur refusée".to_owned(),
+        404 => "réponse HTTP 404 — modèle ou endpoint fournisseur introuvable".to_owned(),
+        429 => "réponse HTTP 429 — quota ou débit fournisseur dépassé".to_owned(),
+        500 => "réponse HTTP 500 — erreur interne du fournisseur".to_owned(),
+        502 => "réponse HTTP 502 — passerelle fournisseur indisponible temporairement".to_owned(),
+        503 => "réponse HTTP 503 — fournisseur temporairement indisponible ou surchargé ; réessaie plus tard".to_owned(),
+        504 => "réponse HTTP 504 — fournisseur dépassé par le délai de réponse".to_owned(),
+        _ => format!("réponse HTTP {status}"),
+    }
 }
 
 fn json_scalar_type(value: &Value) -> &'static str {
@@ -925,6 +940,14 @@ mod tests {
         assert!(!message.contains("test-secret"));
         assert!(!message.contains("leaked"));
         Ok(())
+    }
+
+    #[test]
+    fn http_status_messages_are_actionable_without_error_bodies() {
+        assert!(http_provider_status_message(503).contains("temporairement indisponible"));
+        assert!(http_provider_status_message(429).contains("quota"));
+        assert!(http_provider_status_message(404).contains("modèle"));
+        assert!(http_provider_status_message(401).contains("authentification"));
     }
 
     #[test]

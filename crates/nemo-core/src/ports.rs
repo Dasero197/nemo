@@ -91,6 +91,8 @@ pub trait MaterialRepository: Send + Sync {
         material_id: MaterialId,
         session_id: SessionId,
     ) -> CoreResult<()>;
+    /// Supprime définitivement une ressource et ses liens internes démantelables.
+    fn delete_material(&self, material_id: MaterialId) -> CoreResult<bool>;
 }
 
 /// Résultat de recherche plein texte dans le vault.

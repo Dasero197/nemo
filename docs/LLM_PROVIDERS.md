@@ -37,9 +37,18 @@ nemo config providers add local --kind ollama --model gemma4:e2b
 nemo config providers add llama --kind llama-cpp --model local-model   --base-url http://127.0.0.1:8080/v1
 ```
 
-Les clés API ne sont pas des arguments de commande et aucun champ de profil n'accepte une valeur secrète. `--api-key-env` ne stocke que le nom de la variable, par exemple `ANTHROPIC_API_KEY`. Le résolveur consulte d'abord le trousseau système (Secret Service sous Linux), puis cette variable d'environnement en repli. `nemo config providers set-credential <id>` saisit le secret de façon masquée, demande une confirmation et le stocke dans le trousseau ; `remove-credential` le supprime. Le secret reste uniquement en mémoire pendant les appels. Gemini utilise l'en-tête `x-goog-api-key` plutôt qu'un paramètre d'URL afin de ne pas exposer la clé dans les journaux d'accès.
+Pour Gemini, un parcours complet avec enregistrement masqué dans le trousseau est :
+
+```bash
+nemo config providers add gemini-main --kind gemini --model gemini-flash-latest --default
+nemo config providers set-credential gemini-main
+```
+
+Les clés API ne sont pas des arguments de commande et aucun champ de profil n'accepte une valeur secrète. `--api-key-env` ne stocke que le **nom** de la variable, par exemple `GEMINI_API_KEY`, jamais la valeur de la clé. Le résolveur consulte d'abord le trousseau système (Secret Service sous Linux), puis cette variable d'environnement en repli. `nemo config providers set-credential <id>` saisit le secret de façon masquée, demande une confirmation et le stocke dans le trousseau ; `remove-credential` le supprime. Le secret reste uniquement en mémoire pendant les appels. Gemini utilise l'en-tête `x-goog-api-key` plutôt qu'un paramètre d'URL afin de ne pas exposer la clé dans les journaux d'accès.
 
 Les endpoints distants doivent utiliser HTTPS. HTTP n'est accepté que pour les hôtes loopback (`localhost`, `127.0.0.1`, `::1`) utilisés par les runtimes locaux. Les redirections HTTP sont désactivées pour empêcher le transfert accidentel d'une clé vers un autre hôte. Les corps de réponse sont bornés ; les corps d'erreur ne sont pas recopiés dans les erreurs Nemo afin de ne pas exposer d'éventuels secrets renvoyés par un gateway.
+
+Les erreurs HTTP sont classées sans exposer le corps fournisseur : `503/502/504` signifie une indisponibilité temporaire, `429` un quota ou une limite de débit, `401/403` un problème d'identification ou d'autorisation, et `404` un modèle ou endpoint inexistant. Après une erreur temporaire, attend quelques instants puis relance explicitement `nemo digest run` ; Nemo ne relance pas automatiquement les appels payants.
 
 ## Contrat de transport
 

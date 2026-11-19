@@ -16,7 +16,7 @@ use std::{
 };
 
 use nemo_core::{
-    AudioEngine, AudioInspection,
+    AudioEngine, AudioEnhancementPreset, AudioInspection,
     AudioNormalizationOptions, AudioNormalizationResult,
     AudioStreamInfo, AudioToolchainVersion, CoreError, CoreResult, ExecutionProgress,
     ProgressCallback,
@@ -31,6 +31,18 @@ const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_NORMALIZATION_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 const MAX_STDERR_BYTES: usize = 4 * 1024;
 const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+
+fn enhancement_filter_chain(preset: AudioEnhancementPreset) -> Option<&'static str> {
+    match preset {
+        AudioEnhancementPreset::Passthrough => None,
+        AudioEnhancementPreset::Speech => Some(
+            "highpass=f=80:p=2,lowpass=f=12000:p=2,afftdn=nf=-25:tn=1,loudnorm=I=-16:LRA=11:TP=-1.5",
+        ),
+        AudioEnhancementPreset::Broadcast => Some(
+            "highpass=f=60:p=2,lowpass=f=15000:p=2,afftdn=nf=-20:tn=1,dynaudnorm=p=0.95:s=5:g=15,loudnorm=I=-16:LRA=11:TP=-1.5",
+        ),
+    }
+}
 
 /// Adaptateur audio local fondé sur les binaires système FFmpeg et FFprobe.
 #[derive(Debug, Clone)]
@@ -151,6 +163,11 @@ impl FfmpegAudioEngine {
             .arg("s16")
             .arg("-map_metadata")
             .arg("-1")
+            ;
+        if let Some(filter_chain) = enhancement_filter_chain(options.enhancement) {
+            command.arg("-af").arg(filter_chain);
+        }
+        command
             .arg("-f")
             .arg("wav")
             .arg(temporary_output);
@@ -890,7 +907,7 @@ mod tests {
         time::Duration,
     };
 
-    use nemo_core::{AudioEngine, AudioNormalizationOptions};
+    use nemo_core::{AudioEngine, AudioEnhancementPreset, AudioNormalizationOptions};
 
     use super::{FfmpegAudioEngine, parse_duration_ms, parse_ffmpeg_progress, parse_probe_output};
 
@@ -939,6 +956,15 @@ mod tests {
         assert!(super::is_text_file_busy(&std::io::Error::from_raw_os_error(26)));
         assert!(!super::is_text_file_busy(&std::io::Error::from_raw_os_error(2)));
         assert!(!super::is_text_file_busy(&std::io::Error::from_raw_os_error(13)));
+    }
+
+    #[test]
+    fn enhancement_presets_have_distinct_safe_filter_chains() {
+        assert_eq!(super::enhancement_filter_chain(AudioEnhancementPreset::Passthrough), None);
+        assert!(super::enhancement_filter_chain(AudioEnhancementPreset::Speech)
+            .is_some_and(|filters| filters.contains("afftdn") && filters.contains("loudnorm")));
+        assert!(super::enhancement_filter_chain(AudioEnhancementPreset::Broadcast)
+            .is_some_and(|filters| filters.contains("dynaudnorm") && filters.contains("loudnorm")));
     }
 
     #[test]

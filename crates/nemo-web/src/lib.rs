@@ -10,6 +10,7 @@ use std::{
     io,
     net::{Ipv4Addr, SocketAddr, UdpSocket},
     path::{Path, PathBuf},
+    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicU8, Ordering},
@@ -33,8 +34,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::{
     fs as tokio_fs,
-    io::AsyncWriteExt,
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
+    process::{Child, Command as TokioCommand},
     sync::{watch, Mutex},
 };
 use uuid::Uuid;
@@ -171,11 +173,24 @@ pub enum WebUploadError {
     NoUpload,
     #[error("impossible de créer l'espace temporaire pour le fichier : {0}")]
     Temporary(String),
+    #[error("cloudflared est absent du PATH ; installe-le depuis https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/")]
+    CloudflaredMissing,
+    #[error("impossible de démarrer Quick Tunnel Cloudflare : {0}")]
+    TunnelStart(String),
+    #[error("Quick Tunnel Cloudflare n'a fourni aucune URL HTTPS dans le délai imparti")]
+    TunnelUrlTimeout,
 }
 
-/// Attend un unique fichier depuis un appareil du réseau local, puis arrête le serveur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceUploadTransport {
+    Lan,
+    CloudflareQuickTunnel,
+}
+
+/// Attend un unique fichier depuis un appareil du réseau local ou via Quick Tunnel, puis arrête le serveur.
 pub fn receive_file_over_lan(
     json_output: bool,
+    transport: DeviceUploadTransport,
 ) -> Result<UploadedFile, WebUploadError> {
     let temporary_directory =
         tempfile::tempdir().map_err(|error| WebUploadError::Temporary(error.to_string()))?;
@@ -187,7 +202,19 @@ pub fn receive_file_over_lan(
     let staging_directory_for_server = staging_directory.clone();
 
     let original_name = runtime.block_on(async move {
-        let server = BoundDeviceUpload::bind(&staging_directory_for_server).await?;
+        let mut server = BoundDeviceUpload::bind(&staging_directory_for_server, transport).await?;
+        let mut tunnel: Option<Child> = None;
+        if transport == DeviceUploadTransport::CloudflareQuickTunnel {
+            let port = server.listener.local_addr()?.port();
+            match start_cloudflare_quick_tunnel(port).await {
+                Ok(started) => {
+                    let public_url = started.url;
+                    tunnel = Some(started.child);
+                    server.set_public_access_url(&public_url);
+                }
+                Err(error) => return Err(error),
+            }
+        }
         let qr = render_qr(server.access_url())
             .map_err(|error| WebUploadError::Qr(error.to_string()))?;
         if json_output {
@@ -196,16 +223,26 @@ pub fn receive_file_over_lan(
                 "url": server.access_url(),
                 "expires_in_seconds": DEVICE_UPLOAD_TTL.as_secs(),
                 "max_bytes": MAX_DEVICE_UPLOAD_BYTES,
+                "transport": if transport == DeviceUploadTransport::CloudflareQuickTunnel { "cloudflare_quick_tunnel" } else { "lan" },
             }));
             eprintln!("QR code d'import temporaire :\n{qr}");
         } else {
             println!("Import depuis un appareil");
-            println!("Ouvre ce lien sur le téléphone ou l'ordinateur du même réseau :");
+            if transport == DeviceUploadTransport::CloudflareQuickTunnel {
+                println!("Ouvre ce lien depuis n'importe quel réseau :");
+            } else {
+                println!("Ouvre ce lien sur le téléphone ou l'ordinateur du même réseau :");
+            }
             println!("{}", server.access_url());
             println!("Scanne le QR code. Sélectionne un seul fichier (maximum 512 Mio) :\n{qr}");
             println!("Le serveur s'arrêtera dès que le transfert sera terminé, ou dans 15 minutes.");
         }
-        server.serve().await
+        let result = server.serve().await;
+        if let Some(mut child) = tunnel.take() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        result
     })?;
 
     let path = staging_directory.join(&original_name);
@@ -313,8 +350,12 @@ struct BoundDeviceUpload {
 }
 
 impl BoundDeviceUpload {
-    async fn bind(staging_directory: &Path) -> Result<Self, WebUploadError> {
-        let advertised_ip = detect_lan_ipv4()?;
+    async fn bind(staging_directory: &Path, transport: DeviceUploadTransport) -> Result<Self, WebUploadError> {
+        let advertised_ip = if transport == DeviceUploadTransport::CloudflareQuickTunnel {
+            Ipv4Addr::LOCALHOST
+        } else {
+            detect_lan_ipv4()?
+        };
         let listener = TcpListener::bind(SocketAddr::from((advertised_ip, 0))).await?;
         let port = listener.local_addr()?.port();
         let token = Uuid::new_v4().to_string();
@@ -345,6 +386,11 @@ impl BoundDeviceUpload {
         &self.access_url
     }
 
+    fn set_public_access_url(&mut self, public_base: &str) {
+        let token = self.state.token.clone();
+        self.access_url = format!("{}/#token={token}", public_base.trim_end_matches('/'));
+    }
+
     async fn serve(self) -> Result<String, WebUploadError> {
         let state = Arc::clone(&self.state);
         axum::serve(self.listener, self.router)
@@ -357,6 +403,75 @@ impl BoundDeviceUpload {
             .take()
             .ok_or(WebUploadError::NoUpload)
     }
+}
+
+struct StartedCloudflareTunnel {
+    url: String,
+    child: Child,
+}
+
+async fn start_cloudflare_quick_tunnel(port: u16) -> Result<StartedCloudflareTunnel, WebUploadError> {
+    let mut child = TokioCommand::new("cloudflared")
+        .args([
+            "tunnel",
+            "--no-autoupdate",
+            "--url",
+        ])
+        .arg(format!("http://127.0.0.1:{port}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                WebUploadError::CloudflaredMissing
+            } else {
+                WebUploadError::TunnelStart(error.to_string())
+            }
+        })?;
+
+    let stderr = child.stderr.take().ok_or_else(|| {
+        WebUploadError::TunnelStart("flux de diagnostic inaccessible".to_owned())
+    })?;
+    let mut lines = BufReader::new(stderr).lines();
+    let url_result = tokio::time::timeout(Duration::from_secs(30), async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Some(url) = extract_trycloudflare_url(&line) {
+                return Some(url);
+            }
+        }
+        None
+    })
+    .await;
+
+    let mut child = child;
+    let url = match url_result {
+        Ok(Some(url)) => url,
+        Ok(None) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(WebUploadError::TunnelUrlTimeout);
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(WebUploadError::TunnelUrlTimeout);
+        }
+    };
+
+    Ok(StartedCloudflareTunnel { url, child })
+}
+
+fn extract_trycloudflare_url(line: &str) -> Option<String> {
+    let start = line.find("https://")?;
+    let tail = &line[start..];
+    let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
+    let candidate = tail[..end].trim_end_matches(|character: char| {
+        matches!(character, '.' | ',' | ';' | ':' | '"' | '\'' | ')' | ']')
+    });
+    candidate
+        .contains(".trycloudflare.com")
+        .then(|| candidate.to_owned())
 }
 
 struct DeviceUploadState {
@@ -930,8 +1045,21 @@ fn detect_lan_ipv4() -> io::Result<Ipv4Addr> {
 }
 
 fn render_qr(url: &str) -> Result<String, WebQuizError> {
+    let terminal_width = std::env::var("COLUMNS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(80);
+    render_qr_for_width(url, terminal_width)
+}
+
+fn render_qr_for_width(url: &str, terminal_width: usize) -> Result<String, WebQuizError> {
     let code = QrCode::new(url.as_bytes()).map_err(|error| WebQuizError::Qr(error.to_string()))?;
-    Ok(code.render::<char>().quiet_zone(true).module_dimensions(2, 1).build())
+    let horizontal_modules = if terminal_width >= 100 { 2 } else { 1 };
+    Ok(code
+        .render::<char>()
+        .quiet_zone(true)
+        .module_dimensions(horizontal_modules, 1)
+        .build())
 }
 
 #[cfg(test)]
@@ -1184,6 +1312,22 @@ mod tests {
         assert_eq!(retry.status(), StatusCode::CREATED);
         assert_eq!(std::fs::read(directory.path().join("audio.wav"))?, b"1234");
         Ok(())
+    }
+
+    #[test]
+    fn quick_tunnel_url_parser_accepts_trycloudflare_and_rejects_other_text() {
+        assert_eq!(
+            extract_trycloudflare_url("https://calm-name.trycloudflare.com connected"),
+            Some("https://calm-name.trycloudflare.com".to_owned()),
+        );
+        assert_eq!(
+            extract_trycloudflare_url("INF https://example.com connected"),
+            None,
+        );
+        assert_eq!(
+            extract_trycloudflare_url("Waiting for https://random.trycloudflare.com"),
+            Some("https://random.trycloudflare.com".to_owned()),
+        );
     }
 
     #[tokio::test]
@@ -1678,14 +1822,20 @@ mod tests {
     #[test]
     fn qr_renderer_returns_a_consistent_terminal_matrix_for_the_access_url() -> Result<(), Box<dyn Error>> {
         let url = "http://192.168.1.42:43127/#token=01234567-89ab-cdef-0123-456789abcdef";
-        let rendered = render_qr(url)?;
-        let rows = rendered.lines().collect::<Vec<_>>();
-        let widths = rows.iter().map(|row| row.chars().count()).collect::<HashSet<_>>();
+        let compact = render_qr_for_width(url, 48)?;
+        let wide = render_qr_for_width(url, 120)?;
+        let compact_rows = compact.lines().collect::<Vec<_>>();
+        let wide_rows = wide.lines().collect::<Vec<_>>();
+        let compact_widths = compact_rows.iter().map(|row| row.chars().count()).collect::<HashSet<_>>();
+        let wide_widths = wide_rows.iter().map(|row| row.chars().count()).collect::<HashSet<_>>();
 
-        assert!(rows.len() > 20, "la matrice QR est anormalement courte");
-        assert_eq!(widths.len(), 1, "les lignes du QR doivent avoir une largeur constante");
-        assert!(rendered.chars().any(|character| character != ' ' && character != '\n'));
-        assert!(!rendered.contains("01234567-89ab-cdef-0123-456789abcdef"));
+        assert!(compact_rows.len() > 20, "la matrice QR compacte est anormalement courte");
+        assert_eq!(compact_widths.len(), 1, "les lignes du QR compact doivent avoir une largeur constante");
+        assert_eq!(wide_widths.len(), 1, "les lignes du QR large doivent avoir une largeur constante");
+        assert!(compact.chars().any(|character| character != ' ' && character != '\n'));
+        assert!(!compact.contains("01234567-89ab-cdef-0123-456789abcdef"));
+        assert!(wide_widths.iter().max().copied().unwrap_or(0)
+            > compact_widths.iter().max().copied().unwrap_or(0));
         Ok(())
     }
 

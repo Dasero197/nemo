@@ -30,13 +30,29 @@ pub struct AudioInspection {
 pub struct AudioNormalizationOptions {
     pub sample_rate_hz: u32,
     pub channels: u16,
+    #[serde(default)]
+    pub enhancement: AudioEnhancementPreset,
+}
+
+/// Amélioration déterministe optionnelle appliquée avant Whisper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioEnhancementPreset {
+    #[default]
+    Passthrough,
+    Speech,
+    Broadcast,
 }
 
 impl AudioNormalizationOptions {
     /// Format d'interopérabilité retenu pour le premier adaptateur Whisper.
     #[must_use]
     pub const fn whisper_pcm16k_mono() -> Self {
-        Self { sample_rate_hz: 16_000, channels: 1 }
+        Self {
+            sample_rate_hz: 16_000,
+            channels: 1,
+            enhancement: AudioEnhancementPreset::Speech,
+        }
     }
 
     /// Vérifie les paramètres avant de les transmettre à un moteur externe.
@@ -212,10 +228,22 @@ mod tests {
     }
 
     #[test]
+    fn enhancement_presets_default_and_serialize() -> Result<(), Box<dyn std::error::Error>> {
+        let options = AudioNormalizationOptions::default();
+        assert_eq!(options.enhancement, super::AudioEnhancementPreset::Speech);
+        let serialized = serde_json::to_string(&options)?;
+        assert!(serialized.contains("\"enhancement\":\"speech\""));
+        let legacy = r#"{"sample_rate_hz":16000,"channels":1}"#;
+        let deserialized: AudioNormalizationOptions = serde_json::from_str(legacy)?;
+        assert_eq!(deserialized.enhancement, super::AudioEnhancementPreset::Passthrough);
+        Ok(())
+    }
+
+    #[test]
     fn normalization_options_reject_unsupported_bounds() {
-        assert!(AudioNormalizationOptions { sample_rate_hz: 7_999, channels: 1 }.validate().is_err());
-        assert!(AudioNormalizationOptions { sample_rate_hz: 192_001, channels: 1 }.validate().is_err());
-        assert!(AudioNormalizationOptions { sample_rate_hz: 16_000, channels: 0 }.validate().is_err());
-        assert!(AudioNormalizationOptions { sample_rate_hz: 16_000, channels: 9 }.validate().is_err());
+        assert!(AudioNormalizationOptions { sample_rate_hz: 7_999, channels: 1, enhancement: super::AudioEnhancementPreset::Passthrough }.validate().is_err());
+        assert!(AudioNormalizationOptions { sample_rate_hz: 192_001, channels: 1, enhancement: super::AudioEnhancementPreset::Passthrough }.validate().is_err());
+        assert!(AudioNormalizationOptions { sample_rate_hz: 16_000, channels: 0, enhancement: super::AudioEnhancementPreset::Passthrough }.validate().is_err());
+        assert!(AudioNormalizationOptions { sample_rate_hz: 16_000, channels: 9, enhancement: super::AudioEnhancementPreset::Passthrough }.validate().is_err());
     }
 }

@@ -107,11 +107,121 @@ fn render_object(fields: &serde_json::Map<String, Value>, color: bool) -> String
         return format!("{}\n", paint("Aucun détail.", Tone::Muted, color));
     }
 
-    let rows = fields
+    let mut rows = Vec::new();
+    for (key, value) in fields {
+        flatten_value(&human_label(key), value, &mut rows);
+    }
+    render_wrapped_table(&["Champ", "Valeur"], &rows, &[1], color)
+}
+
+fn flatten_value(path: &str, value: &Value, rows: &mut Vec<Vec<String>>) {
+    match value {
+        Value::Object(fields) if !fields.is_empty() => {
+            for (key, child) in fields {
+                flatten_value(&format!("{path}.{key}"), child, rows);
+            }
+        }
+        Value::Array(items) if !items.is_empty() => {
+            for (index, child) in items.iter().enumerate() {
+                flatten_value(&format!("{path}[{index}]"), child, rows);
+            }
+        }
+        _ => rows.push(vec![path.to_owned(), human_value(value)]),
+    }
+}
+
+fn render_wrapped_table(
+    headers: &[&str],
+    rows: &[Vec<String>],
+    status_columns: &[usize],
+    color: bool,
+) -> String {
+    let wrapped_rows = rows
         .iter()
-        .map(|(key, value)| vec![human_label(key), human_value(value)])
+        .map(|row| {
+            (0..headers.len())
+                .map(|index| {
+                    row.get(index)
+                        .map(|value| wrap_cell(value, MAX_CELL_CHARS))
+                        .unwrap_or_else(|| vec![String::new()])
+                })
+                .collect::<Vec<_>>()
+        })
         .collect::<Vec<_>>();
-    render_table_with_color(&["Champ", "Valeur"], &rows, &[1], color)
+    let widths = (0..headers.len())
+        .map(|index| {
+            let header_width = headers[index].chars().count().min(MAX_CELL_CHARS);
+            wrapped_rows
+                .iter()
+                .filter_map(|row| row.get(index))
+                .flatten()
+                .map(|line| line.chars().count())
+                .fold(header_width, usize::max)
+        })
+        .collect::<Vec<_>>();
+
+    let mut output = String::new();
+    let border = table_border(&widths);
+    output.push_str(&border);
+    output.push('\n');
+    output.push_str(&table_row(
+        &headers.iter().map(|header| (*header).to_owned()).collect::<Vec<_>>(),
+        &widths,
+        color,
+        None,
+    ));
+    output.push('\n');
+    output.push_str(&border);
+    output.push('\n');
+    for row in wrapped_rows {
+        let height = row.iter().map(Vec::len).max().unwrap_or(1);
+        for line_index in 0..height {
+            let mut cells = Vec::with_capacity(headers.len());
+            for (column, lines) in row.iter().enumerate() {
+                let cell = lines.get(line_index).map(String::as_str).unwrap_or("");
+                let padding = widths[column].saturating_sub(cell.chars().count());
+                let padded = format!(" {cell}{} ", " ".repeat(padding));
+                let styled = if status_columns.contains(&column) {
+                    style_status(&padded, lines.first().map_or("", String::as_str), color)
+                } else {
+                    padded
+                };
+                cells.push(styled);
+            }
+            output.push('|');
+            output.push_str(&cells.join("|"));
+            output.push_str("|\n");
+        }
+    }
+    output.push_str(&border);
+    output.push('\n');
+    output
+}
+
+fn wrap_cell(value: &str, width: usize) -> Vec<String> {
+    let characters = clean_cell(value).chars().collect::<Vec<_>>();
+    if characters.is_empty() {
+        return vec![String::new()];
+    }
+
+    let mut lines = Vec::new();
+    let mut start = 0;
+    while start < characters.len() {
+        let mut end = (start + width).min(characters.len());
+        if end < characters.len() {
+            if let Some(space) = characters[start..end].iter().rposition(|character| *character == ' ') {
+                if space > 0 {
+                    end = start + space;
+                }
+            }
+        }
+        lines.push(characters[start..end].iter().collect::<String>().trim_end().to_owned());
+        start = end;
+        while start < characters.len() && characters[start] == ' ' {
+            start += 1;
+        }
+    }
+    lines
 }
 
 fn render_table_with_color(
@@ -329,6 +439,28 @@ mod tests {
         assert!(rendered.contains("État"));
         assert!(rendered.contains("Créé le"));
         assert!(!rendered.contains('\x1b'));
+    }
+
+    #[test]
+    fn objects_render_nested_json_as_recursive_paths_and_wrap_full_values() {
+        let value = json!({
+            "material": {
+                "ref": "abc12345",
+                "metadata": {
+                    "topic": {"label": "Analyse"},
+                    "tags": ["cours", {"name": "TP"}],
+                    "sha256": "0123456789012345678901234567890123456789012345678901234567890123"
+                }
+            }
+        });
+        let rendered = value.as_object().map(|fields| render_object(fields, false)).unwrap_or_default();
+        assert!(rendered.contains("material.ref"));
+        assert!(rendered.contains("material.metadata.topic.label"));
+        assert!(rendered.contains("material.metadata.tags[0]"));
+        assert!(rendered.contains("material.metadata.tags[1].name"));
+        assert!(rendered.contains("012345678901234567890123456789012345"));
+        assert!(rendered.contains("6789012345678901234567890123"));
+        assert!(!rendered.contains("..."));
     }
 
     #[test]

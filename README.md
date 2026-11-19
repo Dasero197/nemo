@@ -31,6 +31,8 @@ Incréments Phase 2 livrés après le POC ASR initial : contexte initial et lexi
 Consulter la transcription effective (dernière révision approuvée, ou transcript brut si aucune révision n'existe) et l'exporter :
 
 ```bash
+nemo transcript show <resource-ref>
+nemo transcript edit <resource-ref>
 nemo transcript show <job-ref> <run-ref>
 nemo transcript show <job-ref> <run-ref> --format srt --output cours.srt
 nemo transcript show <job-ref> <run-ref> --format vtt --output cours.vtt
@@ -38,7 +40,7 @@ nemo transcript show <job-ref> <run-ref> --format srt --output cours.srt --open
 nemo --json transcript show <job-ref> <run-ref>
 ```
 
-L'export refuse d'écraser un fichier existant. `--open` ouvre explicitement le fichier exporté avec l'application système associée et exige `--output`. `--json` produit l'objet complet avec les références de provenance.
+La forme normale utilise simplement la référence du matériau audio ; Nemo retrouve automatiquement son job/run Whisper réussi le plus récent. La forme historique `<job-ref> <run-ref>` reste acceptée. `transcript edit` ouvre la révision courante dans l'éditeur et enregistre une nouvelle révision automatiquement approuvée ; le JSON brut reste immuable. L'export refuse d'écraser un fichier existant. `--open` ouvre explicitement le fichier exporté avec l'application système associée et exige `--output`. `--json` produit l'objet complet avec les références de provenance.
 
 Phase 3 (patchs 012, 023 et 024) : extraction PDF par page via Poppler, jobs/runs immuables, artefacts versionnés et indexation FTS5. Avec `--ocr`, Nemo détecte les pages qui contiennent des images intégrées et OCRise ces images séparément ; les pages sans image et avec très peu de texte natif peuvent être rendues puis OCRisées comme dérivation de page. `nemo extract <resource-ref> [--ocr]` conserve les blocs `native` et `ocr` séparément, signale les chevauchements textuels possibles et ne supprime que les doublons normalisés sûrs. L'option reste désactivée par défaut et `--output` n'écrase jamais un fichier existant.
 
@@ -220,7 +222,15 @@ cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" today
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" ingest add ~/Downloads/support.pdf --source professor_material --session <session-ref>
 # Importer un rapport de TP depuis le téléphone (un fichier, tous formats dont audio)
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" ingest add --upload --source lab_report --session <session-ref>
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" ingest add --upload --upload-tunnel --source lab_report --session <session-ref>
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" doc list --course <course-ref>
+
+# Supprimer un lien ou une ressource définitivement
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" doc unlink <resource-ref> [--session <session-ref>]
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" --yes doc remove <resource-ref>
+
+# Supprimer une capture non importée encore en staging
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" --yes ingest discard <capture-id>
 
 # Extraction PDF par page ; l'OCR reste explicite et facultatif
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" extract <resource-ref>
@@ -228,7 +238,29 @@ cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" extract <resource-r
 cargo run -p nemo-cli -- --json --vault "$HOME/Documents/NemoVault" extract <resource-ref> --ocr --output extraction.json
 ```
 
+Après `ingest add` ou `doc add`, la sortie pretty affiche la référence courte et les champs de la ressource dans un tableau `Champ` / `Valeur`. Les objets et tableaux imbriqués sont développés récursivement en chemins comme `material.metadata.topic` ou `material.metadata.tags[0]`; les longues valeurs sont renvoyées à la ligne. `--json` conserve la sortie JSON complète pour les scripts.
+
+`--upload` expose temporairement la page d'import sur le réseau local. `--upload-tunnel` ajoute un HTTPS public via Cloudflare Quick Tunnel pour importer depuis un autre réseau ; il faut que `cloudflared` soit installé et disponible dans `PATH`. Aucun compte ni domaine n'est requis. Le lien est limité à un transfert unique, porte un jeton dans le fragment URL et disparaît avec le tunnel dès la fin ou l'expiration.
+
+Sur Linux, macOS ou Windows, Nemo fournit un installateur explicite de `cloudflared` :
+
+```bash
+./scripts/install-cloudflared.sh
+cloudflared --version
+nemo ingest add --upload --upload-tunnel --source professor_material --session <session-ref>
+```
+
+Le script ne télécharge rien sans être lancé explicitement. Linux utilise le binaire officiel correspondant à l'architecture dans `~/.local/bin`, macOS utilise Homebrew et Windows utilise `winget`. Les Quick Tunnels Cloudflare sont temporaires et sont coupés à la fin de l'import.
+
+À la fin des imports, transcriptions et extractions, Nemo affiche la prochaine action utile avec les références disponibles. Les ressources voisines de la séance courante sont proposées pour éviter de chercher leurs références manuellement. Une transcription reste à valider explicitement avec `nemo transcript edit <resource-ref>` avant utilisation par un digest.
+
+`nemo extract` n'affiche plus tout le texte dans le terminal par défaut : il conserve un artefact JSON dans le vault et affiche un résumé. `--output FICHIER` exporte une représentation textuelle, `--open` ouvre l'artefact ou l'export dans l'application système.
+
+`nemo init` crée uniquement un vault vide, sans année, cours, séance, ressource ou donnée de démonstration. `nemo setup --vault <chemin>` et `nemo init --vault <chemin>` enregistrent ce chemin comme vault utilisateur par défaut dans `defaults.toml`. `--vault <chemin>` reste prioritaire pour une commande isolée.
+
 `NEMO_VAULT` peut remplacer `--vault`. Sans ces deux options, Nemo utilise le répertoire de données utilisateur renvoyé par `directories`.
+
+L'ordre de l'aide principale suit désormais le flux d'utilisation : initialisation, année/cours/séance, contexte, import, traitement audio/PDF, recherche, digest/revue, quiz, export et diagnostics. Les sous-commandes suivent le même principe et les références importantes sont rappelées après les opérations réussies.
 
 La provenance `exercise` désigne un énoncé ou support de TP ; `lab_report` désigne un compte rendu et ses résultats. Ces catégories restent distinctes dans les ressources et le paquet transmis au digest. `ingest add --upload` (également disponible avec `doc add`) remplace le chemin local : Nemo affiche une URL et un QR à usage unique pour le réseau local. Le navigateur ne choisit aucune provenance et n'impose aucun filtre de format ; il envoie un seul fichier, y compris un enregistrement audio. La taille maximale est de 512 Mio, le lien expire après 15 minutes et le serveur s'arrête après réception. Nemo reprend ensuite l'import normal, détecte le format par signature et associe le fichier à la provenance/cible fournies dans la commande.
 
@@ -260,8 +292,8 @@ Cette liste couvre les commandes et sous-commandes déclarées par la CLI. Les o
 | `session` | `session new`, `session list`, `session show`, `session rename`, `session archive`. |
 | `use`, `status`, `today` | `use` sélectionne le contexte ; `status` affiche l'état courant ; `today` affiche la vue du jour. |
 | `context` | `context show` consulte le contexte courant ; `context clear` l'efface. |
-| `ingest` | `ingest add` importe depuis un chemin local ou `--upload` ; `ingest record` capture l'audio ; `ingest recover` inspecte ou importe une capture récupérable. |
-| `doc` | `doc add`, `doc list`, `doc show`, `doc link`, `doc unlink` gèrent les ressources et leurs liens aux séances. |
+| `ingest` | `ingest add` importe depuis un chemin local ou `--upload` ; `ingest record` capture l'audio dans la séance active ; `ingest recover` récupère une capture ; `ingest discard` supprime le staging non importé. |
+| `doc` | `doc add`, `doc list`, `doc show`, `doc link`, `doc unlink` gèrent les ressources ; `doc remove` supprime définitivement une ressource, ses dérivées et ses liens. |
 | `find`, `index` | `find` recherche du contenu indexé ; `index rebuild` reconstruit l'index FTS5. |
 | `audio` | `audio devices`, `audio inspect`, `audio normalize`. |
 | `transcribe`, `extract` | `transcribe` transcrit une ressource audio avec Whisper local ; `extract` extrait un PDF, avec OCR facultatif. |
@@ -354,8 +386,8 @@ Lister les sources d'entrée visibles par le système :
 nemo audio devices
 nemo --json audio devices
 
-# Capture interactive liée à une séance explicite
-nemo ingest record --session <session-ref> [--source professor_lecture]
+# Capture interactive liée à la séance active (ou unique du contexte)
+nemo ingest record [--session <session-ref>] [--source professor_lecture]
 
 # Lister les captures récupérables, puis importer une capture choisie
 nemo ingest recover
@@ -404,13 +436,21 @@ La commande `retry` remet en file uniquement un job `failed` ou `interrupted`, s
 ## Audio local — fondation Phase 2 (Patch 005)
 
 Les ressources audio importées peuvent être inspectées avec FFprobe, puis préparées pour
-un futur moteur ASR avec FFmpeg. La normalisation écrit un nouveau WAV PCM signé 16 kHz
-mono dans le vault ; le fichier source et sa copie originale restent intacts. Chaque
-normalisation crée un job/run auditable et un manifeste de dérivation.
+l'ASR avec FFmpeg. La normalisation écrit un nouveau WAV PCM signé 16 kHz mono dans le
+vault ; le fichier source et sa copie originale restent intacts. Chaque normalisation crée
+un job/run auditable et un manifeste de dérivation.
+
+`nemo audio play` ouvre l'original avec l'application système. Avec `--normalized`, il ouvre
+la dernière dérivation normalisée pour comparer avant/après. Les presets `speech` et
+`broadcast` utilisent une chaîne FFmpeg déterministe (filtre passe-haut/bas-haut, bruit,
+normalisation du volume) ; `passthrough` conserve le WAV interopérable sans amélioration.
 
 ```bash
 nemo audio inspect <resource-ref>
 nemo audio normalize <resource-ref>
+nemo audio normalize <resource-ref> --enhance speech --open
+nemo audio play <resource-ref>
+nemo audio play <resource-ref> --normalized
 nemo jobs list
 nemo jobs show <job-ref>
 ```
@@ -431,6 +471,16 @@ Construction locale de whisper.cpp (version upstream épinglée par défaut à `
 ./scripts/download-whisper-model.sh small-q5_1
 ```
 
+Si `whisper-cli` ou un modèle a déjà été installé/téléchargé ailleurs, recherche-les avant de reconstruire ou télécharger à nouveau :
+
+```bash
+./scripts/find-whisper.sh
+# Pour chercher dans tout le dossier personnel (recherche potentiellement longue)
+./scripts/find-whisper.sh --search-home
+```
+
+Le script examine le `PATH`, les emplacements définis par les scripts d'installation/téléchargement Nemo et les dossiers usuels ; il affiche les commandes pour ajouter le binaire au `PATH` et configurer le modèle détecté. `--search-dir <dossier>` permet d'ajouter un emplacement précis.
+
 Le téléchargement des poids n'est jamais automatique lors de `nemo init`, `doctor`, de la compilation ou d'une commande `transcribe`. Pour transcrire, indique un modèle :
 
 ```bash
@@ -438,6 +488,8 @@ nemo transcribe <audio-ref> --model "$HOME/.cache/nemo/models/whisper/ggml-small
 ```
 
 `NEMO_WHISPER_MODEL` peut remplacer `--model`. Les langues acceptées sont `auto` ou un code ISO de deux/trois lettres. L'option de threads est réglable ; sa valeur par défaut n'est pas un résultat de benchmark. `nemo doctor` vérifie la présence de `whisper-cli`.
+
+Whisper.cpp fournit une progression native via `--print-progress` et Nemo transforme ces pourcentages en barre moderne avec temps écoulé et reste estimé. Lors des phases de chargement ou de validation sans pourcentage connu, un spinner et un chronomètre restent actifs. FFmpeg émet aussi ses pourcentages de conversion natifs quand ils sont disponibles.
 
 Le Patch 006 valide l'intégration logicielle et la traçabilité, mais ne fixe pas encore de modèle par défaut ni de promesse de vitesse. Il reste à mesurer `base` et `small-q5_1` sur plusieurs extraits représentatifs de cours (français clair, vocabulaire technique, bruit de salle), à comparer la qualité avec une référence corrigée et à relever le RTF et la mémoire sur la machine cible. Whisper.cpp est épinglé au tag officiel `v1.9.5` ; les poids de modèle sont des fichiers distincts dont les conditions d'utilisation doivent être vérifiées indépendamment.
 

@@ -182,7 +182,7 @@ impl ProviderProfile {
         if let Some(variable) = &self.credential_env {
             if !valid_environment_name(variable) {
                 return Err(ProviderConfigError::Invalid(
-                    "credential_env doit être un nom de variable d'environnement valide".to_owned(),
+                    "credential_env doit être un nom de variable d'environnement valide (ex. GEMINI_API_KEY), pas la clé API elle-même".to_owned(),
                 ));
             }
         }
@@ -311,6 +311,7 @@ impl DefaultsRegistry {
 
     /// Clés actuellement appliquées par la CLI. La liste s'étend avec les fonctionnalités.
     pub const SUPPORTED_KEYS: &'static [&'static str] = &[
+        "vault.path",
         "digest.provider",
         "digest.model",
         "digest.temperature",
@@ -911,7 +912,12 @@ mod tests {
         assert!(profile("OpenAI", ProviderKind::OpenAiCompatible).validate().is_err());
         let mut invalid = profile("openai", ProviderKind::OpenAiCompatible);
         invalid.credential_env = Some("OPENAI-KEY".to_owned());
-        assert!(invalid.validate().is_err());
+        assert_eq!(
+            invalid.validate(),
+            Err(ProviderConfigError::Invalid(
+                "credential_env doit être un nom de variable d'environnement valide (ex. GEMINI_API_KEY), pas la clé API elle-même".to_owned(),
+            )),
+        );
         let mut invalid_tokens = profile("openai", ProviderKind::OpenAiCompatible);
         invalid_tokens.max_output_tokens = MAX_OUTPUT_TOKENS + 1;
         assert!(invalid_tokens.validate().is_err());

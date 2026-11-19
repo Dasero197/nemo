@@ -835,6 +835,71 @@ impl MaterialRepository for SqliteStore {
         transaction.commit().map_err(map_sql_error)?;
         Ok(())
     }
+
+    fn delete_material(&self, material_id: MaterialId) -> CoreResult<bool> {
+        let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let transaction = connection.transaction().map_err(map_sql_error)?;
+        let id = material_id.to_string();
+        let exists = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM materials WHERE id=?1)",
+                params![&id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(map_sql_error)?;
+        if !exists {
+            return Ok(false);
+        }
+
+        transaction.execute(
+            "DELETE FROM evidence_refs WHERE material_id=?1",
+            params![&id],
+        ).map_err(map_sql_error)?;
+        transaction.execute(
+            "DELETE FROM question_evidence WHERE material_id=?1",
+            params![&id],
+        ).map_err(map_sql_error)?;
+        transaction.execute(
+            "DELETE FROM material_topics WHERE material_id=?1",
+            params![&id],
+        ).map_err(map_sql_error)?;
+        transaction.execute(
+            "DELETE FROM session_materials WHERE material_id=?1",
+            params![&id],
+        ).map_err(map_sql_error)?;
+        transaction.execute(
+            "DELETE FROM search_documents WHERE target_type='material' AND target_id=?1",
+            params![&id],
+        ).map_err(map_sql_error)?;
+        transaction.execute(
+            "DELETE FROM tag_suggestions WHERE target_type='material' AND target_id=?1",
+            params![&id],
+        ).map_err(map_sql_error)?;
+
+        let job_ids = transaction
+            .prepare("SELECT id FROM processing_jobs WHERE target_type='material' AND target_id=?1")
+            .map_err(map_sql_error)?
+            .query_map(params![&id], |row| row.get::<_, String>(0))
+            .map_err(map_sql_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sql_error)?;
+        for job_id in job_ids {
+            transaction.execute(
+                "DELETE FROM processing_runs WHERE job_id=?1",
+                params![&job_id],
+            ).map_err(map_sql_error)?;
+            transaction.execute(
+                "DELETE FROM processing_jobs WHERE id=?1",
+                params![&job_id],
+            ).map_err(map_sql_error)?;
+        }
+
+        let changed = transaction
+            .execute("DELETE FROM materials WHERE id=?1", params![&id])
+            .map_err(map_sql_error)?;
+        transaction.commit().map_err(map_sql_error)?;
+        Ok(changed == 1)
+    }
 }
 
 fn link_material_in_transaction(

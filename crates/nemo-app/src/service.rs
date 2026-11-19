@@ -3221,6 +3221,56 @@ impl NemoApp {
         Ok(report)
     }
 
+    /// Supprime définitivement une capture encore en staging, sans importer de ressource.
+    pub fn discard_audio_capture(&self, capture_id: &str) -> Result<bool, AppError> {
+        let capture_id = capture_id.trim();
+        if Uuid::parse_str(capture_id).is_err() {
+            return Err(CoreError::Conflict("identifiant de capture UUID invalide".to_owned()).into());
+        }
+        let relative_directory = Path::new(".nemo").join("captures").join(capture_id);
+        let absolute_directory = self.vault.resolve_relative(&relative_directory)?;
+        match fs::symlink_metadata(&absolute_directory) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(CoreError::Persistence(format!(
+                "lecture du staging de capture {} : {}",
+                capture_id,
+                error,
+            )).into()),
+        }
+
+        let manifest_relative = relative_directory.join("capture.json");
+        let manifest_path = self.vault.resolve_relative(&manifest_relative)?;
+        if manifest_path.is_file() {
+            let bytes = fs::read(&manifest_path).map_err(|error| {
+                CoreError::Persistence(format!("lecture du manifeste de capture : {error}"))
+            })?;
+            let manifest: AudioCaptureManifest = serde_json::from_slice(&bytes).map_err(|error| {
+                CoreError::Persistence(format!("manifeste de capture invalide : {error}"))
+            })?;
+            if manifest.capture_id != capture_id {
+                return Err(CoreError::Conflict(
+                    "le manifeste ne correspond pas à l'identifiant de capture demandé".to_owned(),
+                ).into());
+            }
+            if manifest.material_id.is_some() {
+                return Err(CoreError::Conflict(
+                    "capture déjà importée comme ressource ; utilise `nemo doc remove <resource-ref>`".to_owned(),
+                ).into());
+            }
+        }
+
+        fs::remove_dir_all(&absolute_directory).map_err(|error| {
+            CoreError::Persistence(format!(
+                "suppression du staging de capture {} impossible : {}",
+                capture_id,
+                error,
+            ))
+        })?;
+        Ok(true)
+    }
+
     /// Importe explicitement une capture partial/ready après inspection et validation.
     /// Le run d'origine n'est jamais réécrit : un run encore actif est interrompu lors de la découverte.
     pub fn recover_audio_capture(
@@ -3449,19 +3499,78 @@ impl NemoApp {
         })
     }
 
+    /// Retourne le chemin absolu de l'original audio ou de sa dernière dérivation normalisée.
+    pub fn resolve_audio_playback_path(
+        &self,
+        reference: &str,
+        normalized: bool,
+    ) -> Result<PathBuf, AppError> {
+        let material = self.resolve_audio_material(reference)?;
+        if !normalized {
+            return Ok(self.vault.resolve_relative(&material.stored_path)?);
+        }
+
+        let jobs = self.repository.list_processing_jobs(None, 100)?;
+        let mut candidates: Vec<ProcessingRun> = Vec::new();
+        for job in jobs {
+            if job.target != ProcessingTarget::Material(material.id)
+                || job.job_type != ProcessingJobType::Transcription
+            {
+                continue;
+            }
+            for run in self.repository.list_processing_runs(job.id)? {
+                if run.state == ProcessingRunState::Succeeded
+                    && run.engine.eq_ignore_ascii_case("ffmpeg")
+                    && run.output_path.is_some()
+                {
+                    candidates.push(run);
+                }
+            }
+        }
+        candidates.sort_by_key(|run| std::cmp::Reverse(run.created_at));
+        let run = candidates.into_iter().next().ok_or_else(|| {
+            CoreError::NotFound {
+                entity: "dérivation audio normalisée",
+                reference: reference.to_owned(),
+            }
+        })?;
+        let relative = run.output_path.as_deref().ok_or_else(|| {
+            CoreError::Conflict("run de normalisation sans fichier de sortie".to_owned())
+        })?;
+        Ok(self.vault.resolve_relative(relative)?)
+    }
+
     /// Convertit une ressource audio vers WAV PCM signé 16 kHz mono sans toucher à l'original.
     ///
     /// La préparation est tracée par un job de transcription et un run immuable. Le fichier
     /// dérivé est publié atomiquement dans un dossier propre à cette tentative.
     pub fn normalize_audio(&self, reference: &str) -> Result<AudioNormalizationOutcome, AppError> {
         let mut no_progress = |_event: ExecutionProgress| {};
-        self.normalize_audio_with_progress(reference, &mut no_progress)
+        self.normalize_audio_with_options_and_progress(reference, AudioNormalizationOptions::default(), &mut no_progress)
+    }
+
+    pub fn normalize_audio_with_options(
+        &self,
+        reference: &str,
+        options: AudioNormalizationOptions,
+    ) -> Result<AudioNormalizationOutcome, AppError> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.normalize_audio_with_options_and_progress(reference, options, &mut no_progress)
     }
 
     /// Normalise une ressource tout en relayant les événements de l'adaptateur audio.
     pub fn normalize_audio_with_progress(
         &self,
         reference: &str,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<AudioNormalizationOutcome, AppError> {
+        self.normalize_audio_with_options_and_progress(reference, AudioNormalizationOptions::default(), progress)
+    }
+
+    pub fn normalize_audio_with_options_and_progress(
+        &self,
+        reference: &str,
+        options: AudioNormalizationOptions,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<AudioNormalizationOutcome, AppError> {
         progress(ExecutionProgress::activity("Préparation de la normalisation audio"));
@@ -3478,7 +3587,7 @@ impl NemoApp {
         }
 
         let versions: AudioToolchainVersion = self.audio_engine.versions_with_progress(progress)?;
-        let options = AudioNormalizationOptions::default().validate()?;
+        let options = options.validate()?;
         let material_directory = Path::new(&material.stored_path).parent().ok_or_else(|| {
             CoreError::Conflict("chemin de ressource audio invalide".to_owned())
         })?;
@@ -3496,6 +3605,7 @@ impl NemoApp {
             "output_codec": "pcm_s16le",
             "sample_rate_hz": options.sample_rate_hz,
             "channels": options.channels,
+            "enhancement": options.enhancement,
             "source_sha256": material.sha256.clone(),
             "ffprobe_version": versions.ffprobe.clone(),
         });
@@ -3944,6 +4054,43 @@ impl NemoApp {
             audio_duration_ms: normalized.audio.duration_ms,
             transcription,
         })
+    }
+
+    /// Résout la transcription Whisper la plus récente d'une ressource audio.
+    pub fn resolve_transcription_for_material(
+        &self,
+        material_reference: &str,
+    ) -> Result<(String, String), AppError> {
+        let material = self.resolve_audio_material(material_reference)?;
+        let jobs = self.repository.list_processing_jobs(None, 100)?;
+        let mut candidates: Vec<(ProcessingJob, ProcessingRun)> = Vec::new();
+        for job in jobs {
+            if job.job_type != ProcessingJobType::Transcription {
+                continue;
+            }
+            if job.target != ProcessingTarget::Material(material.id) {
+                continue;
+            }
+            let runs = self.repository.list_processing_runs(job.id)?;
+            for run in runs {
+                if run.state == ProcessingRunState::Succeeded
+                    && run.engine.eq_ignore_ascii_case("whisper.cpp")
+                    && run.output_path.is_some()
+                {
+                    candidates.push((job.clone(), run));
+                }
+            }
+        }
+        candidates.sort_by(|left, right| {
+            right.1.created_at.cmp(&left.1.created_at)
+        });
+        let (job, run) = candidates.into_iter().next().ok_or_else(|| {
+            CoreError::NotFound {
+                entity: "transcription",
+                reference: material_reference.to_owned(),
+            }
+        })?;
+        Ok((job.id.short_ref(), run.id.short_ref()))
     }
 
     /// Charge un run de transcription réussi et sa dernière révision approuvée éventuelle.
@@ -6520,6 +6667,47 @@ impl NemoApp {
         Ok(())
     }
 
+    /// Supprime définitivement une ressource du catalogue, ses liens et ses dérivées locales.
+    pub fn remove_material(&self, material_reference: &str) -> Result<Material, AppError> {
+        let material = self.resolve_material(material_reference)?;
+        let source_path = self.vault.resolve_relative(&material.stored_path)?;
+        let source_fingerprint = Vault::fingerprint_file(&source_path)?;
+        if source_fingerprint.sha256 != material.sha256
+            || source_fingerprint.size_bytes != material.size_bytes
+        {
+            return Err(CoreError::Conflict(
+                "la ressource a changé depuis son import ; suppression refusée pour éviter une perte accidentelle".to_owned(),
+            ).into());
+        }
+        if !self.repository.delete_material(material.id)? {
+            return Err(CoreError::NotFound {
+                entity: "ressource",
+                reference: material_reference.to_owned(),
+            }.into());
+        }
+
+        let material_directory = source_path.parent().ok_or_else(|| {
+            CoreError::Conflict("chemin de ressource sans dossier parent".to_owned())
+        })?;
+        if material_directory == self.vault.root() {
+            return Err(CoreError::Conflict(
+                "chemin de ressource trop proche de la racine du vault ; suppression refusée".to_owned(),
+            ).into());
+        }
+        if fs::symlink_metadata(material_directory).is_ok_and(|metadata| metadata.is_dir())
+            && !fs::symlink_metadata(material_directory).is_ok_and(|metadata| metadata.file_type().is_symlink())
+        {
+            fs::remove_dir_all(material_directory).map_err(|error| {
+                CoreError::Persistence(format!(
+                    "ressource retirée du catalogue, mais nettoyage du dossier {} impossible : {}",
+                    material_directory.display(),
+                    error,
+                ))
+            })?;
+        }
+        Ok(material)
+    }
+
     /// Diagnostics disponibles dans le socle Phase 0.
     pub fn doctor(&self, full: bool) -> DoctorReport {
         let mut checks = vec![
@@ -7958,13 +8146,13 @@ fn check_executable(name: &str) -> DoctorCheck {
             name: name.to_owned(),
             status: CheckStatus::OptionalMissing,
             detail: match name {
-                "ffmpeg" | "ffprobe" => "requis pour l'inspection et la normalisation audio".to_owned(),
-                "whisper-cli" => "requis pour la transcription audio locale".to_owned(),
-                "pdftotext" => "requis pour l'extraction PDF native".to_owned(),
-                "pdfimages" => "requis pour détecter et extraire les images PDF lors de l'OCR".to_owned(),
-                "pdftoppm" => "requis pour rendre les pages candidates à l'OCR".to_owned(),
-                "tesseract" => "requis uniquement pour l'OCR explicite".to_owned(),
-                "typst" => "requis uniquement pour l'export PDF".to_owned(),
+                "ffmpeg" | "ffprobe" => "requis pour l'inspection/normalisation audio ; source officielle : https://ffmpeg.org/download.html".to_owned(),
+                "whisper-cli" => "requis pour la transcription locale ; sources Nemo : ./scripts/install-whisper.cpp.sh, puis ./scripts/find-whisper.sh".to_owned(),
+                "pdftotext" => "requis pour l'extraction PDF native ; Poppler : https://poppler.freedesktop.org".to_owned(),
+                "pdfimages" => "requis pour les images PDF ; Poppler : https://poppler.freedesktop.org".to_owned(),
+                "pdftoppm" => "requis pour le rendu OCR ; Poppler : https://poppler.freedesktop.org".to_owned(),
+                "tesseract" => "requis pour l'OCR explicite ; source officielle : https://tesseract-ocr.github.io".to_owned(),
+                "typst" => "requis pour l'export PDF ; binaire officiel : https://typst.app".to_owned(),
                 _ => "optionnel pour les fonctions actuellement livrées".to_owned(),
             },
         },
@@ -9091,6 +9279,10 @@ mod tests {
         let details = app.show_processing_job(&outcome.job.id.short_ref())?;
         assert_eq!(details.runs.len(), 1);
         assert_eq!(details.runs[0].output_path.as_deref(), Some(outcome.output_path.as_str()));
+        let removed = app.remove_material(&imported.material.id.short_ref())?;
+        assert_eq!(removed.id, imported.material.id);
+        assert!(!source_path.exists());
+        assert!(app.show_material(&imported.material.id.short_ref()).is_err());
         Ok(())
     }
 
@@ -9171,6 +9363,10 @@ mod tests {
         assert_eq!(normalized.audio.codec_name, "pcm_s16le");
         assert_eq!(normalized.audio.sample_rate_hz, 16_000);
         assert_eq!(normalized.audio.channels, 1);
+        let original_path = app.resolve_audio_playback_path(&imported.material.id.short_ref(), false)?;
+        assert_eq!(original_path, app.vault().resolve_relative(&imported.material.stored_path)?);
+        let normalized_path = app.resolve_audio_playback_path(&imported.material.id.short_ref(), true)?;
+        assert_eq!(normalized_path, app.vault().resolve_relative(&normalized.output_path)?);
         assert_eq!(std::fs::read(&source)?, original);
         let stored_original = app.vault().resolve_relative(&imported.material.stored_path)?;
         assert_eq!(std::fs::read(stored_original)?, original);
@@ -9242,6 +9438,10 @@ mod tests {
         assert_eq!(outcome.run.state, nemo_domain::ProcessingRunState::Succeeded);
         assert_eq!(outcome.run.engine, "whisper.cpp");
         assert_eq!(outcome.run.model_id.as_deref(), Some("ggml-test.bin"));
+        let (resolved_job, resolved_run) =
+            app.resolve_transcription_for_material(&imported.material.id.short_ref())?;
+        assert_eq!(resolved_job, outcome.job.id.short_ref());
+        assert_eq!(resolved_run, outcome.run.id.short_ref());
         assert_eq!(outcome.model_size_bytes, b"test model bytes".len() as u64);
         assert_eq!(outcome.transcription.detected_language.as_deref(), Some("fr"));
         assert_eq!(outcome.transcription.segments.len(), 1);

@@ -6,6 +6,11 @@ use std::{
     path::{Path, PathBuf},
     process::{Command as ProcessCommand, ExitCode, Stdio},
     str::FromStr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -17,8 +22,11 @@ use nemo_app::{
     QuestionState, QuestionType, TopicSuggestionState, TranscriptionOutcome, QuizAnswer,
     short_ref_from_str,
 };
-use nemo_domain::TopicId;
-use nemo_core::{ExecutionProgress, SelectedReference, TranscriptionOptions};
+use nemo_domain::{MediaKind, TopicId};
+use nemo_core::{
+    AudioEnhancementPreset, AudioNormalizationOptions, ExecutionProgress,
+    SelectedReference, TranscriptionOptions,
+};
 use nemo_export::{
     DetailLevel, ElementCategory, MAX_THEME_TOML_BYTES, PdfProfile, PdfTheme, SelectionOptions,
     render_typst_source,
@@ -62,118 +70,67 @@ enum Command {
     Setup(SetupArgs),
     /// Initialise un nouveau vault.
     Init(InitArgs),
-    /// Ouvre un fichier avec l'application système associée.
-    Open { path: PathBuf },
-    /// Diagnostique l'environnement et le vault.
-    Doctor(DoctorArgs),
-    /// Crée, liste et vérifie les sauvegardes du vault.
+    /// Gestion des années académiques.
+    Year { #[command(subcommand)] command: YearCommand },
+    /// Gestion des cours/matières.
+    Course { #[command(subcommand)] command: CourseCommand },
+    /// Gestion des séances (occurrences de cours).
+    Session { #[command(subcommand)] command: SessionCommand },
+    /// Sélectionne le cours ou la séance courante.
+    Use { reference: String },
+    /// Affiche ou efface le contexte académique courant.
+    Context { #[command(subcommand)] command: ContextCommand },
+    /// Import de fichiers sources dans la bibliothèque d'un cours.
+    Ingest { #[command(subcommand)] command: IngestCommand },
+    /// Gestion des ressources et de leurs associations aux séances.
+    Doc { #[command(subcommand)] command: DocCommand },
+    /// Inspecte et prépare les ressources audio locales.
+    Audio { #[command(subcommand)] command: AudioCommand },
+    /// Transcrit une ressource audio importée avec Whisper local.
+    Transcribe(TranscribeArgs),
+    /// Extrait le texte natif d'un PDF, avec OCR facultatif.
+    Extract(ExtractArgs),
+    /// Recherche dans les notes et contenus textuels indexés.
+    Find(FindArgs),
+    /// Maintenance de l'index de recherche local.
+    Index { #[command(subcommand)] command: IndexCommand },
+    /// Prépare et génère les digests de cours.
+    Digest { #[command(subcommand)] command: DigestCommand },
+    /// Consulte, corrige, approuve ou adopte les éléments d'un digest.
+    Review(ReviewArgs),
+    /// Compare les runs digest immuables d'une même séance.
+    Runs { #[command(subcommand)] command: RunsCommand },
+    /// Gère la taxonomie des notions et leurs associations.
+    Topics { #[command(subcommand)] command: TopicsCommand },
+    /// Gère la banque de questions et ses versions immuables.
+    Questions { #[command(subcommand)] command: QuestionsCommand },
+    /// Démarre, reprend, consulte et exporte les quiz.
+    Quiz(QuizArgs),
+    /// Affiche les statistiques locales.
+    Stats(StatsArgs),
+    /// Revue humaine itérative.
+    #[command(alias = "iterate")]
+    Iter { #[command(subcommand)] command: Option<IterCommand> },
+    /// Consulte et corrige les transcriptions approuvées.
+    Transcript { #[command(subcommand)] command: TranscriptCommand },
+    /// Affiche le catalogue PDF ou compile un document.
+    Build(PdfBuildArgs),
+    /// Gère les thèmes PDF Typst.
+    Pdf { #[command(subcommand)] command: PdfCommand },
+    /// Consulte et pilote les traitements enregistrés.
+    Jobs { #[command(subcommand)] command: JobsCommand },
+    /// Crée, liste et vérifie les sauvegardes.
     Backup(BackupArgs),
-    /// Prévalide ou restaure un snapshot vers un nouveau dossier.
+    /// Prévalide ou restaure un snapshot.
     Restore(RestoreArgs),
     /// Consulte et gère l'historique Git du vault.
     History(history::HistoryArgs),
     /// Configuration utilisateur et configuration du vault.
-    Config {
-        #[command(subcommand)]
-        command: ConfigCommand,
-    },
-    /// Gestion des années académiques.
-    Year {
-        #[command(subcommand)]
-        command: YearCommand,
-    },
-    /// Gestion des cours/matières.
-    Course {
-        #[command(subcommand)]
-        command: CourseCommand,
-    },
-    /// Gestion des séances (occurrences de cours).
-    Session {
-        #[command(subcommand)]
-        command: SessionCommand,
-    },
-    /// Import de fichiers sources dans la bibliothèque d'un cours.
-    Ingest {
-        #[command(subcommand)]
-        command: IngestCommand,
-    },
-    /// Gestion des ressources et de leurs associations aux séances.
-    Doc {
-        #[command(subcommand)]
-        command: DocCommand,
-    },
-    /// Sélectionne le cours ou la séance courante.
-    Use { reference: String },
-    /// Affiche ou efface le contexte académique courant (distinct des defaults).
-    Context {
-        #[command(subcommand)]
-        command: ContextCommand,
-    },
-    /// Recherche dans les notes et contenus textuels indexés.
-    Find(FindArgs),
-    /// Maintenance de l'index de recherche local.
-    Index {
-        #[command(subcommand)]
-        command: IndexCommand,
-    },
-    /// Inspecte et prépare les ressources audio locales.
-    Audio {
-        #[command(subcommand)]
-        command: AudioCommand,
-    },
-    /// Transcrit une ressource audio importée avec le moteur Whisper local.
-    Transcribe(TranscribeArgs),
-    /// Extrait le texte natif d'un PDF et, avec --ocr, les images intégrées ou pages à texte faible.
-    Extract(ExtractArgs),
-    /// Affiche le catalogue PDF, compile un PDF ou écrit une source Typst.
-    Build(PdfBuildArgs),
-    /// Gère les thèmes PDF Typst.
-    Pdf {
-        #[command(subcommand)]
-        command: PdfCommand,
-    },
-    /// Prépare et génère les digests de cours (génération IA uniquement).
-    Digest {
-        #[command(subcommand)]
-        command: DigestCommand,
-    },
-    /// Consulte, corrige, approuve ou adopte les éléments d'un digest.
-    Review(ReviewArgs),
-    /// Compare les runs digest immuables d'une même séance.
-    Runs {
-        #[command(subcommand)]
-        command: RunsCommand,
-    },
-    /// Gère la taxonomie des notions et leurs associations manuelles.
-    Topics {
-        #[command(subcommand)]
-        command: TopicsCommand,
-    },
-    /// Gère la banque de questions et ses versions immuables.
-    Questions {
-        #[command(subcommand)]
-        command: QuestionsCommand,
-    },
-    /// Démarre, reprend, consulte et exporte les sessions de quiz déterministes.
-    Quiz(QuizArgs),
-    /// Affiche les statistiques locales par question et par notion.
-    Stats(StatsArgs),
-    /// Revue humaine itérative, persistante et réutilisable pour les propositions générées.
-    #[command(alias = "iterate")]
-    Iter {
-        #[command(subcommand)]
-        command: Option<IterCommand>,
-    },
-    /// Consulte et corrige les transcriptions sans modifier les runs bruts.
-    Transcript {
-        #[command(subcommand)]
-        command: TranscriptCommand,
-    },
-    /// Consulte et pilote les traitements enregistrés.
-    Jobs {
-        #[command(subcommand)]
-        command: JobsCommand,
-    },
+    Config { #[command(subcommand)] command: ConfigCommand },
+    /// Ouvre un fichier avec l'application système associée.
+    Open { path: PathBuf },
+    /// Diagnostique l'environnement et le vault.
+    Doctor(DoctorArgs),
     /// Vue locale de la journée.
     Today,
     /// Affiche le contexte courant et son état.
@@ -286,14 +243,46 @@ struct JobsListArgs {
     limit: usize,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum AudioEnhancementArg {
+    Passthrough,
+    Speech,
+    Broadcast,
+}
+
+impl From<AudioEnhancementArg> for AudioEnhancementPreset {
+    fn from(value: AudioEnhancementArg) -> Self {
+        match value {
+            AudioEnhancementArg::Passthrough => Self::Passthrough,
+            AudioEnhancementArg::Speech => Self::Speech,
+            AudioEnhancementArg::Broadcast => Self::Broadcast,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum AudioCommand {
     /// Liste les périphériques d'entrée audio locaux.
     Devices,
     /// Inspecte les flux et métadonnées audio d'une ressource importée.
     Inspect { reference: String },
+    /// Ouvre l'original ou la dernière dérivation normalisée dans l'application système.
+    Play {
+        reference: String,
+        /// Ouvre la dernière dérivation WAV normalisée au lieu du fichier original.
+        #[arg(long)]
+        normalized: bool,
+    },
     /// Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR sans modifier l'original.
-    Normalize { reference: String },
+    Normalize {
+        reference: String,
+        /// Chaîne déterministe appliquée avant la conversion mono 16 kHz.
+        #[arg(long, value_enum, default_value = "speech")]
+        enhance: AudioEnhancementArg,
+        /// Ouvre la dérivation produite avec l'application système.
+        #[arg(long)]
+        open: bool,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -333,6 +322,9 @@ struct ExtractArgs {
     /// Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé.
     #[arg(long)]
     output: Option<PathBuf>,
+    /// Ouvre l'extraction dans l'application système.
+    #[arg(long)]
+    open: bool,
 }
 
 #[derive(Debug, Args)]
@@ -436,10 +428,10 @@ impl From<PdfBuildDetailLevel> for DetailLevel {
 
 #[derive(Debug, Args)]
 struct TranscriptEditArgs {
-    /// Référence du job parent (visible avec `nemo jobs show`).
-    job_reference: String,
-    /// Référence courte ou complète du run Whisper à corriger.
-    run_reference: String,
+    /// Référence du matériau audio ; pour compatibilité, le job peut précéder le run.
+    reference: String,
+    /// Référence courte ou complète du run Whisper (ancienne syntaxe job run).
+    legacy_run_reference: Option<String>,
     /// Exécutable de l'éditeur ; sinon VISUAL puis EDITOR sont consultés.
     #[arg(long)]
     editor: Option<PathBuf>,
@@ -470,10 +462,10 @@ impl TranscriptFormat {
 
 #[derive(Debug, Args)]
 struct TranscriptShowArgs {
-    /// Référence du job parent (visible avec `nemo jobs show`).
-    job_reference: String,
-    /// Référence courte ou complète du run Whisper.
-    run_reference: String,
+    /// Référence du matériau audio ; pour compatibilité, le job peut précéder le run.
+    reference: String,
+    /// Référence courte ou complète du run Whisper (ancienne syntaxe job run).
+    legacy_run_reference: Option<String>,
     /// Format d'affichage ou d'export.
     #[arg(long, value_enum, default_value = "text")]
     format: TranscriptFormat,
@@ -609,7 +601,8 @@ enum TopicsCommand {
     Detach(TopicTargetArgs),
     /// Propose des rattachements de topics pour une séance avec le fournisseur IA configuré.
     Suggest {
-        session: String,
+        /// Séance cible ; sinon séance active ou séance unique du contexte.
+        session: Option<String>,
         #[arg(long)]
         provider: Option<String>,
         #[arg(long)]
@@ -818,11 +811,11 @@ struct TopicNewArgs {
 #[derive(Debug, Args)]
 struct TopicTargetArgs {
     topic: String,
-    /// Séance cible ; exclusif avec --material.
-    #[arg(long, required_unless_present = "material", conflicts_with = "material")]
+    /// Séance cible ; défaut : séance active ; exclusif avec --material.
+    #[arg(long, conflicts_with = "material")]
     session: Option<String>,
     /// Ressource cible ; exclusif avec --session.
-    #[arg(long, required_unless_present = "session", conflicts_with = "session")]
+    #[arg(long, conflicts_with = "session")]
     material: Option<String>,
 }
 
@@ -1046,6 +1039,9 @@ struct IngestAddArgs {
     /// Reçoit un seul fichier depuis un appareil du réseau local au lieu d'un chemin local.
     #[arg(long, conflicts_with = "path")]
     upload: bool,
+    /// Expose l'import LAN via un Cloudflare Quick Tunnel HTTPS temporaire.
+    #[arg(long, requires = "upload", conflicts_with = "path")]
+    upload_tunnel: bool,
     /// Provenance intellectuelle : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other.
     #[arg(long)]
     source: String,
@@ -1059,9 +1055,9 @@ struct IngestAddArgs {
 
 #[derive(Debug, Args)]
 struct IngestRecordArgs {
-    /// Séance cible obligatoire ; le contexte courant n'est jamais utilisé implicitement.
+    /// Séance cible ; défaut : séance active ou séance unique du contexte.
     #[arg(long, value_name = "SESSION")]
-    session: String,
+    session: Option<String>,
     /// Provenance intellectuelle ; demandée interactivement si elle est absente.
     #[arg(long)]
     source: Option<String>,
@@ -1088,6 +1084,10 @@ enum IngestCommand {
     Record(IngestRecordArgs),
     /// Liste les captures récupérables ; l'import nécessite une sélection explicite.
     Recover(IngestRecoverArgs),
+    /// Supprime une capture récupérable encore présente en staging.
+    Discard {
+        capture_id: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -1109,9 +1109,23 @@ enum DocCommand {
     /// Affiche les métadonnées d'une ressource.
     Show { reference: String },
     /// Lie une ressource à une ou plusieurs séances du même cours.
-    Link { resource: String, sessions: Vec<String> },
+    Link {
+        resource: String,
+        /// Séances cibles ; défaut : séance active.
+        #[arg(value_name = "SESSION", num_args = 0..)]
+        sessions: Vec<String>,
+    },
     /// Retire une association sans supprimer le fichier.
-    Unlink { resource: String, session: String },
+    Unlink {
+        resource: String,
+        /// Séance cible ; défaut : séance active.
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// Supprime définitivement une ressource, ses dérivées et ses liens.
+    Remove {
+        reference: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -1134,7 +1148,7 @@ fn run() -> Result<ExitCode> {
         .with_target(false)
         .try_init();
 
-    let vault_path = cli.vault.clone().or_else(default_vault_path);
+    let vault_path = resolve_vault_path(cli.vault.clone())?;
 
     match cli.command {
         Command::Setup(args) => {
@@ -1223,6 +1237,12 @@ fn run() -> Result<ExitCode> {
             )?;
             let app = NemoApp::initialize(&path, args.timezone.as_deref())
                 .with_context(|| format!("initialisation de {}", path.display()))?;
+            let absolute_path = path.canonicalize()
+                .with_context(|| format!("résolution du chemin du vault {}", path.display()))?;
+            let defaults_path = defaults_config_path()?;
+            let mut defaults = load_defaults(&defaults_path)?;
+            defaults.set("vault.path", &absolute_path.to_string_lossy())?;
+            save_defaults(&defaults_path, &defaults)?;
             emit(
                 cli.json,
                 &serde_json::json!({
@@ -1348,6 +1368,9 @@ fn run() -> Result<ExitCode> {
                         app.use_reference(reference)?;
                     }
                     emit(cli.json, &result)?;
+                    if !cli.json {
+                        print_ingest_next_actions(&app, &result.material);
+                    }
                 }
                 Command::Ingest { command: IngestCommand::Record(args) } => {
                     if cli.json || cli.no_interactive || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -1359,7 +1382,7 @@ fn run() -> Result<ExitCode> {
                         Some(source) => validate_ingest_source(source)?,
                         None => prompt_ingest_source()?,
                     };
-                    let session = app.show_session(&args.session)?;
+                    let session = app.resolve_session_for_context(args.session.as_deref())?;
                     let course = app.show_course(&session.course_id.short_ref())?;
                     let devices = app.list_audio_input_devices()?;
                     if devices.is_empty() {
@@ -1418,7 +1441,7 @@ fn run() -> Result<ExitCode> {
                     }
                     let selected_device_id = args.device.as_deref().or(selected_device.id.as_deref());
                     let (started, mut capture) = app.begin_audio_capture(
-                        &args.session,
+                        &session.id.to_string(),
                         &source_kind,
                         selected_device_id,
                     )?;
@@ -1434,6 +1457,44 @@ fn run() -> Result<ExitCode> {
                     let mut paused = false;
                     let mut active_elapsed = Duration::ZERO;
                     let mut active_since = Some(Instant::now());
+                    let timer_paused = Arc::new(AtomicBool::new(false));
+                    let timer_stop = Arc::new(AtomicBool::new(false));
+                    let timer_paused_thread = Arc::clone(&timer_paused);
+                    let timer_stop_thread = Arc::clone(&timer_stop);
+                    let timer_thread = thread::spawn(move || {
+                        let spinner = ["|", "/", "-", "\\"];
+                        let started = Instant::now();
+                        let mut accumulated = Duration::ZERO;
+                        let mut active_since = Some(started);
+                        let mut was_paused = false;
+                        let mut tick = 0_usize;
+                        while !timer_stop_thread.load(Ordering::Relaxed) {
+                            thread::sleep(Duration::from_millis(250));
+                            let is_paused = timer_paused_thread.load(Ordering::Relaxed);
+                            if is_paused && !was_paused {
+                                if let Some(since) = active_since.take() {
+                                    accumulated += since.elapsed();
+                                }
+                                was_paused = true;
+                            } else if !is_paused && was_paused {
+                                active_since = Some(Instant::now());
+                                was_paused = false;
+                            }
+                            let elapsed = accumulated
+                                + active_since.map(|since| since.elapsed()).unwrap_or_default();
+                            let seconds = elapsed.as_secs();
+                            let symbol = spinner[tick % spinner.len()];
+                            tick = tick.wrapping_add(1);
+                            let state = if is_paused { "pause" } else { "capture" };
+                            let _ = writeln!(
+                                io::stderr(),
+                                "\r\x1b[2K{symbol} {state} · {:02}:{:02}",
+                                seconds / 60,
+                                seconds % 60,
+                            );
+                            let _ = io::stderr().flush();
+                        }
+                    });
                     loop {
                         let elapsed = active_elapsed
                             + active_since.map(|started| started.elapsed()).unwrap_or_default();
@@ -1458,6 +1519,7 @@ fn run() -> Result<ExitCode> {
                                     active_elapsed += started.elapsed();
                                 }
                                 paused = true;
+                                timer_paused.store(true, Ordering::Relaxed);
                                 println!("Capture en pause.");
                             }
                             "p" => println!("La capture est déjà en pause."),
@@ -1465,6 +1527,7 @@ fn run() -> Result<ExitCode> {
                                 app.resume_audio_capture(&mut capture)?;
                                 active_since = Some(Instant::now());
                                 paused = false;
+                                timer_paused.store(false, Ordering::Relaxed);
                                 println!("Capture reprise.");
                             }
                             "r" => println!("La capture est déjà active."),
@@ -1477,13 +1540,30 @@ fn run() -> Result<ExitCode> {
                             + active_since.map(|started| started.elapsed()).unwrap_or_default();
                         println!("Temps actif : {} s · frames PCM écrites : {frames}", elapsed.as_secs());
                     }
+                    timer_stop.store(true, Ordering::Relaxed);
+                    let _ = timer_thread.join();
                     let outcome = app.stop_audio_capture(capture)?;
-                    app.use_reference(&args.session)?;
+                    app.use_reference(&session.id.to_string())?;
                     println!("Capture importée avec succès.");
                     println!("  Ressource : {}", outcome.ingest.material.id.short_ref());
                     println!("  Durée     : {} ms", outcome.audio.duration_ms);
                     println!("  SHA-256   : {}", outcome.ingest.material.sha256);
                     println!("  Stockage  : {}", outcome.ingest.material.stored_path);
+                }
+                Command::Ingest { command: IngestCommand::Discard { capture_id } } => {
+                    if !cli.yes {
+                        if cli.no_interactive || !io::stdin().is_terminal() {
+                            bail!("la suppression de capture exige --yes en mode non interactif");
+                        }
+                        if !prompt_yes_no(&format!("Supprimer définitivement le staging de capture `{capture_id}` ?"))? {
+                            bail!("suppression de capture annulée");
+                        }
+                    }
+                    let discarded = app.discard_audio_capture(&capture_id)?;
+                    emit(cli.json, &serde_json::json!({
+                        "status": if discarded { "discarded" } else { "not_found" },
+                        "capture_id": capture_id,
+                    }))?;
                 }
                 Command::Ingest { command: IngestCommand::Recover(args) } => {
                     if let Some(capture_id) = args.import.as_deref() {
@@ -1545,22 +1625,33 @@ fn run() -> Result<ExitCode> {
                             app.use_reference(reference)?;
                         }
                         emit(cli.json, &result)?;
+                        if !cli.json {
+                            print_ingest_next_actions(&app, &result.material);
+                        }
                     }
                     DocCommand::List(args) => {
+                        let context_session = if args.course.is_none() && args.session.is_none() {
+                            app.current_context().ok()
+                                .and_then(|context| context.session_id)
+                                .map(|id| id.to_string())
+                        } else {
+                            None
+                        };
+                        let session_reference = args.session.clone().or(context_session);
                         emit(
                             cli.json,
-                            &app.list_materials(args.course.as_deref(), args.session.as_deref())?,
+                            &app.list_materials(args.course.as_deref(), session_reference.as_deref())?,
                         )?;
                     }
                     DocCommand::Show { reference } => {
                         emit(cli.json, &app.show_material(&reference)?)?
                     }
                     DocCommand::Link { resource, sessions } => {
-                        if sessions.is_empty() {
-                            anyhow::bail!(
-                                "indique au moins une séance : nemo doc link <ressource> <séance>..."
-                            );
-                        }
+                        let sessions = if sessions.is_empty() {
+                            vec![app.resolve_session_for_context(None)?.id.to_string()]
+                        } else {
+                            sessions
+                        };
                         let linked = app.link_material(&resource, &sessions)?;
                         if sessions.len() == 1 {
                             if let Some(session_reference) = sessions.first() {
@@ -1573,11 +1664,29 @@ fn run() -> Result<ExitCode> {
                         )?;
                     }
                     DocCommand::Unlink { resource, session } => {
-                        app.unlink_material(&resource, &session)?;
+                        let session = app.resolve_session_for_context(session.as_deref())?;
+                        app.unlink_material(&resource, &session.id.to_string())?;
                         emit(
                             cli.json,
-                            &serde_json::json!({"status":"unlinked", "resource":resource, "session":session}),
+                            &serde_json::json!({"status":"unlinked", "resource":resource, "session":session.id}),
                         )?;
+                    }
+                    DocCommand::Remove { reference } => {
+                        if !cli.yes {
+                            if cli.no_interactive || !io::stdin().is_terminal() {
+                                bail!("la suppression de ressource exige --yes en mode non interactif");
+                            }
+                            if !prompt_yes_no(&format!("Supprimer définitivement la ressource `{reference}` et ses dérivées ?"))? {
+                                bail!("suppression de ressource annulée");
+                            }
+                        }
+                        let material = app.remove_material(&reference)?;
+                        emit(cli.json, &serde_json::json!({
+                            "status": "removed",
+                            "resource": material.id,
+                            "original_name": material.original_name,
+                            "stored_path": material.stored_path,
+                        }))?;
                     }
                 },
                 Command::Use { reference } => {
@@ -1641,16 +1750,39 @@ fn run() -> Result<ExitCode> {
                         finish_progress_line(stderr_is_terminal, cli.json);
                         emit(cli.json, &result?)?;
                     }
-                    AudioCommand::Normalize { reference } => {
+                    AudioCommand::Play { reference, normalized } => {
+                        let path = app.resolve_audio_playback_path(&reference, normalized)?;
+                        let opened = open_in_system_app(&path)?;
+                        emit(cli.json, &serde_json::json!({
+                            "status": "opened",
+                            "kind": if normalized { "normalized" } else { "original" },
+                            "path": opened.display().to_string(),
+                        }))?;
+                    }
+                    AudioCommand::Normalize { reference, enhance, open } => {
                         let started_at = Instant::now();
                         let stderr_is_terminal = io::stderr().is_terminal();
                         let mut tick = 0_usize;
                         let mut report = |event: ExecutionProgress| {
                             render_progress_event(event, started_at, &mut tick, cli.json, stderr_is_terminal);
                         };
-                        let result = app.normalize_audio_with_progress(&reference, &mut report);
+                        let options = AudioNormalizationOptions {
+                            sample_rate_hz: 16_000,
+                            channels: 1,
+                            enhancement: enhance.into(),
+                        };
+                        let result = app.normalize_audio_with_options_and_progress(
+                            &reference,
+                            options,
+                            &mut report,
+                        );
                         finish_progress_line(stderr_is_terminal, cli.json);
-                        emit(cli.json, &result?)?;
+                        let outcome = result?;
+                        if open {
+                            let path = app.vault().resolve_relative(&outcome.output_path)?;
+                            open_in_system_app(&path)?;
+                        }
+                        emit(cli.json, &outcome)?;
                     }
                 },
                 Command::Extract(args) => {
@@ -1705,17 +1837,30 @@ fn run() -> Result<ExitCode> {
                                 extraction.embedded_images_detected, extraction.empty_pages);
                             println!("Job / run : {} / {}", result.job.id.short_ref(), result.run.id.short_ref());
                             println!("Artefact Nemo : {}", result.output_path);
+                            if args.open {
+                                open_in_system_app(path)?;
+                            }
                         }
                     } else if cli.json {
                         emit(true, &result)?;
+                        if args.open {
+                            let artifact = app.vault().resolve_relative(&result.output_path)?;
+                            open_in_system_app(&artifact)?;
+                        }
                     } else {
-                        print!("{rendered}");
                         println!("Pages : {} · avec natif : {} · avec OCR : {} · mixtes : {} · OCR tentées : {} · images détectées : {} · vides : {}",
                             extraction.pages.len(), extraction.native_pages, extraction.ocr_pages,
                             extraction.mixed_pages, extraction.ocr_attempted_pages,
                             extraction.embedded_images_detected, extraction.empty_pages);
                         println!("Job / run : {} / {}", result.job.id.short_ref(), result.run.id.short_ref());
                         println!("Artefact Nemo : {}", result.output_path);
+                        if args.open {
+                            let artifact = app.vault().resolve_relative(&result.output_path)?;
+                            open_in_system_app(&artifact)?;
+                        } else {
+                            println!("Le texte complet est conservé dans l’artefact JSON et n’est pas réaffiché dans le terminal.");
+                            println!("Utilise --output FICHIER pour exporter du texte ou --open pour l’ouvrir.");
+                        }
                     }
                 }
                 Command::Build(args) => {
@@ -1954,6 +2099,7 @@ fn run() -> Result<ExitCode> {
                         emit(true, &outcome)?;
                     } else {
                         print_transcription_summary(&outcome);
+                        print_transcription_next_actions(&app, &outcome.material_id);
                     }
                 }
                 Command::Digest { command: DigestCommand::Prepare(args) } => {
@@ -2037,12 +2183,25 @@ fn run() -> Result<ExitCode> {
                         profile.clone(),
                         &KeyringCredentialResolver,
                     )?;
-                    let outcome = app.run_digest(
+                    let outcome = match app.run_digest(
                         &session_reference,
                         args.packet_reference.as_deref(),
                         &profile,
                         &adapter,
-                    )?;
+                    ) {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            let detail = format!("{error:#}");
+                            if !cli.json && (detail.contains("503") || detail.contains("502") || detail.contains("504")) {
+                                eprintln!("\nLe fournisseur est temporairement indisponible. La préparation et le dernier paquet sont conservés.");
+                                eprintln!("Attends quelques instants, puis relance : nemo digest run");
+                            } else if !cli.json && detail.contains("429") {
+                                eprintln!("\nLe quota ou le débit du fournisseur est atteint.");
+                                eprintln!("Vérifie le compte Gemini puis relance : nemo digest run");
+                            }
+                            return Err(error.into());
+                        }
+                    };
                     if args.session.is_some() {
                         app.use_reference(&session_reference)?;
                     }
@@ -2158,7 +2317,11 @@ fn run() -> Result<ExitCode> {
                         let topic = match (args.session.as_deref(), args.material.as_deref()) {
                             (Some(session), None) => app.attach_topic_to_session(&args.topic, session)?,
                             (None, Some(material)) => app.attach_topic_to_material(&args.topic, material)?,
-                            _ => anyhow::bail!("indique exactement une cible : --session ou --material"),
+                            (None, None) => {
+                                let session = app.resolve_session_for_context(None)?;
+                                app.attach_topic_to_session(&args.topic, &session.id.to_string())?
+                            }
+                            (Some(_), Some(_)) => anyhow::bail!("indique exactement une cible : --session ou --material"),
                         };
                         emit(cli.json, &topic)?;
                     }
@@ -2166,11 +2329,17 @@ fn run() -> Result<ExitCode> {
                         let topic = match (args.session.as_deref(), args.material.as_deref()) {
                             (Some(session), None) => app.detach_topic_from_session(&args.topic, session)?,
                             (None, Some(material)) => app.detach_topic_from_material(&args.topic, material)?,
-                            _ => anyhow::bail!("indique exactement une cible : --session ou --material"),
+                            (None, None) => {
+                                let session = app.resolve_session_for_context(None)?;
+                                app.detach_topic_from_session(&args.topic, &session.id.to_string())?
+                            }
+                            (Some(_), Some(_)) => anyhow::bail!("indique exactement une cible : --session ou --material"),
                         };
                         emit(cli.json, &topic)?;
                     }
                     TopicsCommand::Suggest { session, provider, model } => {
+                        let session = app.resolve_session_for_context(session.as_deref())?;
+                        let session_reference = session.id.to_string();
                         let registry = load_provider_registry(&provider_config_path()?)?;
                         let defaults = load_defaults(&defaults_config_path()?)?;
                         let available = registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
@@ -2185,7 +2354,7 @@ fn run() -> Result<ExitCode> {
                         })?;
                         apply_digest_profile_defaults(&mut profile, model.as_deref(), &defaults)?;
                         let adapter = ProviderAdapter::from_profile(profile.clone(), &KeyringCredentialResolver)?;
-                        let outcome = app.suggest_topics_for_session(&session, &profile, &adapter)?;
+                        let outcome = app.suggest_topics_for_session(&session_reference, &profile, &adapter)?;
                         if cli.json {
                             emit(true, &outcome)?;
                         } else {
@@ -2582,9 +2751,11 @@ fn run() -> Result<ExitCode> {
                     if args.open && args.output.is_none() {
                         bail!("--open nécessite --output PATH pour exporter la transcription avant de l'ouvrir");
                     }
+                    let (job_reference, run_reference) =
+                        resolve_transcript_references(&app, &args.reference, args.legacy_run_reference.as_deref())?;
                     let draft = app.load_transcription_edit_draft(
-                        &args.job_reference,
-                        &args.run_reference,
+                        &job_reference,
+                        &run_reference,
                     )?;
                     // --json est le mode d'automatisation global et prend priorité sur --format.
                     let format = if cli.json { TranscriptFormat::Json } else { args.format };
@@ -2623,9 +2794,11 @@ fn run() -> Result<ExitCode> {
                     if cli.no_interactive || !io::stdin().is_terminal() {
                         bail!("la correction par éditeur nécessite un terminal interactif ; retire --no-interactive");
                     }
+                    let (job_reference, run_reference) =
+                        resolve_transcript_references(&app, &args.reference, args.legacy_run_reference.as_deref())?;
                     let draft = app.load_transcription_edit_draft(
-                        &args.job_reference,
-                        &args.run_reference,
+                        &job_reference,
+                        &run_reference,
                     )?;
                     let editor_command = if let Some(editor_path) = args.editor {
                         Some((editor_path.to_string_lossy().into_owned(), Vec::<String>::new()))
@@ -3144,7 +3317,12 @@ fn run_ingest_add(
 ) -> Result<nemo_app::IngestOutcome> {
     let source = validate_ingest_source(&args.source)?;
     if args.upload {
-        let uploaded = nemo_web::receive_file_over_lan(json_output)?;
+        let transport = if args.upload_tunnel {
+            nemo_web::DeviceUploadTransport::CloudflareQuickTunnel
+        } else {
+            nemo_web::DeviceUploadTransport::Lan
+        };
+        let uploaded = nemo_web::receive_file_over_lan(json_output, transport)?;
         let original_name = uploaded.original_name().to_owned();
         return match app
             .ingest_add(
@@ -3290,10 +3468,21 @@ fn render_progress_event(
         let seconds = elapsed.as_secs();
         let elapsed_label = format!("{:02}:{:02}", seconds / 60, seconds % 60);
         match event.percent {
-            Some(percent) => eprint!(
-                "\r\x1b[2K{symbol} {} [{percent:3}%] · {elapsed_label}",
-                event.message
-            ),
+            Some(percent) => {
+                let filled = ((percent as usize * 24) / 100).min(24);
+                let bar = format!("{}{}", "━".repeat(filled), "─".repeat(24 - filled));
+                let eta = if percent > 0 {
+                    let remaining_ms = elapsed_ms.saturating_mul(100u128.saturating_sub(percent as u128)) / percent as u128;
+                    let remaining_seconds = (remaining_ms / 1000) as u64;
+                    format!(" · reste ~{:02}:{:02}", remaining_seconds / 60, remaining_seconds % 60)
+                } else {
+                    String::new()
+                };
+                eprint!(
+                    "\r\x1b[2K{symbol} {}  {bar} [{percent:3}%] · {elapsed_label}{eta}",
+                    event.message
+                );
+            }
             None => eprint!("\r\x1b[2K{symbol} {} · {elapsed_label}", event.message),
         }
         let _flush_result = io::stderr().flush();
@@ -3934,6 +4123,19 @@ fn print_digest_review(review: &nemo_app::DigestReviewDraft) {
     println!("\nActions : nemo review {} approve <item-id> | reject <item-id> [--reason TEXT] | edit <item-id> [--content TEXT] [--latex TEX] [--explanation TEXT] | adopt", review.run_reference);
 }
 
+fn resolve_transcript_references(
+    app: &NemoApp,
+    reference: &str,
+    legacy_run_reference: Option<&str>,
+) -> Result<(String, String)> {
+    if let Some(run_reference) = legacy_run_reference {
+        Ok((reference.to_owned(), run_reference.to_owned()))
+    } else {
+        app.resolve_transcription_for_material(reference)
+            .map_err(Into::into)
+    }
+}
+
 fn print_transcription_summary(outcome: &TranscriptionOutcome) {
     let language = outcome.transcription.detected_language.as_deref().unwrap_or("inconnue");
     print!("{}", pretty::heading("Transcription terminée"));
@@ -3951,6 +4153,34 @@ fn print_transcription_summary(outcome: &TranscriptionOutcome) {
     print!("{}", pretty::label_value("Durée audio", &format!("{} ms", outcome.audio_duration_ms)));
     print!("{}", pretty::label_value("Transcript", &outcome.transcript_path));
     print!("{}", pretty::label_value("JSON Whisper brut", &outcome.raw_output_path));
+    println!("Écouter : nemo audio play {} | dérivée : nemo audio play {} --normalized", outcome.material_id.short_ref(), outcome.material_id.short_ref());
+    print!("{}", pretty::heading("Validation humaine"));
+    println!("La transcription est produite mais n'est pas encore approuvée.");
+    println!("Prochaine commande : nemo transcript edit {}", outcome.material_id.short_ref());
+    println!("Après correction, l'action approuve la révision et la rend utilisable par les digests.");
+}
+
+fn print_transcription_next_actions(app: &NemoApp, material_id: &nemo_domain::MaterialId) {
+    let context = app.current_context().ok();
+    if let Some(context) = context {
+        if let Some(session_id) = context.session_id {
+            let session_reference = session_id.short_ref();
+            if let Ok(materials) = app.list_materials(None, Some(&session_id.to_string())) {
+                let remaining = materials
+                    .iter()
+                    .filter(|material| material.id != *material_id)
+                    .filter(|material| material.media_kind == MediaKind::Audio)
+                    .collect::<Vec<_>>();
+                if !remaining.is_empty() {
+                    println!("\nAutres audios à transcrire dans la séance {session_reference} :");
+                    for material in remaining.iter().take(5) {
+                        println!("  nemo transcribe {}", material.id.short_ref());
+                    }
+                }
+            }
+            println!("\nAprès validation, préparer le digest : nemo digest prepare {session_reference}");
+        }
+    }
 }
 
 fn emit<T: Serialize>(json: bool, value: &T) -> Result<()> {
@@ -3962,6 +4192,51 @@ fn emit<T: Serialize>(json: bool, value: &T) -> Result<()> {
         print!("{}", pretty::render_value(&value));
     }
     Ok(())
+}
+
+fn print_ingest_next_actions(app: &NemoApp, material: &nemo_domain::Material) {
+    let reference = material.id.short_ref();
+    print!("{}", pretty::heading("Étape suivante"));
+    match material.media_kind {
+        MediaKind::Pdf => {
+            println!("Extraire ce PDF : nemo extract {reference}");
+        }
+        MediaKind::Audio => {
+            println!("Transcrire cet audio : nemo transcribe {reference}");
+        }
+        _ => {
+            println!("Indexé comme ressource : nemo doc show {reference}");
+        }
+    }
+
+    if let Ok(context) = app.current_context() {
+        if let Some(session_id) = context.session_id {
+            let session_reference = session_id.short_ref();
+            if let Ok(materials) = app.list_materials(None, Some(&session_id.to_string())) {
+                let remaining = materials
+                    .iter()
+                    .filter(|candidate| candidate.id != material.id)
+                    .filter(|candidate| match material.media_kind {
+                        MediaKind::Audio => candidate.media_kind == MediaKind::Audio,
+                        MediaKind::Pdf => candidate.media_kind == MediaKind::Pdf,
+                        _ => false,
+                    })
+                    .collect::<Vec<_>>();
+                if !remaining.is_empty() {
+                    println!("Autres ressources de la séance {session_reference} :");
+                    for candidate in remaining.iter().take(5) {
+                        let action = match material.media_kind {
+                            MediaKind::Audio => "nemo transcribe",
+                            MediaKind::Pdf => "nemo extract",
+                            _ => "nemo doc show",
+                        };
+                        println!("  {} {}", action, candidate.id.short_ref());
+                    }
+                }
+            }
+            println!("Préparer le contexte de digest : nemo digest prepare {session_reference}");
+        }
+    }
 }
 
 fn validate_open_target(path: &Path) -> Result<PathBuf> {
@@ -4233,6 +4508,12 @@ fn apply_digest_profile_defaults(
 
 fn validate_default_value(key: &str, value: &str, registry: &ProviderRegistry) -> Result<()> {
     match key {
+        "vault.path" => {
+            let path = Path::new(value);
+            if !path.is_absolute() {
+                bail!("vault.path doit être un chemin absolu");
+            }
+        }
         "digest.provider" => {
             if registry.get(value).is_none() {
                 bail!("profil fournisseur `{value}` introuvable ; consulte `nemo config providers list`");
@@ -4334,6 +4615,7 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
                 "config_file": defaults_path.display().to_string(),
                 "configured": defaults.values.clone(),
                 "effective": {
+                    "vault.path": defaults.values.get("vault.path").cloned().unwrap_or_else(|| "non configuré".to_owned()),
                     "digest.provider": effective_provider.clone(),
                     "digest.model": defaults.values.get("digest.model").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.model.clone()).unwrap_or_else(|| "modèle du profil fournisseur".to_owned())),
                     "digest.temperature": defaults.values.get("digest.temperature").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.temperature.to_string()).unwrap_or_else(|| "0.2 (profil)".to_owned())),
@@ -4361,6 +4643,7 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
                     Some(value) => println!("Fournisseur digest effectif : {value} ({})", effective_provider["source"].as_str().unwrap_or("unknown")),
                     None => println!("Fournisseur digest effectif : non résolu — {}", effective_provider["detail"].as_str().unwrap_or("configure un default")),
                 }
+                println!("Vault effectif : {}", result["effective"]["vault.path"].as_str().unwrap_or("non configuré"));
                 println!("Digest : modèle {} · température {} · max tokens {} · timeout {} s",
                     result["effective"]["digest.model"].as_str().unwrap_or("—"),
                     result["effective"]["digest.temperature"].as_str().unwrap_or("—"),
@@ -4633,6 +4916,12 @@ fn run_setup_with_config_directory(
         timezone.as_deref().unwrap_or(nemo_app::DEFAULT_TIMEZONE),
         allow_non_empty_directory,
     )?;
+    let absolute_vault_path = vault_path.canonicalize()
+        .with_context(|| format!("résolution du chemin du vault {}", vault_path.display()))?;
+    let defaults_path = config_directory.join("defaults.toml");
+    let mut defaults = load_defaults(&defaults_path)?;
+    defaults.set("vault.path", &absolute_vault_path.to_string_lossy())?;
+    save_defaults(&defaults_path, &defaults)?;
 
     let providers_path = config_directory.join("providers.toml");
     let defaults_path = config_directory.join("defaults.toml");
@@ -4873,9 +5162,9 @@ fn prompt_provider_profile_from<R: BufRead, W: Write>(input: &mut R, output: &mu
     let base_url = (!base.is_empty()).then_some(base);
     let credential_default = default_credential_env(kind).unwrap_or("");
     let credential_prompt = if credential_default.is_empty() {
-        "Variable d'environnement contenant la clé API (facultatif)"
+        "Nom de variable d'environnement contenant la clé API (facultatif, pas la clé elle-même)"
     } else {
-        "Variable d'environnement contenant la clé API"
+        "Nom de variable d'environnement contenant la clé API (pas la clé elle-même)"
     };
     let credential = prompt_line_default_from(input, output, credential_prompt, credential_default)?;
     let credential_env = (!credential.is_empty()).then_some(credential);
@@ -4959,6 +5248,22 @@ fn prompt_and_store_provider_credential(profile_id: &str) -> Result<()> {
 fn default_vault_path() -> Option<PathBuf> {
     directories::ProjectDirs::from("org", "Nemo", "Nemo")
         .map(|directories| directories.data_dir().join("vault"))
+}
+
+fn resolve_vault_path(explicit: Option<PathBuf>) -> Result<Option<PathBuf>> {
+    if let Some(path) = explicit {
+        return Ok(Some(path));
+    }
+    let defaults_path = defaults_config_path()?;
+    let defaults = load_defaults(&defaults_path)?;
+    if let Some(path) = defaults.values.get("vault.path") {
+        let path = PathBuf::from(path);
+        if path.is_absolute() {
+            return Ok(Some(path));
+        }
+        bail!("vault.path doit être un chemin absolu : {}", path.display());
+    }
+    Ok(default_vault_path())
 }
 
 fn pdf_themes_directory() -> Result<PathBuf> {
@@ -5351,6 +5656,17 @@ mod tests {
     }
 
     #[test]
+    fn initialization_creates_an_empty_vault() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;
+        assert!(app.list_years()?.is_empty());
+        assert!(app.list_courses(None)?.is_empty());
+        assert!(app.list_sessions(None)?.is_empty());
+        assert!(app.list_materials(None, None)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn non_interactive_setup_creates_a_vault_without_requiring_an_ai_provider() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let vault_path = directory.path().join("vault");
@@ -5533,6 +5849,21 @@ mod tests {
         let output = String::from_utf8(output)?;
         assert!(output.contains("Choix invalide"));
         assert!(output.contains("Ollama local"));
+        Ok(())
+    }
+
+    #[test]
+    fn setup_interactive_gemini_prompt_distinguishes_environment_name_from_api_key() -> Result<(), Box<dyn std::error::Error>> {
+        let scripted = "2\n\ngemini-flash-latest\n\n\n";
+        let mut input = std::io::Cursor::new(scripted.as_bytes());
+        let mut output = Vec::new();
+        let options = super::prompt_provider_profile_from(&mut input, &mut output)?;
+        assert_eq!(options.kind, ProviderKind::Gemini);
+        assert_eq!(options.credential_env.as_deref(), Some("GEMINI_API_KEY"));
+        let output = String::from_utf8(output)?;
+        assert!(output.contains("Nom de variable d'environnement"));
+        assert!(output.contains("pas la clé elle-même"));
+        assert!(output.contains("[GEMINI_API_KEY]"));
         Ok(())
     }
 
@@ -5911,6 +6242,16 @@ mod tests {
             })
         }));
 
+        let tunnel_report = Cli::try_parse_from([
+            "nemo", "ingest", "add", "--upload", "--upload-tunnel",
+            "--source", "lab_report",
+        ])?;
+        assert!(matches!(tunnel_report.command, super::Command::Ingest {
+            command: super::IngestCommand::Add(super::IngestAddArgs {
+                upload: true, upload_tunnel: true, path: None, ..
+            })
+        }));
+
         let record = Cli::try_parse_from([
             "nemo", "ingest", "record", "--session", "01a1b163fd385b85",
             "--source", "professor_lecture", "--device", "alsa:default",
@@ -5923,6 +6264,12 @@ mod tests {
         ])?;
         assert!(matches!(record_without_source.command, super::Command::Ingest {
             command: super::IngestCommand::Record(super::IngestRecordArgs { source: None, .. })
+        }));
+        let record_from_context = Cli::try_parse_from([
+            "nemo", "ingest", "record",
+        ])?;
+        assert!(matches!(record_from_context.command, super::Command::Ingest {
+            command: super::IngestCommand::Record(super::IngestRecordArgs { session: None, .. })
         }));
 
         let recover = Cli::try_parse_from([
@@ -5939,6 +6286,19 @@ mod tests {
         assert!(matches!(import.command, super::Command::Ingest {
             command: super::IngestCommand::Recover(super::IngestRecoverArgs { import: Some(_), .. })
         }));
+        let discard = Cli::try_parse_from([
+            "nemo", "ingest", "discard", "01a1b163fd385b85",
+        ])?;
+        assert!(matches!(discard.command, super::Command::Ingest {
+            command: super::IngestCommand::Discard { capture_id }
+        } if capture_id == "01a1b163fd385b85"));
+        let remove = Cli::try_parse_from([
+            "nemo", "--yes", "doc", "remove", "01a1b163fd385b85",
+        ])?;
+        assert!(remove.yes);
+        assert!(matches!(remove.command, super::Command::Doc {
+            command: super::DocCommand::Remove { reference }
+        } if reference == "01a1b163fd385b85"));
         Ok(())
     }
 
@@ -6340,10 +6700,17 @@ mod tests {
         assert!(matches!(detach.command, super::Command::Topics {
             command: super::TopicsCommand::Detach(super::TopicTargetArgs { session: None, material: Some(_), .. })
         }));
-        assert!(Cli::try_parse_from(["nemo", "topics", "attach", "regularisation"]).is_err());
+        let attach_from_context = Cli::try_parse_from(["nemo", "topics", "attach", "regularisation"])?;
+        assert!(matches!(attach_from_context.command, super::Command::Topics {
+            command: super::TopicsCommand::Attach(super::TopicTargetArgs { session: None, material: None, .. })
+        }));
         assert!(Cli::try_parse_from(["nemo", "topics", "attach", "regularisation", "--session", "s", "--material", "m"]).is_err());
         let suggest = Cli::try_parse_from(["nemo", "topics", "suggest", "session-ref", "--provider", "local", "--model", "gemma4:e2b"])?;
         assert!(matches!(suggest.command, super::Command::Topics { command: super::TopicsCommand::Suggest { .. } }));
+        let suggest_from_context = Cli::try_parse_from(["nemo", "topics", "suggest"])?;
+        assert!(matches!(suggest_from_context.command, super::Command::Topics {
+            command: super::TopicsCommand::Suggest { session: None, .. }
+        }));
         let list = Cli::try_parse_from(["nemo", "topics", "suggestions", "--state", "pending"])?;
         assert!(matches!(list.command, super::Command::Topics { command: super::TopicsCommand::Suggestions { .. } }));
         assert!(matches!(Cli::try_parse_from(["nemo", "topics", "accept", "suggestion-ref"])?.command,
@@ -6537,6 +6904,11 @@ mod tests {
         let normalize = Cli::try_parse_from(["nemo", "audio", "normalize", "01a1b163fd385b85"])?;
         assert!(matches!(normalize.command, super::Command::Audio { command: super::AudioCommand::Normalize { .. } }));
 
+        let play_original = Cli::try_parse_from(["nemo", "audio", "play", "01a1b163fd385b85"])?;
+        assert!(matches!(play_original.command, super::Command::Audio { command: super::AudioCommand::Play { normalized: false, .. } }));
+        let play_normalized = Cli::try_parse_from(["nemo", "audio", "play", "01a1b163fd385b85", "--normalized"])?;
+        assert!(matches!(play_normalized.command, super::Command::Audio { command: super::AudioCommand::Play { normalized: true, .. } }));
+
         let transcribe = Cli::try_parse_from([
             "nemo",
             "transcribe",
@@ -6570,9 +6942,22 @@ mod tests {
         let super::Command::Transcript { command: super::TranscriptCommand::Edit(args) } = edit.command else {
             return Err("commande transcript edit attendue".into());
         };
-        assert_eq!(args.job_reference, "01a1b163fd385b85");
-        assert_eq!(args.run_reference, "01a1b163fd385b86");
+        assert_eq!(args.reference, "01a1b163fd385b85");
+        assert_eq!(args.legacy_run_reference.as_deref(), Some("01a1b163fd385b86"));
         assert_eq!(args.editor, Some(std::path::PathBuf::from("/usr/bin/nano")));
+        let by_material = Cli::try_parse_from([
+            "nemo",
+            "transcript",
+            "edit",
+            "01a1b163fd385b85",
+            "--editor",
+            "/usr/bin/nano",
+        ])?;
+        let super::Command::Transcript { command: super::TranscriptCommand::Edit(args) } = by_material.command else {
+            return Err("commande transcript edit par ressource attendue".into());
+        };
+        assert_eq!(args.reference, "01a1b163fd385b85");
+        assert_eq!(args.legacy_run_reference, None);
         Ok(())
     }
 }
