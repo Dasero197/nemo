@@ -3,8 +3,9 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::service::DigestPreparedPacket;
+use nemo_llm::{BudgetEngine, LocalTokenizer, ProviderProfile};
 
-use super::segmentation::{semantic_ranges, split_range_by_tokens};
+use super::segmentation::{semantic_ranges, split_range_by_token_counter, split_range_by_tokens};
 
 pub const DIGEST_PLAN_SCHEMA_VERSION: u32 = 1;
 pub const DIGEST_PLANNER_VERSION: &str = "semantic-map-plan-v1";
@@ -39,6 +40,7 @@ pub(crate) fn token_estimator_ratio(estimator: &str) -> Option<(u32, u32)> {
     if estimator == DIGEST_TOKEN_ESTIMATOR {
         return Some((1, 3));
     }
+
     let mut parts = estimator.strip_prefix("utf8_ratio_v1:")?.split(':');
     let numerator = parts.next()?.parse::<u32>().ok()?;
     let denominator = parts.next()?.parse::<u32>().ok()?;
@@ -46,6 +48,13 @@ pub(crate) fn token_estimator_ratio(estimator: &str) -> Option<(u32, u32)> {
         return None;
     }
     Some((numerator, denominator))
+}
+
+pub(crate) fn valid_token_estimator_id(estimator: &str) -> bool {
+    token_estimator_ratio(estimator).is_some()
+        || ["tiktoken_v1:", "huggingface_v1:", "sentencepiece_v1:"]
+            .iter()
+            .any(|prefix| estimator.strip_prefix(prefix).is_some_and(|value| !value.is_empty()))
 }
 
 pub(crate) fn estimate_tokens_for_bytes(bytes: usize, estimator: &str) -> Result<u64, String> {
@@ -57,6 +66,7 @@ pub(crate) fn estimate_tokens_for_bytes(bytes: usize, estimator: &str) -> Result
     Ok(scaled.saturating_add(u64::from(denominator) - 1) / u64::from(denominator))
 }
 
+#[cfg(test)]
 pub(crate) fn estimate_tokens_for_text(text: &str, estimator: &str) -> Result<u64, String> {
     estimate_tokens_for_bytes(text.len(), estimator)
 }
@@ -66,7 +76,7 @@ pub(crate) fn estimate_tokens_for_text(text: &str, estimator: &str) -> Result<u6
 pub(crate) fn estimate_work_unit_tokens_for_profile(
     packet: &DigestPreparedPacket,
     unit: &DigestWorkUnit,
-    estimator: &str,
+    profile: &ProviderProfile,
 ) -> Result<u64, String> {
     let chunks = packet
         .chunks
@@ -74,6 +84,7 @@ pub(crate) fn estimate_work_unit_tokens_for_profile(
         .map(|chunk| (chunk.chunk_id.as_str(), chunk))
         .collect::<std::collections::HashMap<_, _>>();
     let mut total = 0_u64;
+    let mut tokenizer = LocalTokenizer::new();
     for input in &unit.inputs {
         let chunk = chunks
             .get(input.chunk_id.as_str())
@@ -86,8 +97,9 @@ pub(crate) fn estimate_work_unit_tokens_for_profile(
             .content
             .get(start..end)
             .ok_or_else(|| format!("plage historique invalide pour le chunk `{}`", input.chunk_id))?;
+        let count = tokenizer.count_text(profile, content)?;
         total = total
-            .checked_add(estimate_tokens_for_text(content, estimator)?)
+            .checked_add(count.upper_bound)
             .ok_or_else(|| "estimation des plages Map débordée".to_owned())?;
     }
     Ok(total)
@@ -172,11 +184,106 @@ struct PlannedSpan {
 /// Construit un plan déterministe à partir du budget et de l'estimateur du profil actif.
 /// Les bornes référencent toujours le texte original ; aucun contenu source
 /// n'est dupliqué dans le plan.
+#[cfg(test)]
 pub fn build_digest_generation_plan(
     packet: &DigestPreparedPacket,
     packet_sha256: &str,
     configuration: DigestPlanConfiguration,
 ) -> Result<DigestGenerationPlan, String> {
+    let estimator = configuration.token_estimator.clone();
+    build_digest_generation_plan_with_counter(
+        packet,
+        packet_sha256,
+        configuration,
+        |text| estimate_tokens_for_text(text, &estimator),
+    )
+}
+
+#[cfg(test)]
+pub fn build_digest_generation_plan_for_profile(
+    packet: &DigestPreparedPacket,
+    packet_sha256: &str,
+    configuration: DigestPlanConfiguration,
+    profile: &ProviderProfile,
+) -> Result<DigestGenerationPlan, String> {
+    let mut tokenizer = LocalTokenizer::new();
+    build_digest_generation_plan_with_counter(packet, packet_sha256, configuration, |text| {
+        tokenizer.count_text(profile, text).map(|count| count.upper_bound)
+    })
+}
+
+pub fn build_digest_generation_plan_for_safe_requests(
+    packet: &DigestPreparedPacket,
+    packet_sha256: &str,
+    configuration: DigestPlanConfiguration,
+    profile: &ProviderProfile,
+) -> Result<DigestGenerationPlan, String> {
+    let mut low = 1_u32;
+    let mut high = configuration.target_content_tokens;
+    let mut best = None;
+    let mut tokenizer = LocalTokenizer::new();
+    while low <= high {
+        let target = low + (high - low) / 2;
+        let mut candidate_configuration = configuration.clone();
+        candidate_configuration.target_content_tokens = target;
+        let candidate = build_digest_generation_plan_with_counter(
+            packet,
+            packet_sha256,
+            candidate_configuration,
+            |text| {
+                tokenizer
+                    .count_text(profile, text)
+                    .map(|count| count.upper_bound)
+            },
+        )?;
+        let mut fits = !candidate.work_units.is_empty();
+        if fits {
+            for unit in &candidate.work_units {
+                let request = super::map::build_digest_map_request(packet, unit, profile)
+                    .map_err(|error| {
+                        format!(
+                            "construction de la requête Map `{}` : {error}",
+                            unit.work_unit_id
+                        )
+                    })?;
+                let (safe, _, _) = BudgetEngine::safe_structured_request_with_tokenizer(
+                    profile,
+                    &request,
+                    &mut tokenizer,
+                )?;
+                if !safe {
+                    fits = false;
+                    break;
+                }
+            }
+        }
+        if fits {
+            best = Some(candidate);
+            if target == u32::MAX {
+                break;
+            }
+            low = target + 1;
+        } else if target == 0 {
+            break;
+        } else {
+            high = target - 1;
+        }
+    }
+    best.ok_or_else(|| {
+        "aucune requête Map du paquet ne tient dans les budgets sûrs après comptabilisation du prompt et du schéma complets"
+            .to_owned()
+    })
+}
+
+fn build_digest_generation_plan_with_counter<F>(
+    packet: &DigestPreparedPacket,
+    packet_sha256: &str,
+    configuration: DigestPlanConfiguration,
+    mut count_upper_bound: F,
+) -> Result<DigestGenerationPlan, String>
+where
+    F: FnMut(&str) -> Result<u64, String>,
+{
     validate_configuration(&configuration)?;
     if packet.packet_id.trim().is_empty()
         || packet_sha256.len() != 64
@@ -203,22 +310,26 @@ pub fn build_digest_generation_plan(
         }
 
         for semantic_range in semantic_ranges(&chunk.content) {
-            let (token_numerator, token_denominator) = token_estimator_ratio(
-                &configuration.token_estimator,
-            )
-            .ok_or_else(|| "estimateur de tokens inconnu".to_owned())?;
-            for range in split_range_by_tokens(
-                &chunk.content,
-                semantic_range,
-                atomic_limit,
-                token_numerator,
-                token_denominator,
-            ) {
+            let ranges = if token_estimator_ratio(&configuration.token_estimator).is_some() {
+                let (numerator, denominator) = token_estimator_ratio(&configuration.token_estimator)
+                    .ok_or_else(|| "estimateur de tokens inconnu".to_owned())?;
+                split_range_by_tokens(
+                    &chunk.content, semantic_range, atomic_limit, numerator, denominator,
+                )
+            } else {
+                split_range_by_token_counter(
+                    &chunk.content,
+                    semantic_range,
+                    u64::from(atomic_limit),
+                    &mut count_upper_bound,
+                )?
+            };
+            for range in ranges {
                 let content =
                     chunk.content.get(range.start_byte..range.end_byte).ok_or_else(|| {
                         "une frontière de segmentation coupe un caractère UTF-8".to_owned()
                     })?;
-                let estimated_tokens = estimate_tokens_for_text(content, &configuration.token_estimator)?;
+                let estimated_tokens = count_upper_bound(content)?;
                 estimated_source_tokens = estimated_source_tokens
                     .checked_add(estimated_tokens)
                     .ok_or_else(|| "le total estimé de tokens déborde".to_owned())?;
@@ -329,7 +440,7 @@ pub fn build_digest_generation_plan(
 fn validate_configuration(configuration: &DigestPlanConfiguration) -> Result<(), String> {
     if configuration.target_content_tokens == 0
         || configuration.overlap_tokens >= configuration.target_content_tokens
-        || token_estimator_ratio(&configuration.token_estimator).is_none()
+        || !valid_token_estimator_id(&configuration.token_estimator)
     {
         return Err("configuration de segmentation invalide".to_owned());
     }
@@ -338,8 +449,9 @@ fn validate_configuration(configuration: &DigestPlanConfiguration) -> Result<(),
 
 #[cfg(test)]
 mod tests {
-    use super::{DigestPlanConfiguration, build_digest_generation_plan};
+    use super::{DigestPlanConfiguration, build_digest_generation_plan, build_digest_generation_plan_for_profile};
     use crate::service::{DigestContextChunk, DigestPreparedPacket};
+    use nemo_llm::{LocalTokenizer, ProviderKind, ProviderProfile, ProviderTokenizerBackend};
 
     fn packet(chunks: Vec<DigestContextChunk>) -> DigestPreparedPacket {
         DigestPreparedPacket {
@@ -503,5 +615,46 @@ mod tests {
         let configuration = DigestPlanConfiguration::default();
         assert!(configuration.target_content_tokens > configuration.overlap_tokens);
         assert!(configuration.token_estimator.starts_with("utf8_ratio_v1:"));
+    }
+
+    #[test]
+    fn profile_tokenizer_controls_maximal_map_segmentation() {
+        let content = "hello world this is a token-aware map segment. ".repeat(100);
+        let packet = packet(vec![chunk("tokenized", &content)]);
+        let mut profile = ProviderProfile::new(
+            "tokenizer-map".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "test-model".to_owned(),
+        );
+        profile.model_contract.tokenizer.backend = ProviderTokenizerBackend::Tiktoken;
+        profile.model_contract.tokenizer.encoding = Some("cl100k_base".to_owned());
+        profile.model_contract.tokenizer.uncertainty_percent = 0;
+        let configuration = DigestPlanConfiguration {
+            target_content_tokens: 32,
+            overlap_tokens: 0,
+            token_estimator: profile.digest_tokenizer_id(),
+        };
+        let Ok(plan) = build_digest_generation_plan_for_profile(
+            &packet,
+            &"d".repeat(64),
+            configuration,
+            &profile,
+        ) else {
+            panic!("le tokenizer du profil doit construire le plan");
+        };
+        let mut tokenizer = LocalTokenizer::new();
+        for unit in &plan.work_units {
+            let mut measured = 0_u64;
+            for input in &unit.inputs {
+                let start = usize::try_from(input.start_byte).unwrap_or(usize::MAX);
+                let end = usize::try_from(input.end_byte).unwrap_or(usize::MAX);
+                let count = tokenizer.count_text(&profile, &content[start..end])
+                    .unwrap_or_else(|error| panic!("{error}"));
+                measured = measured.saturating_add(count.upper_bound);
+            }
+            assert!(measured <= 32);
+            assert_eq!(measured, unit.estimated_content_tokens);
+        }
+        assert!(plan.work_units.len() > 1);
     }
 }

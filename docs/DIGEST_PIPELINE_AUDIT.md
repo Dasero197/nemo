@@ -1,5 +1,10 @@
 # Audit du pipeline Digest Map-Reduce — 20 novembre 2026
 
+> Cet audit décrit l'état historique du pipeline après les patches Digest 001–012.
+> Pour l'état actuel du moteur adaptatif (tokenizers locaux, comptabilité de
+> requêtes complètes, budgets sûrs et observabilité), voir
+> [Fournisseurs IA](./LLM_PROVIDERS.md) et le chapitre Digest du [README](../README.md).
+
 ## Périmètre et conclusion
 
 Cet audit porte sur les sources présentes après les incréments Digest 001 à 012 : segmentation et planification, contrats de fragments, exécution Map, checkpoints Map, Reduce hiérarchique, checkpoints Reduce, intégration au cas d'usage `run_digest`, retry/fallback, quotas runtime, reprise CLI et scénarios E2E.

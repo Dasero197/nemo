@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use nemo_llm::{
-    DIGEST_FRAGMENT_PROMPT_VERSION, DigestFragment, DigestFragmentArtifact,
+    BudgetEngine, DIGEST_FRAGMENT_PROMPT_VERSION, DigestFragment, DigestFragmentArtifact,
     DigestFragmentProcessingMetadata, LlmError, LlmProvider, ProviderProfile, StructuredRequest,
     StructuredResponse, digest_fragment_schema,
 };
@@ -344,6 +344,18 @@ where
         provider_profile,
         max_output_tokens,
     )?;
+    let (safe, accounting, budgets) =
+        BudgetEngine::safe_structured_request(provider_profile, &request)
+            .map_err(LlmError::InvalidRequest)?;
+    if !safe {
+        return Err(LlmError::InvalidRequest(format!(
+            "requête Map `{}` estimée à {} tokens (borne haute), hors du budget sûr d'entrée/sortie ({}/{})",
+            work_unit.work_unit_id,
+            accounting.upper_bound_total_tokens,
+            budgets.safe_input_tokens,
+            request.max_output_tokens,
+        )));
+    }
     let response = provider.generate_structured(&request)?;
     capture_response(&request, &response).map_err(|error| {
         LlmError::Provider(format!(
@@ -799,7 +811,9 @@ mod tests {
                     input_tokens: Some(100),
                     output_tokens: Some(50),
                     total_tokens: Some(150),
+                    reasoning_tokens: None,
                 }),
+                finish_reason: Some("stop".to_owned()),
             })
         }
     }

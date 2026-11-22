@@ -638,7 +638,9 @@ mod tests {
                 input_tokens: Some(4),
                 output_tokens: Some(3),
                 total_tokens: Some(7),
+                reasoning_tokens: None,
             }),
+            finish_reason: None,
         }
     }
 

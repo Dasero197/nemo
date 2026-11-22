@@ -51,6 +51,12 @@ est en cours ou a échoué.
   vie, sans fabriquer de progression numérique.
 - **Interrogation des versions** : les commandes de version FFmpeg, FFprobe et
   Whisper sont elles aussi observables et bornées par un timeout.
+- **Digest One-Shot et Map-Reduce** : `run` et `resume` publient les étapes de
+  résolution/validation du profil, chargement du paquet, comptage/planification,
+  appels provider, réutilisation des checkpoints, validation et persistance.
+  Dans un terminal, la CLI anime le spinner indépendamment des appels réseau et
+  conserve les quatre dernières étapes comme historique. Les événements ne
+  prétendent pas représenter un pourcentage global.
 
 Les pourcentages réellement reçus des moteurs sont persistés dans la progression
 SQLite des jobs. Les battements de vie sont des événements d'affichage éphémères :
@@ -58,6 +64,12 @@ ils ne sont pas écrits en base à chaque seconde afin d'éviter des écritures 
 inutiles. Le job conserve donc le dernier pourcentage durable, consultable avec
 `nemo jobs show`. La détection et la récupération automatiques d'un processus Nemo
 interrompu restent distinctes de ces événements de progression.
+
+Pour les digests, les événements sont affichés sur `stderr`. En terminal, une
+ligne de spinner reste active même pendant une requête provider synchrone ; en
+sortie redirigée, seuls les changements d'étape sont écrits. Avec `--json`, les
+événements sont des objets NDJSON sur `stderr`, séparés du résultat JSON sur
+`stdout`.
 
 ## Règle pour les nouveaux adaptateurs
 

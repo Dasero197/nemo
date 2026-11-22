@@ -28,8 +28,10 @@ pub use persistence::{
 };
 pub use planner::{
     DIGEST_TOKEN_ESTIMATOR, DigestGenerationPlan, DigestPlanConfiguration, DigestWorkUnit,
-    DigestWorkUnitInput, build_digest_generation_plan,
+    DigestWorkUnitInput, build_digest_generation_plan_for_safe_requests,
 };
+#[cfg(test)]
+pub(crate) use planner::build_digest_generation_plan;
 pub(crate) use planner::estimate_work_unit_tokens_for_profile;
 #[cfg(test)]
 pub(crate) use segmentation::split_semantic_text_by_chars;

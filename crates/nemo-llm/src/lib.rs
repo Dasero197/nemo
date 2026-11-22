@@ -13,6 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub mod adapters;
+pub mod adaptive;
 mod digest_fragment;
 mod fallback;
 pub mod providers;
@@ -29,13 +30,20 @@ pub use fallback::{FallbackProvider, ProviderRoute};
 pub use providers::{
     CredentialKeyringStatus, CredentialResolver, CredentialSource, DefaultSource, DefaultsRegistry,
     EnvironmentCredentialResolver, KeyringCredentialResolver, ProviderConfigError,
-    ProviderCredentialInspection, ProviderDigestBudgetRatios, ProviderDigestTokenBudgets,
-    ProviderKind, ProviderProfile, ProviderProtocol,
-    ProviderRegistry, ProviderRuntimeConfig, ResolvedDefault, delete_provider_credential,
+    ProviderContextAccounting, ProviderCredentialInspection, ProviderDigestBudgetRatios,
+    ProviderDigestTokenBudgets, ProviderKind, ProviderModelContract, ProviderMultimodalAccounting,
+    ProviderOutputEstimation, ProviderProfile, ProviderProtocol, ProviderRegistry, ProviderRequestAccounting,
+    ProviderRuntimeConfig, ProviderTokenCountingScope, ProviderTokenizerBackend,
+    ProviderTokenizerConfig, ResolvedDefault, delete_provider_credential,
     inspect_provider_credential, store_provider_credential,
 };
 pub use retry::{RetryPolicy, RetrySleeper, RetryStats, RetryingProvider};
 pub use runtime::{ManagedProvider, ProviderRuntimeManager, QuotaManagedProvider};
+pub use adaptive::{
+    AdaptiveUsageRecord, BudgetEngine, CanonicalPrompt, LocalTokenizer, PercentileStats,
+    PromptComponentAccounting, account_structured_request,
+    TokenCount, TokenPrecision, UsableBudgets, estimate_utf8, percentile_stats,
+};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -162,6 +170,8 @@ pub struct TokenUsage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
 }
 
 /// Réponse fournisseur conservée avant validation métier.
@@ -178,6 +188,8 @@ pub struct StructuredResponse {
     /// Corps brut du transport, si l'adaptateur peut le conserver.
     pub raw_response: Option<String>,
     pub usage: Option<TokenUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
 }
 
 impl StructuredResponse {
@@ -1294,6 +1306,7 @@ mod tests {
             output_text: "{}".to_owned(),
             raw_response: None,
             usage: None,
+            finish_reason: None,
         };
         assert!(response.validate_for("ollama", "gemma-local").is_ok());
         assert!(response.validate_for("other", "gemma-local").is_err());

@@ -12,6 +12,13 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 keyring.workspace = true
+sha2.workspace = true
+tokenizers.workspace = true
+tiktoken-rs.workspace = true
+sentencepiece-rs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

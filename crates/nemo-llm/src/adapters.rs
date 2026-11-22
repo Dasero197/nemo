@@ -273,6 +273,7 @@ impl ProviderAdapter {
                 usage_from_fields(
                     value["usage"]["input_tokens"].as_u64(),
                     value["usage"]["output_tokens"].as_u64(),
+                    value["usage"]["thinking_tokens"].as_u64(),
                 ),
             ),
             ProviderKind::Gemini => (
@@ -280,6 +281,7 @@ impl ProviderAdapter {
                 usage_from_fields(
                     value["usageMetadata"]["promptTokenCount"].as_u64(),
                     value["usageMetadata"]["candidatesTokenCount"].as_u64(),
+                    value["usageMetadata"]["thoughtsTokenCount"].as_u64(),
                 ),
             ),
             ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::LlamaCpp => (
@@ -287,6 +289,7 @@ impl ProviderAdapter {
                 usage_from_fields(
                     value["usage"]["prompt_tokens"].as_u64(),
                     value["usage"]["completion_tokens"].as_u64(),
+                    value["usage"]["completion_tokens_details"]["reasoning_tokens"].as_u64(),
                 ),
             ),
             ProviderKind::Ollama => (
@@ -300,6 +303,7 @@ impl ProviderAdapter {
                 usage_from_fields(
                     value["prompt_eval_count"].as_u64(),
                     value["eval_count"].as_u64(),
+                    None,
                 ),
             ),
         };
@@ -313,6 +317,7 @@ impl ProviderAdapter {
             output_text,
             raw_response: Some(raw),
             usage,
+            finish_reason: response_finish_reason(self.profile.kind, value).map(str::to_owned),
         };
         response.validate_for_profile(
             self.profile.kind.as_str(),
@@ -365,19 +370,23 @@ impl LlmProvider for ProviderAdapter {
 /// de sortie. Ces réponses ne doivent pas être présentées comme de simples JSON
 /// malformés : elles nécessitent un budget supérieur ou une unité plus petite.
 fn output_limit_finish_reason(kind: ProviderKind, value: &Value) -> Option<&str> {
-    let reason = match kind {
+    let reason = response_finish_reason(kind, value)?;
+    matches!(
+        reason.to_ascii_lowercase().as_str(),
+        "max_tokens" | "maxtokens" | "max_output_tokens" | "length"
+    )
+    .then_some(reason)
+}
+
+fn response_finish_reason(kind: ProviderKind, value: &Value) -> Option<&str> {
+    match kind {
         ProviderKind::Gemini => value["candidates"][0]["finishReason"].as_str(),
         ProviderKind::Anthropic => value["stop_reason"].as_str(),
         ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::LlamaCpp => {
             value["choices"][0]["finish_reason"].as_str()
         }
         ProviderKind::Ollama => value["done_reason"].as_str(),
-    }?;
-    matches!(
-        reason.to_ascii_lowercase().as_str(),
-        "max_tokens" | "maxtokens" | "max_output_tokens" | "length"
-    )
-    .then_some(reason)
+    }
 }
 
 /// Produit le sous-ensemble de schéma accepté par le protocole du fournisseur.
@@ -682,7 +691,11 @@ fn non_empty_output(output: String) -> Result<String, LlmError> {
     }
 }
 
-fn usage_from_fields(input: Option<u64>, output: Option<u64>) -> Option<TokenUsage> {
+fn usage_from_fields(
+    input: Option<u64>,
+    output: Option<u64>,
+    reasoning: Option<u64>,
+) -> Option<TokenUsage> {
     if input.is_none() && output.is_none() {
         return None;
     }
@@ -690,6 +703,7 @@ fn usage_from_fields(input: Option<u64>, output: Option<u64>) -> Option<TokenUsa
         input_tokens: input,
         output_tokens: output,
         total_tokens: input.zip(output).map(|(input, output)| input.saturating_add(output)),
+        reasoning_tokens: reasoning,
     })
 }
 

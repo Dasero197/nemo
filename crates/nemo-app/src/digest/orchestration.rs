@@ -11,9 +11,11 @@ use std::{
 };
 
 use chrono::Utc;
+use nemo_core::{ExecutionProgress, ProgressCallback};
 use nemo_llm::{
-    DigestDraft, DigestEvidenceSource, DigestFragmentArtifact, LlmProvider, ProviderDigestTokenBudgets,
-    ProviderProfile, TokenUsage,
+    BudgetEngine, DigestDraft, DigestEvidenceSource, DigestFragmentArtifact, LocalTokenizer, LlmProvider,
+    ProviderDigestTokenBudgets, ProviderProfile, StructuredRequest, TokenUsage,
+    account_structured_request,
 };
 use nemo_vault::Vault;
 use serde::Serialize;
@@ -24,7 +26,8 @@ use crate::service::DigestPreparedPacket;
 
 use super::{
     DigestGenerationPlan, DigestPipelineStore, DigestReduceConfiguration, DigestReduceLevelStore,
-    build_digest_reduce_plan, execute_digest_map_unit_with_output_budget_and_capture,
+    build_digest_reduce_plan, build_digest_reduce_request,
+    execute_digest_map_unit_with_output_budget_and_capture,
     execute_digest_reduce_unit_with_output_budget_and_capture, DigestMapExecutionOptions,
     DigestReduceExecutionOptions,
     finalize_digest_fragments,
@@ -62,7 +65,7 @@ pub struct DigestMapReduceOutput {
 }
 
 /// Entrées empruntées nécessaires à une exécution Map-Reduce complète.
-pub struct DigestMapReduceInput<'a> {
+pub struct DigestMapReduceInput<'a, 'progress> {
     pub vault: &'a Vault,
     pub run_directory: &'a Path,
     pub packet: &'a DigestPreparedPacket,
@@ -70,6 +73,7 @@ pub struct DigestMapReduceInput<'a> {
     pub evidence_sources: &'a [DigestEvidenceSource],
     pub provider_profile: &'a ProviderProfile,
     pub provider: &'a dyn LlmProvider,
+    pub progress: &'progress mut ProgressCallback<'progress>,
     /// Budgets calculés à partir du profil provider actif ; ils ne sont jamais
     /// définis par l'orchestrateur et restent identiques pour tous les protocoles.
     pub budgets: ProviderDigestTokenBudgets,
@@ -112,7 +116,7 @@ pub fn select_digest_generation_mode(
 /// Le plan fourni doit déjà avoir été calculé à partir du paquet chargé et de son
 /// empreinte. Les résultats Map sont checkpointés avant toute consolidation.
 pub fn execute_digest_map_reduce(
-    input: DigestMapReduceInput<'_>,
+    input: DigestMapReduceInput<'_, '_>,
 ) -> Result<DigestMapReduceOutput, String> {
     let DigestMapReduceInput {
         vault,
@@ -122,6 +126,7 @@ pub fn execute_digest_map_reduce(
         evidence_sources,
         provider_profile,
         provider,
+        progress,
         budgets,
         reduce_configuration,
     } = input;
@@ -161,6 +166,10 @@ pub fn execute_digest_map_reduce(
     // Index incrémental : si un appel échoue avant la fin du pipeline, les
     // réponses déjà reçues restent accessibles depuis le dossier du run.
     let mut captured_response_entries = Vec::<Value>::new();
+    progress(ExecutionProgress::activity(format!(
+        "Map — {} unité(s) à traiter",
+        plan.work_units.len()
+    )));
 
     // Les unités Map déjà validées sont réutilisées après revalidation de leurs
     // preuves contre la requête réellement persistée. Si un ancien fragment
@@ -168,13 +177,18 @@ pub fn execute_digest_map_reduce(
     // régénéré ; les autres unités validées restent intactes.
     for unit in &plan.work_units {
         if store.map_unit_succeeded(&unit.work_unit_id)? {
+            progress(ExecutionProgress::activity(format!(
+                "Map {}/{} — checkpoint réutilisé",
+                unit.sequence,
+                plan.work_units.len()
+            )));
             match store.load_map_execution_metadata(&unit.work_unit_id, packet) {
                 Ok(_) => continue,
                 Err(error) if is_recoverable_map_evidence_error(&error) => {
                     let current_estimate = super::planner::estimate_work_unit_tokens_for_profile(
                         packet,
                         unit,
-                        &provider_profile.digest_budget_ratios.token_estimator_id(),
+                        provider_profile,
                     )?;
                     if current_estimate > u64::from(budgets.map_input_tokens) {
                         return Err(format!(
@@ -208,7 +222,7 @@ pub fn execute_digest_map_reduce(
         let current_estimate = super::planner::estimate_work_unit_tokens_for_profile(
             packet,
             unit,
-            &provider_profile.digest_budget_ratios.token_estimator_id(),
+            provider_profile,
         )?;
         if current_estimate > u64::from(budgets.map_input_tokens) {
             return Err(format!(
@@ -218,7 +232,13 @@ pub fn execute_digest_map_reduce(
         }
         let mut output_budget = budgets.map_output_tokens;
         let (execution, completed_attempt) = loop {
+            progress(ExecutionProgress::activity(format!(
+                "Map {}/{} — appel fournisseur, tentative de sortie à {output_budget} tokens",
+                unit.sequence,
+                plan.work_units.len()
+            )));
             let started_at = Utc::now().to_rfc3339();
+            let request_started = std::time::Instant::now();
             let attempt = store.begin_map_attempt(&unit.work_unit_id, &started_at).map_err(|error| {
                 format!("initialisation de l'unité Map `{}` : {error}", unit.work_unit_id)
             })?;
@@ -246,8 +266,11 @@ pub fn execute_digest_map_reduce(
                     let response_sha256 = sha256_hex(&response_bytes);
                     vault.write_atomic(&raw_response_relative, &response_bytes)
                         .map_err(|error| format!("persistance de la réponse brute Map : {error}"))?;
+                    let estimated_input_tokens =
+                        request_input_upper_bound_tokens(request, provider_profile)?;
                     captured_response_entries.push(json!({
                         "stage": "map",
+                        "content_type": "source_text",
                         "work_unit_id": unit.work_unit_id,
                         "attempt": attempt,
                         "provider_id": response.provider_id,
@@ -255,6 +278,17 @@ pub fn execute_digest_map_reduce(
                             .unwrap_or_else(|| provider_profile.id.clone()),
                         "model": response.model,
                         "prompt_version": request.prompt_version,
+                        "estimated_input_tokens": estimated_input_tokens,
+                        "reported_input_tokens": response.usage.and_then(|usage| usage.input_tokens),
+                        "actual_output_tokens": response.usage.and_then(|usage| usage.output_tokens),
+                        "reasoning_tokens": response.usage.and_then(|usage| usage.reasoning_tokens),
+                        "duration_ms": u64::try_from(request_started.elapsed().as_millis())
+                            .unwrap_or(u64::MAX),
+                        "finish_reason": response.finish_reason,
+                        "requested_budget_tokens": request.max_output_tokens,
+                        "provider": response.provider_id,
+                        "model": response.model,
+                        "tokenizer_version": provider_profile.digest_tokenizer_id(),
                         "usage": response.usage,
                         "response_path": path_string(&raw_response_relative),
                         "response_sha256": response_sha256,
@@ -281,6 +315,43 @@ pub fn execute_digest_map_reduce(
                     if !is_digest_output_truncation(&error) {
                         return Err(format!("échec de l'unité Map `{}` : {error}", unit.work_unit_id));
                     }
+                    let request = super::map::build_digest_map_request_with_output_budget(
+                        packet,
+                        unit,
+                        provider_profile,
+                        output_budget,
+                    )
+                    .map_err(|request_error| {
+                        format!(
+                            "reconstruction de la requête Map tronquée `{}` : {request_error}",
+                            unit.work_unit_id
+                        )
+                    })?;
+                    captured_response_entries.push(json!({
+                        "stage": "map",
+                        "content_type": "source_text",
+                        "work_unit_id": unit.work_unit_id,
+                        "attempt": attempt,
+                        "provider": provider.id(),
+                        "provider_profile_id": provider_profile.id,
+                        "model": request.model,
+                        "prompt_version": request.prompt_version,
+                        "estimated_input_tokens": request_input_upper_bound_tokens(&request, provider_profile)?,
+                        "reported_input_tokens": null,
+                        "actual_output_tokens": null,
+                        "reasoning_tokens": null,
+                        "duration_ms": u64::try_from(request_started.elapsed().as_millis())
+                            .unwrap_or(u64::MAX),
+                        "finish_reason": "MAX_TOKENS",
+                        "requested_budget_tokens": output_budget,
+                        "tokenizer_version": provider_profile.digest_tokenizer_id(),
+                        "failed_attempt": true,
+                    }));
+                    persist_partial_response_index(
+                        vault,
+                        run_directory,
+                        &captured_response_entries,
+                    )?;
                     let next_budget = output_budget
                         .saturating_mul(budgets.output_escalation_multiplier)
                         .min(budgets.map_output_retry_cap);
@@ -302,6 +373,11 @@ pub fn execute_digest_map_reduce(
                     unit.work_unit_id, completed_attempt,
                 )
             })?;
+        progress(ExecutionProgress::activity(format!(
+            "Map {}/{} — résultat validé",
+            unit.sequence,
+            plan.work_units.len()
+        )));
     }
 
     // Reconstruit les index depuis les artefacts persistés, y compris ceux
@@ -334,6 +410,7 @@ pub fn execute_digest_map_reduce(
         let response_sha256 = sha256_hex(&response_bytes);
         let response_path = attempt_directory.join("response.json");
         let usage = response.usage;
+        let estimated_input_tokens = request_input_upper_bound_tokens(&request, provider_profile)?;
         usages.push(usage);
         response_entries.push(ResponseIndexEntry {
             stage: "map".to_owned(),
@@ -353,6 +430,8 @@ pub fn execute_digest_map_reduce(
             "attempt": attempt,
             "artifact_attempt": artifact_attempt,
             "max_output_tokens": request.max_output_tokens,
+            "estimated_input_tokens": estimated_input_tokens,
+            "budget_decision": "full_structured_request_within_safe_profile_budget",
             "attempt_metadata_matches_checkpoint": artifact_attempt == attempt,
             "request_path": path_string(&attempt_directory.join("request.json")),
             "response_path": path_string(&response_path),
@@ -398,12 +477,13 @@ pub fn execute_digest_map_reduce(
                 "inspection du plan Reduce niveau {reduce_level_count} : {error}"
             )),
         };
-        let maximum_reduce_input = maximum_reduce_input_tokens(provider_profile, budgets)?;
+        let maximum_reduce_input = maximum_reduce_input_tokens(provider_profile)?;
 
         // Un niveau neuf peut accroître son budget cible jusqu'au besoin réel
         // des fragments, mais uniquement dans la capacité d'entrée sûre du
         // provider. Les plans déjà persistés restent strictement immuables.
         if !persisted_plan_exists {
+            level_configuration.target_input_tokens = maximum_reduce_input;
             let largest_fragment = maximum_fragment_estimated_tokens(
                 &fragments,
                 &level_configuration.token_estimator,
@@ -447,6 +527,17 @@ pub fn execute_digest_map_reduce(
                 }
             }
         }
+        if !persisted_plan_exists {
+            let (fitted_plan, fitted_configuration) = fit_reduce_plan_to_requests(
+                &packet.session_title,
+                &fragments,
+                reduce_level_count,
+                level_configuration.clone(),
+                provider_profile,
+            )?;
+            reduce_plan = fitted_plan;
+            level_configuration = fitted_configuration;
+        }
         if reduce_plan.units.is_empty() {
             let smallest_pair = minimum_adjacent_pair_estimated_tokens(
                 &fragments,
@@ -469,11 +560,9 @@ pub fn execute_digest_map_reduce(
                 maximum_reduce_input,
             ));
         }
-        let reduce_output_retry_cap = reduce_output_retry_cap_for_level(
-            provider_profile,
-            budgets,
-            level_configuration.target_input_tokens,
-        )?;
+        let reduce_output_retry_cap = budgets
+            .reduce_output_retry_cap
+            .min(budgets.max_supported_output_tokens);
         let reduce_initial_output_budget = budgets.reduce_output_tokens.min(reduce_output_retry_cap);
         let mut level_store = DigestReduceLevelStore::open_or_create(
             vault,
@@ -493,6 +582,10 @@ pub fn execute_digest_map_reduce(
             .map(|artifact| (artifact.fragment.fragment_id.clone(), artifact.clone()))
             .collect::<HashMap<_, _>>();
         let mut replacements = HashMap::<String, DigestFragmentArtifact>::new();
+        progress(ExecutionProgress::activity(format!(
+            "Reduce niveau {reduce_level_count} — {} groupe(s)",
+            reduce_plan.units.len()
+        )));
 
         for passthrough_id in &reduce_plan.passthrough_fragment_ids {
             let artifact = fragments_by_id.get(passthrough_id).ok_or_else(|| {
@@ -502,6 +595,11 @@ pub fn execute_digest_map_reduce(
         }
 
         for unit in &reduce_plan.units {
+            progress(ExecutionProgress::activity(format!(
+                "Reduce niveau {reduce_level_count}, groupe {}/{}",
+                unit.sequence,
+                reduce_plan.units.len()
+            )));
             let children = unit
                 .children
                 .iter()
@@ -524,7 +622,12 @@ pub fn execute_digest_map_reduce(
                 }
                 let mut output_budget = reduce_initial_output_budget;
                 let (execution, completed_attempt) = loop {
+                    progress(ExecutionProgress::activity(format!(
+                        "Reduce niveau {reduce_level_count}, groupe {} — appel fournisseur à {output_budget} tokens de sortie",
+                        unit.sequence
+                    )));
                     let recorded_at = Utc::now().to_rfc3339();
+                    let request_started = std::time::Instant::now();
                     let attempt = level_store.begin_attempt(&unit.work_unit_id, &recorded_at).map_err(
                         |error| {
                             format!(
@@ -557,8 +660,11 @@ pub fn execute_digest_map_reduce(
                             let response_sha256 = sha256_hex(&response_bytes);
                             vault.write_atomic(&raw_response_relative, &response_bytes)
                                 .map_err(|error| format!("persistance de la réponse brute Reduce : {error}"))?;
+                            let estimated_input_tokens =
+                                request_input_upper_bound_tokens(request, provider_profile)?;
                             captured_response_entries.push(json!({
                                 "stage": "reduce",
+                                "content_type": "serialized_fragments",
                                 "level": reduce_level_count,
                                 "work_unit_id": unit.work_unit_id,
                                 "attempt": attempt,
@@ -567,6 +673,17 @@ pub fn execute_digest_map_reduce(
                                     .unwrap_or_else(|| provider_profile.id.clone()),
                                 "model": response.model,
                                 "prompt_version": request.prompt_version,
+                                "estimated_input_tokens": estimated_input_tokens,
+                                "reported_input_tokens": response.usage.and_then(|usage| usage.input_tokens),
+                                "actual_output_tokens": response.usage.and_then(|usage| usage.output_tokens),
+                                "reasoning_tokens": response.usage.and_then(|usage| usage.reasoning_tokens),
+                                "duration_ms": u64::try_from(request_started.elapsed().as_millis())
+                                    .unwrap_or(u64::MAX),
+                                "finish_reason": response.finish_reason,
+                                "requested_budget_tokens": request.max_output_tokens,
+                                "provider": response.provider_id,
+                                "model": response.model,
+                                "tokenizer_version": provider_profile.digest_tokenizer_id(),
                                 "usage": response.usage,
                                 "response_path": path_string(&raw_response_relative),
                                 "response_sha256": response_sha256,
@@ -596,6 +713,44 @@ pub fn execute_digest_map_reduce(
                                     unit.work_unit_id, reduce_level_count
                                 ));
                             }
+                            let request = build_digest_reduce_request(
+                                &packet.session_title,
+                                unit,
+                                &children,
+                                provider_profile,
+                            )
+                            .map_err(|request_error| {
+                                format!(
+                                    "reconstruction de la requête Reduce tronquée `{}` : {request_error}",
+                                    unit.work_unit_id
+                                )
+                            })?;
+                            captured_response_entries.push(json!({
+                                "stage": "reduce",
+                                "content_type": "serialized_fragments",
+                                "level": reduce_level_count,
+                                "work_unit_id": unit.work_unit_id,
+                                "attempt": attempt,
+                                "provider": provider.id(),
+                                "provider_profile_id": provider_profile.id,
+                                "model": request.model,
+                                "prompt_version": request.prompt_version,
+                                "estimated_input_tokens": request_input_upper_bound_tokens(&request, provider_profile)?,
+                                "reported_input_tokens": null,
+                                "actual_output_tokens": null,
+                                "reasoning_tokens": null,
+                                "duration_ms": u64::try_from(request_started.elapsed().as_millis())
+                                    .unwrap_or(u64::MAX),
+                                "finish_reason": "MAX_TOKENS",
+                                "requested_budget_tokens": output_budget,
+                                "tokenizer_version": provider_profile.digest_tokenizer_id(),
+                                "failed_attempt": true,
+                            }));
+                            persist_partial_response_index(
+                                vault,
+                                run_directory,
+                                &captured_response_entries,
+                            )?;
                             let next_budget = output_budget
                                 .saturating_mul(budgets.output_escalation_multiplier)
                                 .min(reduce_output_retry_cap);
@@ -621,6 +776,10 @@ pub fn execute_digest_map_reduce(
                         reduce_level_count,
                         completed_attempt,
                     ))?;
+                progress(ExecutionProgress::activity(format!(
+                    "Reduce niveau {reduce_level_count}, groupe {} — résultat validé",
+                    unit.sequence
+                )));
             }
 
             // Recharge la sortie validée depuis le disque, même après un appel
@@ -648,6 +807,8 @@ pub fn execute_digest_map_reduce(
             let response_sha256 = sha256_hex(&response_bytes);
             let response_path = attempt_directory.join("response.json");
             let usage = response.usage;
+            let estimated_input_tokens =
+                request_input_upper_bound_tokens(&request, provider_profile)?;
             response_entries.push(ResponseIndexEntry {
                 stage: "reduce".to_owned(),
                 work_unit_id: unit.work_unit_id.clone(),
@@ -668,6 +829,22 @@ pub fn execute_digest_map_reduce(
                 "attempt": attempt,
                 "input_budget_tokens": budgets.reduce_input_tokens,
                 "reduce_plan_budget_tokens": level_configuration.target_input_tokens,
+                "estimated_input_tokens": estimated_input_tokens,
+                "predicted_output_tokens": unit
+                    .estimated_input_tokens
+                    .saturating_mul(u64::from(
+                        provider_profile
+                            .model_contract
+                            .output_estimation
+                            .expected_output_percent_of_input,
+                    ))
+                    .saturating_mul(
+                        100_u64.saturating_add(u64::from(
+                            provider_profile.model_contract.max_estimation_error_percent,
+                        )),
+                    )
+                    / 10_000,
+                "grouping_reason": "largest_adjacent_group_within_safe_request_and_output_estimate",
                 "max_output_tokens": request.max_output_tokens,
                 "max_output_capacity_tokens": budgets.max_supported_output_tokens,
                 "request_path": path_string(&attempt_directory.join("request.json")),
@@ -751,6 +928,7 @@ pub fn execute_digest_map_reduce(
         "artifact_kind": "digest_map_reduce_response_index",
         "orchestrator_version": DIGEST_MAP_REDUCE_ORCHESTRATOR_VERSION,
         "responses": response_entries,
+        "attempts": captured_response_entries,
         "reduce_levels": reduce_level_summaries,
     });
     let _request_index_bytes =
@@ -776,52 +954,8 @@ pub fn execute_digest_map_reduce(
 }
 
 
-fn maximum_reduce_input_tokens(
-    provider_profile: &ProviderProfile,
-    budgets: ProviderDigestTokenBudgets,
-) -> Result<u32, String> {
-    let context = provider_profile.max_context_tokens.ok_or_else(|| {
-        format!("le profil `{}` ne déclare pas sa capacité de contexte", provider_profile.id)
-    })?;
-    let overhead_divisor = provider_profile.digest_budget_ratios.context_overhead_divisor;
-    if overhead_divisor == 0 {
-        return Err(format!("ratio de surcoût invalide pour le profil `{}`", provider_profile.id));
-    }
-    let reserved_overhead = context / overhead_divisor;
-    Ok(context
-        .saturating_sub(reserved_overhead)
-        .saturating_sub(budgets.reduce_output_tokens))
-}
-
-fn reduce_output_retry_cap_for_level(
-    provider_profile: &ProviderProfile,
-    budgets: ProviderDigestTokenBudgets,
-    input_tokens: u32,
-) -> Result<u32, String> {
-    let context = provider_profile.max_context_tokens.ok_or_else(|| {
-        format!("le profil `{}` ne déclare pas sa capacité de contexte", provider_profile.id)
-    })?;
-    let ratios = &provider_profile.digest_budget_ratios;
-    if ratios.context_overhead_divisor == 0 || ratios.reduce_output_group_balance_divisor == 0 {
-        return Err(format!("ratios Reduce invalides pour le profil `{}`", provider_profile.id));
-    }
-    let reserved_overhead = context / ratios.context_overhead_divisor;
-    let context_remaining = context
-        .saturating_sub(reserved_overhead)
-        .saturating_sub(input_tokens);
-    let group_balance_cap = input_tokens / ratios.reduce_output_group_balance_divisor;
-    let cap = budgets
-        .max_supported_output_tokens
-        .min(context_remaining)
-        .min(group_balance_cap);
-    if cap < budgets.reduce_output_tokens {
-        return Err(format!(
-            "le budget d'entrée Reduce de {input_tokens} tokens ne laisse pas le budget de sortie initial {} tokens dans le profil `{}`",
-            budgets.reduce_output_tokens,
-            provider_profile.id,
-        ));
-    }
-    Ok(cap)
+fn maximum_reduce_input_tokens(provider_profile: &ProviderProfile) -> Result<u32, String> {
+    BudgetEngine::usable(provider_profile).map(|budgets| budgets.safe_input_tokens)
 }
 
 fn persist_partial_response_index(
@@ -836,11 +970,11 @@ fn persist_partial_response_index(
         "schema_version": 1,
         "artifact_kind": "digest_map_reduce_response_index",
         "orchestrator_version": DIGEST_MAP_REDUCE_ORCHESTRATOR_VERSION,
-        // Les réponses précédentes sont conservées individuellement dans leurs
-        // dossiers de tentative ; l'index partiel ne recopie que la dernière
-        // référence pour éviter une réécriture quadratique sur les gros digests.
+        // Les réponses brutes restent dans leurs dossiers de tentative ; seul
+        // l'index de métadonnées est recopié afin de préserver l'usage de chaque appel.
         "responses": [latest_response],
         "captured_response_count": responses.len(),
+        "attempts": responses,
         "response_artifacts_root": path_string(&run_directory.join("pipeline")),
         "reduce_levels": [],
         "partial": true,
@@ -909,6 +1043,112 @@ fn sum_token_usage(usages: &[Option<TokenUsage>]) -> Option<TokenUsage> {
         input_tokens: sum_field(|usage| usage.input_tokens),
         output_tokens: sum_field(|usage| usage.output_tokens),
         total_tokens: sum_field(|usage| usage.total_tokens),
+        reasoning_tokens: sum_field(|usage| usage.reasoning_tokens),
+    })
+}
+
+fn request_input_upper_bound_tokens(
+    request: &StructuredRequest,
+    profile: &ProviderProfile,
+) -> Result<u64, String> {
+    Ok(account_structured_request(request, profile)?.upper_bound_total_tokens)
+}
+
+fn fit_reduce_plan_to_requests(
+    session_title: &str,
+    fragments: &[DigestFragmentArtifact],
+    level: u32,
+    configuration: DigestReduceConfiguration,
+    profile: &ProviderProfile,
+) -> Result<(super::DigestReducePlan, DigestReduceConfiguration), String> {
+    let largest_fragment = maximum_fragment_estimated_tokens(
+        fragments,
+        &configuration.token_estimator,
+    )?;
+    let mut low = u32::try_from(largest_fragment)
+        .map_err(|_| "taille minimale du fragment Reduce non représentable".to_owned())?
+        .max(1);
+    let mut high = configuration.target_input_tokens;
+    let mut best = None;
+    let mut tokenizer = LocalTokenizer::new();
+    while low <= high {
+        let target = low + (high - low) / 2;
+        let mut candidate_configuration = configuration.clone();
+        candidate_configuration.target_input_tokens = target;
+        let candidate =
+            build_digest_reduce_plan(fragments, level, candidate_configuration.clone())?;
+        let mut fits = !candidate.units.is_empty();
+        if fits {
+            for unit in &candidate.units {
+                let children = unit
+                    .children
+                    .iter()
+                    .map(|child| {
+                        fragments
+                            .iter()
+                            .find(|artifact| {
+                                artifact.fragment.fragment_id == child.fragment_id
+                            })
+                            .cloned()
+                            .ok_or_else(|| {
+                                format!(
+                                    "fragment enfant absent du plan Reduce : `{}`",
+                                    child.fragment_id
+                                )
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let request = build_digest_reduce_request(
+                    session_title,
+                    unit,
+                    &children,
+                    profile,
+                )
+                .map_err(|error| {
+                    format!(
+                        "construction de la requête Reduce `{}` : {error}",
+                        unit.work_unit_id
+                    )
+                })?;
+                let (safe, _, _) = BudgetEngine::safe_structured_request_with_tokenizer(
+                    profile,
+                    &request,
+                    &mut tokenizer,
+                )?;
+                let expected_output_percent = u64::from(
+                    profile
+                        .model_contract
+                        .output_estimation
+                        .expected_output_percent_of_input,
+                );
+                let output_uncertainty = u64::from(profile.model_contract.max_estimation_error_percent);
+                let predicted_output = unit
+                    .estimated_input_tokens
+                    .saturating_mul(expected_output_percent)
+                    .saturating_mul(100_u64.saturating_add(output_uncertainty))
+                    / 10_000;
+                if !safe || predicted_output > u64::from(request.max_output_tokens) {
+                    fits = false;
+                    break;
+                }
+            }
+        }
+        if fits {
+            best = Some((candidate, candidate_configuration));
+            if target == u32::MAX {
+                break;
+            }
+            low = target + 1;
+        } else if target == 0 {
+            break;
+        } else {
+            high = target - 1;
+        }
+    }
+    best.ok_or_else(|| {
+        format!(
+            "aucun groupe Reduce du niveau {level} ne tient dans les budgets sûrs après comptabilisation des prompts complets; il faut réduire la taille des unités Map ou la sortie estimée du profil"
+        )
     })
 }
 
@@ -1166,9 +1406,12 @@ pub fn validate_existing_digest_reduce_checkpoints(
 #[cfg(test)]
 mod tests {
     use super::{
-        DigestGenerationMode, is_recoverable_map_evidence_error,
-        is_digest_output_truncation, select_digest_generation_mode,
+        DigestGenerationMode, is_recoverable_map_evidence_error, is_digest_output_truncation,
+        persist_partial_response_index, select_digest_generation_mode,
     };
+    use nemo_vault::Vault;
+    use serde_json::json;
+    use std::path::Path;
 
     #[test]
     fn generation_mode_uses_provider_derived_one_shot_budget() {
@@ -1209,5 +1452,55 @@ mod tests {
         ));
         assert!(is_digest_output_truncation(&"JSON de fragment Reduce incomplet".to_owned()));
         assert!(!is_digest_output_truncation(&"quota dépassé".to_owned()));
+    }
+
+    #[test]
+    fn partial_response_index_preserves_all_usage_attempt_metadata()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path().join("vault"), "UTC")?;
+        let run_directory = Path::new(".nemo/digests/runs/test");
+        vault.ensure_directory(run_directory)?;
+        let attempts = vec![
+            json!({
+                "stage": "reduce",
+                "content_type": "serialized_fragments",
+                "estimated_input_tokens": 120,
+                "reported_input_tokens": 100,
+                "actual_output_tokens": 64,
+                "reasoning_tokens": null,
+                "duration_ms": 25,
+                "finish_reason": "MAX_TOKENS",
+                "requested_budget_tokens": 64,
+                "provider": "openai-compatible",
+                "model": "test-model",
+                "tokenizer_version": "test-tokenizer-v1",
+            }),
+            json!({
+                "stage": "reduce",
+                "content_type": "serialized_fragments",
+                "estimated_input_tokens": 120,
+                "reported_input_tokens": null,
+                "actual_output_tokens": null,
+                "reasoning_tokens": null,
+                "duration_ms": 30,
+                "finish_reason": "MAX_TOKENS",
+                "requested_budget_tokens": 128,
+                "provider": "openai-compatible",
+                "model": "test-model",
+                "tokenizer_version": "test-tokenizer-v1",
+                "failed_attempt": true,
+            }),
+        ];
+
+        persist_partial_response_index(&vault, run_directory, &attempts)?;
+
+        let index_path = vault.resolve_relative(run_directory.join("raw-response.json"))?;
+        let index: serde_json::Value = serde_json::from_slice(&std::fs::read(index_path)?)?;
+        assert_eq!(index["attempts"].as_array().map(Vec::len), Some(2));
+        assert_eq!(index["captured_response_count"].as_u64(), Some(2));
+        assert_eq!(index["responses"].as_array().map(Vec::len), Some(1));
+        assert!(index["attempts"][0].get("user_prompt").is_none());
+        Ok(())
     }
 }

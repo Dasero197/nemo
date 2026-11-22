@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::{OsStr, OsString},
     fmt::Write as FmtWrite,
     fs::{self, OpenOptions},
@@ -8,7 +8,7 @@ use std::{
     process::{Command as ProcessCommand, ExitCode, Stdio},
     str::FromStr,
     sync::{
-        Arc,
+        Arc, mpsc,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -33,9 +33,10 @@ use nemo_export::{
     render_typst_source,
 };
 use nemo_llm::{
-    DefaultsRegistry, FallbackProvider, KeyringCredentialResolver, LlmProvider, ProviderAdapter,
-    ProviderKind, ProviderProfile, ProviderRegistry, ProviderRoute,
-    ProviderRuntimeManager,
+    BudgetEngine, DefaultsRegistry, FallbackProvider, KeyringCredentialResolver, LlmProvider, ProviderAdapter,
+    ProviderContextAccounting, ProviderKind, ProviderMultimodalAccounting, ProviderProfile,
+    ProviderRegistry, ProviderRoute, ProviderRuntimeManager, ProviderTokenCountingScope,
+    ProviderTokenizerBackend,
     delete_provider_credential, inspect_provider_credential, store_provider_credential,
 };
 use serde::{Deserialize, Serialize};
@@ -544,6 +545,42 @@ enum DigestCommand {
     },
     /// Reprend un run Map-Reduce interrompu dans une nouvelle tentative immuable.
     Resume(DigestResumeArgs),
+    /// Explique le plan adaptatif avant génération.
+    Plan(DigestPlanArgs),
+    /// Estime les composants du prompt avant génération.
+    Estimate(DigestEstimateArgs),
+    /// Affiche l'usage enregistré d'un run.
+    Usage(DigestUsageArgs),
+}
+
+#[derive(Debug, Args)]
+struct DigestUsageArgs {
+    run_ref: String,
+}
+
+#[derive(Debug, Args)]
+struct DigestPlanArgs {
+    /// Référence de séance ou du paquet préparé.
+    reference: String,
+    /// Affiche les marges, compteurs et raisons de décision.
+    #[arg(long)]
+    explain: bool,
+    /// Profil fournisseur à inspecter ; défaut : fournisseur digest sélectionné.
+    #[arg(long)]
+    provider: Option<String>,
+    /// Paquet préparé facultatif ; défaut : dernier paquet de la séance.
+    #[arg(long)]
+    packet: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct DigestEstimateArgs {
+    /// Référence de séance ou du paquet préparé.
+    reference: String,
+    #[arg(long)]
+    provider: Option<String>,
+    #[arg(long)]
+    packet: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -552,6 +589,12 @@ enum DigestRunsCommand {
     List {
         #[arg(long, default_value_t = 20)]
         limit: usize,
+    },
+    /// Affiche les budgets d'un run existant.
+    Show {
+        run_ref: String,
+        #[arg(long)]
+        budget: bool,
     },
 }
 
@@ -1005,6 +1048,10 @@ enum ContextCommand {
 enum ProviderConfigCommand {
     /// Liste les profils sans tester leur connectivité.
     List,
+    /// Inspecte le contrat de capacités complet d'un profil.
+    Inspect {
+        provider: String,
+    },
     /// Ajoute ou met à jour un profil fournisseur.
     Add {
         /// Identifiant local stable (par exemple openai-main ou ollama-local).
@@ -1059,7 +1106,59 @@ enum ProviderConfigCommand {
         #[arg(long)]
         max_context_tokens: Option<u32>,
         #[arg(long)]
+        max_input_tokens: Option<u32>,
+        #[arg(long)]
         max_output_capacity_tokens: Option<u32>,
+        /// shared-window ou separate-input-output.
+        #[arg(long)]
+        context_accounting: Option<String>,
+        /// Pourcentage maximal de contexte utilisable (1 à 100).
+        #[arg(long)]
+        context_utilization_percent: Option<u8>,
+        /// Pourcentage maximal de sortie utilisable (1 à 100).
+        #[arg(long)]
+        output_utilization_percent: Option<u8>,
+        /// Incertitude maximale autorisée pour un estimateur non exact.
+        #[arg(long)]
+        max_estimation_error_percent: Option<u8>,
+        /// Réserve fixe non allouable côté contexte/entrée.
+        #[arg(long)]
+        context_safety_reserve_tokens: Option<u32>,
+        /// Réserve fixe non allouable côté sortie.
+        #[arg(long)]
+        output_safety_reserve_tokens: Option<u32>,
+    },
+    /// Configure le backend tokenizer et ses métadonnées locales pour un provider.
+    SetTokenizer {
+        id: String,
+        #[arg(long)]
+        backend: Option<String>,
+        #[arg(long)]
+        encoding: Option<String>,
+        #[arg(long)]
+        tokenizer_file: Option<String>,
+        #[arg(long)]
+        revision: Option<String>,
+        #[arg(long)]
+        sha256: Option<String>,
+        #[arg(long)]
+        counting_scope: Option<String>,
+        #[arg(long, action = clap::ArgAction::Set)]
+        allow_estimator_fallback: Option<bool>,
+        #[arg(long)]
+        uncertainty_percent: Option<u8>,
+    },
+    /// Configure les surcoûts du format de requête et le comptage multimodal.
+    SetRequestAccounting {
+        id: String,
+        #[arg(long)]
+        fixed_overhead_tokens: Option<u32>,
+        #[arg(long)]
+        per_message_overhead_tokens: Option<u32>,
+        #[arg(long)]
+        per_tool_overhead_tokens: Option<u32>,
+        #[arg(long)]
+        multimodal_accounting: Option<String>,
     },
     /// Modifie les ratios de calcul one-shot/Map-Reduce propres à un profil.
     SetDigestRatios {
@@ -2611,12 +2710,6 @@ fn run() -> Result<ExitCode> {
                     }
                     let session = app.resolve_session_for_context(args.session.as_deref())?;
                     let session_reference = session.id.to_string();
-                    if !cli.json && !cli.quiet {
-                        eprintln!(
-                            "Digest : séance {} · fournisseur {} ({:?}) · modèle {} · préparation et génération en cours...",
-                            session.title, profile.id, resolved_provider.source, profile.model
-                        );
-                    }
                     let route_profiles = registry.fallback_chain(&profile.id).context(
                         "impossible de résoudre la chaîne fallback du fournisseur digest",
                     )?;
@@ -2655,12 +2748,20 @@ fn run() -> Result<ExitCode> {
                             ProviderRuntimeManager::global(),
                         )?)
                     };
-                    let outcome = match app.run_digest(
+                    let mut progress = DigestProgressReporter::new(cli.json)?;
+                    progress.report(ExecutionProgress::activity(format!(
+                        "Digest — {} · profil {} · modèle {}",
+                        session.title, profile.id, profile.model
+                    )));
+                    let generation = app.run_digest_with_progress(
                         &session_reference,
                         args.packet_reference.as_deref(),
                         &profile,
                         provider_owner.as_ref(),
-                    ) {
+                        &mut |event| progress.report(event),
+                    );
+                    progress.finish()?;
+                    let outcome = match generation {
                         Ok(outcome) => outcome,
                         Err(error) => {
                             let detail = format!("{error:#}");
@@ -2824,6 +2925,67 @@ fn run() -> Result<ExitCode> {
                         println!("Reprendre : nemo digest resume <run-ref> [--force]");
                     }
                 }
+                Command::Digest { command: DigestCommand::Plan(args) } => {
+                    let registry = load_provider_registry(&provider_config_path()?)?;
+                    let defaults = load_defaults(&defaults_config_path()?)?;
+                    let available = registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
+                    let selected = defaults.resolve(
+                        "digest.provider",
+                        args.provider.as_deref(),
+                        registry.default_provider.as_deref(),
+                        &available,
+                    ).context("impossible de choisir le fournisseur LLM")?;
+                    let profile = registry.get(&selected.value)
+                        .ok_or_else(|| anyhow::anyhow!("profil fournisseur `{}` introuvable", selected.value))?;
+                    let report = app.inspect_digest_plan(
+                        &args.reference,
+                        args.packet.as_deref(),
+                        profile,
+                    )?;
+                    if cli.json { emit(true, &report)?; } else { println!("{}", serde_json::to_string_pretty(&report)?); }
+                }
+                Command::Digest { command: DigestCommand::Estimate(args) } => {
+                    let registry = load_provider_registry(&provider_config_path()?)?;
+                    let defaults = load_defaults(&defaults_config_path()?)?;
+                    let available = registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
+                    let selected = defaults.resolve(
+                        "digest.provider",
+                        args.provider.as_deref(),
+                        registry.default_provider.as_deref(),
+                        &available,
+                    ).context("impossible de choisir le fournisseur LLM")?;
+                    let profile = registry.get(&selected.value)
+                        .ok_or_else(|| anyhow::anyhow!("profil fournisseur `{}` introuvable", selected.value))?;
+                    let report = app.inspect_digest_plan(
+                        &args.reference,
+                        args.packet.as_deref(),
+                        profile,
+                    )?;
+                    if cli.json { emit(true, &report)?; } else { println!("{}", serde_json::to_string_pretty(&report)?); }
+                }
+                Command::Digest { command: DigestCommand::Usage(args) } => {
+                    let report = app.digest_run_diagnostics(&args.run_ref)?;
+                    if cli.json { emit(true, &report)?; } else { println!("{}", serde_json::to_string_pretty(&report)?); }
+                }
+                Command::Digest {
+                    command: DigestCommand::Runs {
+                        command: DigestRunsCommand::Show { run_ref, budget },
+                    },
+                } => {
+                    let diagnostics = app.digest_run_diagnostics(&run_ref)?;
+                    let report = if budget {
+                        serde_json::json!({
+                            "run_reference": diagnostics["run_reference"],
+                            "provider_profile_id": diagnostics["provider_profile_id"],
+                            "model": diagnostics["model"],
+                            "budgets": diagnostics["budgets"],
+                            "request_index": diagnostics["request_index"],
+                        })
+                    } else {
+                        diagnostics
+                    };
+                    if cli.json { emit(true, &report)?; } else { println!("{}", serde_json::to_string_pretty(&report)?); }
+                }
                 Command::Digest { command: DigestCommand::Resume(args) } => {
                     let candidates = app.list_resumable_digest_runs(100)?;
                     let matching = candidates
@@ -2914,18 +3076,20 @@ fn run() -> Result<ExitCode> {
                             ProviderRuntimeManager::global(),
                         )?)
                     };
-                    if !cli.json && !cli.quiet {
-                        eprintln!(
-                            "Reprise du run {} avec le profil {} / {}...",
-                            candidate.run_reference, profile.id, profile.model
-                        );
-                    }
-                    let outcome = app.resume_digest_run_with_force(
+                    let mut progress = DigestProgressReporter::new(cli.json)?;
+                    progress.report(ExecutionProgress::activity(format!(
+                        "Reprise de {} avec {} / {}",
+                        candidate.run_reference, profile.id, profile.model
+                    )));
+                    let resumed = app.resume_digest_run_with_force_and_progress(
                         &candidate.run_reference,
                         &profile,
                         provider_owner.as_ref(),
                         args.force,
-                    )?;
+                        &mut |event| progress.report(event),
+                    );
+                    progress.finish()?;
+                    let outcome = resumed?;
                     if args.force
                         && candidate.attempt_count >= candidate.max_attempts
                         && !cli.json
@@ -4662,6 +4826,118 @@ fn print_recovery_outcome(outcome: &nemo_app::AudioCaptureRecoveryOutcome) {
     );
     print!("{}", pretty::label_value("Ressource", &outcome.ingest.material.id.short_ref()));
     print!("{}", pretty::label_value("Stockage", &outcome.ingest.material.stored_path));
+}
+
+enum DigestProgressMessage {
+    Event(ExecutionProgress),
+    Finish,
+}
+
+struct DigestProgressReporter {
+    started_at: Instant,
+    tick: usize,
+    json: bool,
+    stderr_is_terminal: bool,
+    sender: Option<mpsc::Sender<DigestProgressMessage>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl DigestProgressReporter {
+    fn new(json: bool) -> Result<Self> {
+        let started_at = Instant::now();
+        let stderr_is_terminal = io::stderr().is_terminal();
+        let (sender, worker) = if stderr_is_terminal && !json {
+            let (sender, receiver) = mpsc::channel();
+            let worker = thread::Builder::new()
+                .name("nemo-digest-progress".to_owned())
+                .spawn(move || {
+                    let mut current = ExecutionProgress::activity("Démarrage du digest");
+                    let mut history = VecDeque::new();
+                    history.push_back(current.message.clone());
+                    let mut tick = 0_usize;
+                    loop {
+                        match receiver.recv_timeout(Duration::from_millis(100)) {
+                            Ok(DigestProgressMessage::Event(event)) => {
+                                if history.back() != Some(&event.message) {
+                                    history.push_back(event.message.clone());
+                                    while history.len() > 4 {
+                                        history.pop_front();
+                                    }
+                                }
+                                current = event;
+                            }
+                            Ok(DigestProgressMessage::Finish)
+                            | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        }
+                        render_digest_spinner(&current, started_at, &mut tick);
+                    }
+                    eprint!("\r\x1b[2K");
+                    eprintln!();
+                    if history.len() > 1 {
+                        eprintln!("Étapes récentes :");
+                        for message in history {
+                            eprintln!("  · {message}");
+                        }
+                    }
+                })?;
+            (Some(sender), Some(worker))
+        } else {
+            (None, None)
+        };
+        Ok(Self {
+            started_at,
+            tick: 0,
+            json,
+            stderr_is_terminal,
+            sender,
+            worker,
+        })
+    }
+
+    fn report(&mut self, event: ExecutionProgress) {
+        if let Some(sender) = &self.sender {
+            if sender.send(DigestProgressMessage::Event(event.clone())).is_ok() {
+                return;
+            }
+            self.sender = None;
+        }
+        render_progress_event(
+            event,
+            self.started_at,
+            &mut self.tick,
+            self.json,
+            self.stderr_is_terminal,
+        );
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        if let Some(sender) = self.sender.take() {
+            let _ = sender.send(DigestProgressMessage::Finish);
+        } else {
+            finish_progress_line(self.stderr_is_terminal, self.json);
+        }
+        if let Some(worker) = self.worker.take() {
+            worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("le rendu de progression du digest s'est interrompu"))?;
+        }
+        Ok(())
+    }
+}
+
+fn render_digest_spinner(event: &ExecutionProgress, started_at: Instant, tick: &mut usize) {
+    const SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
+    let symbol = SPINNER[*tick % SPINNER.len()];
+    *tick = tick.wrapping_add(1);
+    let seconds = started_at.elapsed().as_secs();
+    eprint!(
+        "\r\x1b[2K{symbol} {} · {:02}:{:02}",
+        event.message,
+        seconds / 60,
+        seconds % 60
+    );
+    let _flush_result = io::stderr().flush();
 }
 
 fn render_progress_event(
@@ -6463,8 +6739,23 @@ fn load_provider_registry(path: &Path) -> Result<ProviderRegistry> {
     }
     let raw = fs::read_to_string(path)
         .with_context(|| format!("lecture UTF-8 du registre fournisseur {}", path.display()))?;
-    let registry: ProviderRegistry = toml::from_str(&raw)
+    let mut registry: ProviderRegistry = toml::from_str(&raw)
         .with_context(|| format!("analyse du registre fournisseur {}", path.display()))?;
+    let config_directory = fs::canonicalize(
+        path.parent().context("répertoire du registre fournisseur absent")?,
+    )
+    .with_context(|| format!("résolution du répertoire de {}", path.display()))?;
+    for profile in &mut registry.providers {
+        if let Some(tokenizer_file) = profile.model_contract.tokenizer.tokenizer_file.as_mut() {
+            let tokenizer_path = Path::new(tokenizer_file);
+            if tokenizer_path.is_relative() {
+                *tokenizer_file = config_directory
+                    .join(tokenizer_path)
+                    .to_string_lossy()
+                    .into_owned();
+            }
+        }
+    }
     registry.validate().context("validation du registre fournisseur")?;
     Ok(registry)
 }
@@ -6489,8 +6780,21 @@ fn save_provider_registry(path: &Path, registry: &ProviderRegistry) -> Result<()
             );
         }
     }
-    let serialized =
-        toml::to_string_pretty(registry).context("sérialisation du registre fournisseur")?;
+    let config_directory = fs::canonicalize(parent)
+        .with_context(|| format!("résolution du répertoire {}", parent.display()))?;
+    let mut serializable_registry = registry.clone();
+    for profile in &mut serializable_registry.providers {
+        if let Some(tokenizer_file) = profile.model_contract.tokenizer.tokenizer_file.as_mut() {
+            let tokenizer_path = Path::new(tokenizer_file);
+            if tokenizer_path.is_absolute() {
+                if let Ok(relative_path) = tokenizer_path.strip_prefix(&config_directory) {
+                    *tokenizer_file = relative_path.to_string_lossy().into_owned();
+                }
+            }
+        }
+    }
+    let serialized = toml::to_string_pretty(&serializable_registry)
+        .context("sérialisation du registre fournisseur")?;
     if serialized.len() as u64 > MAX_PROVIDER_CONFIG_BYTES {
         bail!("le registre fournisseur dépasse {MAX_PROVIDER_CONFIG_BYTES} octets");
     }
@@ -6528,6 +6832,20 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
     let mut registry = load_provider_registry(&path)?;
     let mut defaults = load_defaults(&defaults_path)?;
     match command {
+        ProviderConfigCommand::Inspect { provider } => {
+            let profile = registry.providers.iter()
+                .find(|profile| profile.id.eq_ignore_ascii_case(&provider))
+                .ok_or_else(|| anyhow::anyhow!("profil fournisseur `{provider}` introuvable"))?;
+            profile.validate().context("contrat fournisseur invalide")?;
+            let budgets = BudgetEngine::usable(profile)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let report = serde_json::json!({
+                "provider_profile": profile,
+                "usable_budgets": budgets,
+                "model_contract": profile.model_contract,
+            });
+            if json { emit(true, &report)?; } else { println!("{}", serde_json::to_string_pretty(&report)?); }
+        }
         ProviderConfigCommand::List => {
             if json {
                 emit(true, &registry)?;
@@ -6570,11 +6888,39 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
                         )
                     );
                     println!(
+                        "  Entrée maximale modèle : {}",
+                        profile.max_input_tokens.map_or_else(
+                            || "identique au contexte".to_owned(),
+                            |value| format!("{value} tokens")
+                        )
+                    );
+                    println!(
                         "  Sortie maximale modèle : {}",
                         profile.max_supported_output_tokens.map_or_else(
                             || "non déclarée".to_owned(),
                             |value| format!("{value} tokens")
                         )
+                    );
+                    println!(
+                        "  Fenêtre : {:?} · utilisation contexte {} % · sortie {} % · incertitude {} %",
+                        profile.model_contract.context_accounting,
+                        profile.model_contract.context_utilization_percent,
+                        profile.model_contract.output_utilization_percent,
+                        profile.model_contract.max_estimation_error_percent
+                    );
+                    println!(
+                        "  Tokenizer : {:?} · portée {:?} · fallback estimateur {} · incertitude {} %",
+                        profile.model_contract.tokenizer.backend,
+                        profile.model_contract.tokenizer.counting_scope,
+                        profile.model_contract.tokenizer.allow_estimator_fallback,
+                        profile.model_contract.tokenizer.uncertainty_percent
+                    );
+                    println!(
+                        "  Overhead requête : fixe {} · message {} · outil {} · multimodal {:?}",
+                        profile.model_contract.request_accounting.fixed_overhead_tokens,
+                        profile.model_contract.request_accounting.per_message_overhead_tokens,
+                        profile.model_contract.request_accounting.per_tool_overhead_tokens,
+                        profile.model_contract.request_accounting.multimodal_accounting
                     );
                     match profile.digest_token_budgets() {
                         Ok(budgets) => println!(
@@ -6647,7 +6993,9 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
                 profile.fallback_profiles = existing.fallback_profiles;
                 if same_model_target {
                     profile.max_context_tokens = existing.max_context_tokens;
+                    profile.max_input_tokens = existing.max_input_tokens;
                     profile.max_supported_output_tokens = existing.max_supported_output_tokens;
+                    profile.model_contract = existing.model_contract;
                 }
                 profile.digest_budget_ratios = existing.digest_budget_ratios;
                 profile.runtime = existing.runtime;
@@ -6745,10 +7093,26 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
         ProviderConfigCommand::SetModelLimits {
             id,
             max_context_tokens,
+            max_input_tokens,
             max_output_capacity_tokens,
+            context_accounting,
+            context_utilization_percent,
+            output_utilization_percent,
+            max_estimation_error_percent,
+            context_safety_reserve_tokens,
+            output_safety_reserve_tokens,
         } => {
-            if max_context_tokens.is_none() && max_output_capacity_tokens.is_none() {
-                bail!("indique au moins une capacité à modifier");
+            if max_context_tokens.is_none()
+                && max_input_tokens.is_none()
+                && max_output_capacity_tokens.is_none()
+                && context_accounting.is_none()
+                && context_utilization_percent.is_none()
+                && output_utilization_percent.is_none()
+                && max_estimation_error_percent.is_none()
+                && context_safety_reserve_tokens.is_none()
+                && output_safety_reserve_tokens.is_none()
+            {
+                bail!("indique au moins une capacité ou politique à modifier");
             }
             let profile = registry
                 .providers
@@ -6758,26 +7122,141 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
             if let Some(context) = max_context_tokens {
                 profile.max_context_tokens = Some(context);
             }
+            if let Some(input) = max_input_tokens {
+                profile.max_input_tokens = Some(input);
+            }
             if let Some(output) = max_output_capacity_tokens {
                 profile.max_supported_output_tokens = Some(output);
             }
+            if let Some(accounting) = context_accounting {
+                profile.model_contract.context_accounting = ProviderContextAccounting::from_str(&accounting)
+                    .context("mode de comptabilisation du contexte invalide")?;
+            }
+            if let Some(percent) = context_utilization_percent {
+                profile.model_contract.context_utilization_percent = percent;
+            }
+            if let Some(percent) = output_utilization_percent {
+                profile.model_contract.output_utilization_percent = percent;
+            }
+            if let Some(percent) = max_estimation_error_percent {
+                profile.model_contract.max_estimation_error_percent = percent;
+            }
+            if let Some(tokens) = context_safety_reserve_tokens {
+                profile.model_contract.context_safety_reserve_tokens = tokens;
+            }
+            if let Some(tokens) = output_safety_reserve_tokens {
+                profile.model_contract.output_safety_reserve_tokens = tokens;
+            }
             // Supprime le plafond absolu historique lors de la migration du profil.
             profile.legacy_max_output_tokens = None;
-            profile.validate().context("validation des capacités du modèle")?;
+            profile.validate().context("validation des capacités et du contrat du modèle")?;
             registry.validate().context("validation du registre fournisseurs")?;
             save_provider_registry(&path, &registry)?;
             let updated = registry.get(&id).context("profil mis à jour introuvable")?;
             emit(
                 json,
                 &serde_json::json!({
-                    "status": "model_limits_saved",
+                    "status": "model_contract_saved",
                     "profile": id,
                     "max_context_tokens": updated.max_context_tokens,
+                    "max_input_tokens": updated.max_input_tokens,
                     "max_supported_output_tokens": updated.max_supported_output_tokens,
+                    "model_contract": updated.model_contract,
                     "digest_token_budgets": updated.digest_token_budgets().ok(),
                     "registry": registry,
                 }),
             )?;
+        }
+        ProviderConfigCommand::SetTokenizer {
+            id,
+            backend,
+            encoding,
+            tokenizer_file,
+            revision,
+            sha256,
+            counting_scope,
+            allow_estimator_fallback,
+            uncertainty_percent,
+        } => {
+            if backend.is_none()
+                && encoding.is_none()
+                && tokenizer_file.is_none()
+                && revision.is_none()
+                && sha256.is_none()
+                && counting_scope.is_none()
+                && allow_estimator_fallback.is_none()
+                && uncertainty_percent.is_none()
+            {
+                bail!("indique au moins un paramètre de tokenizer à modifier");
+            }
+            let profile = registry
+                .providers
+                .iter_mut()
+                .find(|profile| profile.id == id)
+                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+            let tokenizer = &mut profile.model_contract.tokenizer;
+            if let Some(value) = backend {
+                tokenizer.backend = ProviderTokenizerBackend::from_str(&value)
+                    .context("backend tokenizer invalide")?;
+            }
+            if let Some(value) = encoding { tokenizer.encoding = Some(value); }
+            if let Some(value) = tokenizer_file { tokenizer.tokenizer_file = Some(value); }
+            if let Some(value) = revision { tokenizer.revision = Some(value); }
+            if let Some(value) = sha256 { tokenizer.sha256 = Some(value); }
+            if let Some(value) = counting_scope {
+                tokenizer.counting_scope = ProviderTokenCountingScope::from_str(&value)
+                    .context("portée de comptage invalide")?;
+            }
+            if let Some(value) = allow_estimator_fallback { tokenizer.allow_estimator_fallback = value; }
+            if let Some(value) = uncertainty_percent { tokenizer.uncertainty_percent = value; }
+            profile.validate().context("validation de la configuration tokenizer")?;
+            registry.validate().context("validation du registre fournisseurs")?;
+            save_provider_registry(&path, &registry)?;
+            let updated = registry.get(&id).context("profil mis à jour introuvable")?;
+            emit(json, &serde_json::json!({
+                "status": "tokenizer_saved",
+                "profile": id,
+                "tokenizer": updated.model_contract.tokenizer,
+                "registry": registry,
+            }))?;
+        }
+        ProviderConfigCommand::SetRequestAccounting {
+            id,
+            fixed_overhead_tokens,
+            per_message_overhead_tokens,
+            per_tool_overhead_tokens,
+            multimodal_accounting,
+        } => {
+            if fixed_overhead_tokens.is_none()
+                && per_message_overhead_tokens.is_none()
+                && per_tool_overhead_tokens.is_none()
+                && multimodal_accounting.is_none()
+            {
+                bail!("indique au moins un paramètre de comptabilisation à modifier");
+            }
+            let profile = registry
+                .providers
+                .iter_mut()
+                .find(|profile| profile.id == id)
+                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+            let accounting = &mut profile.model_contract.request_accounting;
+            if let Some(value) = fixed_overhead_tokens { accounting.fixed_overhead_tokens = value; }
+            if let Some(value) = per_message_overhead_tokens { accounting.per_message_overhead_tokens = value; }
+            if let Some(value) = per_tool_overhead_tokens { accounting.per_tool_overhead_tokens = value; }
+            if let Some(value) = multimodal_accounting {
+                accounting.multimodal_accounting = ProviderMultimodalAccounting::from_str(&value)
+                    .context("politique de comptabilisation multimodale invalide")?;
+            }
+            profile.validate().context("validation de la comptabilisation des requêtes")?;
+            registry.validate().context("validation du registre fournisseurs")?;
+            save_provider_registry(&path, &registry)?;
+            let updated = registry.get(&id).context("profil mis à jour introuvable")?;
+            emit(json, &serde_json::json!({
+                "status": "request_accounting_saved",
+                "profile": id,
+                "request_accounting": updated.model_contract.request_accounting,
+                "registry": registry,
+            }))?;
         }
         ProviderConfigCommand::SetDigestRatios {
             id,
@@ -7760,7 +8239,7 @@ mod tests {
     use clap::Parser;
     use nemo_app::{QuestionEvidence, QuestionOption, QuestionType};
     use nemo_domain::{MaterialId, TopicId};
-    use nemo_llm::ProviderRegistry;
+    use nemo_llm::{ProviderRegistry, ProviderTokenizerBackend};
     use std::ffi::OsString;
 
     use super::{Cli, PdfTheme, ProviderKind, ProviderProfile};
@@ -7807,6 +8286,47 @@ mod tests {
             ])
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let config_directory = directory.path().join("config");
+        let providers_path = config_directory.join("providers.toml");
+        let mut profile = ProviderProfile::new(
+            "local-tokenizer".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "test-model".to_owned(),
+        );
+        profile.model_contract.tokenizer.backend = ProviderTokenizerBackend::HuggingFace;
+        profile.model_contract.tokenizer.tokenizer_file =
+            Some("models/tokenizer.json".to_owned());
+        profile.model_contract.tokenizer.sha256 = Some("a".repeat(64));
+        let registry = ProviderRegistry {
+            schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
+            default_provider: Some(profile.id.clone()),
+            providers: vec![profile],
+        };
+        super::save_provider_registry(&providers_path, &registry)?;
+        let loaded = super::load_provider_registry(&providers_path)?;
+        assert_eq!(
+            loaded.providers[0]
+                .model_contract
+                .tokenizer
+                .tokenizer_file
+                .as_deref(),
+            Some(
+                config_directory
+                    .join("models/tokenizer.json")
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+        super::save_provider_registry(&providers_path, &loaded)?;
+        let persisted = std::fs::read_to_string(&providers_path)?;
+        assert!(persisted.contains("tokenizer_file = \"models/tokenizer.json\""));
         Ok(())
     }
 
@@ -8613,12 +9133,51 @@ mod tests {
             "1048576",
             "--max-output-capacity-tokens",
             "65536",
+            "--max-input-tokens",
+            "1048576",
+            "--context-accounting",
+            "shared-window",
+            "--context-utilization-percent",
+            "85",
+            "--output-utilization-percent",
+            "85",
         ])?;
         assert!(matches!(
             model_limits.command,
             super::Command::Config {
                 command: super::ConfigCommand::Providers {
                     command: super::ProviderConfigCommand::SetModelLimits { .. }
+                }
+            }
+        ));
+
+        let tokenizer = Cli::try_parse_from([
+            "nemo", "config", "providers", "set-tokenizer", "gemini-main",
+            "--backend", "hugging-face",
+            "--tokenizer-file", "models/gemini/tokenizer.json",
+            "--sha256", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--counting-scope", "provider-specific",
+        ])?;
+        assert!(matches!(
+            tokenizer.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Providers {
+                    command: super::ProviderConfigCommand::SetTokenizer { .. }
+                }
+            }
+        ));
+
+        let accounting = Cli::try_parse_from([
+            "nemo", "config", "providers", "set-request-accounting", "gemini-main",
+            "--fixed-overhead-tokens", "12",
+            "--per-message-overhead-tokens", "4",
+            "--multimodal-accounting", "provider-reported",
+        ])?;
+        assert!(matches!(
+            accounting.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Providers {
+                    command: super::ProviderConfigCommand::SetRequestAccounting { .. }
                 }
             }
         ));

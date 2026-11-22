@@ -132,6 +132,75 @@ pub(crate) fn split_range_by_tokens(
     split_range(text, range, max_bytes, true)
 }
 
+pub(crate) fn split_range_by_token_counter<F>(
+    text: &str,
+    range: SemanticRange,
+    max_tokens: u64,
+    count_upper_bound: &mut F,
+) -> Result<Vec<SemanticRange>, String>
+where
+    F: FnMut(&str) -> Result<u64, String>,
+{
+    if range.start_byte >= range.end_byte || max_tokens == 0 {
+        return Ok(Vec::new());
+    }
+    let source = text.get(range.start_byte..range.end_byte)
+        .ok_or_else(|| "plage sémantique UTF-8 invalide".to_owned())?;
+    if count_upper_bound(source)? <= max_tokens {
+        return Ok(vec![range]);
+    }
+    let endpoints = source.char_indices().map(|(start, character)| {
+        (start.saturating_add(character.len_utf8()), character)
+    }).collect::<Vec<_>>();
+    let mut result = Vec::new();
+    let mut char_start = 0_usize;
+    let mut boundary_before = range.boundary_before;
+    while char_start < endpoints.len() {
+        let local_start_byte = if char_start == 0 {
+            0
+        } else {
+            endpoints[char_start - 1].0
+        };
+        let mut low = char_start + 1;
+        let mut high = endpoints.len();
+        let mut best = char_start;
+        while low <= high {
+            let middle = low + (high - low) / 2;
+            let end = endpoints[middle - 1].0;
+            if count_upper_bound(&source[local_start_byte..end])? <= max_tokens {
+                best = middle;
+                low = middle.saturating_add(1);
+            } else {
+                if middle == 0 {
+                    break;
+                }
+                high = middle - 1;
+            }
+        }
+        if best == char_start {
+            return Err("un caractère dépasse le budget token de segmentation".to_owned());
+        }
+        let mut chosen = best;
+        if best < endpoints.len() {
+            if let Some(whitespace_end) = (char_start + 1..=best)
+                .rev()
+                .find(|index| endpoints[index - 1].1.is_whitespace())
+            {
+                chosen = whitespace_end;
+            }
+        }
+        let end_byte = endpoints[chosen - 1].0;
+        result.push(SemanticRange {
+            start_byte: range.start_byte.saturating_add(local_start_byte),
+            end_byte: range.start_byte.saturating_add(end_byte),
+            boundary_before,
+        });
+        boundary_before = SemanticBoundary::Continuation;
+        char_start = chosen;
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 fn split_range_by_chars(text: &str, range: SemanticRange, max_chars: usize) -> Vec<SemanticRange> {
     split_range(text, range, u64::try_from(max_chars).unwrap_or(u64::MAX), false)

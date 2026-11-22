@@ -39,7 +39,7 @@ pub use service::{
     DEFAULT_TIMEZONE, DigestContextChunk, DigestEvidenceCountDelta, DigestExportCatalog,
     DigestItemChange, DigestNotesAdoptionOutcome, DigestOmittedMaterial, DigestPreparedPacket,
     DigestResumableRunSummary, DigestReviewDecision, DigestReviewDraft, DigestReviewItem,
-    DigestReviewOutcome, DigestRunDiffOutcome, DigestRunOutcome, DigestRunSummary,
+    DigestPlanningReport, DigestReviewOutcome, DigestRunDiffOutcome, DigestRunOutcome, DigestRunSummary,
     DigestSourceCoverageDiff, DigestSourceCoverageSnapshot, DoctorCheck, DoctorReport,
     IngestOutcome, NemoApp, PdfExtractionOutcome, ProcessingJobDetails, QuestionDetails,
     QuestionListEntry, QuizStatistics, TodaySummary, TopicSuggestionRunOutcome,

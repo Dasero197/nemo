@@ -782,7 +782,6 @@ fn validate_reduce_plan(plan: &DigestReducePlan) -> Result<(), String> {
             || unit.work_unit_id != format!("reduce-l{:03}-{:06}", plan.level, unit.sequence)
             || !valid_path_identifier(&unit.work_unit_id)
             || unit.children.len() < 2
-            || unit.children.len() > usize::try_from(plan.configuration.max_children).unwrap_or(usize::MAX)
             || unit.estimated_input_tokens > u64::from(unit.target_input_tokens)
             || unit.target_input_tokens != plan.configuration.target_input_tokens
             || unit.max_children != plan.configuration.max_children
@@ -1145,6 +1144,7 @@ mod tests {
             output_text,
             raw_response: None,
             usage: None,
+            finish_reason: None,
         };
         let artifact = DigestFragmentArtifact {
             schema_version: 1,

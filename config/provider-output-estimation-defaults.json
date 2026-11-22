@@ -1,0 +1,9 @@
+{
+  "single_shot_output_percent": 50,
+  "map_output_percent": 20,
+  "reduce_output_percent": 35,
+  "expected_output_percent_of_input": 25,
+  "map_overlap_percent": 3,
+  "output_escalation_multiplier": 2,
+  "reduce_group_shrink_percent": 25
+}

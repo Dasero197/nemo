@@ -41,6 +41,12 @@ La migration `0001_foundation.sql` installe le schéma de base prévu pour les �
 
 La configuration TOML versionnée se trouve à la racine. La base active se trouve dans `.nemo/state.sqlite3`, exclue de Git. La bibliothèque de fichiers s'organise sous `academic-years/<year>/courses/<course>/materials/<material-id>/`. Chaque ressource importée conserve `original.<ext>`, `metadata.json` versionné et un répertoire `extracted/` réservé aux dérivations ultérieures. Les chemins doivent être relatifs au vault et passer par les primitives de validation du crate `nemo-vault`. L'import vérifie la signature, copie vers un fichier temporaire puis renomme atomiquement, recalcule l'empreinte et n'enregistre la ressource qu'après validation du stockage.
 
+## Contrat multi-provider et capacités Digest (Patch 034)
+
+Le registre `providers.toml` est la source de vérité des capacités et du comptage propres à chaque modèle. Chaque profil peut déclarer une fenêtre de contexte, une limite d'entrée distincte, une capacité de sortie, le mode de partage de la fenêtre, des pourcentages d'utilisation, un backend tokenizer et les coûts du format de requête. Les defaults génériques sont versionnés dans `config/provider-*-defaults.json` ; les profils historiques restent lisibles et reçoivent ces defaults lors de leur désérialisation.
+
+`nemo-llm` expose le contrat provider, ses backends locaux de tokenisation, la comptabilisation canonique des requêtes structurées et le calcul des budgets sûrs. Les tokenizers fichier sont vérifiés par SHA-256 ; les estimateurs approximatifs conservent leur incertitude déclarée. Les planificateurs Map et Reduce ajustent les unités sur la requête complète et refusent les demandes qui dépassent les limites sûres. Les commandes `digest plan`, `digest estimate`, `digest runs show --budget` et `digest usage` rendent les décisions et usages persistés inspectables. Voir [Fournisseurs IA](./LLM_PROVIDERS.md) et [Patch 034](./PATCH_034_PROVIDER_MODEL_CONTRACT.md).
+
 ## Décisions non figées
 
 Le débruitage, l'OCR, les providers LLM, les embeddings, les tâches async et le serveur web ne sont pas inclus dans les incréments livrés. Leur version, leur licence, leurs features et leur coût de compilation/exécution seront vérifiés au moment du patch qui les introduit. La capture CPAL est désormais engagée dans les sous-incréments 010-A/010-B ; l'orchestration applicative et la récupération restent à livrer en 010-C. Les performances des modèles ASR restent à mesurer sur le matériel de référence, jamais à extrapoler.

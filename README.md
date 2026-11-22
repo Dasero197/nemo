@@ -44,7 +44,7 @@ La forme normale utilise simplement la référence du matériau audio ; Nemo ret
 
 Phase 3 (patchs 012, 023 et 024) : extraction PDF par page via Poppler, jobs/runs immuables, artefacts versionnés et indexation FTS5. Avec `--ocr`, Nemo détecte les pages qui contiennent des images intégrées et OCRise ces images séparément ; les pages sans image et avec très peu de texte natif peuvent être rendues puis OCRisées comme dérivation de page. `nemo extract <resource-ref> [--ocr]` conserve les blocs `native` et `ocr` séparément, signale les chevauchements textuels possibles et ne supprime que les doublons normalisés sûrs. L'option reste désactivée par défaut et `--output` n'écrase jamais un fichier existant.
 
-Préparation et génération du digest (patchs 013–018) : `nemo digest prepare <session-ref> [--ocr] [--exclude <ressource>]` assemble les pages PDF, les fichiers texte UTF-8 et les dernières révisions de transcription explicitement approuvées. Chaque chunk conserve sa ressource, sa provenance et sa localisation (page ou intervalle audio). Le paquet JSON v2 inclut les termes de lexique mémorisés par les runs ASR retenus ; les transcriptions brutes non approuvées ne sont jamais envoyées au modèle. Les formats non pris en charge et les exclusions explicites sont signalés. `nemo digest run <session-ref> [--provider <profile-id>] [--model <model-id>] [--packet <packet-ref>]` choisit un profil configuré (Claude, Gemini, OpenAI, API compatible, Ollama ou llama.cpp), appelle son adaptateur, valide localement chaque preuve et conserve un run immuable avec requête, réponse brute, digest et manifeste. Un digest valide reste `needs_review` : il n'est jamais adopté automatiquement.
+Préparation et génération du digest (patchs 013–018, 034–041) : `nemo digest prepare` assemble les sources approuvées ; le budget adaptatif compte la requête structurée complète avec un tokenizer/estimateur local configuré au profil, puis choisit One-Shot ou Map-Reduce et persiste les checkpoints et usages. `nemo digest plan --explain`, `estimate`, `runs show --budget` et `usage` exposent les décisions avant/après génération. Les runs restent immuables et un digest valide demeure `needs_review`. `run` et `resume` affichent maintenant un spinner avec l'étape courante et un historique récent dans le terminal. Voir [le guide du moteur Digest](./docs/DIGEST_ADAPTIVE_BUDGET.md) et la [référence exhaustive de toutes les commandes et options](./docs/CLI_REFERENCE.md). Le backend Gemini local n'est pas revendiqué ; le protocole Gemini distant reste disponible.
 
 Revue et adoption (patch 020) : `nemo review <run-ref>` affiche les éléments, leurs preuves et leurs états. `approve <item-id>`, `reject <item-id> [--reason ...]` et `edit <item-id> [--content ...] [--latex ...] [--explanation ...]` créent une nouvelle révision immuable de revue ; toute correction, même après approbation/rejet, repasse obligatoirement en attente. `nemo review <run-ref> adopt` écrit une note Markdown versionnée ne contenant que les éléments approuvés et l'indexe dans FTS5. Le JSON du digest généré n'est jamais modifié, et une réadoption identique est idempotente.
 
@@ -502,9 +502,13 @@ Le Patch 006 valide l'intégration logicielle et la traçabilité, mais ne fixe 
 ```bash
 nemo digest prepare <session-ref>
 nemo digest run <session-ref> [--provider <profile-id>] [--model <model-id>] [--packet <packet-ref>]
+nemo digest plan <session-ref> --explain
+nemo digest estimate <session-ref>
+nemo digest runs show <run-ref> --budget
+nemo digest usage <run-ref>
 ```
 
-La génération utilise un profil fournisseur configuré (`nemo config providers`) et crée un run immuable qui reste à valider humainement. Les petits paquets conservent le mode `single_shot` ; les paquets dépassant le budget d'entrée sélectionnent automatiquement le pipeline Map-Reduce, avec validation et checkpoints indépendants des unités Map et Reduce. Les preuves du digest final sont résolues depuis le paquet préparé et tous les éléments restent `needs_review`.
+La génération utilise un profil fournisseur configuré (`nemo config providers`) et crée un run immuable qui reste à valider humainement. Le plan mesure les requêtes structurées complètes avec le tokenizer local configuré, inclut instructions, schéma et overhead déclaré, puis choisit `single_shot` ou Map-Reduce selon les budgets sûrs. Les tailles Map et les groupes Reduce sont ajustés aux limites et à l'estimation de sortie du profil. Les preuves du digest final sont résolues depuis le paquet préparé et tous les éléments restent `needs_review`. Les compteurs approximatifs exposent leur incertitude ; les tokenizers locaux fichier sont vérifiés par empreinte SHA-256.
 
 Les runs Map-Reduce récupérables sont consultables et reprenables explicitement :
 
@@ -514,7 +518,7 @@ nemo digest runs list --limit 50
 nemo digest resume <run-ref>
 ```
 
-La reprise crée une nouvelle tentative du même job, conserve l'ancienne tentative et réutilise les checkpoints valides. Elle refuse une configuration fournisseur/routage ou un paquet qui diffère du run d'origine. Le détail des garanties et limites (estimateur de tokens, quotas runtime en mémoire du processus, tests synthétiques) est décrit dans [l'audit du pipeline digest](docs/DIGEST_PIPELINE_AUDIT.md).
+La reprise crée une nouvelle tentative du même job, conserve l'ancienne tentative et réutilise les checkpoints valides. Elle refuse une configuration fournisseur/routage ou un paquet qui diffère du run d'origine. `digest usage` expose les compteurs d'entrée/sortie, les durées, les raisons de fin et les percentiles de calibration disponibles, sans conserver le contenu des prompts dans ces statistiques. Le détail des garanties et limites (backends exacts disponibles, quotas runtime en mémoire du processus, tests synthétiques) est décrit dans [l'audit du pipeline digest](docs/DIGEST_PIPELINE_AUDIT.md).
 
 ### Extraction PDF versionnée
 

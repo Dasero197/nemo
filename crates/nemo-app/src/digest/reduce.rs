@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use nemo_llm::{
-    DIGEST_FRAGMENT_ARTIFACT_SCHEMA_VERSION, DigestDraft, DigestEvidence, DigestEvidenceSource,
+    BudgetEngine, DIGEST_FRAGMENT_ARTIFACT_SCHEMA_VERSION, DigestDraft, DigestEvidence, DigestEvidenceSource,
     DigestFragment, DigestFragmentArtifact, DigestFragmentProcessingMetadata, DigestItem,
     DigestReviewState, LlmError, LlmProvider, ProviderProfile, StructuredRequest,
     StructuredResponse, digest_fragment_schema,
@@ -171,7 +171,9 @@ pub fn build_digest_reduce_plan(
     while cursor < inputs.len() {
         let mut group = Vec::new();
         let mut estimated_input_tokens = 0_u64;
-        while cursor < inputs.len() && group.len() < usize::try_from(configuration.max_children).unwrap_or(usize::MAX) {
+        while cursor < inputs.len()
+            && group.len() < usize::try_from(configuration.max_children).unwrap_or(usize::MAX)
+        {
             let (artifact, estimated_tokens) = inputs[cursor];
             let proposed = estimated_input_tokens
                 .checked_add(estimated_tokens)
@@ -410,6 +412,18 @@ where
         provider_profile,
         max_output_tokens,
     )?;
+    let (safe, accounting, budgets) =
+        BudgetEngine::safe_structured_request(provider_profile, &request)
+            .map_err(LlmError::InvalidRequest)?;
+    if !safe {
+        return Err(LlmError::InvalidRequest(format!(
+            "requête Reduce `{}` estimée à {} tokens (borne haute), hors du budget sûr d'entrée/sortie ({}/{})",
+            unit.work_unit_id,
+            accounting.upper_bound_total_tokens,
+            budgets.safe_input_tokens,
+            request.max_output_tokens,
+        )));
+    }
     let response = provider.generate_structured(&request)?;
     capture_response(&request, &response).map_err(|error| {
         LlmError::Provider(format!(
@@ -621,7 +635,6 @@ fn validate_reduce_inputs(
         || unit.level == 0
         || unit.children.len() < 2
         || unit.max_children < 2
-        || unit.children.len() > usize::try_from(unit.max_children).unwrap_or(usize::MAX)
         || children.len() != unit.children.len()
         || unit.input_chunk_ids.is_empty()
         || unit.input_chunk_ids.len() > MAX_REDUCE_INPUT_CHUNKS
@@ -748,7 +761,9 @@ mod tests {
                     input_tokens: Some(100),
                     output_tokens: Some(40),
                     total_tokens: Some(140),
+                    reasoning_tokens: None,
                 }),
+                finish_reason: Some("stop".to_owned()),
             })
         }
     }

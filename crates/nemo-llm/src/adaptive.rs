@@ -1,0 +1,689 @@
+use sha2::{Digest, Sha256};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+use crate::{
+    ProviderContextAccounting, ProviderProfile, ProviderTokenCountingScope,
+    ProviderTokenizerBackend, StructuredRequest,
+};
+use sentencepiece_rs::SentencePieceProcessor;
+use tiktoken_rs::CoreBPE;
+use tokenizers::Tokenizer;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenPrecision { Exact, Reported, Calibrated, Approximate }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenCount {
+    pub nominal: u64,
+    pub upper_bound: u64,
+    pub precision: TokenPrecision,
+    pub backend: String,
+    pub scope: String,
+}
+
+enum LocalTokenizerBackend {
+    HuggingFace(Box<Tokenizer>),
+    SentencePiece(Box<SentencePieceProcessor>),
+    Tiktoken(Box<CoreBPE>),
+}
+
+pub struct LocalTokenizer {
+    backends: HashMap<String, LocalTokenizerBackend>,
+}
+
+impl Default for LocalTokenizer {
+    fn default() -> Self { Self::new() }
+}
+
+impl LocalTokenizer {
+    pub fn new() -> Self { Self { backends: HashMap::new() } }
+
+    pub fn count_text(&mut self, profile: &ProviderProfile, text: &str) -> Result<TokenCount, String> {
+        let tokenizer = &profile.model_contract.tokenizer;
+        let (nominal, precision, backend) = match tokenizer.backend {
+            ProviderTokenizerBackend::ProviderEstimate => (
+                estimate_profile_ratio(profile, text)?,
+                TokenPrecision::Approximate,
+                "provider_estimate".to_owned(),
+            ),
+            ProviderTokenizerBackend::ProviderReported if tokenizer.allow_estimator_fallback => (
+                estimate_profile_ratio(profile, text)?,
+                TokenPrecision::Approximate,
+                "provider_reported_fallback".to_owned(),
+            ),
+            ProviderTokenizerBackend::ProviderReported => {
+                return Err("provider_reported ne fournit pas de comptage local avant l'appel".to_owned());
+            }
+            ProviderTokenizerBackend::Tiktoken => {
+                let encoding = tokenizer.encoding.as_deref()
+                    .ok_or_else(|| "tokenizer.encoding absent".to_owned())?;
+                let cache_key = format!("tiktoken:{encoding}");
+                if !self.backends.contains_key(&cache_key) {
+                    let backend = match encoding {
+                        "cl100k_base" => LocalTokenizerBackend::Tiktoken(
+                            Box::new(tiktoken_rs::cl100k_base().map_err(|error| error.to_string())?),
+                        ),
+                        "p50k_base" => LocalTokenizerBackend::Tiktoken(
+                            Box::new(tiktoken_rs::p50k_base().map_err(|error| error.to_string())?),
+                        ),
+                        "p50k_edit" => LocalTokenizerBackend::Tiktoken(
+                            Box::new(tiktoken_rs::p50k_edit().map_err(|error| error.to_string())?),
+                        ),
+                        "r50k_base" => LocalTokenizerBackend::Tiktoken(
+                            Box::new(tiktoken_rs::r50k_base().map_err(|error| error.to_string())?),
+                        ),
+                        "o200k_base" => LocalTokenizerBackend::Tiktoken(
+                            Box::new(tiktoken_rs::o200k_base().map_err(|error| error.to_string())?),
+                        ),
+                        _ => return Err(format!("encodage tiktoken local inconnu: `{encoding}`")),
+                    };
+                    self.backends.insert(cache_key.clone(), backend);
+                }
+                let Some(LocalTokenizerBackend::Tiktoken(bpe)) = self.backends.get(&cache_key) else {
+                    return Err("backend tiktoken local incohérent".to_owned());
+                };
+                (bpe.encode_ordinary(text).len() as u64, TokenPrecision::Exact, encoding.to_owned())
+            }
+            ProviderTokenizerBackend::HuggingFace | ProviderTokenizerBackend::SentencePiece => {
+                let file = tokenizer.tokenizer_file.as_deref()
+                    .ok_or_else(|| "fichier de tokenizer absent".to_owned())?;
+                let expected_hash = tokenizer.sha256.as_deref()
+                    .ok_or_else(|| "empreinte SHA-256 du tokenizer absente".to_owned())?;
+                let backend_name = if tokenizer.backend == ProviderTokenizerBackend::HuggingFace {
+                    "hugging_face"
+                } else {
+                    "sentencepiece"
+                };
+                let cache_key = format!("{backend_name}:{file}:{expected_hash}");
+                if !self.backends.contains_key(&cache_key) {
+                    self.verify_vocab(file, expected_hash)?;
+                    let backend = if tokenizer.backend == ProviderTokenizerBackend::HuggingFace {
+                        LocalTokenizerBackend::HuggingFace(
+                            Box::new(Tokenizer::from_file(file).map_err(|error| {
+                                format!("chargement du tokenizer.json `{file}` impossible: {error}")
+                            })?),
+                        )
+                    } else {
+                        let bytes = fs::read(Path::new(file)).map_err(|error| {
+                            format!("impossible de lire le modèle SentencePiece `{file}`: {error}")
+                        })?;
+                        LocalTokenizerBackend::SentencePiece(
+                            Box::new(SentencePieceProcessor::from_serialized_model(&bytes).map_err(|error| {
+                                format!("chargement du modèle SentencePiece `{file}` impossible: {error}")
+                            })?),
+                        )
+                    };
+                    self.backends.insert(cache_key.clone(), backend);
+                }
+                let nominal = match self.backends.get(&cache_key) {
+                    Some(LocalTokenizerBackend::HuggingFace(tokenizer)) => tokenizer
+                        .encode(text, false)
+                        .map_err(|error| format!("tokenisation Hugging Face impossible: {error}"))?
+                        .get_ids()
+                        .len(),
+                    Some(LocalTokenizerBackend::SentencePiece(processor)) => processor
+                        .encode_to_ids(text)
+                        .map_err(|error| format!("tokenisation SentencePiece impossible: {error}"))?
+                        .len(),
+                    _ => return Err("backend tokenizer local incohérent".to_owned()),
+                };
+                (nominal as u64, TokenPrecision::Exact, backend_name.to_owned())
+            }
+        };
+        let uncertainty = u64::from(tokenizer.uncertainty_percent);
+        let upper_bound = if precision == TokenPrecision::Exact {
+            nominal
+        } else {
+            nominal.saturating_add(nominal.saturating_mul(uncertainty) / 100)
+        };
+        Ok(TokenCount {
+            nominal,
+            upper_bound,
+            precision,
+            backend,
+            scope: match tokenizer.counting_scope {
+                ProviderTokenCountingScope::TextOnly => "text_only",
+                ProviderTokenCountingScope::ChatMessages => "chat_messages",
+                ProviderTokenCountingScope::ChatMessagesAndTools => "chat_messages_and_tools",
+                ProviderTokenCountingScope::ProviderSpecific => "provider_specific",
+            }
+            .to_owned(),
+        })
+    }
+
+    fn verify_vocab(&mut self, file: &str, expected: &str) -> Result<(), String> {
+        let bytes = fs::read(Path::new(file))
+            .map_err(|error| format!("impossible de lire le vocabulaire local `{file}`: {error}"))?;
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        if !hash.eq_ignore_ascii_case(expected) {
+            return Err("empreinte SHA-256 du vocabulaire incompatible".to_owned());
+        }
+        Ok(())
+    }
+}
+
+pub fn estimate_utf8(text: &str) -> u64 {
+    let bytes = text.len();
+    if bytes == 0 { 0 } else { ((bytes.saturating_add(2)) / 3).max(1) as u64 }
+}
+
+fn estimate_profile_ratio(profile: &ProviderProfile, text: &str) -> Result<u64, String> {
+    profile.digest_budget_ratios
+        .estimate_tokens_for_bytes(text.len())
+        .map_err(|error| error.to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptComponentAccounting {
+    pub system_instructions_tokens: u64,
+    pub user_prompt_tokens: u64,
+    pub source_content_tokens: u64,
+    pub json_schema_tokens: u64,
+    pub metadata_tokens: u64,
+    pub tools_tokens: u64,
+    pub conversation_overhead_tokens: u64,
+    pub multimodal_tokens: u64,
+    pub nominal_total_tokens: u64,
+    pub upper_bound_total_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanonicalPrompt {
+    pub system_instructions: String,
+    pub user_prompt: String,
+    pub source_content: String,
+    pub json_schema: String,
+    pub metadata: String,
+    pub tools: String,
+    pub conversation_overhead: String,
+    pub multimodal_descriptors: String,
+}
+
+impl CanonicalPrompt {
+    pub fn account(&self, profile: &ProviderProfile) -> Result<PromptComponentAccounting, String> {
+        let mut tokenizer = LocalTokenizer::new();
+        self.account_with_tokenizer(profile, &mut tokenizer)
+    }
+
+    fn account_with_tokenizer(
+        &self,
+        profile: &ProviderProfile,
+        tokenizer: &mut LocalTokenizer,
+    ) -> Result<PromptComponentAccounting, String> {
+        let mut count = |text: &str| tokenizer.count_text(profile, text);
+        let system = count(&self.system_instructions)?;
+        let user = count(&self.user_prompt)?;
+        let source = count(&self.source_content)?;
+        let schema = count(&self.json_schema)?;
+        let metadata = count(&self.metadata)?;
+        let tools = count(&self.tools)?;
+        let overhead = count(&self.conversation_overhead)?;
+        let multimodal = count(&self.multimodal_descriptors)?;
+        // Source and metadata counts are diagnostic subsets of the rendered user
+        // prompt, so they must not be added a second time to the wire request.
+        let nominal = system.nominal.saturating_add(user.nominal)
+            .saturating_add(schema.nominal)
+            .saturating_add(tools.nominal).saturating_add(overhead.nominal)
+            .saturating_add(multimodal.nominal);
+        let upper = system.upper_bound.saturating_add(user.upper_bound)
+            .saturating_add(schema.upper_bound)
+            .saturating_add(tools.upper_bound).saturating_add(overhead.upper_bound)
+            .saturating_add(multimodal.upper_bound);
+        Ok(PromptComponentAccounting {
+            system_instructions_tokens: system.nominal,
+            user_prompt_tokens: user.nominal,
+            source_content_tokens: source.nominal,
+            json_schema_tokens: schema.nominal,
+            metadata_tokens: metadata.nominal,
+            tools_tokens: tools.nominal,
+            conversation_overhead_tokens: overhead.nominal,
+            multimodal_tokens: multimodal.nominal,
+            nominal_total_tokens: nominal,
+            upper_bound_total_tokens: upper,
+        })
+    }
+}
+
+pub fn account_structured_request(
+    request: &StructuredRequest,
+    profile: &ProviderProfile,
+) -> Result<PromptComponentAccounting, String> {
+    let mut tokenizer = LocalTokenizer::new();
+    account_structured_request_with_tokenizer(request, profile, &mut tokenizer)
+}
+
+fn account_structured_request_with_tokenizer(
+    request: &StructuredRequest,
+    profile: &ProviderProfile,
+    tokenizer: &mut LocalTokenizer,
+) -> Result<PromptComponentAccounting, String> {
+    let json_schema = serde_json::to_string(&request.response_schema)
+        .map_err(|error| format!("sérialisation du schéma de requête : {error}"))?;
+    let prompt = CanonicalPrompt {
+        system_instructions: request.system_prompt.clone(),
+        user_prompt: request.user_prompt.clone(),
+        source_content: String::new(),
+        json_schema,
+        metadata: String::new(),
+        tools: String::new(),
+        conversation_overhead: "{\"role\":\"system\"}{\"role\":\"user\"}".to_owned(),
+        multimodal_descriptors: String::new(),
+    };
+    let mut accounting = prompt.account_with_tokenizer(profile, tokenizer)?;
+    let request_contract = &profile.model_contract.request_accounting;
+    let overhead = u64::from(request_contract.fixed_overhead_tokens)
+        .saturating_add(u64::from(request_contract.per_message_overhead_tokens).saturating_mul(2));
+    accounting.conversation_overhead_tokens =
+        accounting.conversation_overhead_tokens.saturating_add(overhead);
+    accounting.nominal_total_tokens = accounting.nominal_total_tokens.saturating_add(overhead);
+    accounting.upper_bound_total_tokens =
+        accounting.upper_bound_total_tokens.saturating_add(overhead);
+    Ok(accounting)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsableBudgets {
+    pub safe_input_tokens: u32,
+    pub safe_output_tokens: u32,
+    pub nominal_input_tokens: u32,
+    pub nominal_output_tokens: u32,
+}
+
+pub struct BudgetEngine;
+
+impl BudgetEngine {
+    pub fn usable(profile: &ProviderProfile) -> Result<UsableBudgets, String> {
+        profile.validate().map_err(|error| error.to_string())?;
+        let context = profile.max_context_tokens.ok_or_else(|| "max_context_tokens requis".to_owned())?;
+        let output = profile.max_supported_output_tokens
+            .ok_or_else(|| "max_supported_output_tokens requis".to_owned())?;
+        let contract = &profile.model_contract;
+        let safe_context = percent(context, contract.context_utilization_percent)
+            .saturating_sub(contract.context_safety_reserve_tokens);
+        let nominal_input = percent(profile.max_input_tokens.unwrap_or(context).min(context),
+            contract.context_utilization_percent)
+            .saturating_sub(contract.context_safety_reserve_tokens)
+            .min(safe_context);
+        let nominal_output = percent(output, contract.output_utilization_percent)
+            .saturating_sub(contract.output_safety_reserve_tokens);
+        if nominal_input == 0 || nominal_output == 0 {
+            return Err("les réserves de sécurité ne laissent aucun budget utilisable".to_owned());
+        }
+        Ok(UsableBudgets {
+            safe_input_tokens: nominal_input,
+            safe_output_tokens: nominal_output,
+            nominal_input_tokens: nominal_input,
+            nominal_output_tokens: nominal_output,
+        })
+    }
+
+    pub fn safe_request(
+        profile: &ProviderProfile,
+        prompt: &CanonicalPrompt,
+        estimated_output_tokens: u64,
+    ) -> Result<(bool, PromptComponentAccounting, UsableBudgets), String> {
+        let accounting = prompt.account(profile)?;
+        let budgets = Self::usable(profile)?;
+        let safe = match profile.model_contract.context_accounting {
+            ProviderContextAccounting::SharedWindow => {
+                let context = profile.max_context_tokens
+                    .ok_or_else(|| "max_context_tokens requis".to_owned())?;
+                let safe_context = percent(context, profile.model_contract.context_utilization_percent)
+                    .saturating_sub(profile.model_contract.context_safety_reserve_tokens);
+                accounting.upper_bound_total_tokens <= u64::from(budgets.safe_input_tokens)
+                    && accounting.upper_bound_total_tokens.saturating_add(estimated_output_tokens)
+                        <= u64::from(safe_context)
+                    && estimated_output_tokens <= u64::from(budgets.safe_output_tokens)
+            }
+            ProviderContextAccounting::SeparateInputOutput =>
+                accounting.upper_bound_total_tokens <= u64::from(budgets.safe_input_tokens)
+                    && estimated_output_tokens <= u64::from(budgets.safe_output_tokens),
+        };
+        Ok((safe, accounting, budgets))
+    }
+
+    pub fn safe_structured_request(
+        profile: &ProviderProfile,
+        request: &StructuredRequest,
+    ) -> Result<(bool, PromptComponentAccounting, UsableBudgets), String> {
+        let mut tokenizer = LocalTokenizer::new();
+        Self::safe_structured_request_with_tokenizer(profile, request, &mut tokenizer)
+    }
+
+    pub fn safe_structured_request_with_tokenizer(
+        profile: &ProviderProfile,
+        request: &StructuredRequest,
+        tokenizer: &mut LocalTokenizer,
+    ) -> Result<(bool, PromptComponentAccounting, UsableBudgets), String> {
+        let accounting =
+            account_structured_request_with_tokenizer(request, profile, tokenizer)?;
+        let budgets = Self::usable(profile)?;
+        let output_capacity = profile
+            .max_supported_output_tokens
+            .ok_or_else(|| "max_supported_output_tokens requis".to_owned())?;
+        let safe = request.max_output_tokens <= budgets.safe_output_tokens
+            && request.max_output_tokens <= output_capacity
+            && match profile.model_contract.context_accounting {
+                ProviderContextAccounting::SharedWindow => {
+                    let context = profile.max_context_tokens
+                        .ok_or_else(|| "max_context_tokens requis".to_owned())?;
+                    accounting.upper_bound_total_tokens
+                        <= u64::from(budgets.safe_input_tokens)
+                        && accounting.upper_bound_total_tokens
+                            .saturating_add(u64::from(request.max_output_tokens))
+                            <= u64::from(
+                                percent(context, profile.model_contract.context_utilization_percent)
+                                    .saturating_sub(
+                                        profile.model_contract.context_safety_reserve_tokens,
+                                    ),
+                            )
+                }
+                ProviderContextAccounting::SeparateInputOutput => {
+                    accounting.upper_bound_total_tokens
+                        <= u64::from(budgets.safe_input_tokens)
+                }
+            };
+        Ok((safe, accounting, budgets))
+    }
+}
+
+fn percent(value: u32, percent: u8) -> u32 {
+    (u64::from(value) * u64::from(percent) / 100) as u32
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PercentileStats {
+    pub p50: u64,
+    pub p90: u64,
+    pub p95: u64,
+    pub samples: u32,
+}
+
+pub fn percentile_stats(samples: &[u64]) -> Option<PercentileStats> {
+    if samples.is_empty() { return None; }
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let percentile = |p: u8| {
+        let rank = ((sorted.len() as u128 * u128::from(p)).saturating_add(99)) / 100;
+        let index = usize::try_from(rank.saturating_sub(1).min(sorted.len() as u128 - 1))
+            .unwrap_or(sorted.len().saturating_sub(1));
+        sorted[index]
+    };
+    Some(PercentileStats {
+        p50: percentile(50), p90: percentile(90), p95: percentile(95),
+        samples: u32::try_from(samples.len()).unwrap_or(u32::MAX),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdaptiveUsageRecord {
+    pub stage: String,
+    pub content_type: String,
+    pub estimated_input_tokens: u64,
+    pub reported_input_tokens: Option<u64>,
+    pub actual_output_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub duration_ms: u64,
+    pub finish_reason: Option<String>,
+    pub requested_budget_tokens: u32,
+    pub provider: String,
+    pub model: String,
+    pub tokenizer_version: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BudgetEngine, LocalTokenizer, TokenPrecision, account_structured_request, estimate_utf8,
+        percentile_stats,
+    };
+    use crate::{
+        ProviderKind, ProviderProfile, ProviderTokenCountingScope, ProviderTokenizerBackend,
+        StructuredRequest,
+    };
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn local_estimator_is_deterministic_and_nonzero_for_nonempty_text() {
+        assert_eq!(estimate_utf8(""), 0);
+        assert!(estimate_utf8("hello") > 0);
+    }
+
+    #[test]
+    fn percentiles_are_calculated_without_prompt_content() {
+        let Some(stats) = percentile_stats(&[10, 20, 30, 40, 50]) else {
+            panic!("les percentiles doivent être calculés pour un échantillon non vide");
+        };
+        assert_eq!(stats.p50, 30);
+        assert_eq!(stats.p90, 50);
+        assert_eq!(stats.p95, 50);
+        assert_eq!(stats.samples, 5);
+    }
+
+    #[test]
+    fn structured_request_accounting_includes_schema_and_declared_overhead() {
+        let mut profile = ProviderProfile::new(
+            "request-accounting-test".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(2_048);
+        profile.max_supported_output_tokens = Some(512);
+        profile.model_contract.request_accounting.fixed_overhead_tokens = 7;
+        profile.model_contract.request_accounting.per_message_overhead_tokens = 3;
+        let request = StructuredRequest {
+            model: "test-model".to_owned(),
+            prompt_version: "test-v1".to_owned(),
+            system_prompt: "system".to_owned(),
+            user_prompt: "user".to_owned(),
+            response_schema: serde_json::json!({"type":"object"}),
+            temperature: 0.0,
+            max_output_tokens: 16,
+        };
+        let Ok(accounting) = account_structured_request(&request, &profile) else {
+            panic!("la requête structurée valide doit être comptabilisée");
+        };
+        assert!(accounting.json_schema_tokens > 0);
+        assert!(accounting.conversation_overhead_tokens >= 13);
+    }
+
+    #[test]
+    fn structured_request_budget_rejects_an_oversized_full_prompt() {
+        let mut profile = ProviderProfile::new(
+            "request-budget-test".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(2_048);
+        profile.max_supported_output_tokens = Some(512);
+        let request = StructuredRequest {
+            model: "test-model".to_owned(),
+            prompt_version: "test-v1".to_owned(),
+            system_prompt: "system".to_owned(),
+            user_prompt: "x".repeat(10_000),
+            response_schema: serde_json::json!({"type":"object"}),
+            temperature: 0.0,
+            max_output_tokens: 16,
+        };
+        let Ok((safe, _, _)) = BudgetEngine::safe_structured_request(&profile, &request) else {
+            panic!("la requête doit être mesurée avant son rejet de budget");
+        };
+        assert!(!safe);
+    }
+
+    #[test]
+    fn budget_engine_subtracts_configured_fixed_safety_reserves() {
+        let mut profile = ProviderProfile::new(
+            "safety-reserve-test".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(2_048);
+        profile.max_supported_output_tokens = Some(512);
+        profile.model_contract.context_safety_reserve_tokens = 128;
+        profile.model_contract.output_safety_reserve_tokens = 32;
+        let Ok(budgets) = BudgetEngine::usable(&profile) else {
+            panic!("les réserves configurées doivent laisser un budget positif");
+        };
+        assert_eq!(budgets.safe_input_tokens, 1_612);
+        assert_eq!(budgets.safe_output_tokens, 403);
+    }
+
+    #[test]
+    fn tiktoken_counts_offline_with_the_selected_encoding() {
+        let mut profile = ProviderProfile::new(
+            "tokenizer-test".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "test-model".to_owned(),
+        );
+        profile.model_contract.tokenizer.backend = ProviderTokenizerBackend::Tiktoken;
+        profile.model_contract.tokenizer.encoding = Some("cl100k_base".to_owned());
+        let mut tokenizer = LocalTokenizer::new();
+        let Ok(count) = tokenizer.count_text(&profile, "hello world") else {
+            panic!("l'encodage tiktoken intégré doit fonctionner hors ligne");
+        };
+        assert_eq!(count.nominal, 2);
+        assert_eq!(count.precision, TokenPrecision::Exact);
+        assert_eq!(count.scope, "text_only");
+    }
+
+    #[test]
+    fn provider_reported_backend_requires_an_explicit_local_fallback() {
+        let mut profile = ProviderProfile::new(
+            "reported-tokenizer-test".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "test-model".to_owned(),
+        );
+        profile.model_contract.tokenizer.backend = ProviderTokenizerBackend::ProviderReported;
+        profile.model_contract.tokenizer.counting_scope =
+            ProviderTokenCountingScope::ChatMessages;
+        profile.model_contract.tokenizer.allow_estimator_fallback = false;
+        let mut tokenizer = LocalTokenizer::new();
+        assert!(tokenizer.count_text(&profile, "hello").is_err());
+        profile.model_contract.tokenizer.allow_estimator_fallback = true;
+        let Ok(count) = tokenizer.count_text(&profile, "hello") else {
+            panic!("le fallback local explicitement autorisé doit fonctionner");
+        };
+        assert_eq!(count.precision, TokenPrecision::Approximate);
+        assert_eq!(count.scope, "chat_messages");
+        assert!(count.upper_bound >= count.nominal);
+    }
+
+    #[test]
+    fn unknown_tiktoken_encoding_is_an_explicit_error() {
+        let mut profile = ProviderProfile::new(
+            "unknown-tokenizer-test".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "test-model".to_owned(),
+        );
+        profile.model_contract.tokenizer.backend = ProviderTokenizerBackend::Tiktoken;
+        profile.model_contract.tokenizer.encoding = Some("unknown-encoding".to_owned());
+        let mut tokenizer = LocalTokenizer::new();
+        assert!(tokenizer.count_text(&profile, "hello").is_err());
+    }
+
+    #[test]
+    fn huggingface_tokenizer_json_is_hash_checked_and_cached() {
+        let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let path = directory.path().join("tokenizer.json");
+        let tokenizer_json = r#"{
+          "version":"1.0",
+          "truncation":null,
+          "padding":null,
+          "added_tokens":[],
+          "normalizer":null,
+          "pre_tokenizer":{"type":"Whitespace"},
+          "post_processor":null,
+          "decoder":null,
+          "model":{"type":"WordLevel","vocab":{"[UNK]":0,"hello":1,"world":2},"unk_token":"[UNK]"}
+        }"#;
+        std::fs::write(&path, tokenizer_json).unwrap_or_else(|error| panic!("{error}"));
+        let hash = format!("{:x}", Sha256::digest(tokenizer_json.as_bytes()));
+        let mut profile = ProviderProfile::new(
+            "tokenizer-test".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "test-model".to_owned(),
+        );
+        profile.model_contract.tokenizer.backend = ProviderTokenizerBackend::HuggingFace;
+        profile.model_contract.tokenizer.tokenizer_file = Some(path.to_string_lossy().to_string());
+        profile.model_contract.tokenizer.sha256 = Some(hash);
+        let mut tokenizer = LocalTokenizer::new();
+        let Ok(count) = tokenizer.count_text(&profile, "hello world") else {
+            panic!("tokenizer.json valide doit être chargé");
+        };
+        assert_eq!(count.nominal, 2);
+        assert_eq!(count.precision, TokenPrecision::Exact);
+        profile.model_contract.tokenizer.sha256 = Some("0".repeat(64));
+        assert!(tokenizer.count_text(&profile, "hello world").is_err());
+    }
+
+    #[test]
+    fn sentencepiece_model_is_loaded_locally_and_hash_checked() {
+        let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let path = directory.path().join("tokenizer.model");
+        let model = sentencepiece_test_model();
+        std::fs::write(&path, &model).unwrap_or_else(|error| panic!("{error}"));
+        let hash = format!("{:x}", Sha256::digest(&model));
+        let mut profile = ProviderProfile::new(
+            "sentencepiece-test".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "test-model".to_owned(),
+        );
+        profile.model_contract.tokenizer.backend = ProviderTokenizerBackend::SentencePiece;
+        profile.model_contract.tokenizer.tokenizer_file = Some(path.to_string_lossy().to_string());
+        profile.model_contract.tokenizer.sha256 = Some(hash);
+        let mut tokenizer = LocalTokenizer::new();
+        let Ok(count) = tokenizer.count_text(&profile, "hello") else {
+            panic!("modèle SentencePiece local valide doit être chargé");
+        };
+        assert_eq!(count.nominal, 1);
+        assert_eq!(count.precision, TokenPrecision::Exact);
+        profile.model_contract.tokenizer.sha256 = Some("0".repeat(64));
+        assert!(tokenizer.count_text(&profile, "hello").is_err());
+    }
+
+    fn sentencepiece_test_model() -> Vec<u8> {
+        let pieces = [
+            sentencepiece_piece("<unk>", 0.0, 2),
+            sentencepiece_piece("▁", -5.0, 1),
+            sentencepiece_piece("▁hello", 0.0, 1),
+        ];
+        let mut model = Vec::new();
+        for piece in pieces {
+            sentencepiece_message_field(&mut model, 1, &piece);
+        }
+        model
+    }
+
+    fn sentencepiece_piece(text: &str, score: f32, kind: u64) -> Vec<u8> {
+        let mut piece = Vec::new();
+        sentencepiece_message_field(&mut piece, 1, text.as_bytes());
+        piece.push((2_u8 << 3) | 5);
+        piece.extend_from_slice(&score.to_bits().to_le_bytes());
+        sentencepiece_varint_field(&mut piece, 3, kind);
+        piece
+    }
+
+    fn sentencepiece_message_field(output: &mut Vec<u8>, field: u64, value: &[u8]) {
+        sentencepiece_varint(output, (field << 3) | 2);
+        sentencepiece_varint(output, u64::try_from(value.len()).unwrap_or(u64::MAX));
+        output.extend_from_slice(value);
+    }
+
+    fn sentencepiece_varint_field(output: &mut Vec<u8>, field: u64, value: u64) {
+        sentencepiece_varint(output, field << 3);
+        sentencepiece_varint(output, value);
+    }
+
+    fn sentencepiece_varint(output: &mut Vec<u8>, mut value: u64) {
+        while value >= 0x80 {
+            output.push((value as u8) | 0x80);
+            value >>= 7;
+        }
+        output.push(value as u8);
+    }
+}

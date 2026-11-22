@@ -1,0 +1,10 @@
+{
+  "backend": "provider_estimate",
+  "encoding": null,
+  "tokenizer_file": null,
+  "revision": null,
+  "sha256": null,
+  "counting_scope": "text_only",
+  "allow_estimator_fallback": true,
+  "uncertainty_percent": 20
+}

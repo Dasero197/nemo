@@ -88,6 +88,68 @@ impl ProviderKind {
     }
 }
 
+impl FromStr for ProviderContextAccounting {
+    type Err = ProviderConfigError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "shared-window" | "shared_window" => Ok(Self::SharedWindow),
+            "separate-input-output" | "separate_input_output" => Ok(Self::SeparateInputOutput),
+            other => Err(ProviderConfigError::Invalid(format!(
+                "context_accounting inconnu `{other}` ; valeurs : shared-window, separate-input-output"
+            ))),
+        }
+    }
+}
+
+impl FromStr for ProviderTokenizerBackend {
+    type Err = ProviderConfigError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "provider-estimate" | "provider_estimate" => Ok(Self::ProviderEstimate),
+            "tiktoken" => Ok(Self::Tiktoken),
+            "hugging-face" | "hugging_face" => Ok(Self::HuggingFace),
+            "sentencepiece" | "sentence_piece" => Ok(Self::SentencePiece),
+            "provider-reported" | "provider_reported" => Ok(Self::ProviderReported),
+            other => Err(ProviderConfigError::Invalid(format!(
+                "backend tokenizer inconnu `{other}` ; valeurs : provider-estimate, tiktoken, hugging-face, sentencepiece, provider-reported"
+            ))),
+        }
+    }
+}
+
+impl FromStr for ProviderTokenCountingScope {
+    type Err = ProviderConfigError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "text-only" | "text_only" => Ok(Self::TextOnly),
+            "chat-messages" | "chat_messages" => Ok(Self::ChatMessages),
+            "chat-messages-and-tools" | "chat_messages_and_tools" => Ok(Self::ChatMessagesAndTools),
+            "provider-specific" | "provider_specific" => Ok(Self::ProviderSpecific),
+            other => Err(ProviderConfigError::Invalid(format!(
+                "scope tokenizer inconnu `{other}`"
+            ))),
+        }
+    }
+}
+
+impl FromStr for ProviderMultimodalAccounting {
+    type Err = ProviderConfigError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "unsupported" => Ok(Self::Unsupported),
+            "provider-reported" | "provider_reported" => Ok(Self::ProviderReported),
+            "configured-estimate" | "configured_estimate" => Ok(Self::ConfiguredEstimate),
+            other => Err(ProviderConfigError::Invalid(format!(
+                "multimodal_accounting inconnu `{other}` ; valeurs : unsupported, provider-reported, configured-estimate"
+            ))),
+        }
+    }
+}
+
 impl FromStr for ProviderKind {
     type Err = ProviderConfigError;
 
@@ -135,6 +197,322 @@ impl Default for ProviderRuntimeConfig {
             cooldown_base_seconds: 30,
             cooldown_max_seconds: 300,
         }
+    }
+}
+
+/// Manière dont le fournisseur applique la fenêtre de contexte à l'entrée et à la sortie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderContextAccounting {
+    /// L'entrée et la sortie partagent une même fenêtre de contexte.
+    SharedWindow,
+    /// Les capacités d'entrée et de sortie sont déclarées séparément.
+    SeparateInputOutput,
+}
+
+/// Backend de tokenisation déclaré par le profil. L'implémentation locale est ajoutée en phase 035.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderTokenizerBackend {
+    /// Estimateur local configuré dans le profil ; toujours approximatif.
+    ProviderEstimate,
+    /// Encodage compatible avec la famille tiktoken.
+    Tiktoken,
+    /// Fichier tokenizer.json compatible Hugging Face.
+    HuggingFace,
+    /// Vocabulaire SentencePiece local.
+    SentencePiece,
+    /// Comptage officiel fourni par l'API distante, si disponible.
+    ProviderReported,
+}
+
+/// Partie de la requête couverte par le tokenizer déclaré.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderTokenCountingScope {
+    TextOnly,
+    ChatMessages,
+    ChatMessagesAndTools,
+    ProviderSpecific,
+}
+
+/// Traitement des coûts de contenu multimodal non représentables comme texte simple.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderMultimodalAccounting {
+    /// Le profil ne prend pas en charge ce type de contenu.
+    Unsupported,
+    /// Le fournisseur calcule ces coûts ; Nemo les lit dans l'usage retourné.
+    ProviderReported,
+    /// Un estimateur configuré dans le profil calcule un coût conservateur.
+    ConfiguredEstimate,
+}
+
+/// Configuration du tokenizer et de la politique d'estimation d'un modèle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderTokenizerConfig {
+    pub backend: ProviderTokenizerBackend,
+    pub encoding: Option<String>,
+    /// Chemin local du tokenizer ; résolu relativement au répertoire de configuration si relatif.
+    pub tokenizer_file: Option<String>,
+    pub revision: Option<String>,
+    /// Empreinte SHA-256 attendue du fichier de tokenizer, en hexadécimal.
+    pub sha256: Option<String>,
+    pub counting_scope: ProviderTokenCountingScope,
+    /// Autorise l'estimateur local du profil si le tokenizer exact est indisponible.
+    pub allow_estimator_fallback: bool,
+    /// Incertitude maximale déclarée pour les estimations non exactes.
+    pub uncertainty_percent: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderTokenizerConfigDefaults {
+    backend: ProviderTokenizerBackend,
+    encoding: Option<String>,
+    tokenizer_file: Option<String>,
+    revision: Option<String>,
+    sha256: Option<String>,
+    counting_scope: ProviderTokenCountingScope,
+    allow_estimator_fallback: bool,
+    uncertainty_percent: u8,
+}
+
+#[allow(clippy::expect_used)]
+impl Default for ProviderTokenizerConfig {
+    fn default() -> Self {
+        let defaults: ProviderTokenizerConfigDefaults = serde_json::from_str(include_str!(
+            "../../../config/provider-tokenizer-defaults.json"
+        ))
+        .expect("configuration externe du tokenizer invalide");
+        Self {
+            backend: defaults.backend,
+            encoding: defaults.encoding,
+            tokenizer_file: defaults.tokenizer_file,
+            revision: defaults.revision,
+            sha256: defaults.sha256,
+            counting_scope: defaults.counting_scope,
+            allow_estimator_fallback: defaults.allow_estimator_fallback,
+            uncertainty_percent: defaults.uncertainty_percent,
+        }
+    }
+}
+
+impl ProviderTokenizerConfig {
+    pub fn validate(&self) -> Result<(), ProviderConfigError> {
+        if self.uncertainty_percent > 100 {
+            return Err(ProviderConfigError::Invalid(
+                "tokenizer.uncertainty_percent doit être compris entre 0 et 100".to_owned(),
+            ));
+        }
+        for (name, value) in [
+            ("tokenizer.encoding", self.encoding.as_deref()),
+            ("tokenizer.tokenizer_file", self.tokenizer_file.as_deref()),
+            ("tokenizer.revision", self.revision.as_deref()),
+        ] {
+            if value.is_some_and(|value| {
+                value.trim().is_empty() || value.chars().any(char::is_control) || value.len() > 4096
+            }) {
+                return Err(ProviderConfigError::Invalid(format!("{name} est vide ou invalide")));
+            }
+        }
+        if let Some(hash) = &self.sha256 {
+            if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(ProviderConfigError::Invalid(
+                    "tokenizer.sha256 doit contenir 64 caractères hexadécimaux".to_owned(),
+                ));
+            }
+        }
+        match self.backend {
+            ProviderTokenizerBackend::Tiktoken if self.encoding.is_none() => {
+                return Err(ProviderConfigError::Invalid(
+                    "tokenizer.encoding est obligatoire avec le backend tiktoken".to_owned(),
+                ));
+            }
+            ProviderTokenizerBackend::HuggingFace | ProviderTokenizerBackend::SentencePiece
+                if self.tokenizer_file.is_none() || self.sha256.is_none() =>
+            {
+                return Err(ProviderConfigError::Invalid(
+                    "tokenizer.tokenizer_file et tokenizer.sha256 sont obligatoires pour un tokenizer local fichier".to_owned(),
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// Overheads de requête non textuels et politique de comptage multimodal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderRequestAccounting {
+    pub fixed_overhead_tokens: u32,
+    pub per_message_overhead_tokens: u32,
+    pub per_tool_overhead_tokens: u32,
+    pub multimodal_accounting: ProviderMultimodalAccounting,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderRequestAccountingDefaults {
+    fixed_overhead_tokens: u32,
+    per_message_overhead_tokens: u32,
+    per_tool_overhead_tokens: u32,
+    multimodal_accounting: ProviderMultimodalAccounting,
+}
+
+#[allow(clippy::expect_used)]
+impl Default for ProviderRequestAccounting {
+    fn default() -> Self {
+        let defaults: ProviderRequestAccountingDefaults = serde_json::from_str(include_str!(
+            "../../../config/provider-request-accounting-defaults.json"
+        ))
+        .expect("configuration externe du comptage des requêtes invalide");
+        Self {
+            fixed_overhead_tokens: defaults.fixed_overhead_tokens,
+            per_message_overhead_tokens: defaults.per_message_overhead_tokens,
+            per_tool_overhead_tokens: defaults.per_tool_overhead_tokens,
+            multimodal_accounting: defaults.multimodal_accounting,
+        }
+    }
+}
+
+/// Contrat de calcul et de comptage du modèle, stocké dans chaque profil.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderModelContract {
+    pub schema_version: u32,
+    pub context_accounting: ProviderContextAccounting,
+    /// Pourcentage maximal de la capacité d'entrée utilisable par le planificateur.
+    pub context_utilization_percent: u8,
+    /// Pourcentage maximal de la capacité de sortie utilisable par le planificateur.
+    pub output_utilization_percent: u8,
+    /// Incertitude maximale acceptée pour les estimations non exactes.
+    pub max_estimation_error_percent: u8,
+    /// Réserve fixe non allouable dans la fenêtre partagée ou l'entrée.
+    pub context_safety_reserve_tokens: u32,
+    /// Réserve fixe non allouable dans la capacité de sortie.
+    pub output_safety_reserve_tokens: u32,
+    pub tokenizer: ProviderTokenizerConfig,
+    pub request_accounting: ProviderRequestAccounting,
+    pub output_estimation: ProviderOutputEstimation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderOutputEstimation {
+    pub single_shot_output_percent: u8,
+    pub map_output_percent: u8,
+    pub reduce_output_percent: u8,
+    pub expected_output_percent_of_input: u8,
+    pub map_overlap_percent: u8,
+    pub output_escalation_multiplier: u32,
+    pub reduce_group_shrink_percent: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderOutputEstimationDefaults {
+    single_shot_output_percent: u8,
+    map_output_percent: u8,
+    reduce_output_percent: u8,
+    expected_output_percent_of_input: u8,
+    map_overlap_percent: u8,
+    output_escalation_multiplier: u32,
+    reduce_group_shrink_percent: u8,
+}
+
+#[allow(clippy::expect_used)]
+impl Default for ProviderOutputEstimation {
+    fn default() -> Self {
+        let defaults: ProviderOutputEstimationDefaults = serde_json::from_str(include_str!(
+            "../../../config/provider-output-estimation-defaults.json"
+        )).expect("configuration externe d'estimation des sorties invalide");
+        Self {
+            single_shot_output_percent: defaults.single_shot_output_percent,
+            map_output_percent: defaults.map_output_percent,
+            reduce_output_percent: defaults.reduce_output_percent,
+            expected_output_percent_of_input: defaults.expected_output_percent_of_input,
+            map_overlap_percent: defaults.map_overlap_percent,
+            output_escalation_multiplier: defaults.output_escalation_multiplier,
+            reduce_group_shrink_percent: defaults.reduce_group_shrink_percent,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderModelContractDefaults {
+    schema_version: u32,
+    context_accounting: ProviderContextAccounting,
+    context_utilization_percent: u8,
+    output_utilization_percent: u8,
+    max_estimation_error_percent: u8,
+    context_safety_reserve_tokens: u32,
+    output_safety_reserve_tokens: u32,
+}
+
+#[allow(clippy::expect_used)]
+impl Default for ProviderModelContract {
+    fn default() -> Self {
+        let defaults: ProviderModelContractDefaults = serde_json::from_str(include_str!(
+            "../../../config/provider-model-contract-defaults.json"
+        ))
+        .expect("configuration externe du contrat de modèle invalide");
+        Self {
+            schema_version: defaults.schema_version,
+            context_accounting: defaults.context_accounting,
+            context_utilization_percent: defaults.context_utilization_percent,
+            output_utilization_percent: defaults.output_utilization_percent,
+            max_estimation_error_percent: defaults.max_estimation_error_percent,
+            context_safety_reserve_tokens: defaults.context_safety_reserve_tokens,
+            output_safety_reserve_tokens: defaults.output_safety_reserve_tokens,
+            tokenizer: ProviderTokenizerConfig::default(),
+            request_accounting: ProviderRequestAccounting::default(),
+            output_estimation: ProviderOutputEstimation::default(),
+        }
+    }
+}
+
+impl ProviderModelContract {
+    pub fn validate(&self) -> Result<(), ProviderConfigError> {
+        if self.schema_version != 1 {
+            return Err(ProviderConfigError::Invalid(format!(
+                "version du contrat de modèle {} non prise en charge",
+                self.schema_version
+            )));
+        }
+        if !(1..=100).contains(&self.context_utilization_percent)
+            || !(1..=100).contains(&self.output_utilization_percent)
+            || self.max_estimation_error_percent > 100
+        {
+            return Err(ProviderConfigError::Invalid(
+                "les pourcentages d'utilisation doivent être compris entre 1 et 100 et l'incertitude entre 0 et 100".to_owned(),
+            ));
+        }
+        self.tokenizer.validate()?;
+        let estimation = &self.output_estimation;
+        if [estimation.single_shot_output_percent, estimation.map_output_percent,
+            estimation.reduce_output_percent, estimation.map_overlap_percent,
+            estimation.expected_output_percent_of_input,
+            estimation.reduce_group_shrink_percent]
+            .into_iter().any(|value| value > 100)
+            || estimation.output_escalation_multiplier <= 1
+        {
+            return Err(ProviderConfigError::Invalid(
+                "politiques d'estimation des sorties hors limites".to_owned(),
+            ));
+        }
+        if (self.tokenizer.backend == ProviderTokenizerBackend::ProviderEstimate
+            || self.tokenizer.allow_estimator_fallback)
+            && self.tokenizer.uncertainty_percent > self.max_estimation_error_percent
+        {
+            return Err(ProviderConfigError::Invalid(
+                "tokenizer.uncertainty_percent ne peut pas dépasser max_estimation_error_percent".to_owned(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -324,6 +702,7 @@ impl ProviderDigestBudgetRatios {
             || self.output_escalation_multiplier <= 1
             || self.tokens_per_byte_numerator == 0
             || self.tokens_per_byte_denominator == 0
+            || self.reduce_fan_in_divisor > 65_536
         {
             return Err(ProviderConfigError::Invalid(
                 "les ratios Digest et le ratio de tokenisation doivent être strictement positifs ; le multiplicateur d'escalade doit être supérieur à 1".to_owned(),
@@ -353,7 +732,7 @@ impl ProviderDigestBudgetRatios {
     }
 }
 
-/// Budgets dérivés exclusivement des capacités et ratios du profil actif.
+/// Budgets dérivés exclusivement des capacités, garde-fous d'utilisation et ratios du profil actif.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderDigestTokenBudgets {
     pub single_shot_input_tokens: u32,
@@ -369,6 +748,10 @@ pub struct ProviderDigestTokenBudgets {
     pub reduce_output_retry_cap: u32,
     pub reduce_max_children: u32,
     pub output_escalation_multiplier: u32,
+}
+
+fn percent_of(value: u32, percent: u8) -> u32 {
+    (u64::from(value) * u64::from(percent) / 100) as u32
 }
 
 /// Profil non secret d'un endpoint et d'un modèle.
@@ -399,9 +782,16 @@ pub struct ProviderProfile {
     /// Limite de contexte déclarée par l'utilisateur pour ce modèle précis.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_context_tokens: Option<u32>,
+    /// Capacité maximale d'entrée déclarée séparément lorsqu'elle diffère de la fenêtre globale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens: Option<u32>,
     /// Capacité maximale de sortie déclarée pour ce modèle, et non budget de requête.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_supported_output_tokens: Option<u32>,
+    /// Contrat de capacité, comptage et utilisation propre au modèle/provider.
+    /// Les profils historiques reçoivent les valeurs externes par défaut à la lecture.
+    #[serde(default)]
+    pub model_contract: ProviderModelContract,
     /// Ratios persistés dans le profil ; les budgets Digest sont calculés à partir des capacités.
     #[serde(default)]
     pub digest_budget_ratios: ProviderDigestBudgetRatios,
@@ -428,7 +818,9 @@ impl ProviderProfile {
             temperature: default_temperature(),
             retry_policy: RetryPolicy::default(),
             max_context_tokens: None,
+            max_input_tokens: None,
             max_supported_output_tokens: None,
+            model_contract: ProviderModelContract::default(),
             digest_budget_ratios: ProviderDigestBudgetRatios::default(),
             fallback_profiles: Vec::new(),
             runtime: ProviderRuntimeConfig::default(),
@@ -444,10 +836,32 @@ impl ProviderProfile {
             .trim_end_matches('/')
     }
 
+    #[must_use]
+    pub fn digest_tokenizer_id(&self) -> String {
+        let tokenizer = &self.model_contract.tokenizer;
+        match tokenizer.backend {
+            ProviderTokenizerBackend::ProviderEstimate | ProviderTokenizerBackend::ProviderReported =>
+                self.digest_budget_ratios.token_estimator_id(),
+            ProviderTokenizerBackend::Tiktoken => format!(
+                "tiktoken_v1:{}",
+                tokenizer.encoding.as_deref().unwrap_or("unknown")
+            ),
+            ProviderTokenizerBackend::HuggingFace => format!(
+                "huggingface_v1:{}",
+                tokenizer.sha256.as_deref().unwrap_or("unknown")
+            ),
+            ProviderTokenizerBackend::SentencePiece => format!(
+                "sentencepiece_v1:{}",
+                tokenizer.sha256.as_deref().unwrap_or("unknown")
+            ),
+        }
+    }
+
     /// Calcule les budgets de tous les modes depuis les capacités et ratios du profil.
     /// La même fonction est utilisée quel que soit le fournisseur ou protocole.
     pub fn digest_token_budgets(&self) -> Result<ProviderDigestTokenBudgets, ProviderConfigError> {
         self.digest_budget_ratios.validate()?;
+        self.model_contract.validate()?;
         let context = self.max_context_tokens.ok_or_else(|| {
             ProviderConfigError::Invalid(format!(
                 "le profil `{}` doit déclarer max_context_tokens pour utiliser le digest",
@@ -460,71 +874,71 @@ impl ProviderProfile {
                 self.id
             ))
         })?;
-        let ratios = &self.digest_budget_ratios;
-        let overhead = context / ratios.context_overhead_divisor;
+        let contract = &self.model_contract;
+        let input_capacity = self.max_input_tokens.unwrap_or(context).min(context);
+        let context_window_usable = percent_of(context, contract.context_utilization_percent)
+            .saturating_sub(contract.context_safety_reserve_tokens);
+        let input_usable = percent_of(input_capacity, contract.context_utilization_percent)
+            .min(context_window_usable);
+        let output_usable = percent_of(output, contract.output_utilization_percent)
+            .saturating_sub(contract.output_safety_reserve_tokens);
+        let accounting = &contract.request_accounting;
+        let request_overhead = accounting.fixed_overhead_tokens
+            .saturating_add(accounting.per_message_overhead_tokens)
+            .saturating_add(accounting.per_tool_overhead_tokens);
+        let output_policy = &contract.output_estimation;
+        let single_output = percent_of(output_usable, output_policy.single_shot_output_percent).max(1);
+        let map_output = percent_of(output_usable, output_policy.map_output_percent).max(1);
+        let reduce_output = percent_of(output_usable, output_policy.reduce_output_percent).max(1);
 
-        let single_output = output / ratios.single_shot_output_capacity_divisor;
-        let single_input = (context / ratios.single_shot_input_context_divisor)
-            .min(context.saturating_sub(overhead).saturating_sub(single_output));
-
-        let map_output = output / ratios.map_output_capacity_divisor;
-        let map_input = (context / ratios.map_input_context_divisor)
-            .min(context.saturating_sub(overhead).saturating_sub(map_output));
-
-        let reduce_output = output / ratios.reduce_output_capacity_divisor;
-        let reduce_input = (context / ratios.reduce_input_context_divisor)
-            .min(context.saturating_sub(overhead).saturating_sub(reduce_output));
+        let shared_context = contract.context_accounting == ProviderContextAccounting::SharedWindow;
+        let input_budget = |reserved_output: u32| {
+            let input_cap = input_usable.saturating_sub(request_overhead);
+            if shared_context {
+                input_cap.min(
+                    context_window_usable
+                        .saturating_sub(request_overhead)
+                        .saturating_sub(reserved_output),
+                )
+            } else {
+                input_cap
+            }
+        };
+        let single_input = input_budget(single_output);
+        let map_input = input_budget(map_output);
+        let reduce_input = input_budget(reduce_output);
 
         if [single_input, single_output, map_input, map_output, reduce_input, reduce_output]
             .into_iter()
             .any(|budget| budget == 0)
         {
             return Err(ProviderConfigError::Invalid(format!(
-                "les capacités et ratios Digest du profil `{}` produisent un budget nul ; ajuste les ratios du profil",
+                "les capacités, pourcentages et ratios Digest du profil `{}` produisent un budget nul ; ajuste le contrat du modèle ou les ratios du profil",
                 self.id
             )));
         }
 
-        // Le fan-in découle du rapport entre la taille d'entrée Reduce et la
-        // taille de sortie Map estimée ; aucun nombre d'enfants n'est imposé.
-        // Les fragments Reduce deviennent les entrées du niveau suivant : le
-        // fan-in est donc dérivé de la taille de sortie Reduce, pas de Map.
-        let fan_in = (reduce_input / reduce_output) / ratios.reduce_fan_in_divisor;
-        let reduce_max_children = fan_in;
-        let context_after_overhead = context.saturating_sub(overhead);
-        // Les plafonds de retry doivent respecter simultanément la capacité de
-        // sortie du modèle, la possibilité de regrouper les fragments suivants
-        // et le contexte restant après l'entrée et le surcoût réservé.
-        let single_shot_output_retry_cap =
-            output.min(context_after_overhead.saturating_sub(single_input));
-        let map_output_retry_cap = output
-            .min(reduce_input / reduce_max_children.max(1))
-            .min(context_after_overhead.saturating_sub(map_input));
-        let reduce_output_retry_cap = output
-            .min(reduce_input / ratios.reduce_output_group_balance_divisor)
-            .min(context_after_overhead.saturating_sub(reduce_input));
-        if reduce_max_children < 2 {
-            return Err(ProviderConfigError::Invalid(format!(
-                "les capacités et ratios du profil `{}` ne permettent pas de regrouper deux fragments ; ajuste reduce_input_context_divisor ou reduce_output_capacity_divisor",
-                self.id
-            )));
-        }
+        let output_retry_cap = |input: u32| {
+            if shared_context {
+                output_usable.min(context_window_usable.saturating_sub(request_overhead).saturating_sub(input))
+            } else {
+                output_usable
+            }
+        };
+        let single_shot_output_retry_cap = output_retry_cap(single_input);
+        let map_output_retry_cap = output_retry_cap(map_input);
+        let reduce_output_retry_cap = output_retry_cap(reduce_input);
         if single_output > single_shot_output_retry_cap
             || map_output > map_output_retry_cap
             || reduce_output > reduce_output_retry_cap
         {
             return Err(ProviderConfigError::Invalid(format!(
-                "les budgets de sortie one-shot/Map/Reduce du profil `{}` dépassent le contexte restant ou la capacité permettant de regrouper les fragments ; ajuste les ratios du profil",
+                "les capacités du profil `{}` ne permettent pas de respecter les budgets d'entrée et de sortie configurés",
                 self.id
             )));
         }
-        let map_overlap = map_input / ratios.map_overlap_divisor;
-        if map_overlap >= map_input {
-            return Err(ProviderConfigError::Invalid(format!(
-                "le ratio d'overlap du profil `{}` doit rester inférieur au budget Map",
-                self.id
-            )));
-        }
+        let map_overlap = percent_of(map_input, output_policy.map_overlap_percent);
+        let reduce_max_children = u32::MAX;
 
         Ok(ProviderDigestTokenBudgets {
             single_shot_input_tokens: single_input,
@@ -539,7 +953,7 @@ impl ProviderProfile {
             map_output_retry_cap,
             reduce_output_retry_cap,
             reduce_max_children,
-            output_escalation_multiplier: ratios.output_escalation_multiplier,
+            output_escalation_multiplier: output_policy.output_escalation_multiplier,
         })
     }
 
@@ -579,11 +993,19 @@ impl ProviderProfile {
         }
         self.retry_policy.validate().map_err(ProviderConfigError::Invalid)?;
         self.runtime.validate()?;
-        if self.max_context_tokens == Some(0) {
+        if self.max_context_tokens == Some(0) || self.max_input_tokens == Some(0) {
             return Err(ProviderConfigError::Invalid(
-                "max_context_tokens doit être strictement positif".to_owned(),
+                "max_context_tokens et max_input_tokens doivent être strictement positifs".to_owned(),
             ));
         }
+        if self.max_input_tokens.is_some_and(|input| {
+            self.max_context_tokens.is_some_and(|context| input > context)
+        }) {
+            return Err(ProviderConfigError::Invalid(
+                "max_input_tokens ne peut pas dépasser max_context_tokens".to_owned(),
+            ));
+        }
+        self.model_contract.validate()?;
         self.digest_budget_ratios.validate()?;
         if self.max_context_tokens.is_some() && self.max_supported_output_tokens.is_some() {
             self.digest_token_budgets()?;
@@ -1842,6 +2264,9 @@ mod tests {
         let serialized = serde_json::to_value(&configured).expect("profil sérialisé");
         assert_eq!(serialized["max_context_tokens"], 32_768);
         assert_eq!(serialized["max_supported_output_tokens"], 4_096);
+        assert_eq!(serialized["model_contract"]["context_utilization_percent"], 85);
+        assert_eq!(serialized["model_contract"]["output_utilization_percent"], 85);
+        assert_eq!(serialized["model_contract"]["tokenizer"]["backend"], "provider_estimate");
         assert!(serialized["digest_budget_ratios"].is_object());
         assert_eq!(serialized["digest_budget_ratios"]["single_shot_output_compression_divisor"], 4);
         assert!(serialized.get("max_output_tokens").is_none());
@@ -1862,20 +2287,102 @@ mod tests {
         configured.max_supported_output_tokens = Some(512);
         configured.digest_budget_ratios.map_input_context_divisor = 1;
         let budgets = configured.digest_token_budgets().expect("budgets dérivés");
-        let overhead = configured
-            .max_context_tokens
-            .expect("capacité de contexte configurée")
-            / configured.digest_budget_ratios.context_overhead_divisor;
+        let effective_context = percent_of(
+            configured.max_context_tokens.expect("capacité de contexte configurée"),
+            configured.model_contract.context_utilization_percent,
+        );
+        let overhead = configured.model_contract.request_accounting.fixed_overhead_tokens
+            + configured.model_contract.request_accounting.per_message_overhead_tokens
+            + configured.model_contract.request_accounting.per_tool_overhead_tokens;
 
-        assert_eq!(budgets.map_input_tokens + budgets.map_output_retry_cap + overhead, 4_096);
-        assert_eq!(budgets.map_output_retry_cap, 32);
-        assert!(budgets.map_input_tokens + budgets.map_output_retry_cap + overhead <= 4_096);
+        assert_eq!(budgets.map_input_tokens + budgets.map_output_retry_cap + overhead, effective_context);
+        assert!(budgets.map_output_retry_cap >= budgets.map_output_tokens);
+        assert!(budgets.map_input_tokens + budgets.map_output_retry_cap + overhead <= effective_context);
         assert!(budgets.single_shot_input_tokens
             + budgets.single_shot_output_retry_cap
-            + overhead <= 4_096);
+            + overhead <= effective_context);
         assert!(budgets.reduce_input_tokens
             + budgets.reduce_output_retry_cap
-            + overhead <= 4_096);
+            + overhead <= effective_context);
+    }
+
+    #[test]
+    fn legacy_provider_profiles_receive_external_model_contract_defaults() {
+        let mut value = serde_json::to_value(profile("legacy", ProviderKind::OpenAiCompatible))
+            .expect("profil sérialisé");
+        value.as_object_mut().expect("objet").remove("model_contract");
+        value.as_object_mut().expect("objet").remove("max_input_tokens");
+        let migrated: ProviderProfile = serde_json::from_value(value).expect("profil historique lisible");
+        assert_eq!(migrated.model_contract, ProviderModelContract::default());
+        assert_eq!(migrated.max_input_tokens, None);
+    }
+
+    #[test]
+    fn model_contract_rejects_invalid_utilization_and_tokenizer_metadata() {
+        let mut configured = profile("provider", ProviderKind::OpenAiCompatible);
+        configured.model_contract.context_utilization_percent = 0;
+        assert!(configured.validate().is_err());
+
+        configured.model_contract = ProviderModelContract::default();
+        configured.model_contract.tokenizer.backend = ProviderTokenizerBackend::Tiktoken;
+        configured.model_contract.tokenizer.encoding = None;
+        assert!(configured.validate().is_err());
+
+        configured.model_contract.tokenizer.backend = ProviderTokenizerBackend::HuggingFace;
+        configured.model_contract.tokenizer.tokenizer_file = Some("tokenizer.json".to_owned());
+        configured.model_contract.tokenizer.sha256 = Some("bad-hash".to_owned());
+        assert!(configured.validate().is_err());
+    }
+
+    #[test]
+    fn separate_input_output_accounting_uses_declared_input_cap_and_utilization() {
+        let mut configured = profile("separate", ProviderKind::OpenAiCompatible);
+        configured.max_context_tokens = Some(32_768);
+        configured.max_input_tokens = Some(16_384);
+        configured.max_supported_output_tokens = Some(4_096);
+        configured.model_contract.context_accounting = ProviderContextAccounting::SeparateInputOutput;
+        configured.model_contract.context_utilization_percent = 80;
+        configured.model_contract.output_utilization_percent = 75;
+        let budgets = configured.digest_token_budgets().expect("budgets distincts");
+        assert!(budgets.single_shot_input_tokens <= 13_107);
+        assert!(budgets.map_input_tokens <= 13_107);
+        assert!(budgets.reduce_input_tokens <= 13_107);
+        assert!(budgets.single_shot_output_tokens <= 3_072);
+        assert!(budgets.map_output_tokens <= 3_072);
+        assert!(budgets.reduce_output_tokens <= 3_072);
+    }
+
+    #[test]
+    fn profile_rejects_input_capacity_above_declared_context_window() {
+        let mut configured = profile("input-over-context", ProviderKind::OpenAiCompatible);
+        configured.max_context_tokens = Some(16_384);
+        configured.max_input_tokens = Some(32_768);
+        assert!(configured.validate().is_err());
+    }
+
+    #[test]
+    fn context_accounting_modes_parse_provider_independently() {
+        assert_eq!(
+            ProviderContextAccounting::from_str("shared-window"),
+            Ok(ProviderContextAccounting::SharedWindow)
+        );
+        assert_eq!(
+            ProviderContextAccounting::from_str("separate-input-output"),
+            Ok(ProviderContextAccounting::SeparateInputOutput)
+        );
+        assert!(ProviderContextAccounting::from_str("model-specific-magic").is_err());
+    }
+
+    #[test]
+    fn request_accounting_and_tokenizer_contract_serialize_with_provider_profile() {
+        let mut configured = profile("provider", ProviderKind::OpenAiCompatible);
+        configured.model_contract.tokenizer.backend = ProviderTokenizerBackend::HuggingFace;
+        configured.model_contract.tokenizer.tokenizer_file = Some("models/tokenizer.json".to_owned());
+        configured.model_contract.tokenizer.sha256 = Some("a".repeat(64));
+        configured.model_contract.request_accounting.per_message_overhead_tokens = 4;
+        let serialized = serde_json::to_value(&configured).expect("profil sérialisé");
+        assert_eq!(serialized["model_contract"]["tokenizer"]["backend"], "hugging_face");
+        assert_eq!(serialized["model_contract"]["request_accounting"]["per_message_overhead_tokens"], 4);
     }
 
     #[test]

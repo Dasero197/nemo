@@ -571,6 +571,7 @@ mod tests {
                     input_tokens: Some(100),
                     output_tokens: Some(40),
                     total_tokens: Some(140),
+                    reasoning_tokens: None,
                 }),
             },
         };

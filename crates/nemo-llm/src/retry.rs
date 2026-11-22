@@ -306,6 +306,7 @@ mod tests {
             output_text: "{\"ok\":true}".to_owned(),
             raw_response: None,
             usage: None,
+            finish_reason: None,
         }
     }
 

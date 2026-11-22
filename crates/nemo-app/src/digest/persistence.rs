@@ -828,7 +828,7 @@ fn validate_plan(plan: &DigestGenerationPlan) -> Result<(), String> {
     }
     if plan.configuration.target_content_tokens == 0
         || plan.configuration.overlap_tokens >= plan.configuration.target_content_tokens
-        || super::planner::token_estimator_ratio(&plan.configuration.token_estimator).is_none()
+        || !super::planner::valid_token_estimator_id(&plan.configuration.token_estimator)
     {
         return Err("configuration du plan de génération invalide".to_owned());
     }
@@ -1267,6 +1267,7 @@ mod tests {
             output_text: output_text.clone(),
             raw_response: Some("{\"mock\":true}".to_owned()),
             usage: None,
+            finish_reason: None,
         };
         let artifact = DigestFragmentArtifact {
             schema_version: 1,

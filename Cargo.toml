@@ -47,6 +47,9 @@ tracing-subscriber = { version = "0.3.20", features = ["env-filter", "fmt"] }
 uuid = { version = "1.18.1", features = ["serde", "v7"] }
 anyhow = "1.0.100"
 tempfile = "3.23.0"
+tokenizers = { version = "=0.21.4", default-features = false, features = ["fancy-regex"] }
+tiktoken-rs = "0.12.1"
+sentencepiece-rs = "0.2.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

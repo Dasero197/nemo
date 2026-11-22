@@ -84,13 +84,72 @@ Les délais `Retry-After` numériques et HTTP-date sont reconnus. Si le serveur 
 - Le streaming n'est pas implémenté par cet adaptateur synchrone ; les capacités l'indiquent explicitement.
 - Pour Gemini GenerateContent, la sortie JSON utilise `generationConfig.responseFormat.text` avec `mimeType: APPLICATION_JSON` et le schéma JSON normalisé. La clé est envoyée dans `x-goog-api-key`, jamais dans l'URL.
 
+## Contrat de modèle, comptage et marges d'utilisation (Patch 034)
+
+Chaque `ProviderProfile` décrit désormais le contrat technique utilisé par le futur moteur de budget adaptatif. Il sépare les capacités déclarées du modèle, les caractéristiques du tokenizer, les surcoûts de format de requête et les plafonds d'utilisation. Ces champs sont propres au profil : deux profils qui ciblent le même fournisseur peuvent déclarer des contextes, tokenizers, endpoints ou politiques différents.
+
+Capacités déclarées :
+
+- `max_context_tokens` : fenêtre de contexte annoncée pour le modèle.
+- `max_input_tokens` : plafond d'entrée indépendant lorsqu'il diffère de la fenêtre globale ; s'il est absent, la limite de contexte sert de plafond d'entrée.
+- `max_supported_output_tokens` : capacité maximale de sortie, distincte du budget demandé pour une requête.
+- `model_contract.context_accounting` : `shared_window` lorsque l'entrée et la sortie partagent la fenêtre, ou `separate_input_output` lorsqu'elles sont déclarées séparément.
+
+Les pourcentages `context_utilization_percent` et `output_utilization_percent` définissent la marge opérationnelle du profil. Le calcul des budgets applique ces marges avant les ratios One-Shot/Map/Reduce existants. Les budgets restent calculés et ne sont pas enregistrés comme des capacités du modèle. La valeur `max_estimation_error_percent` définit la tolérance acceptée pour les comptages approximatifs.
+
+Le sous-objet `model_contract.tokenizer` décrit le backend : `provider_estimate`, `tiktoken`, `hugging_face`, `sentence_piece` ou `provider_reported`. Nemo charge localement les encodages tiktoken disponibles et les fichiers Hugging Face/SentencePiece configurés. Les fichiers locaux doivent déclarer une empreinte SHA-256 ; elle est vérifiée avant le comptage et le tokenizer est mis en cache en mémoire. Les chemins relatifs de `providers.toml` sont résolus depuis le répertoire de configuration utilisateur. `provider_reported` n'est pas utilisable comme compteur pré-appel ; un repli vers l'estimateur du profil doit être explicitement autorisé. Aucun backend Gemini local exact n'est déclaré sans validation différentielle : utiliser une configuration tokenizer locale compatible vérifiée ou un estimateur avec son incertitude explicite.
+
+Le sous-objet `model_contract.request_accounting` déclare les coûts fixes, par message et par outil, ainsi que la politique de comptage multimodale (`unsupported`, `provider_reported`, `configured_estimate`). Le comptage canonique inclut les instructions système, le prompt rendu, le schéma et l'overhead déclaré ; les sous-comptages source/métadonnées servent au diagnostic et ne sont pas additionnés deux fois.
+
+Les defaults génériques sont stockés dans `config/provider-model-contract-defaults.json`, `config/provider-tokenizer-defaults.json` et `config/provider-request-accounting-defaults.json`. Les profils historiques sans ces champs restent lisibles grâce à la désérialisation additive ; leurs valeurs effectives proviennent des defaults externes, puis sont persistées lors de leur prochaine modification. Le registre conserve actuellement `schema_version = 1` car cette extension n'altère pas la structure des données existantes.
+
+Commandes de configuration :
+
+```bash
+# Capacités et marges du modèle
+nemo config providers set-model-limits <profile-id> \
+  --max-context-tokens <tokens> \
+  --max-input-tokens <tokens> \
+  --max-output-capacity-tokens <tokens> \
+  --context-accounting shared-window \
+  --context-utilization-percent <1-100> \
+  --output-utilization-percent <1-100> \
+  --max-estimation-error-percent <0-100> \
+  --context-safety-reserve-tokens <tokens> \
+  --output-safety-reserve-tokens <tokens>
+
+# Backend et identité du tokenizer local
+nemo config providers set-tokenizer <profile-id> \
+  --backend provider-estimate|tiktoken|hugging-face|sentencepiece|provider-reported \
+  --counting-scope text-only|chat-messages|chat-messages-and-tools|provider-specific
+
+nemo config providers inspect <profile-id>
+nemo digest plan <reference> --explain
+nemo digest estimate <reference>
+nemo digest runs show <run-ref> --budget
+nemo digest usage <run-ref>
+
+# Surcoûts de requête et multimodalité
+nemo config providers set-request-accounting <profile-id> \
+  --fixed-overhead-tokens <tokens> \
+  --per-message-overhead-tokens <tokens> \
+  --per-tool-overhead-tokens <tokens> \
+  --multimodal-accounting unsupported|provider-reported|configured-estimate
+
+nemo config providers list
+```
+
+Les paramètres absents d'une commande restent inchangés. `set-model-limits` invalide uniquement les budgets dérivés qui sont recalculés depuis le contrat du profil ; il ne remplace pas les ratios non concernés. Les profils fallback doivent déclarer leurs propres capacités et sont comparés à la route principale après application de leurs marges d'utilisation.
+
+Voir [le détail de la phase 034](./PATCH_034_PROVIDER_MODEL_CONTRACT.md).
+
 ## Pipeline Digest Map-Reduce et reprise
 
 Depuis les patches Digest 001–012, les gros paquets peuvent être traités en Map-Reduce tandis que les petits paquets conservent le chemin `single_shot`. Le plan Map utilise des plages UTF-8 et un budget de tokens estimé ; chaque unité produit un `DigestFragment` validé et checkpointé. Reduce consolide les fragments par niveaux, puis résout les preuves depuis le paquet original avant de produire un digest `needs_review`.
 
 Les artefacts de chaque unité et de chaque tentative sont conservés sous `.nemo/digests/runs/<session-id>/run-<run-id>/pipeline/`. Les index Map/Reduce enregistrent le fournisseur, le profil et le modèle effectivement utilisés. La commande `nemo digest runs list` affiche les runs candidats à la reprise ; `nemo digest resume <run-ref>` crée une nouvelle tentative du même job et réutilise les checkpoints valides sans modifier la tentative source. La reprise vérifie la configuration du profil et la chaîne de routage, l’identité SHA-256 du paquet ainsi que les versions du digest/orchestrateur. Le contrôle explicite de la version du prompt Map et la prévalidation de tous les niveaux Reduce sont répertoriés dans l’audit du pipeline et durcis par l’incrément suivant.
 
-Les boucles Map et Reduce sont actuellement séquentielles. Les limites RPM/TPM et cooldown sont partagées dans le processus, mais ne sont pas persistées entre deux exécutions Nemo. Les estimations de tokens utilisent le ratio `tokens_per_byte_numerator` / `tokens_per_byte_denominator` de chaque profil et ne remplacent pas le tokenizer ou le compteur officiel d'un modèle. Voir [l'audit et les limites](./DIGEST_PIPELINE_AUDIT.md).
+Les boucles Map et Reduce sont actuellement séquentielles. Les limites RPM/TPM et cooldown sont partagées dans le processus, mais ne sont pas persistées entre deux exécutions Nemo. Les plans Map et Reduce nouveaux sont vérifiés en comptant la requête structurée complète avec le tokenizer actif ; les budgets d'entrée et de sortie sûrs et l'estimation de sortie du profil déterminent la segmentation et le regroupement. Les réserves fixes d'entrée/contexte et de sortie sont configurables dans chaque profil. Les plans historiques restent immuables et sont revalidés avant reprise. Chaque tentative Map/Reduce conserve ses usages rapportés, estimation d'entrée, durée, budget demandé, finish reason et version du tokenizer, sans recopier le prompt dans les statistiques. `nemo digest usage` expose les percentiles du run et l'historique persistant de calibration par provider, modèle, étape et type de contenu ; les P95 disponibles ajustent les estimations de sortie ultérieures. Les backends `provider_estimate` et `provider_reported` avec repli restent approximatifs ; l'incertitude déclarée apparaît dans le diagnostic. `run` et `resume` affichent les étapes réelles avec un spinner terminal et un historique récent ; en mode `--json`, ces événements restent sur `stderr`. Voir le [guide du moteur adaptatif](./DIGEST_ADAPTIVE_BUDGET.md) et [l'audit et les limites](./DIGEST_PIPELINE_AUDIT.md).
 
 ## État d'implémentation
 
@@ -167,7 +226,7 @@ La première commande enregistre aussi les ratios par défaut chargés pour les 
 
 Le paramètre historique `digest.max_output_tokens` dans `defaults.toml` n'est plus utilisé. Il peut être supprimé après migration avec `nemo config defaults reset digest.max_output_tokens`. Les limites de contexte et de sortie doivent être renseignées séparément pour chaque profil avec `set-model-limits`. Les ratios sont déjà initialisés par défaut lors de la sauvegarde du profil ; `set-digest-ratios` sert uniquement à les personnaliser.
 
-En cas de `MAX_TOKENS`, one-shot, Map et Reduce augmentent le budget de sortie selon `output_escalation_multiplier`, sans dépasser la capacité déclarée par le profil. Les tentatives restent persistées séparément. Un plan Reduce déjà créé reste immuable ; si son groupe historique reste trop volumineux même au plafond du modèle, un plan Reduce versionné plus petit devra être créé, sans modifier les checkpoints Map.
+En cas de `MAX_TOKENS`, one-shot, Map et Reduce augmentent le budget de sortie selon `output_escalation_multiplier`, sans dépasser la capacité déclarée par le profil. Les tentatives restent persistées séparément. Un plan Reduce déjà créé reste immuable ; si son groupe reste tronqué au plafond déclaré, le run échoue explicitement. La création automatique d'un plan Reduce versionné plus petit n'est pas encore implémentée ; voir les limites dans le [guide du moteur adaptatif](./DIGEST_ADAPTIVE_BUDGET.md).
 
 ## Exécution d'un digest
 
