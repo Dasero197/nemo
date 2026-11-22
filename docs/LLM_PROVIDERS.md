@@ -37,28 +37,60 @@ nemo config providers add local --kind ollama --model gemma4:e2b
 nemo config providers add llama --kind llama-cpp --model local-model   --base-url http://127.0.0.1:8080/v1
 ```
 
-Pour Gemini, un parcours complet avec enregistrement masqué dans le trousseau est :
+Pour un profil distant dont l'utilisation est autorisée par les conditions du fournisseur, le parcours générique est :
 
 ```bash
-nemo config providers add gemini-main --kind gemini --model gemini-flash-latest --default
-nemo config providers set-credential gemini-main
+nemo config providers add <profile-id> --kind <provider-kind> --model <model-id>
+nemo config providers set-credential <profile-id>
+nemo config providers credential-status <profile-id>
 ```
 
-Les clés API ne sont pas des arguments de commande et aucun champ de profil n'accepte une valeur secrète. `--api-key-env` ne stocke que le **nom** de la variable, par exemple `GEMINI_API_KEY`, jamais la valeur de la clé. Le résolveur consulte d'abord le trousseau système (Secret Service sous Linux), puis cette variable d'environnement en repli. `nemo config providers set-credential <id>` saisit le secret de façon masquée, demande une confirmation et le stocke dans le trousseau ; `remove-credential` le supprime. Le secret reste uniquement en mémoire pendant les appels. Gemini utilise l'en-tête `x-goog-api-key` plutôt qu'un paramètre d'URL afin de ne pas exposer la clé dans les journaux d'accès.
+Les clés API ne sont pas des arguments de commande et aucun champ de profil n'accepte une valeur secrète. `--api-key-env` ne stocke que le **nom** d'une variable d'environnement, jamais la valeur du secret. Le résolveur consulte d'abord le trousseau système (Secret Service sous Linux), puis cette variable en repli. `set-credential` saisit le secret de façon masquée, demande une confirmation, l'enregistre puis vérifie sa relecture ; `credential-status` diagnostique la source disponible sans révéler la valeur. Sous Linux, la compilation utilise le backend D-Bus Secret Service directement, sans dépendre du cache supplémentaire kernel-keyutils ; le trousseau de session doit rester disponible et déverrouillé. Sur Fedora, la compilation de ce backend nécessite les fichiers de développement D-Bus (`dbus-devel`) ; le service à l'exécution est fourni par GNOME Keyring ou un autre fournisseur Secret Service. `remove-credential` supprime le secret. La clé n'est chargée en mémoire que pour les appels. Vérifie toujours les conditions d'âge, les règles de confidentialité et les limites du fournisseur avant d'utiliser un adaptateur distant.
 
 Les endpoints distants doivent utiliser HTTPS. HTTP n'est accepté que pour les hôtes loopback (`localhost`, `127.0.0.1`, `::1`) utilisés par les runtimes locaux. Les redirections HTTP sont désactivées pour empêcher le transfert accidentel d'une clé vers un autre hôte. Les corps de réponse sont bornés ; les corps d'erreur ne sont pas recopiés dans les erreurs Nemo afin de ne pas exposer d'éventuels secrets renvoyés par un gateway.
 
-Les erreurs HTTP sont classées sans exposer le corps fournisseur : `503/502/504` signifie une indisponibilité temporaire, `429` un quota ou une limite de débit, `401/403` un problème d'identification ou d'autorisation, et `404` un modèle ou endpoint inexistant. Après une erreur temporaire, attend quelques instants puis relance explicitement `nemo digest run` ; Nemo ne relance pas automatiquement les appels payants.
+Les erreurs HTTP sont classées sans exposer le corps fournisseur : `503/502/504` signifie une indisponibilité temporaire, `429` un quota ou une limite de débit, `401/403` un problème d'identification ou d'autorisation, et `404` un modèle ou endpoint inexistant. Les erreurs temporaires reconnues sont maintenant réessayées automatiquement selon la politique du profil ; les erreurs d'authentification, de configuration, de schéma et de réponse invalide ne sont jamais répétées automatiquement.
+
+La politique est stockée dans chaque entrée de profil `providers.toml` sous `retry_policy`. Les profils existants qui ne possèdent pas cette section reçoivent les valeurs prudentes par défaut : trois tentatives au total, délai exponentiel de 500 ms plafonné à 8 s, jitter de 20 % et prise en charge de `Retry-After` jusqu'à 60 s. Elle peut être ajustée manuellement, par exemple :
+
+```toml
+schema_version = 1
+default_provider = "openai-main"
+
+[[providers]]
+id = "gemini-main"
+kind = "gemini"
+model = "gemini-flash-latest"
+
+[providers.retry_policy]
+max_attempts = 3
+base_delay_ms = 500
+max_delay_ms = 8000
+max_retry_after_seconds = 60
+jitter_percent = 20
+```
+
+Les délais `Retry-After` numériques et HTTP-date sont reconnus. Si le serveur demande un délai supérieur au maximum configuré, Nemo ne réessaie pas trop tôt : l'erreur est remontée au routeur ; une chaîne fallback explicitement configurée peut alors essayer le profil suivant. Le manifeste du run conserve la politique et les compteurs d'appels/retry, sans secrets.
 
 ## Contrat de transport
 
 - Timeouts de connexion et de requête bornés à la valeur du profil.
-- Pas de retry automatique : une nouvelle génération peut coûter des crédits ou consommer des ressources locales ; le retry sera orchestré par un job explicite.
+- Retry borné : timeouts, erreurs de transport, HTTP 408/425/429/500/502/503/504 ; nombre total de tentatives et délais configurables dans le profil.
+- Aucun retry des erreurs 400/401/403/404, des requêtes invalides, des réponses JSON invalides ou des preuves métier invalides.
+- Backoff exponentiel plafonné avec jitter ; `Retry-After` est respecté lorsqu'il est présent et reste dans la limite configurée.
 - Les réponses brutes JSON, l'alias de modèle demandé et les compteurs de tokens disponibles sont rendus au niveau du contrat commun pour audit.
 - Le contenu généré reste un brouillon. `ProviderAdapter` ne l'approuve pas et ne remplace pas la validation de `DigestDraft` ni la revue humaine.
 - La capacité `json_schema` est annoncée selon le protocole utilisé. Pour `openai-compatible`, seul le JSON mode est présumé portable et le schéma complet est contrôlé localement.
 - Le streaming n'est pas implémenté par cet adaptateur synchrone ; les capacités l'indiquent explicitement.
 - Pour Gemini GenerateContent, la sortie JSON utilise `generationConfig.responseFormat.text` avec `mimeType: APPLICATION_JSON` et le schéma JSON normalisé. La clé est envoyée dans `x-goog-api-key`, jamais dans l'URL.
+
+## Pipeline Digest Map-Reduce et reprise
+
+Depuis les patches Digest 001–012, les gros paquets peuvent être traités en Map-Reduce tandis que les petits paquets conservent le chemin `single_shot`. Le plan Map utilise des plages UTF-8 et un budget de tokens estimé ; chaque unité produit un `DigestFragment` validé et checkpointé. Reduce consolide les fragments par niveaux, puis résout les preuves depuis le paquet original avant de produire un digest `needs_review`.
+
+Les artefacts de chaque unité et de chaque tentative sont conservés sous `.nemo/digests/runs/<session-id>/run-<run-id>/pipeline/`. Les index Map/Reduce enregistrent le fournisseur, le profil et le modèle effectivement utilisés. La commande `nemo digest runs list` affiche les runs candidats à la reprise ; `nemo digest resume <run-ref>` crée une nouvelle tentative du même job et réutilise les checkpoints valides sans modifier la tentative source. La reprise vérifie la configuration du profil et la chaîne de routage, l’identité SHA-256 du paquet ainsi que les versions du digest/orchestrateur. Le contrôle explicite de la version du prompt Map et la prévalidation de tous les niveaux Reduce sont répertoriés dans l’audit du pipeline et durcis par l’incrément suivant.
+
+Les boucles Map et Reduce sont actuellement séquentielles. Les limites RPM/TPM et cooldown sont partagées dans le processus, mais ne sont pas persistées entre deux exécutions Nemo. Les estimations de tokens utilisent le ratio `tokens_per_byte_numerator` / `tokens_per_byte_denominator` de chaque profil et ne remplacent pas le tokenizer ou le compteur officiel d'un modèle. Voir [l'audit et les limites](./DIGEST_PIPELINE_AUDIT.md).
 
 ## État d'implémentation
 
@@ -68,10 +100,74 @@ Les erreurs HTTP sont classées sans exposer le corps fournisseur : `503/502/504
 - Patch 018 : orchestration `nemo digest run`, création d'un job `digest` et d'un run SQLite, stockage immuable de la requête, de la réponse brute, du digest validé et du manifeste. La sortie passe la validation locale des preuves avant d'être marquée `needs_review`.
 - Patch 020 : revue humaine versionnée (`show`, `approve`, `reject`, `edit`) et adoption idempotente des seuls éléments approuvés en notes Markdown indexées. Les snapshots JSON sont append-only et chaînés par SHA-256 ; le manifeste des nouveaux runs enregistre aussi le SHA-256 du digest et la revue refuse un artefact modifié. Les anciens manifests sans empreinte restent lisibles pour compatibilité. Le digest et les réponses brutes restent immuables.
 - Patch 027 : comparaison en lecture seule des runs digest avec `nemo runs diff`.
+- Patches Digest 001–007 : segmentation/token budget estimé, contrats `DigestFragment`, Map, checkpoints Map, Reduce hiérarchique et checkpoints Reduce.
+- Patches Digest 008–010 : retry/backoff, fallback multi-profils, quotas RPM/TPM, concurrence et cooldown par profil.
+- Patches Digest 011–012 : reprise explicite des runs depuis la CLI et scénarios E2E de sources mixtes, charge synthétique et panne/reprise.
 - Patch 070 : trousseau keyring/Secret Service, saisie masquée, suppression et repli contrôlé vers la variable d'environnement.
 - À valider sur la machine cible : présence/configuration du service Secret Service et connectivité réelle vers le fournisseur/modèle choisi. Nemo ne fait pas de test réseau pendant `setup`.
 
 La configuration d'un profil ne garantit pas la disponibilité distante du service ou la validité du modèle. La vérification effective a lieu au premier appel explicite ; aucune commande de test de connectivité dédiée n'est encore disponible.
+
+## Capacités de modèle et budgets Digest calculés par profil
+
+Chaque profil doit déclarer les capacités du modèle réellement associé à son endpoint : `max_context_tokens` et `max_supported_output_tokens`. Nemo ne déduit plus ces capacités à partir du type de fournisseur, du nom commercial ou d'une table de modèles codée dans l'application. Un profil sans ces capacités reste affichable et éditable, mais ne peut pas lancer de génération Digest tant que les limites ne sont pas renseignées.
+
+Les ratios de calcul sont enregistrés dans chaque profil sous `digest_budget_ratios`. Lorsqu'un profil historique ne possède pas encore ce bloc, Nemo charge les ratios génériques de `config/provider-digest-budget-defaults.json`; dès qu'une commande modifie et sauvegarde le profil, les ratios effectifs sont écrits dans `providers.toml`. Ils peuvent ensuite être réglés indépendamment pour chaque modèle. Ces valeurs sont des proportions, jamais des budgets absolus : le même algorithme sert aux profils Anthropic, Gemini, OpenAI, OpenAI-compatible, Ollama et llama.cpp.
+
+Exemple de profil persisté (les capacités sont renseignées avec les valeurs publiées pour le modèle réellement ciblé ; les ratios peuvent être omis à la création pour recevoir les défauts génériques, puis personnalisés) :
+
+```toml
+[[providers]]
+id = "gemini-main"
+kind = "gemini"
+model = "model-id"
+# max_context_tokens et max_supported_output_tokens sont définis
+# séparément à partir de la fiche du modèle via set-model-limits.
+
+[providers.digest_budget_ratios]
+context_overhead_divisor = 256
+single_shot_input_context_divisor = 32
+single_shot_output_capacity_divisor = 2
+single_shot_output_compression_divisor = 4
+map_input_context_divisor = 32
+map_overlap_divisor = 16
+map_output_capacity_divisor = 16
+reduce_input_context_divisor = 8
+reduce_output_capacity_divisor = 4
+reduce_output_group_balance_divisor = 2
+reduce_fan_in_divisor = 2
+output_escalation_multiplier = 2
+tokens_per_byte_numerator = 1
+tokens_per_byte_denominator = 3
+```
+
+Ces nombres de la section `digest_budget_ratios` sont des ratios génériques de départ, pas des capacités de modèle. Ils sont stockés par profil après sa première sauvegarde. Aucun modèle n'est reconnu par son nom pour lui attribuer une capacité implicite.
+
+Le budget actif est dérivé de la capacité de contexte, de la capacité de sortie et des ratios du profil. La formule estime le prompt complet (consignes, contenu et schéma), estime la sortie attendue depuis le contenu avec `single_shot_output_compression_divisor`, puis choisit le mode one-shot seulement si les budgets d'entrée et de sortie sont tous deux suffisants. Sinon, elle utilise Map-Reduce. Les budgets Map, l'overlap, les budgets d'entrée/sortie Reduce, le fan-in et les plafonds d'escalade sont calculés à partir des mêmes capacités et ratios. L'estimateur de tokens repose sur `tokens_per_byte_numerator` / `tokens_per_byte_denominator` configurables par profil ; il s'agit d'une estimation prudente, pas d'un tokenizer exact. Les budgets et valeurs estimées sont inclus dans le manifeste du run pour audit.
+
+À titre d'illustration uniquement, avec un profil déclarant 1 048 576 tokens de contexte et 65 536 tokens de sortie et les ratios génériques initiaux, Nemo calcule : réserve de contexte 4 096 ; entrée/sortie initiales one-shot 32 768/32 768 ; entrée Map 32 768, overlap 2 048, sortie Map 4 096 ; entrée Reduce 131 072, sortie initiale Reduce 16 384 et fan-in 4. Les plafonds de retry sont ensuite bornés par la capacité de sortie et le contexte réellement restant. Ces résultats ne sont pas stockés comme constantes : ils sont recalculés à partir de chaque profil.
+
+Pour migrer ou mettre à jour un profil :
+
+```bash
+nemo config providers set-model-limits <profile-id> \
+  --max-context-tokens <capacity> \
+  --max-output-capacity-tokens <capacity>
+
+nemo config providers set-digest-ratios <profile-id> \
+  --single-shot-output-compression-divisor <ratio> \
+  --map-input-context-divisor <ratio> \
+  --reduce-input-context-divisor <ratio> \
+  --reduce-output-capacity-divisor <ratio>
+
+nemo config providers list
+```
+
+La première commande enregistre aussi les ratios par défaut chargés pour les profils historiques qui en étaient dépourvus. `set-digest-ratios` n'est nécessaire que pour personnaliser ces ratios. Les valeurs de capacité doivent provenir de la documentation du modèle effectivement configuré chez le fournisseur ; Nemo ne les devine pas. Les profils fallback doivent déclarer leurs propres capacités et disposer de budgets calculés suffisants pour accepter les requêtes du profil principal. Ils conservent leur propre ratio de tokenisation pour la réservation TPM ; les capacités et budgets dérivés de chaque route sont validés avant de permettre le fallback.
+
+Le paramètre historique `digest.max_output_tokens` dans `defaults.toml` n'est plus utilisé. Il peut être supprimé après migration avec `nemo config defaults reset digest.max_output_tokens`. Les limites de contexte et de sortie doivent être renseignées séparément pour chaque profil avec `set-model-limits`. Les ratios sont déjà initialisés par défaut lors de la sauvegarde du profil ; `set-digest-ratios` sert uniquement à les personnaliser.
+
+En cas de `MAX_TOKENS`, one-shot, Map et Reduce augmentent le budget de sortie selon `output_escalation_multiplier`, sans dépasser la capacité déclarée par le profil. Les tentatives restent persistées séparément. Un plan Reduce déjà créé reste immuable ; si son groupe historique reste trop volumineux même au plafond du modèle, un plan Reduce versionné plus petit devra être créé, sans modifier les checkpoints Map.
 
 ## Exécution d'un digest
 
@@ -81,12 +177,12 @@ Prépare d'abord les sources puis lance une génération avec le profil utilisat
 nemo digest prepare <session-ref>
 nemo digest run <session-ref>
 # ou sélectionner explicitement un profil et un paquet préparé
-nemo digest run <session-ref> --provider claude --model claude-model --packet <packet-ref>
-# choisir un autre modèle pour un run local sans modifier le profil enregistré
-nemo digest run <session-ref> --provider local --model gemma4:e2b
+nemo digest run <session-ref> --provider claude --packet <packet-ref>
+# choisir un profil local déjà déclaré et doté de ses propres capacités
+nemo digest run <session-ref> --provider local
 ```
 
-Le modèle par défaut est défini dans le profil via `nemo config providers add`. L'option explicite `--model` peut le remplacer pour un seul run, sans modifier le profil enregistré ; le modèle effectivement utilisé reste inscrit dans les métadonnées et le manifeste du run. Le dernier paquet préparé pour la séance est sélectionné par défaut, ou `--packet` permet de cibler un paquet immuable précis.
+Le modèle est défini exclusivement dans le profil provider. Un modèle, son endpoint, ses capacités (`max_context_tokens`, `max_supported_output_tokens`) et ses ratios forment une seule configuration cohérente. L'option historique `--model` est refusée lorsqu'elle diffère du modèle du profil ; pour utiliser une autre cible, crée ou mets à jour un profil dédié et déclare ses propres capacités. Modifier le modèle ou l'endpoint via `providers add` invalide les anciennes capacités afin d'éviter de réutiliser des limites appartenant à une autre cible. Le dernier paquet préparé pour la séance est sélectionné par défaut, ou `--packet` permet de cibler un paquet immuable précis.
 
 Chaque exécution crée un job `digest`, une tentative et un dossier `.nemo/digests/runs/<session-id>/run-<run-id>/` contenant `request.json`, `raw-response.json`, `digest.json` et `manifest.json`. La requête enregistrée ne contient aucun secret. Le digest est validé localement, mais reste `needs_review`; il n'est jamais adopté automatiquement. Les réponses invalides sont conservées avec leur manifeste d'échec et le job passe à l'état `failed`.
 
@@ -119,3 +215,86 @@ Chaque action produit `reviews/revision-NNNNNN.json` dans le dossier du run. Un 
 L'adoption produit `academic-years/<année>/courses/<cours>/sessions/<séance>/notes/digest-<run>-r<revision>.md`. Le fichier ne contient que les éléments `approved`, leurs références et métadonnées de séance. Une répétition de la même adoption vérifie le contenu existant et réindexe la même note ; un contenu différent au même chemin est refusé, jamais écrasé. Une nouvelle décision de revue crée une nouvelle révision et donc une nouvelle note versionnée.
 
 La comparaison des runs est disponible avec `nemo runs diff <run-ref>`. Elle compare le run choisi au précédent run réussi de la même séance, rapproche les éléments par ID exact et mesure l'évolution des sources citées et des preuves. Elle est en lecture seule ; les différences d'ID ne sont pas rapprochées par similarité textuelle.
+
+## Chaîne de fallback multi-profils (Patch 009)
+
+Un profil peut référencer une liste ordonnée de profils alternatifs. Le fallback est déclenché uniquement après épuisement du retry du profil courant et pour les erreurs reconnues comme admissibles : timeout, transport, HTTP 408/425/429/500/502/503/504 et erreurs d'authentification/autorisation 401/403. Les erreurs HTTP 400, 404, les requêtes invalides, les réponses JSON invalides et les preuves invalides ne déclenchent pas de bascule.
+
+Chaque route conserve son propre modèle, son endpoint, sa politique de retry et son identifiant de profil. Les prompts sont réutilisés, mais le champ `model` de la requête est remplacé par le modèle de la route appelée. L'identifiant du profil effectivement utilisé est ajouté à chaque réponse et aux index Map/Reduce ; les secrets et corps d'erreur ne sont jamais ajoutés aux journaux de fallback.
+
+Pour que la planification reste sûre, **tous les profils d'une chaîne fallback doivent déclarer `max_context_tokens` et `max_supported_output_tokens`**. Chaque profil doit également calculer des budgets compatibles avec ceux de la route principale pour les modes one-shot, Map et Reduce. Ces limites sont des déclarations explicites de l'utilisateur, pas une découverte automatique par Nemo.
+
+Exemple :
+
+```toml
+schema_version = 1
+default_provider = "openai-main"
+
+[[providers]]
+id = "openai-main"
+kind = "openai"
+model = "gpt-model"
+max_context_tokens = 128000
+max_supported_output_tokens = 4096
+fallback_profiles = ["gemini-backup", "ollama-local"]
+
+[[providers]]
+id = "gemini-backup"
+kind = "gemini"
+model = "gemini-model"
+max_context_tokens = 32768
+max_supported_output_tokens = 4096
+
+[[providers]]
+id = "ollama-local"
+kind = "ollama"
+model = "qwen-local"
+max_context_tokens = 16384
+max_supported_output_tokens = 4096
+```
+
+La même configuration peut être créée via la CLI : ajouter les profils, déclarer explicitement les deux capacités de chaque modèle avec `set-model-limits` (cette commande préserve les ratios, le runtime et les réglages de retry), puis définir la chaîne ordonnée :
+
+```bash
+nemo config providers add openai-main --kind openai --model gpt-model
+nemo config providers add gemini-backup --kind gemini --model gemini-model
+nemo config providers add ollama-local --kind ollama --model qwen-local
+nemo config providers set-model-limits openai-main --max-context-tokens 128000 --max-output-capacity-tokens 4096
+nemo config providers set-model-limits gemini-backup --max-context-tokens 32768 --max-output-capacity-tokens 4096
+nemo config providers set-model-limits ollama-local --max-context-tokens 16384 --max-output-capacity-tokens 4096
+nemo config providers set-fallbacks openai-main --fallback gemini-backup --fallback ollama-local
+nemo config providers use openai-main
+```
+
+Sans option `--fallback`, `set-fallbacks` efface la chaîne. `set-model-limits` enregistre également les ratios Digest génériques par défaut dans le profil lorsqu'ils manquaient ; `set-digest-ratios` permet de les personnaliser. Une référence absente, un cycle, un doublon, une capacité non déclarée ou des budgets fallback insuffisants invalident la modification. Les credentials des profils secondaires sont résolus indépendamment ; un profil dont le credential n'est pas disponible est ignoré et n'empêche pas le profil suivant d'être essayé.
+
+Le manifeste conserve les profils configurés, les profils qui ont effectivement répondu et les compteurs d'appels/retries/bascules. En mode Map-Reduce, `response_index.json` associe chaque unité au profil, fournisseur et modèle effectivement utilisés. Le digest final reste `needs_review`.
+
+
+## Limites runtime RPM/TPM, concurrence et cooldown
+
+Les profils peuvent déclarer des limites explicites dans leur configuration `runtime`.
+Nemo ne déduit jamais les quotas commerciaux d'un fournisseur. Les valeurs RPM/TPM
+restent donc absentes tant que l'utilisateur ne les configure pas ; la concurrence
+maximale vaut 1 par défaut.
+
+Exemple de configuration :
+
+```bash
+nemo config providers set-runtime openai-main \
+  --rpm 60 --tpm 90000 --concurrency 2 \
+  --cooldown-base-seconds 30 --cooldown-max-seconds 300
+
+# Retirer un quota sans modifier les autres paramètres
+nemo config providers set-runtime openai-main --clear-rpm
+```
+
+RPM et TPM utilisent une fenêtre glissante de 60 secondes. L'estimation de tokens
+réserve les prompts système/utilisateur, le schéma JSON et la sortie maximale ; elle
+utilise le ratio de tokenisation enregistré dans le profil actif, puis n'est jamais diminuée lorsque le fournisseur expose un usage réel plus élevé. Chaque tentative HTTP consomme une
+entrée RPM/TPM. La concurrence est appliquée par profil.
+
+Après épuisement des retries, une défaillance de transport, d'authentification ou
+d'un statut HTTP admissible active un cooldown exponentiel borné par la configuration.
+Un `Retry-After` reconnu est respecté jusqu'à 24 heures. Le gestionnaire est partagé
+par le processus Nemo ; il n'est pas persisté entre deux exécutions du programme.

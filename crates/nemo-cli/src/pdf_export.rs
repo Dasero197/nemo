@@ -27,6 +27,8 @@ const MAX_THEME_ASSET_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_THEME_ASSET_FILES: usize = 256;
 const MAX_DIAGNOSTIC_BYTES: usize = 32 * 1024;
 const COMPILE_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_EXEC_BUSY_RETRIES: usize = 10;
+const EXEC_BUSY_RETRY_DELAY: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone)]
 pub struct ThemeBundle {
@@ -321,19 +323,16 @@ fn compile_pdf_document_with_binary(
                 output.display()
             );
         }
-        return Err(error).with_context(|| {
-            format!("publication du manifeste PDF {}", manifest_path.display())
-        });
+        return Err(error)
+            .with_context(|| format!("publication du manifeste PDF {}", manifest_path.display()));
     }
     Ok(manifest_path)
 }
 
 pub fn pdf_manifest_path(output: &Path) -> Result<PathBuf> {
     let (output, _) = resolve_pdf_output(output)?;
-    let mut manifest_name = output
-        .file_name()
-        .context("le chemin PDF doit désigner un fichier")?
-        .to_os_string();
+    let mut manifest_name =
+        output.file_name().context("le chemin PDF doit désigner un fichier")?.to_os_string();
     manifest_name.push(".manifest.json");
     Ok(output.with_file_name(manifest_name))
 }
@@ -368,18 +367,10 @@ fn build_export_manifest(
         .iter()
         .flat_map(|section| &section.items)
         .flat_map(|item| &item.evidence)
-        .map(|evidence| {
-            (
-                evidence.resource_id.clone(),
-                evidence.resource_title.clone(),
-            )
-        })
+        .map(|evidence| (evidence.resource_id.clone(), evidence.resource_title.clone()))
         .collect::<std::collections::BTreeMap<_, _>>()
         .into_iter()
-        .map(|(resource_id, resource_title)| PdfManifestSource {
-            resource_id,
-            resource_title,
-        })
+        .map(|(resource_id, resource_title)| PdfManifestSource { resource_id, resource_title })
         .collect();
     let pdf_metadata = fs::metadata(pdf_path)
         .with_context(|| format!("lecture des métadonnées PDF {}", pdf_path.display()))?;
@@ -436,8 +427,8 @@ fn detail_level_name(level: DetailLevel) -> &'static str {
 }
 
 fn fingerprint_file(path: &Path) -> Result<String> {
-    let mut file =
-        File::open(path).with_context(|| format!("ouverture du fichier à empreinter {}", path.display()))?;
+    let mut file = File::open(path)
+        .with_context(|| format!("ouverture du fichier à empreinter {}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
@@ -456,13 +447,41 @@ fn sha256_hex(contents: &[u8]) -> String {
     hex::encode(Sha256::digest(contents))
 }
 
+fn is_text_file_busy(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(26)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
+
+fn typst_version_output(binary: &Path) -> std::io::Result<std::process::Output> {
+    let mut attempt = 0;
+    loop {
+        match Command::new(binary).arg("--version").output() {
+            Ok(output) => return Ok(output),
+            Err(error) if is_text_file_busy(&error) && attempt < MAX_EXEC_BUSY_RETRIES => {
+                attempt += 1;
+                thread::sleep(EXEC_BUSY_RETRY_DELAY);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn typst_version(binary: &Path) -> Result<String> {
-    let output = Command::new(binary)
-        .arg("--version")
-        .output()
+    let output = typst_version_output(binary)
         .with_context(|| format!("lecture de la version Typst depuis {}", binary.display()))?;
     if !output.status.success() {
-        bail!("Typst n'a pas pu fournir sa version ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim());
+        bail!(
+            "Typst n'a pas pu fournir sa version ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
     }
     if output.stdout.len() > 1024 {
         bail!("la sortie de version Typst dépasse la limite autorisée");
@@ -516,7 +535,8 @@ fn compile_typst(
     fs::create_dir(&packages).with_context(|| {
         format!("création du répertoire des packages Typst {}", packages.display())
     })?;
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .arg("compile")
         .arg("--root")
         .arg(stage)
@@ -530,9 +550,21 @@ fn compile_typst(
         .arg(output)
         .current_dir(stage)
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("impossible de lancer Typst ; installez le compilateur Typst et vérifiez qu'il est dans PATH")?;
+        .stderr(Stdio::piped());
+    let mut child = {
+        let mut attempt = 0;
+        loop {
+            match command.spawn() {
+                Ok(child) => break child,
+                Err(error) if is_text_file_busy(&error) && attempt < MAX_EXEC_BUSY_RETRIES => {
+                    attempt += 1;
+                    thread::sleep(EXEC_BUSY_RETRY_DELAY);
+                }
+                Err(error) => return Err(error)
+                    .context("impossible de lancer Typst ; installez le compilateur Typst et vérifiez qu'il est dans PATH"),
+            }
+        }
+    };
     let stderr = child.stderr.take().context("capture des diagnostics Typst indisponible")?;
     let diagnostics = thread::spawn(move || read_diagnostics(stderr));
     let started = Instant::now();
@@ -714,10 +746,7 @@ fn copy_theme_assets(source: &Path, destination: &Path) -> Result<Vec<PdfManifes
     Ok(assets)
 }
 
-fn copy_optional_theme_assets(
-    source: &Path,
-    destination: &Path,
-) -> Result<Vec<PdfManifestAsset>> {
+fn copy_optional_theme_assets(source: &Path, destination: &Path) -> Result<Vec<PdfManifestAsset>> {
     match fs::symlink_metadata(source) {
         Ok(_) => copy_theme_assets(source, destination),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -910,17 +939,41 @@ mod tests {
     fn fake_typst(directory: &Path, contents: &str) -> PathBuf {
         let path = directory.join("typst");
         let contents = contents.strip_prefix("#!/bin/sh\n").expect("shebang du faux compilateur");
-        fs::write(
-            &path,
+        let temporary = directory.join("typst.fixture-tmp");
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .expect("création du faux compilateur temporaire");
+        file.write_all(
             format!(
                 "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'typst 0.15.1\\n'; exit 0; fi\n{contents}"
-            ),
+            ).as_bytes(),
         )
         .expect("écriture du faux compilateur");
-        let mut permissions = fs::metadata(&path).expect("métadonnées").permissions();
+        file.sync_all().expect("synchronisation du faux compilateur");
+        let mut permissions = file.metadata().expect("métadonnées").permissions();
         permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions).expect("permissions exécutables");
+        file.set_permissions(permissions).expect("permissions exécutables");
+        drop(file);
+        fs::rename(&temporary, &path).expect("publication atomique du faux compilateur");
         path
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn typst_version_retries_transient_text_file_busy() {
+        let root = tempfile::tempdir().expect("répertoire temporaire");
+        let binary = fake_typst(root.path(), "#!/bin/sh\necho 'PDF fixture' > \"$2\"\n");
+        let writer =
+            OpenOptions::new().write(true).open(&binary).expect("ouverture d'écriture du binaire");
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(75));
+            drop(writer);
+        });
+        let version = typst_version(&binary);
+        assert!(releaser.join().is_ok(), "le thread de libération doit se terminer");
+        assert_eq!(version.expect("la sonde Typst doit réessayer ETXTBSY"), "typst 0.15.1");
     }
 
     #[test]
@@ -957,15 +1010,12 @@ mod tests {
         let assets = themes.join("academic").join("assets");
         let outside = root.path().join("outside.png");
         fs::write(&outside, b"image").expect("asset externe");
-        std::os::unix::fs::symlink(&outside, assets.join("linked.png"))
-            .expect("lien d'asset");
+        std::os::unix::fs::symlink(&outside, assets.join("linked.png")).expect("lien d'asset");
         let destination = tempfile::tempdir().expect("répertoire de staging");
         fs::create_dir(destination.path().join("assets")).expect("dossier assets");
         assert!(copy_theme_assets(&assets, &destination.path().join("assets")).is_err());
 
-        assert!(
-            resolve_pdf_output(&root.path().join("output.typ")).is_err()
-        );
+        assert!(resolve_pdf_output(&root.path().join("output.typ")).is_err());
     }
 
     #[test]
@@ -1004,10 +1054,7 @@ mod tests {
         assert_eq!(manifest["typst_version"], "typst 0.15.1");
         assert_eq!(manifest["template"]["kind"], "built_in");
         assert_eq!(manifest["assets"], serde_json::json!([]));
-        assert_eq!(
-            manifest["pdf"]["sha256"],
-            sha256_hex(&fs::read(&output).expect("contenu PDF"))
-        );
+        assert_eq!(manifest["pdf"]["sha256"], sha256_hex(&fs::read(&output).expect("contenu PDF")));
         assert_eq!(
             manifest["pdf"]["size_bytes"],
             fs::metadata(&output).expect("métadonnées PDF").len()
@@ -1073,14 +1120,8 @@ mod tests {
             serde_json::from_slice(&fs::read(manifest_path).expect("manifeste PDF"))
                 .expect("JSON du manifeste");
         assert_eq!(manifest["template"]["kind"], "custom");
-        assert_eq!(
-            manifest["template"]["sha256"],
-            sha256_hex(bundle.template.as_bytes())
-        );
-        assert_eq!(
-            manifest["theme"]["sha256"],
-            sha256_hex(&bundle.theme_source)
-        );
+        assert_eq!(manifest["template"]["sha256"], sha256_hex(bundle.template.as_bytes()));
+        assert_eq!(manifest["theme"]["sha256"], sha256_hex(&bundle.theme_source));
         assert_eq!(
             manifest["document"]["source_resources"],
             serde_json::json!([{
@@ -1211,7 +1252,7 @@ mod tests {
   }
 }
 "##
-                .to_owned(),
+            .to_owned(),
             ..bundle.clone()
         };
         compile_pdf_document(

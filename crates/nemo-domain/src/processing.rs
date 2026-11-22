@@ -4,9 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{
-    DomainError, JobId, MaterialId, RunId, SessionId,
-};
+use crate::{DomainError, JobId, MaterialId, RunId, SessionId};
 
 /// Nombre maximal de tentatives d'un traitement lorsqu'aucune autre valeur n'est configurée.
 pub const DEFAULT_MAX_JOB_ATTEMPTS: u32 = 3;
@@ -43,10 +41,7 @@ impl ProcessingTarget {
         match target_type {
             "session" => Ok(Self::Session(target_id.parse()?)),
             "material" | "resource" => Ok(Self::Material(target_id.parse()?)),
-            _ => Err(DomainError::invalid_field(
-                "processing_job.target_type",
-                target_type,
-            )),
+            _ => Err(DomainError::invalid_field("processing_job.target_type", target_type)),
         }
     }
 }
@@ -312,16 +307,28 @@ impl RunMetadata {
         }
         Ok(Self {
             engine: non_empty("processing_run.engine", engine.into(), 128)?,
-            engine_version: optional_non_empty("processing_run.engine_version", engine_version, 128)?,
+            engine_version: optional_non_empty(
+                "processing_run.engine_version",
+                engine_version,
+                128,
+            )?,
             model_id: optional_non_empty("processing_run.model_id", model_id, 256)?,
             options,
-            prompt_version: optional_non_empty("processing_run.prompt_version", prompt_version, 128)?,
+            prompt_version: optional_non_empty(
+                "processing_run.prompt_version",
+                prompt_version,
+                128,
+            )?,
             input_manifest_path: non_empty(
                 "processing_run.input_manifest_path",
                 input_manifest_path.into(),
                 2048,
             )?,
-            schema_version: optional_non_empty("processing_run.schema_version", schema_version, 128)?,
+            schema_version: optional_non_empty(
+                "processing_run.schema_version",
+                schema_version,
+                128,
+            )?,
         })
     }
 }
@@ -410,7 +417,10 @@ impl ProcessingRun {
     }
 
     /// Finalise le run après une interruption non planifiée.
-    pub fn mark_interrupted(&mut self, failure: Option<ProcessingFailure>) -> Result<(), DomainError> {
+    pub fn mark_interrupted(
+        &mut self,
+        failure: Option<ProcessingFailure>,
+    ) -> Result<(), DomainError> {
         self.ensure_running(ProcessingRunState::Interrupted)?;
         self.state = ProcessingRunState::Interrupted;
         self.finished_at = Some(Utc::now());
@@ -572,7 +582,10 @@ impl ProcessingJob {
     }
 
     /// Termine le job en interruption non planifiée.
-    pub fn mark_interrupted(&mut self, failure: Option<ProcessingFailure>) -> Result<(), DomainError> {
+    pub fn mark_interrupted(
+        &mut self,
+        failure: Option<ProcessingFailure>,
+    ) -> Result<(), DomainError> {
         self.ensure_running(crate::JobState::Interrupted)?;
         self.state = crate::JobState::Interrupted;
         self.finished_at = Some(Utc::now());
@@ -658,8 +671,8 @@ mod tests {
     use std::str::FromStr;
 
     use crate::{
-        JobState, MaterialId, ProcessingJob, ProcessingJobType, ProcessingStage,
-        ProcessingTarget, ProcessingRunState, RunMetadata, RunValidationState,
+        JobState, MaterialId, ProcessingJob, ProcessingJobType, ProcessingRunState,
+        ProcessingStage, ProcessingTarget, RunMetadata, RunValidationState,
     };
 
     fn metadata() -> Result<RunMetadata, crate::DomainError> {
@@ -675,7 +688,8 @@ mod tests {
     }
 
     #[test]
-    fn job_attempt_lifecycle_preserves_runs_and_bounds_retries() -> Result<(), Box<dyn std::error::Error>> {
+    fn job_attempt_lifecycle_preserves_runs_and_bounds_retries()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut job = ProcessingJob::with_max_attempts(
             ProcessingTarget::Material(MaterialId::new()),
             ProcessingJobType::Transcription,
@@ -700,7 +714,10 @@ mod tests {
         let mut second_run = job.start_attempt(metadata()?)?;
         assert_eq!(second_run.attempt_number, 2);
         job.mark_succeeded()?;
-        second_run.mark_succeeded(Some("outputs/transcript.json".to_owned()), RunValidationState::Valid)?;
+        second_run.mark_succeeded(
+            Some("outputs/transcript.json".to_owned()),
+            RunValidationState::Valid,
+        )?;
         assert_eq!(job.progress, 1.0);
         assert!(job.retry().is_err());
         assert!(job.start_attempt(metadata()?).is_err());
@@ -708,12 +725,16 @@ mod tests {
     }
 
     #[test]
-    fn job_rejects_invalid_limits_progress_and_transitions() -> Result<(), Box<dyn std::error::Error>> {
-        assert!(ProcessingJob::with_max_attempts(
-            ProcessingTarget::Material(MaterialId::new()),
-            ProcessingJobType::Extraction,
-            0,
-        ).is_err());
+    fn job_rejects_invalid_limits_progress_and_transitions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert!(
+            ProcessingJob::with_max_attempts(
+                ProcessingTarget::Material(MaterialId::new()),
+                ProcessingJobType::Extraction,
+                0,
+            )
+            .is_err()
+        );
         let mut job = ProcessingJob::new(
             ProcessingTarget::Material(MaterialId::new()),
             ProcessingJobType::Extraction,
@@ -726,7 +747,8 @@ mod tests {
     }
 
     #[test]
-    fn audio_capture_job_and_stage_have_stable_persisted_names() -> Result<(), Box<dyn std::error::Error>> {
+    fn audio_capture_job_and_stage_have_stable_persisted_names()
+    -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(ProcessingJobType::AudioCapture.as_str(), "audio_capture");
         assert_eq!(ProcessingJobType::from_str("audio_capture")?, ProcessingJobType::AudioCapture);
         assert_eq!(ProcessingStage::Capture.as_str(), "capture");
@@ -736,13 +758,16 @@ mod tests {
 
     #[test]
     fn run_metadata_requires_object_options_and_manifest() {
-        assert!(RunMetadata::new("engine", None, None, json!([]), None, "manifest.json", None).is_err());
+        assert!(
+            RunMetadata::new("engine", None, None, json!([]), None, "manifest.json", None).is_err()
+        );
         assert!(RunMetadata::new(" ", None, None, json!({}), None, "manifest.json", None).is_err());
         assert!(RunMetadata::new("engine", None, None, json!({}), None, " ", None).is_err());
     }
 
     #[test]
-    fn successful_run_requires_a_completed_validation_state() -> Result<(), Box<dyn std::error::Error>> {
+    fn successful_run_requires_a_completed_validation_state()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut job = ProcessingJob::new(
             ProcessingTarget::Material(MaterialId::new()),
             ProcessingJobType::Extraction,

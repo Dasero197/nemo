@@ -107,7 +107,9 @@ pub enum BackupError {
     Json(#[from] serde_json::Error),
     #[error("sauvegarde refusée : des traitements sont encore actifs ({0})")]
     ActiveJobs(String),
-    #[error("fichier incomplet détecté : `{0}` ; termine ou récupère ce traitement avant la sauvegarde")]
+    #[error(
+        "fichier incomplet détecté : `{0}` ; termine ou récupère ce traitement avant la sauvegarde"
+    )]
     IncompleteFile(PathBuf),
     #[error("entrée non prise en charge ou chemin dangereux dans le vault : `{0}`")]
     UnsafeEntry(PathBuf),
@@ -117,7 +119,9 @@ pub enum BackupError {
     InvalidManifest(String),
     #[error("empreinte ou taille incorrecte pour `{0}`")]
     IntegrityMismatch(PathBuf),
-    #[error("référence de sauvegarde invalide : `{0}` (utilise au moins 8 caractères hexadécimaux)")]
+    #[error(
+        "référence de sauvegarde invalide : `{0}` (utilise au moins 8 caractères hexadécimaux)"
+    )]
     InvalidReference(String),
     #[error("aucune sauvegarde ne correspond à la référence `{0}`")]
     BackupNotFound(String),
@@ -196,8 +200,9 @@ pub(crate) fn create_backup(
     let estimated_bytes = payload_bytes
         .checked_add(database_bytes)
         .ok_or_else(|| BackupError::InvalidManifest("taille estimée hors limites".to_owned()))?;
-    let total_files = payload_files.checked_add(1)
-        .ok_or_else(|| BackupError::InvalidManifest("nombre de fichiers estimé hors limites".to_owned()))?;
+    let total_files = payload_files.checked_add(1).ok_or_else(|| {
+        BackupError::InvalidManifest("nombre de fichiers estimé hors limites".to_owned())
+    })?;
     let required_space = estimated_space_with_overhead(estimated_bytes, total_files)?;
     vault.ensure_available_space(required_space)?;
 
@@ -349,9 +354,9 @@ pub(crate) fn list_backups(vault: &Vault) -> Result<Vec<BackupListEntry>, Backup
     }
 
     backups.sort_by(|left, right| match (&left.created_at, &right.created_at) {
-        (Some(left_time), Some(right_time)) => right_time
-            .cmp(left_time)
-            .then_with(|| right.backup_id.cmp(&left.backup_id)),
+        (Some(left_time), Some(right_time)) => {
+            right_time.cmp(left_time).then_with(|| right.backup_id.cmp(&left.backup_id))
+        }
         (Some(_), None) => std::cmp::Ordering::Less,
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => right.backup_id.cmp(&left.backup_id),
@@ -392,8 +397,8 @@ pub(crate) fn resolve_backup_reference(
     }
 
     let mut matches = Vec::new();
-    for entry in fs::read_dir(&backups_directory)
-        .map_err(|source| io_error(&backups_directory, source))?
+    for entry in
+        fs::read_dir(&backups_directory).map_err(|source| io_error(&backups_directory, source))?
     {
         let path = entry.map_err(|source| io_error(&backups_directory, source))?.path();
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
@@ -486,9 +491,9 @@ pub(crate) fn restore_backup(
         });
     }
 
-    let destination_parent = destination.parent().ok_or_else(|| {
-        BackupError::InvalidDestinationParent(destination.clone())
-    })?;
+    let destination_parent = destination
+        .parent()
+        .ok_or_else(|| BackupError::InvalidDestinationParent(destination.clone()))?;
     let required_space = estimated_space_with_overhead(manifest.total_bytes, manifest.files.len())?;
     Vault::ensure_available_space_at(destination_parent, required_space)?;
 
@@ -522,13 +527,13 @@ pub(crate) fn restore_backup(
         let database_path = destination.join(DATABASE_RELATIVE_PATH);
         let (final_migration_version, final_reindexed_documents) =
             migrate_and_rebuild_database(&database_path)?;
-        let marker_metadata = fs::symlink_metadata(&marker_path)
-            .map_err(|source| io_error(&marker_path, source))?;
+        let marker_metadata =
+            fs::symlink_metadata(&marker_path).map_err(|source| io_error(&marker_path, source))?;
         if !marker_metadata.is_file() || marker_metadata.file_type().is_symlink() {
             return Err(BackupError::UnsafeEntry(marker_path));
         }
-        let marker_contents = fs::read_to_string(&marker_path)
-            .map_err(|source| io_error(&marker_path, source))?;
+        let marker_contents =
+            fs::read_to_string(&marker_path).map_err(|source| io_error(&marker_path, source))?;
         if marker_contents != manifest.backup_id {
             return Err(BackupError::InvalidManifest(
                 "le marqueur de restauration a été modifié pendant l'opération".to_owned(),
@@ -578,8 +583,7 @@ fn validate_restore_destination(
         .unwrap_or_else(|| Path::new("."));
     let parent = fs::canonicalize(requested_parent)
         .map_err(|_| BackupError::InvalidDestinationParent(requested_parent.to_path_buf()))?;
-    let parent_metadata = fs::metadata(&parent)
-        .map_err(|source| io_error(&parent, source))?;
+    let parent_metadata = fs::metadata(&parent).map_err(|source| io_error(&parent, source))?;
     if !parent_metadata.is_dir() {
         return Err(BackupError::InvalidDestinationParent(parent));
     }
@@ -589,8 +593,7 @@ fn validate_restore_destination(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(source) => return Err(io_error(&destination, source)),
     }
-    let source = fs::canonicalize(backup_root)
-        .map_err(|source| io_error(backup_root, source))?;
+    let source = fs::canonicalize(backup_root).map_err(|source| io_error(backup_root, source))?;
     if destination.starts_with(&source) {
         return Err(BackupError::DestinationInsideBackup(destination));
     }
@@ -663,8 +666,8 @@ fn copy_restore_directory(
         let relative = source_path
             .strip_prefix(source_root)
             .map_err(|_| BackupError::UnsafeEntry(source_path.clone()))?;
-        let metadata = fs::symlink_metadata(&source_path)
-            .map_err(|error| io_error(&source_path, error))?;
+        let metadata =
+            fs::symlink_metadata(&source_path).map_err(|error| io_error(&source_path, error))?;
         if metadata.file_type().is_symlink() {
             return Err(BackupError::UnsafeEntry(source_path));
         }
@@ -721,24 +724,23 @@ impl Drop for TemporaryRestoreDirectory {
 
 /// Lit et valide le manifest sans relire les fichiers du payload.
 fn read_backup_manifest(backup_root: &Path) -> Result<BackupManifest, BackupError> {
-    let root_metadata = fs::symlink_metadata(backup_root)
-        .map_err(|source| io_error(backup_root, source))?;
+    let root_metadata =
+        fs::symlink_metadata(backup_root).map_err(|source| io_error(backup_root, source))?;
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
         return Err(BackupError::UnsafeEntry(backup_root.to_path_buf()));
     }
 
     let manifest_path = backup_root.join(MANIFEST_FILE);
-    let manifest_metadata = fs::symlink_metadata(&manifest_path)
-        .map_err(|source| io_error(&manifest_path, source))?;
+    let manifest_metadata =
+        fs::symlink_metadata(&manifest_path).map_err(|source| io_error(&manifest_path, source))?;
     if !manifest_metadata.is_file() || manifest_metadata.file_type().is_symlink() {
         return Err(BackupError::UnsafeEntry(manifest_path));
     }
     if manifest_metadata.len() > MAX_MANIFEST_BYTES {
-        return Err(BackupError::InvalidManifest(
-            "manifest trop volumineux".to_owned(),
-        ));
+        return Err(BackupError::InvalidManifest("manifest trop volumineux".to_owned()));
     }
-    let raw_manifest = fs::read(&manifest_path).map_err(|source| io_error(&manifest_path, source))?;
+    let raw_manifest =
+        fs::read(&manifest_path).map_err(|source| io_error(&manifest_path, source))?;
     let manifest: BackupManifest = serde_json::from_slice(&raw_manifest)
         .map_err(|error| BackupError::InvalidManifest(error.to_string()))?;
 
@@ -764,10 +766,7 @@ fn read_backup_manifest(backup_root: &Path) -> Result<BackupManifest, BackupErro
     for entry in &manifest.files {
         let relative = parse_manifest_path(&entry.path)?;
         if !expected.insert(relative) {
-            return Err(BackupError::InvalidManifest(format!(
-                "chemin dupliqué : {}",
-                entry.path
-            )));
+            return Err(BackupError::InvalidManifest(format!("chemin dupliqué : {}", entry.path)));
         }
         if entry.path == DATABASE_RELATIVE_PATH {
             database_present = true;
@@ -778,9 +777,9 @@ fn read_backup_manifest(backup_root: &Path) -> Result<BackupManifest, BackupErro
                 entry.path
             )));
         }
-        total_bytes = total_bytes.checked_add(entry.size_bytes).ok_or_else(|| {
-            BackupError::InvalidManifest("taille totale hors limites".to_owned())
-        })?;
+        total_bytes = total_bytes
+            .checked_add(entry.size_bytes)
+            .ok_or_else(|| BackupError::InvalidManifest("taille totale hors limites".to_owned()))?;
     }
     if !database_present || total_bytes != manifest.total_bytes || manifest.files.is_empty() {
         return Err(BackupError::InvalidManifest(
@@ -789,8 +788,8 @@ fn read_backup_manifest(backup_root: &Path) -> Result<BackupManifest, BackupErro
     }
 
     let payload_root = backup_root.join("payload");
-    let payload_metadata = fs::symlink_metadata(&payload_root)
-        .map_err(|source| io_error(&payload_root, source))?;
+    let payload_metadata =
+        fs::symlink_metadata(&payload_root).map_err(|source| io_error(&payload_root, source))?;
     if !payload_metadata.is_dir() || payload_metadata.file_type().is_symlink() {
         return Err(BackupError::UnsafeEntry(payload_root));
     }
@@ -802,7 +801,8 @@ fn read_backup_manifest(backup_root: &Path) -> Result<BackupManifest, BackupErro
         .map_err(|source| io_error(backup_root, source))?;
     root_entries.sort();
     for entry in root_entries {
-        let Some(name) = entry.file_name().and_then(|value| value.to_str()).map(str::to_owned) else {
+        let Some(name) = entry.file_name().and_then(|value| value.to_str()).map(str::to_owned)
+        else {
             return Err(BackupError::UnsafeEntry(entry));
         };
         let metadata = fs::symlink_metadata(&entry).map_err(|source| io_error(&entry, source))?;
@@ -857,8 +857,8 @@ fn copy_directory(
             continue;
         }
 
-        let metadata = fs::symlink_metadata(&source_path)
-            .map_err(|source| io_error(&source_path, source))?;
+        let metadata =
+            fs::symlink_metadata(&source_path).map_err(|source| io_error(&source_path, source))?;
         if metadata.file_type().is_symlink() {
             return Err(BackupError::UnsafeEntry(source_path));
         }
@@ -919,18 +919,20 @@ fn estimate_backup_payload(
             continue;
         }
 
-        let metadata = fs::symlink_metadata(&source_path)
-            .map_err(|source| io_error(&source_path, source))?;
+        let metadata =
+            fs::symlink_metadata(&source_path).map_err(|source| io_error(&source_path, source))?;
         if metadata.file_type().is_symlink() {
             return Err(BackupError::UnsafeEntry(source_path));
         }
         if metadata.is_dir() {
             let (directory_bytes, directory_files) =
                 estimate_backup_payload(source_root, relative, options)?;
-            total_bytes = total_bytes.checked_add(directory_bytes)
-                .ok_or_else(|| BackupError::InvalidManifest("taille estimée hors limites".to_owned()))?;
-            files_count = files_count.checked_add(directory_files)
-                .ok_or_else(|| BackupError::InvalidManifest("nombre de fichiers estimé hors limites".to_owned()))?;
+            total_bytes = total_bytes.checked_add(directory_bytes).ok_or_else(|| {
+                BackupError::InvalidManifest("taille estimée hors limites".to_owned())
+            })?;
+            files_count = files_count.checked_add(directory_files).ok_or_else(|| {
+                BackupError::InvalidManifest("nombre de fichiers estimé hors limites".to_owned())
+            })?;
             continue;
         }
         if !metadata.is_file() {
@@ -942,10 +944,12 @@ fn estimate_backup_payload(
         if options.exclude_media && is_media_file(relative) {
             continue;
         }
-        total_bytes = total_bytes.checked_add(metadata.len())
-            .ok_or_else(|| BackupError::InvalidManifest("taille estimée hors limites".to_owned()))?;
-        files_count = files_count.checked_add(1)
-            .ok_or_else(|| BackupError::InvalidManifest("nombre de fichiers estimé hors limites".to_owned()))?;
+        total_bytes = total_bytes.checked_add(metadata.len()).ok_or_else(|| {
+            BackupError::InvalidManifest("taille estimée hors limites".to_owned())
+        })?;
+        files_count = files_count.checked_add(1).ok_or_else(|| {
+            BackupError::InvalidManifest("nombre de fichiers estimé hors limites".to_owned())
+        })?;
     }
 
     Ok((total_bytes, files_count))
@@ -953,7 +957,9 @@ fn estimate_backup_payload(
 
 fn optional_file_size(path: &Path) -> Result<u64, BackupError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Ok(metadata.len()),
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+            Ok(metadata.len())
+        }
         Ok(_) => Err(BackupError::UnsafeEntry(path.to_path_buf())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
         Err(source) => Err(io_error(path, source)),
@@ -981,9 +987,8 @@ fn copy_and_fingerprint(
     relative: &Path,
 ) -> Result<BackupFileEntry, BackupError> {
     let before = fs::metadata(source).map_err(|error| io_error(source, error))?;
-    let parent = destination
-        .parent()
-        .ok_or_else(|| BackupError::UnsafeEntry(destination.to_path_buf()))?;
+    let parent =
+        destination.parent().ok_or_else(|| BackupError::UnsafeEntry(destination.to_path_buf()))?;
     fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
 
     let result = (|| {
@@ -1001,9 +1006,7 @@ fn copy_and_fingerprint(
             if count == 0 {
                 break;
             }
-            output
-                .write_all(&buffer[..count])
-                .map_err(|error| io_error(destination, error))?;
+            output.write_all(&buffer[..count]).map_err(|error| io_error(destination, error))?;
             hasher.update(&buffer[..count]);
             size_bytes = size_bytes.checked_add(count as u64).ok_or_else(|| {
                 BackupError::InvalidManifest("taille de fichier hors limites".to_owned())
@@ -1081,9 +1084,8 @@ fn collect_payload_directory(
         if metadata.is_dir() {
             collect_payload_directory(root, &path, files)?;
         } else if metadata.is_file() {
-            let relative = path
-                .strip_prefix(root)
-                .map_err(|_| BackupError::UnsafeEntry(path.clone()))?;
+            let relative =
+                path.strip_prefix(root).map_err(|_| BackupError::UnsafeEntry(path.clone()))?;
             if is_partial_file(&path) {
                 return Err(BackupError::IncompleteFile(path));
             }
@@ -1110,10 +1112,8 @@ fn manifest_path(path: &Path) -> Result<String, BackupError> {
     let mut parts = Vec::new();
     for component in path.components() {
         match component {
-            Component::Normal(part) => parts.push(
-                part.to_str()
-                    .ok_or_else(|| BackupError::UnsafeEntry(path.to_path_buf()))?,
-            ),
+            Component::Normal(part) => parts
+                .push(part.to_str().ok_or_else(|| BackupError::UnsafeEntry(path.to_path_buf()))?),
             _ => return Err(BackupError::UnsafeEntry(path.to_path_buf())),
         }
     }
@@ -1124,18 +1124,13 @@ fn manifest_path(path: &Path) -> Result<String, BackupError> {
 }
 
 fn is_partial_file(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.ends_with(".partial"))
+    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(".partial"))
 }
 
 fn is_media_file(path: &Path) -> bool {
     let components = path.components().filter_map(|part| part.as_os_str().to_str());
     let parts = components.collect::<Vec<_>>();
-    if parts
-        .windows(2)
-        .any(|pair| pair.len() == 2 && pair[0] == "derived" && pair[1] == "audio")
-    {
+    if parts.windows(2).any(|pair| pair.len() == 2 && pair[0] == "derived" && pair[1] == "audio") {
         return true;
     }
     let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
@@ -1145,9 +1140,30 @@ fn is_media_file(path: &Path) -> bool {
     let extension = path.extension().and_then(|value| value.to_str()).unwrap_or_default();
     matches!(
         extension.to_ascii_lowercase().as_str(),
-        "aac" | "aiff" | "alac" | "avi" | "bmp" | "flac" | "gif" | "jpeg" | "jpg"
-            | "m4a" | "mkv" | "mov" | "mp3" | "mp4" | "ogg" | "opus" | "pdf"
-            | "png" | "tif" | "tiff" | "wav" | "webm" | "webp" | "wma"
+        "aac"
+            | "aiff"
+            | "alac"
+            | "avi"
+            | "bmp"
+            | "flac"
+            | "gif"
+            | "jpeg"
+            | "jpg"
+            | "m4a"
+            | "mkv"
+            | "mov"
+            | "mp3"
+            | "mp4"
+            | "ogg"
+            | "opus"
+            | "pdf"
+            | "png"
+            | "tif"
+            | "tiff"
+            | "wav"
+            | "webm"
+            | "webp"
+            | "wma"
     )
 }
 
@@ -1178,9 +1194,7 @@ fn io_error(path: &Path, source: std::io::Error) -> BackupError {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        BackupError, BackupOptions, create_backup, verify_backup,
-    };
+    use super::{BackupError, BackupOptions, create_backup, verify_backup};
     use chrono::NaiveDate;
     use nemo_core::{AcademicRepository, SearchRepository};
     use nemo_domain::AcademicYear;
@@ -1209,17 +1223,34 @@ mod tests {
     }
 
     #[test]
-    fn full_backup_contains_sqlite_and_all_vault_resources() -> Result<(), Box<dyn std::error::Error>> {
+    fn full_backup_contains_sqlite_and_all_vault_resources()
+    -> Result<(), Box<dyn std::error::Error>> {
         let (_directory, vault, store) = fixture()?;
-        fs::create_dir_all(vault.root().join("academic-years/2026-2027/courses/course/materials/one"))?;
-        fs::write(vault.root().join("academic-years/2026-2027/courses/course/materials/one/original.pdf"), b"PDF source")?;
-        fs::write(vault.root().join("academic-years/2026-2027/courses/course/notes.md"), b"Notes approuvees")?;
+        fs::create_dir_all(
+            vault.root().join("academic-years/2026-2027/courses/course/materials/one"),
+        )?;
+        fs::write(
+            vault.root().join("academic-years/2026-2027/courses/course/materials/one/original.pdf"),
+            b"PDF source",
+        )?;
+        fs::write(
+            vault.root().join("academic-years/2026-2027/courses/course/notes.md"),
+            b"Notes approuvees",
+        )?;
 
         let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
         let payload = summary.path.join("payload");
         assert!(payload.join("nemo-vault.toml").is_file());
-        assert_eq!(fs::read(payload.join("academic-years/2026-2027/courses/course/materials/one/original.pdf"))?, b"PDF source");
-        assert_eq!(fs::read(payload.join("academic-years/2026-2027/courses/course/notes.md"))?, b"Notes approuvees");
+        assert_eq!(
+            fs::read(
+                payload.join("academic-years/2026-2027/courses/course/materials/one/original.pdf")
+            )?,
+            b"PDF source"
+        );
+        assert_eq!(
+            fs::read(payload.join("academic-years/2026-2027/courses/course/notes.md"))?,
+            b"Notes approuvees"
+        );
 
         let verification = verify_backup(&summary.path)?;
         assert_eq!(verification.files_checked, summary.files_count);
@@ -1245,16 +1276,25 @@ mod tests {
         fs::write(material.join("extracted/content.md"), b"Texte extrait")?;
         fs::write(vault.root().join("notes.md"), b"Notes")?;
 
-        let summary = create_backup(
-            &vault,
-            &store,
-            BackupOptions { exclude_media: true },
-            &[],
-        )?;
+        let summary = create_backup(&vault, &store, BackupOptions { exclude_media: true }, &[])?;
         let payload = summary.path.join("payload");
-        assert!(!payload.join("academic-years/year/courses/course/materials/one/original.pdf").exists());
-        assert!(!payload.join("academic-years/year/courses/course/materials/one/derived/audio/normalized.wav").exists());
-        assert_eq!(fs::read(payload.join("academic-years/year/courses/course/materials/one/extracted/content.md"))?, b"Texte extrait");
+        assert!(
+            !payload.join("academic-years/year/courses/course/materials/one/original.pdf").exists()
+        );
+        assert!(
+            !payload
+                .join(
+                    "academic-years/year/courses/course/materials/one/derived/audio/normalized.wav"
+                )
+                .exists()
+        );
+        assert_eq!(
+            fs::read(
+                payload
+                    .join("academic-years/year/courses/course/materials/one/extracted/content.md")
+            )?,
+            b"Texte extrait"
+        );
         assert_eq!(fs::read(payload.join("notes.md"))?, b"Notes");
         assert_eq!(summary.excluded_media_count, 2);
         assert!(!summary.media_included);
@@ -1266,7 +1306,8 @@ mod tests {
     fn backup_refuses_active_jobs_before_creating_a_snapshot()
     -> Result<(), Box<dyn std::error::Error>> {
         let (_directory, vault, store) = fixture()?;
-        let error = create_backup(&vault, &store, BackupOptions::default(), &["job-123".to_owned()]);
+        let error =
+            create_backup(&vault, &store, BackupOptions::default(), &["job-123".to_owned()]);
         assert!(matches!(error, Err(BackupError::ActiveJobs(_))));
         assert!(!vault.root().join(".nemo/backups").exists());
         Ok(())
@@ -1287,8 +1328,8 @@ mod tests {
     }
 
     #[test]
-    fn verification_detects_tampering_and_unlisted_files()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn verification_detects_tampering_and_unlisted_files() -> Result<(), Box<dyn std::error::Error>>
+    {
         let (_directory, vault, store) = fixture()?;
         fs::write(vault.root().join("notes.md"), b"Notes originales")?;
         let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
@@ -1308,10 +1349,7 @@ mod tests {
         let (_directory, vault, store) = fixture()?;
         let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
         fs::write(summary.path.join("unexpected.txt"), b"not covered by manifest")?;
-        assert!(matches!(
-            verify_backup(&summary.path),
-            Err(BackupError::InvalidManifest(_))
-        ));
+        assert!(matches!(verify_backup(&summary.path), Err(BackupError::InvalidManifest(_))));
         Ok(())
     }
 
@@ -1320,7 +1358,10 @@ mod tests {
         assert!(super::parse_manifest_path("../outside").is_err());
         assert!(super::parse_manifest_path("/etc/passwd").is_err());
         assert!(super::parse_manifest_path("C:\\windows\\system.ini").is_err());
-        assert_eq!(super::parse_manifest_path(".nemo/state.sqlite3").ok(), Some(std::path::PathBuf::from(".nemo/state.sqlite3")));
+        assert_eq!(
+            super::parse_manifest_path(".nemo/state.sqlite3").ok(),
+            Some(std::path::PathBuf::from(".nemo/state.sqlite3"))
+        );
     }
 
     #[cfg(unix)]
@@ -1375,8 +1416,8 @@ mod tests {
     }
 
     #[test]
-    fn backup_catalogue_keeps_invalid_manifests_visible()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn backup_catalogue_keeps_invalid_manifests_visible() -> Result<(), Box<dyn std::error::Error>>
+    {
         use super::{BackupManifestStatus, list_backups};
 
         let (_directory, vault, store) = fixture()?;
@@ -1414,8 +1455,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_reference_rejects_ambiguous_prefixes()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn backup_reference_rejects_ambiguous_prefixes() -> Result<(), Box<dyn std::error::Error>> {
         use super::{BackupError, resolve_backup_reference};
 
         let (_directory, vault, _store) = fixture()?;
@@ -1496,7 +1536,12 @@ mod tests {
         use super::restore_backup;
 
         let (directory, vault, store) = fixture()?;
-        store.index_document("note", "note-1", "Notes de restauration", "contenu restaurationunique")?;
+        store.index_document(
+            "note",
+            "note-1",
+            "Notes de restauration",
+            "contenu restaurationunique",
+        )?;
         fs::write(vault.root().join("notes.md"), b"document restaure")?;
         let snapshot = create_backup(&vault, &store, BackupOptions::default(), &[])?;
         let destination = directory.path().join("restore-dry-run");
@@ -1517,9 +1562,17 @@ mod tests {
         use nemo_vault::Vault as RestoredVault;
 
         let (directory, vault, store) = fixture()?;
-        store.index_document("note", "note-restore-1", "Titre restauré", "terme restaurationunique")?;
+        store.index_document(
+            "note",
+            "note-restore-1",
+            "Titre restauré",
+            "terme restaurationunique",
+        )?;
         fs::create_dir_all(vault.root().join("academic-years/2026-2027/courses/course"))?;
-        fs::write(vault.root().join("academic-years/2026-2027/courses/course/notes.md"), "Cours à restaurer".as_bytes())?;
+        fs::write(
+            vault.root().join("academic-years/2026-2027/courses/course/notes.md"),
+            "Cours à restaurer".as_bytes(),
+        )?;
         let snapshot = create_backup(&vault, &store, BackupOptions::default(), &[])?;
         let destination = directory.path().join("restored-vault");
 
@@ -1527,7 +1580,10 @@ mod tests {
         assert!(!report.dry_run);
         assert_eq!(report.backup_id, snapshot.backup_id);
         assert!(destination.join("nemo-vault.toml").is_file());
-        assert_eq!(fs::read(destination.join("academic-years/2026-2027/courses/course/notes.md"))?, "Cours à restaurer".as_bytes());
+        assert_eq!(
+            fs::read(destination.join("academic-years/2026-2027/courses/course/notes.md"))?,
+            "Cours à restaurer".as_bytes()
+        );
         assert!(!destination.join(".nemo-restore-in-progress").exists());
 
         let restored_vault = RestoredVault::open(&destination)?;
@@ -1617,8 +1673,8 @@ mod tests {
     }
 
     #[test]
-    fn restore_rejects_manifest_vault_identity_mismatch()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn restore_rejects_manifest_vault_identity_mismatch() -> Result<(), Box<dyn std::error::Error>>
+    {
         use super::{BackupError, restore_backup};
 
         let (directory, vault, store) = fixture()?;
@@ -1695,8 +1751,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn restore_refuses_symlink_in_snapshot_payload()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn restore_refuses_symlink_in_snapshot_payload() -> Result<(), Box<dyn std::error::Error>> {
         use super::{BackupError, restore_backup};
         use std::os::unix::fs::symlink;
 
@@ -1737,5 +1792,4 @@ mod tests {
         ));
         Ok(())
     }
-
 }

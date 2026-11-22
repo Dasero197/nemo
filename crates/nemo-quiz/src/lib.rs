@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use nemo_domain::{
     CourseId, QuestionEvidence, QuestionId, QuestionPayload, QuestionState, QuestionType,
-    QuestionVersion, QuestionVersionId, QuestionVersionState, QuizPlanId, QuizSessionId, QuizQuestion, TopicId,
+    QuestionVersion, QuestionVersionId, QuestionVersionState, QuizPlanId, QuizQuestion,
+    QuizSessionId, TopicId,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -43,13 +44,7 @@ impl QuizSelectionRequest {
         minimum_repeat_interval_days: u32,
         intent: Option<String>,
     ) -> Result<Self, QuizError> {
-        let request = Self {
-            course_id,
-            topic_ids,
-            count,
-            minimum_repeat_interval_days,
-            intent,
-        };
+        let request = Self { course_id, topic_ids, count, minimum_repeat_interval_days, intent };
         request.validate()?;
         Ok(request)
     }
@@ -160,7 +155,8 @@ impl QuizHistorySnapshot {
             performance.validate()?;
             if !questions.insert((performance.question_id, performance.version_id)) {
                 return Err(QuizError::InvalidHistory(
-                    "historique contenant plusieurs agrégats pour une version de question".to_owned(),
+                    "historique contenant plusieurs agrégats pour une version de question"
+                        .to_owned(),
                 ));
             }
         }
@@ -182,16 +178,9 @@ impl QuizHistorySnapshot {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SelectionRationale {
     NeverAttempted,
-    WeakTopic {
-        topic_id: TopicId,
-        accuracy_basis_points: u16,
-    },
-    PreviouslyIncorrect {
-        accuracy_basis_points: u16,
-    },
-    LongTimeNoReview {
-        days_since_last_attempt: u32,
-    },
+    WeakTopic { topic_id: TopicId, accuracy_basis_points: u16 },
+    PreviouslyIncorrect { accuracy_basis_points: u16 },
+    LongTimeNoReview { days_since_last_attempt: u32 },
     BalancedCoverage,
 }
 
@@ -303,7 +292,11 @@ pub struct QuizSession {
 }
 
 impl QuizSession {
-    pub fn new(plan_id: QuizPlanId, plan: &QuizPlan, started_at: DateTime<Utc>) -> Result<Self, QuizError> {
+    pub fn new(
+        plan_id: QuizPlanId,
+        plan: &QuizPlan,
+        started_at: DateTime<Utc>,
+    ) -> Result<Self, QuizError> {
         plan.validate()?;
         if plan.ordered_questions.is_empty() {
             return Err(QuizError::InvalidRequest(
@@ -327,7 +320,8 @@ impl QuizSession {
             QuizSessionState::Completed => self.finished_at.is_some() && self.grade.is_some(),
             QuizSessionState::Abandoned => self.finished_at.is_some() && self.grade.is_none(),
         };
-        let valid_finish_time = self.finished_at.is_none_or(|finished_at| finished_at >= self.started_at);
+        let valid_finish_time =
+            self.finished_at.is_none_or(|finished_at| finished_at >= self.started_at);
         if valid_state && valid_finish_time {
             Ok(())
         } else {
@@ -355,14 +349,15 @@ impl QuizSessionDetails {
             || self.plan.question_count() == 0
             || self.answers.len() > self.plan.question_count()
         {
-            return Err(QuizError::InvalidProposal(
-                "session et plan incompatibles".to_owned(),
-            ));
+            return Err(QuizError::InvalidProposal("session et plan incompatibles".to_owned()));
         }
         let mut seen = HashSet::with_capacity(self.answers.len());
         for answer in &self.answers {
             if answer.answered_at < self.session.started_at
-                || self.session.finished_at.is_some_and(|finished_at| answer.answered_at > finished_at)
+                || self
+                    .session
+                    .finished_at
+                    .is_some_and(|finished_at| answer.answered_at > finished_at)
             {
                 return Err(QuizError::InvalidAnswer(
                     "la date de réponse se trouve hors de la fenêtre de la session".to_owned(),
@@ -409,9 +404,10 @@ impl QuizPlan {
             || self.minimum_repeat_interval_days > MAX_REPEAT_INTERVAL_DAYS
             || self.ordered_questions.len() > self.requested_count
             || self.topic_ids_are_invalid()
-            || self.intent.as_ref().is_some_and(|intent| {
-                intent.trim().is_empty() || intent.trim().len() > 500
-            })
+            || self
+                .intent
+                .as_ref()
+                .is_some_and(|intent| intent.trim().is_empty() || intent.trim().len() > 500)
         {
             return Err(QuizError::InvalidProposal(
                 "les paramètres du plan sont hors limites ou invalides".to_owned(),
@@ -428,7 +424,8 @@ impl QuizPlan {
         for item in &self.excluded_questions {
             if candidates.contains(&item.question_id) || !excluded.insert(item.question_id) {
                 return Err(QuizError::InvalidProposal(
-                    "les questions exclues sont dupliquées ou présentes dans le pool candidat".to_owned(),
+                    "les questions exclues sont dupliquées ou présentes dans le pool candidat"
+                        .to_owned(),
                 ));
             }
         }
@@ -442,7 +439,8 @@ impl QuizPlan {
                 || !selected_versions.insert(item.version_id)
             {
                 return Err(QuizError::InvalidProposal(
-                    "une question ou version sélectionnée est absente du pool ou répétée".to_owned(),
+                    "une question ou version sélectionnée est absente du pool ou répétée"
+                        .to_owned(),
                 ));
             }
             if item.version_no == 0 {
@@ -531,11 +529,8 @@ pub fn build_deterministic_plan(
         .iter()
         .map(|entry| ((entry.question_id, entry.version_id), entry))
         .collect();
-    let topic_history: HashMap<TopicId, &TopicPerformance> = history
-        .topics
-        .iter()
-        .map(|entry| (entry.topic_id, entry))
-        .collect();
+    let topic_history: HashMap<TopicId, &TopicPerformance> =
+        history.topics.iter().map(|entry| (entry.topic_id, entry)).collect();
 
     for performance in &history.questions {
         if performance.last_attempted_at.as_ref().is_some_and(|last| last > &now) {
@@ -568,14 +563,17 @@ pub fn build_deterministic_plan(
         }
 
         if candidate.question.course_id != request.course_id {
-            excluded.push(ExcludedQuestion { question_id, reason: ExclusionReason::DifferentCourse });
+            excluded
+                .push(ExcludedQuestion { question_id, reason: ExclusionReason::DifferentCourse });
             continue;
         }
         if candidate.question.state != QuestionState::Active {
-            excluded.push(ExcludedQuestion { question_id, reason: ExclusionReason::QuestionNotActive });
+            excluded
+                .push(ExcludedQuestion { question_id, reason: ExclusionReason::QuestionNotActive });
             continue;
         }
-        let active_version_matches = candidate.question.active_version_id == Some(candidate.version.id)
+        let active_version_matches = candidate.question.active_version_id
+            == Some(candidate.version.id)
             && candidate.version.question_id == question_id
             && candidate.version.version_no > 0
             && candidate.version.state == QuestionVersionState::Approved
@@ -615,16 +613,24 @@ pub fn build_deterministic_plan(
         })?;
 
         if !requested_topics.is_empty()
-            && !candidate.version.payload.topic_ids.iter().any(|topic| requested_topics.contains(topic))
+            && !candidate
+                .version
+                .payload
+                .topic_ids
+                .iter()
+                .any(|topic| requested_topics.contains(topic))
         {
-            excluded.push(ExcludedQuestion { question_id, reason: ExclusionReason::TopicFilterMismatch });
+            excluded.push(ExcludedQuestion {
+                question_id,
+                reason: ExclusionReason::TopicFilterMismatch,
+            });
             continue;
         }
 
-        let performance = question_history
-            .get(&(question_id, candidate.version.id))
-            .copied();
-        if let Some(last_attempted_at) = performance.and_then(|item| item.last_attempted_at.as_ref()) {
+        let performance = question_history.get(&(question_id, candidate.version.id)).copied();
+        if let Some(last_attempted_at) =
+            performance.and_then(|item| item.last_attempted_at.as_ref())
+        {
             let elapsed = now.signed_duration_since(last_attempted_at.to_owned());
             if elapsed.num_seconds() < 0 {
                 return Err(QuizError::InvalidHistory(format!(
@@ -634,30 +640,22 @@ pub fn build_deterministic_plan(
             if request.minimum_repeat_interval_days > 0
                 && elapsed.num_days() < i64::from(request.minimum_repeat_interval_days)
             {
-                excluded.push(ExcludedQuestion { question_id, reason: ExclusionReason::RecentlyAnswered });
+                excluded.push(ExcludedQuestion {
+                    question_id,
+                    reason: ExclusionReason::RecentlyAnswered,
+                });
                 continue;
             }
         }
 
-        let (priority, rationale) = candidate_priority(
-            candidate,
-            performance,
-            &topic_history,
-            &requested_topics,
-            &now,
-        );
-        eligible.push(RankedCandidate {
-            candidate,
-            priority,
-            rationale,
-        });
+        let (priority, rationale) =
+            candidate_priority(candidate, performance, &topic_history, &requested_topics, &now);
+        eligible.push(RankedCandidate { candidate, priority, rationale });
     }
 
     // Stable candidate manifest, independent of the caller's input ordering.
-    let mut candidate_question_ids: Vec<QuestionId> = eligible
-        .iter()
-        .map(|entry| entry.candidate.question.id)
-        .collect();
+    let mut candidate_question_ids: Vec<QuestionId> =
+        eligible.iter().map(|entry| entry.candidate.question.id).collect();
     candidate_question_ids.sort_unstable();
     excluded.sort_by_key(|entry| entry.question_id);
 
@@ -736,7 +734,8 @@ fn candidate_priority(
     let question_attempts = question_performance.map_or(0, |item| item.attempts);
     let question_correct = question_performance.map_or(0, |item| item.correct_answers);
     let question_accuracy = accuracy_basis_points(question_attempts, question_correct).unwrap_or(0);
-    let question_weakness = if question_attempts == 0 { 0_i64 } else { i64::from(10_000_u16 - question_accuracy) };
+    let question_weakness =
+        if question_attempts == 0 { 0_i64 } else { i64::from(10_000_u16 - question_accuracy) };
 
     let weakest_topic = candidate
         .version
@@ -751,7 +750,8 @@ fn candidate_priority(
                 .map(|accuracy| (*topic_id, accuracy))
         })
         .min_by_key(|(_, accuracy)| *accuracy);
-    let topic_weakness = weakest_topic.map_or(0_i64, |(_, accuracy)| i64::from(10_000_u16 - accuracy));
+    let topic_weakness =
+        weakest_topic.map_or(0_i64, |(_, accuracy)| i64::from(10_000_u16 - accuracy));
 
     let days_since_last = question_performance
         .and_then(|item| item.last_attempted_at.as_ref())
@@ -763,11 +763,13 @@ fn candidate_priority(
     // Topic weakness matters most, followed by this question's own error rate,
     // then age. Never-seen questions keep a useful place without displacing
     // questions attached to consistently weak topics.
-    let priority = topic_weakness * 10 + question_weakness * 5
-        + i64::from(days_since_last) * 50 + never_attempted_bonus;
+    let priority = topic_weakness * 10
+        + question_weakness * 5
+        + i64::from(days_since_last) * 50
+        + never_attempted_bonus;
 
-    let rationale = if let Some((topic_id, accuracy_basis_points)) = weakest_topic
-        .filter(|(_, accuracy)| *accuracy < 10_000)
+    let rationale = if let Some((topic_id, accuracy_basis_points)) =
+        weakest_topic.filter(|(_, accuracy)| *accuracy < 10_000)
     {
         SelectionRationale::WeakTopic { topic_id, accuracy_basis_points }
     } else if question_attempts == 0 {
@@ -797,10 +799,8 @@ fn diversity_adjusted_score(
         .copied()
         .filter(|topic| requested_topics.is_empty() || requested_topics.contains(topic))
         .collect();
-    let repeated_topic_use: usize = topic_ids
-        .iter()
-        .map(|topic| topic_use.get(topic).copied().unwrap_or(0))
-        .sum();
+    let repeated_topic_use: usize =
+        topic_ids.iter().map(|topic| topic_use.get(topic).copied().unwrap_or(0)).sum();
     let penalty_units = repeated_topic_use.saturating_mul(20_000) / topic_ids.len().max(1);
     candidate.priority - i64::try_from(penalty_units).unwrap_or(i64::MAX)
 }
@@ -887,10 +887,12 @@ pub fn grade_answer(plan: &QuizPlan, answer: &QuizAnswer) -> Result<GradedAnswer
         .ordered_questions
         .iter()
         .find(|item| item.question_id == answer.question_id)
-        .ok_or_else(|| QuizError::InvalidAnswer(format!(
-            "la question {} ne fait pas partie du plan",
-            answer.question_id
-        )))?;
+        .ok_or_else(|| {
+            QuizError::InvalidAnswer(format!(
+                "la question {} ne fait pas partie du plan",
+                answer.question_id
+            ))
+        })?;
     grade_planned_answer(planned, answer)
 }
 
@@ -908,7 +910,11 @@ fn grade_planned_answer(
             received: answer.version_id,
         });
     }
-    let selected = validate_selected_options(&planned.payload, &answer.selected_option_ids, planned.question_id)?;
+    let selected = validate_selected_options(
+        &planned.payload,
+        &answer.selected_option_ids,
+        planned.question_id,
+    )?;
     let correct: BTreeSet<String> = planned.payload.correct_option_ids.iter().cloned().collect();
     let is_correct = !selected.is_empty() && selected == correct;
     Ok(GradedAnswer {
@@ -970,9 +976,10 @@ pub fn grade_quiz(plan: &QuizPlan, answers: &[QuizAnswer]) -> Result<QuizGrade, 
         if result.is_correct {
             correct_count += 1;
         }
-        elapsed_total_ms = elapsed_total_ms
-            .checked_add(result.elapsed_ms.unwrap_or(0))
-            .ok_or_else(|| QuizError::InvalidAnswer("durée totale du quiz hors limites".to_owned()))?;
+        elapsed_total_ms =
+            elapsed_total_ms.checked_add(result.elapsed_ms.unwrap_or(0)).ok_or_else(|| {
+                QuizError::InvalidAnswer("durée totale du quiz hors limites".to_owned())
+            })?;
         graded.push(result);
     }
     if !answer_by_question.is_empty() {
@@ -1015,7 +1022,9 @@ fn validate_selected_options(
             )));
         }
     }
-    if selected.len() > 1 && matches!(payload.question_type, QuestionType::SingleChoice | QuestionType::TrueFalse) {
+    if selected.len() > 1
+        && matches!(payload.question_type, QuestionType::SingleChoice | QuestionType::TrueFalse)
+    {
         return Err(QuizError::InvalidAnswer(format!(
             "une seule option peut être sélectionnée pour {question_id}"
         )));
@@ -1035,7 +1044,9 @@ pub enum QuizError {
     InvalidProposal(String),
     #[error("réponse invalide : {0}")]
     InvalidAnswer(String),
-    #[error("la version de réponse pour {question_id} ne correspond pas au plan : attendue {expected}, reçue {received}")]
+    #[error(
+        "la version de réponse pour {question_id} ne correspond pas au plan : attendue {expected}, reçue {received}"
+    )]
     VersionMismatch {
         question_id: QuestionId,
         expected: QuestionVersionId,
@@ -1106,12 +1117,17 @@ mod tests {
         Ok(QuizCandidate::new(question, version))
     }
 
-    fn request(course_id: CourseId, count: usize, topics: Vec<TopicId>) -> Result<QuizSelectionRequest, QuizError> {
+    fn request(
+        course_id: CourseId,
+        count: usize,
+        topics: Vec<TopicId>,
+    ) -> Result<QuizSelectionRequest, QuizError> {
         QuizSelectionRequest::new(course_id, topics, count, 1, None)
     }
 
     #[test]
-    fn selection_is_stable_and_only_uses_approved_active_questions() -> Result<(), Box<dyn std::error::Error>> {
+    fn selection_is_stable_and_only_uses_approved_active_questions()
+    -> Result<(), Box<dyn std::error::Error>> {
         let course = course_id();
         let topic = topic_id();
         let first = candidate(course, vec![topic], &["a"], QuestionType::SingleChoice)?;
@@ -1122,9 +1138,19 @@ mod tests {
         non_approved.version.state = QuestionVersionState::Draft;
         let now = Utc::now();
         let pool = vec![first.clone(), second.clone(), inactive, non_approved];
-        let plan_a = build_deterministic_plan(&request(course, 2, vec![])?, &pool, &QuizHistorySnapshot::default(), now)?;
+        let plan_a = build_deterministic_plan(
+            &request(course, 2, vec![])?,
+            &pool,
+            &QuizHistorySnapshot::default(),
+            now,
+        )?;
         let reversed = vec![second, first, pool[2].clone(), pool[3].clone()];
-        let plan_b = build_deterministic_plan(&request(course, 2, vec![])?, &reversed, &QuizHistorySnapshot::default(), now)?;
+        let plan_b = build_deterministic_plan(
+            &request(course, 2, vec![])?,
+            &reversed,
+            &QuizHistorySnapshot::default(),
+            now,
+        )?;
         assert_eq!(plan_a.ordered_questions, plan_b.ordered_questions);
         assert_eq!(plan_a.question_count(), 2);
         assert_eq!(plan_a.candidate_question_ids.len(), 2);
@@ -1133,12 +1159,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_approved_versions_with_future_or_inconsistent_timestamps() -> Result<(), Box<dyn std::error::Error>> {
+    fn rejects_approved_versions_with_future_or_inconsistent_timestamps()
+    -> Result<(), Box<dyn std::error::Error>> {
         let course = course_id();
         let mut item = candidate(course, vec![topic_id()], &["a"], QuestionType::SingleChoice)?;
         item.version.approved_at = Some(Utc::now() + Duration::days(1));
         let error = build_deterministic_plan(
-            &request(course, 1, vec![])? ,
+            &request(course, 1, vec![])?,
             &[item],
             &QuizHistorySnapshot::default(),
             Utc::now(),
@@ -1148,7 +1175,8 @@ mod tests {
     }
 
     #[test]
-    fn selection_filters_course_and_requires_at_least_one_requested_topic() -> Result<(), Box<dyn std::error::Error>> {
+    fn selection_filters_course_and_requires_at_least_one_requested_topic()
+    -> Result<(), Box<dyn std::error::Error>> {
         let course = course_id();
         let other_course = course_id();
         let topic_a = topic_id();
@@ -1165,13 +1193,22 @@ mod tests {
         assert_eq!(plan.question_count(), 1);
         assert_eq!(plan.ordered_questions[0].question_id, a.question.id);
         assert_eq!(plan.candidate_question_ids, vec![a.question.id]);
-        assert!(plan.excluded_questions.iter().any(|item| item.reason == ExclusionReason::DifferentCourse));
-        assert!(plan.excluded_questions.iter().any(|item| item.reason == ExclusionReason::TopicFilterMismatch));
+        assert!(
+            plan.excluded_questions
+                .iter()
+                .any(|item| item.reason == ExclusionReason::DifferentCourse)
+        );
+        assert!(
+            plan.excluded_questions
+                .iter()
+                .any(|item| item.reason == ExclusionReason::TopicFilterMismatch)
+        );
         Ok(())
     }
 
     #[test]
-    fn recent_questions_are_excluded_and_old_incorrect_questions_are_prioritized() -> Result<(), Box<dyn std::error::Error>> {
+    fn recent_questions_are_excluded_and_old_incorrect_questions_are_prioritized()
+    -> Result<(), Box<dyn std::error::Error>> {
         let course = course_id();
         let topic = topic_id();
         let recent = candidate(course, vec![topic], &["a"], QuestionType::SingleChoice)?;
@@ -1205,13 +1242,15 @@ mod tests {
         )?;
         assert_eq!(plan.ordered_questions[0].question_id, old_wrong.question.id);
         assert!(plan.excluded_questions.iter().any(|item| {
-            item.question_id == recent.question.id && item.reason == ExclusionReason::RecentlyAnswered
+            item.question_id == recent.question.id
+                && item.reason == ExclusionReason::RecentlyAnswered
         }));
         Ok(())
     }
 
     #[test]
-    fn weak_topics_receive_priority_and_selection_balances_topic_coverage() -> Result<(), Box<dyn std::error::Error>> {
+    fn weak_topics_receive_priority_and_selection_balances_topic_coverage()
+    -> Result<(), Box<dyn std::error::Error>> {
         let course = course_id();
         let weak = topic_id();
         let strong = topic_id();
@@ -1221,8 +1260,18 @@ mod tests {
         let history = QuizHistorySnapshot {
             questions: vec![],
             topics: vec![
-                TopicPerformance { topic_id: weak, attempts: 10, correct_answers: 2, last_attempted_at: Some(now - Duration::days(5)) },
-                TopicPerformance { topic_id: strong, attempts: 10, correct_answers: 10, last_attempted_at: Some(now - Duration::days(5)) },
+                TopicPerformance {
+                    topic_id: weak,
+                    attempts: 10,
+                    correct_answers: 2,
+                    last_attempted_at: Some(now - Duration::days(5)),
+                },
+                TopicPerformance {
+                    topic_id: strong,
+                    attempts: 10,
+                    correct_answers: 10,
+                    last_attempted_at: Some(now - Duration::days(5)),
+                },
             ],
         };
         let plan = build_deterministic_plan(
@@ -1232,24 +1281,26 @@ mod tests {
             now,
         )?;
         assert_eq!(plan.ordered_questions[0].question_id, weak_candidate.question.id);
-        assert_eq!(plan.ordered_questions[0].rationale, SelectionRationale::WeakTopic {
-            topic_id: weak,
-            accuracy_basis_points: 2_000,
-        });
+        assert_eq!(
+            plan.ordered_questions[0].rationale,
+            SelectionRationale::WeakTopic { topic_id: weak, accuracy_basis_points: 2_000 }
+        );
         assert_eq!(plan.topic_coverage.len(), 2);
         Ok(())
     }
 
     #[test]
-    fn selection_spreads_questions_across_topics_before_repeating_a_topic() -> Result<(), Box<dyn std::error::Error>> {
+    fn selection_spreads_questions_across_topics_before_repeating_a_topic()
+    -> Result<(), Box<dyn std::error::Error>> {
         let course = course_id();
         let repeated_topic = topic_id();
         let alternate_topic = topic_id();
         let first = candidate(course, vec![repeated_topic], &["a"], QuestionType::SingleChoice)?;
         let second = candidate(course, vec![repeated_topic], &["b"], QuestionType::SingleChoice)?;
-        let alternate = candidate(course, vec![alternate_topic], &["c"], QuestionType::SingleChoice)?;
+        let alternate =
+            candidate(course, vec![alternate_topic], &["c"], QuestionType::SingleChoice)?;
         let plan = build_deterministic_plan(
-            &request(course, 2, vec![] )?,
+            &request(course, 2, vec![])?,
             &[first, second, alternate],
             &QuizHistorySnapshot::default(),
             Utc::now(),
@@ -1265,7 +1316,8 @@ mod tests {
     }
 
     #[test]
-    fn validates_candidate_pool_for_assisted_order_proposals() -> Result<(), Box<dyn std::error::Error>> {
+    fn validates_candidate_pool_for_assisted_order_proposals()
+    -> Result<(), Box<dyn std::error::Error>> {
         let course = course_id();
         let one = candidate(course, vec![topic_id()], &["a"], QuestionType::SingleChoice)?;
         let two = candidate(course, vec![topic_id()], &["b"], QuestionType::SingleChoice)?;
@@ -1278,11 +1330,10 @@ mod tests {
         assert!(plan.validate_proposed_order(&[one.question.id, two.question.id]).is_ok());
         assert!(plan.validate_proposed_order(&[one.question.id, one.question.id]).is_err());
         assert!(plan.validate_proposed_order(&[QuestionId::new()]).is_err());
-        assert!(plan.validate_proposed_order(&[
-            one.question.id,
-            two.question.id,
-            QuestionId::new(),
-        ]).is_err());
+        assert!(
+            plan.validate_proposed_order(&[one.question.id, two.question.id, QuestionId::new(),])
+                .is_err()
+        );
         let mut invalid_plan = plan.clone();
         invalid_plan.topic_coverage[0].selected_questions += 1;
         assert!(invalid_plan.validate().is_err());
@@ -1300,16 +1351,21 @@ mod tests {
             &QuizHistorySnapshot::default(),
             Utc::now(),
         )?;
-        let answers = plan.ordered_questions.iter().map(|question| {
-            let selected = if question.question_id == single.question.id { "b" } else { "true" };
-            QuizAnswer {
-                question_id: question.question_id,
-                version_id: question.version_id,
-                selected_option_ids: vec![selected.to_owned()],
-                elapsed_ms: Some(1_200),
-                answered_at: Utc::now(),
-            }
-        }).collect::<Vec<_>>();
+        let answers = plan
+            .ordered_questions
+            .iter()
+            .map(|question| {
+                let selected =
+                    if question.question_id == single.question.id { "b" } else { "true" };
+                QuizAnswer {
+                    question_id: question.question_id,
+                    version_id: question.version_id,
+                    selected_option_ids: vec![selected.to_owned()],
+                    elapsed_ms: Some(1_200),
+                    answered_at: Utc::now(),
+                }
+            })
+            .collect::<Vec<_>>();
         let grade = grade_quiz(&plan, &answers)?;
         assert_eq!(grade.correct_count, 2);
         assert_eq!(grade.total_count, 2);
@@ -1321,7 +1377,8 @@ mod tests {
     }
 
     #[test]
-    fn multi_select_requires_an_exact_set_without_partial_credit() -> Result<(), Box<dyn std::error::Error>> {
+    fn multi_select_requires_an_exact_set_without_partial_credit()
+    -> Result<(), Box<dyn std::error::Error>> {
         let course = course_id();
         let multi = candidate(course, vec![topic_id()], &["a", "c"], QuestionType::MultiSelect)?;
         let plan = build_deterministic_plan(
@@ -1330,29 +1387,36 @@ mod tests {
             &QuizHistorySnapshot::default(),
             Utc::now(),
         )?;
-        let wrong = grade_quiz(&plan, &[QuizAnswer {
-            question_id: multi.question.id,
-            version_id: multi.version.id,
-            selected_option_ids: vec!["a".to_owned()],
-            elapsed_ms: None,
-            answered_at: Utc::now(),
-        }])?;
+        let wrong = grade_quiz(
+            &plan,
+            &[QuizAnswer {
+                question_id: multi.question.id,
+                version_id: multi.version.id,
+                selected_option_ids: vec!["a".to_owned()],
+                elapsed_ms: None,
+                answered_at: Utc::now(),
+            }],
+        )?;
         assert_eq!(wrong.correct_count, 0);
         assert_eq!(wrong.score_basis_points, 0);
-        let correct = grade_quiz(&plan, &[QuizAnswer {
-            question_id: multi.question.id,
-            version_id: multi.version.id,
-            selected_option_ids: vec!["c".to_owned(), "a".to_owned()],
-            elapsed_ms: None,
-            answered_at: Utc::now(),
-        }])?;
+        let correct = grade_quiz(
+            &plan,
+            &[QuizAnswer {
+                question_id: multi.question.id,
+                version_id: multi.version.id,
+                selected_option_ids: vec!["c".to_owned(), "a".to_owned()],
+                elapsed_ms: None,
+                answered_at: Utc::now(),
+            }],
+        )?;
         assert_eq!(correct.correct_count, 1);
         assert_eq!(correct.score_basis_points, 10_000);
         Ok(())
     }
 
     #[test]
-    fn rejects_unknown_duplicate_and_multiple_single_choice_answers() -> Result<(), Box<dyn std::error::Error>> {
+    fn rejects_unknown_duplicate_and_multiple_single_choice_answers()
+    -> Result<(), Box<dyn std::error::Error>> {
         let course = course_id();
         let item = candidate(course, vec![topic_id()], &["a"], QuestionType::SingleChoice)?;
         let plan = build_deterministic_plan(
@@ -1366,19 +1430,26 @@ mod tests {
             vec!["a".to_owned(), "a".to_owned()],
             vec!["a".to_owned(), "b".to_owned()],
         ] {
-            assert!(grade_quiz(&plan, &[QuizAnswer {
-                question_id: item.question.id,
-                version_id: item.version.id,
-                selected_option_ids,
-                elapsed_ms: None,
-                answered_at: Utc::now(),
-            }]).is_err());
+            assert!(
+                grade_quiz(
+                    &plan,
+                    &[QuizAnswer {
+                        question_id: item.question.id,
+                        version_id: item.version.id,
+                        selected_option_ids,
+                        elapsed_ms: None,
+                        answered_at: Utc::now(),
+                    }]
+                )
+                .is_err()
+            );
         }
         Ok(())
     }
 
     #[test]
-    fn skips_are_recorded_as_incorrect_and_missing_answers_are_rejected() -> Result<(), Box<dyn std::error::Error>> {
+    fn skips_are_recorded_as_incorrect_and_missing_answers_are_rejected()
+    -> Result<(), Box<dyn std::error::Error>> {
         let course = course_id();
         let item = candidate(course, vec![topic_id()], &["a"], QuestionType::SingleChoice)?;
         let plan = build_deterministic_plan(
@@ -1387,18 +1458,21 @@ mod tests {
             &QuizHistorySnapshot::default(),
             Utc::now(),
         )?;
-        let skipped = grade_quiz(&plan, &[QuizAnswer {
-            question_id: item.question.id,
-            version_id: item.version.id,
-            selected_option_ids: vec![],
-            elapsed_ms: Some(500),
-            answered_at: Utc::now(),
-        }])?;
+        let skipped = grade_quiz(
+            &plan,
+            &[QuizAnswer {
+                question_id: item.question.id,
+                version_id: item.version.id,
+                selected_option_ids: vec![],
+                elapsed_ms: Some(500),
+                answered_at: Utc::now(),
+            }],
+        )?;
         assert_eq!(skipped.correct_count, 0);
         assert!(!skipped.answers[0].is_correct);
         assert!(grade_quiz(&plan, &[]).is_err());
         let empty_plan = build_deterministic_plan(
-            &request(course, 1, vec![] )?,
+            &request(course, 1, vec![])?,
             &[],
             &QuizHistorySnapshot::default(),
             Utc::now(),
@@ -1408,7 +1482,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_answers_from_a_different_question_version() -> Result<(), Box<dyn std::error::Error>> {
+    fn rejects_answers_from_a_different_question_version() -> Result<(), Box<dyn std::error::Error>>
+    {
         let course = course_id();
         let item = candidate(course, vec![topic_id()], &["a"], QuestionType::SingleChoice)?;
         let plan = build_deterministic_plan(
@@ -1417,19 +1492,23 @@ mod tests {
             &QuizHistorySnapshot::default(),
             Utc::now(),
         )?;
-        let error = grade_quiz(&plan, &[QuizAnswer {
-            question_id: item.question.id,
-            version_id: QuestionVersionId::new(),
-            selected_option_ids: vec!["a".to_owned()],
-            elapsed_ms: None,
-            answered_at: Utc::now(),
-        }]);
+        let error = grade_quiz(
+            &plan,
+            &[QuizAnswer {
+                question_id: item.question.id,
+                version_id: QuestionVersionId::new(),
+                selected_option_ids: vec!["a".to_owned()],
+                elapsed_ms: None,
+                answered_at: Utc::now(),
+            }],
+        );
         assert!(matches!(error, Err(QuizError::VersionMismatch { .. })));
         Ok(())
     }
 
     #[test]
-    fn a_new_question_version_does_not_inherit_previous_version_mistakes() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_new_question_version_does_not_inherit_previous_version_mistakes()
+    -> Result<(), Box<dyn std::error::Error>> {
         let course = course_id();
         let topic = topic_id();
         let mut current = candidate(course, vec![topic], &["a"], QuestionType::SingleChoice)?;
@@ -1447,7 +1526,7 @@ mod tests {
             topics: vec![],
         };
         let plan = build_deterministic_plan(
-            &request(course, 1, vec![] )?,
+            &request(course, 1, vec![])?,
             &[current],
             &history,
             Utc::now(),
@@ -1457,11 +1536,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_history_and_invalid_request_bounds() -> Result<(), Box<dyn std::error::Error>> {
+    fn rejects_invalid_history_and_invalid_request_bounds() -> Result<(), Box<dyn std::error::Error>>
+    {
         let course = course_id();
         assert!(QuizSelectionRequest::new(course, vec![], 0, 0, None).is_err());
         assert!(QuizSelectionRequest::new(course, vec![], MAX_QUIZ_COUNT + 1, 0, None).is_err());
-        assert!(QuizSelectionRequest::new(course, vec![], 1, MAX_REPEAT_INTERVAL_DAYS + 1, None).is_err());
+        assert!(
+            QuizSelectionRequest::new(course, vec![], 1, MAX_REPEAT_INTERVAL_DAYS + 1, None)
+                .is_err()
+        );
         let excessive_topics = vec![topic_id(); MAX_TOPIC_FILTER_SIZE + 1];
         assert!(QuizSelectionRequest::new(course, excessive_topics, 1, 0, None).is_err());
         let item = candidate(course, vec![topic_id()], &["a"], QuestionType::SingleChoice)?;
@@ -1475,12 +1558,15 @@ mod tests {
             }],
             topics: vec![],
         };
-        assert!(build_deterministic_plan(
-            &request(course, 1, vec![])?,
-            &[item],
-            &invalid_history,
-            Utc::now(),
-        ).is_err());
+        assert!(
+            build_deterministic_plan(
+                &request(course, 1, vec![])?,
+                &[item],
+                &invalid_history,
+                Utc::now(),
+            )
+            .is_err()
+        );
         Ok(())
     }
 }

@@ -8,9 +8,9 @@ use std::{
     ffi::{OsStr, OsString},
     fs,
     io::{self, Read},
-    sync::mpsc::{self, SyncSender},
     path::Path,
     process::{Command, ExitStatus, Stdio},
+    sync::mpsc::{self, SyncSender},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -43,10 +43,7 @@ impl WhisperCliEngine {
     /// Utilise `whisper-cli` depuis le `PATH` avec un délai maximal de six heures.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            program: OsString::from("whisper-cli"),
-            timeout: DEFAULT_TIMEOUT,
-        }
+        Self { program: OsString::from("whisper-cli"), timeout: DEFAULT_TIMEOUT }
     }
 
     /// Constructeur déterministe, notamment destiné aux tests avec exécutable simulé.
@@ -69,13 +66,12 @@ impl WhisperCliEngine {
 
         let output_prefix = output_json.with_extension("");
         let mut command = Command::new(&self.program);
-        command
-            .arg("--no-gpu")
-            .arg("--no-prints");
+        command.arg("--no-gpu").arg("--no-prints");
         if progress.is_some() {
             command.arg("--print-progress");
         }
-        command.arg("--output-json")
+        command
+            .arg("--output-json")
             .arg("--output-file")
             .arg(&output_prefix)
             .arg("--threads")
@@ -87,21 +83,14 @@ impl WhisperCliEngine {
             command.arg("--prompt").arg(prompt);
         }
 
-        command
-            .arg("--model")
-            .arg(model_path)
-            .arg("--file")
-            .arg(input_audio);
+        command.arg("--model").arg(model_path).arg("--file").arg(input_audio);
 
         if let Some(callback) = progress.as_mut() {
             callback(ExecutionProgress::activity("Démarrage de Whisper et chargement du modèle"));
         }
-        if let Err(error) = run_command_with_progress(
-            command,
-            self.timeout,
-            "transcribe",
-            progress.as_deref_mut(),
-        ) {
+        if let Err(error) =
+            run_command_with_progress(command, self.timeout, "transcribe", progress.as_deref_mut())
+        {
             let _remove_partial_result = fs::remove_file(output_json);
             return Err(error);
         }
@@ -226,13 +215,10 @@ impl TranscriptionEngine for WhisperCliEngine {
 }
 
 fn parse_version_output(output: &CommandOutput) -> CoreResult<String> {
-    let version_bytes = if output.stdout.bytes.is_empty() { &output.stderr.bytes } else { &output.stdout.bytes };
-    let version = String::from_utf8_lossy(version_bytes)
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
+    let version_bytes =
+        if output.stdout.bytes.is_empty() { &output.stderr.bytes } else { &output.stdout.bytes };
+    let version =
+        String::from_utf8_lossy(version_bytes).lines().next().unwrap_or_default().trim().to_owned();
     if version.is_empty() {
         return Err(external_error("version", "whisper-cli n'a retourné aucune version"));
     }
@@ -260,12 +246,19 @@ fn validate_output_path(output_json: &Path) -> CoreResult<()> {
     {
         return Err(external_error("validate_output", "la sortie doit porter l'extension `.json`"));
     }
-    let parent = output_json.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent =
+        output_json.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let parent_metadata = fs::metadata(parent).map_err(|error| {
-        external_error("validate_output", format!("dossier de sortie {} : {error}", parent.display()))
+        external_error(
+            "validate_output",
+            format!("dossier de sortie {} : {error}", parent.display()),
+        )
     })?;
     if !parent_metadata.is_dir() {
-        return Err(external_error("validate_output", "le dossier de sortie n'est pas un répertoire"));
+        return Err(external_error(
+            "validate_output",
+            "le dossier de sortie n'est pas un répertoire",
+        ));
     }
     match fs::symlink_metadata(output_json) {
         Ok(_) => Err(external_error(
@@ -298,14 +291,20 @@ fn parse_whisper_json(bytes: &[u8]) -> CoreResult<TranscriptionOutput> {
         .ok_or_else(|| external_error("parse_output", "tableau `transcription` absent"))?;
     let mut segments = Vec::with_capacity(raw_segments.len());
     for (index, raw_segment) in raw_segments.iter().enumerate() {
-        let offsets = raw_segment
-            .get("offsets")
-            .ok_or_else(|| external_error("parse_output", format!("offsets absents au segment {}", index + 1)))?;
+        let offsets = raw_segment.get("offsets").ok_or_else(|| {
+            external_error("parse_output", format!("offsets absents au segment {}", index + 1))
+        })?;
         let start_units = parse_non_negative_integer(offsets.get("from")).ok_or_else(|| {
-            external_error("parse_output", format!("offset de début invalide au segment {}", index + 1))
+            external_error(
+                "parse_output",
+                format!("offset de début invalide au segment {}", index + 1),
+            )
         })?;
         let end_units = parse_non_negative_integer(offsets.get("to")).ok_or_else(|| {
-            external_error("parse_output", format!("offset de fin invalide au segment {}", index + 1))
+            external_error(
+                "parse_output",
+                format!("offset de fin invalide au segment {}", index + 1),
+            )
         })?;
         // whisper.cpp récupère des timestamps internes en centisecondes,
         // puis écrit explicitement `t0 * 10` dans le JSON : les nombres
@@ -315,7 +314,9 @@ fn parse_whisper_json(bytes: &[u8]) -> CoreResult<TranscriptionOutput> {
         let text = raw_segment
             .get("text")
             .and_then(Value::as_str)
-            .ok_or_else(|| external_error("parse_output", format!("texte absent au segment {}", index + 1)))?
+            .ok_or_else(|| {
+                external_error("parse_output", format!("texte absent au segment {}", index + 1))
+            })?
             .trim()
             .to_owned();
         if text.is_empty() {
@@ -366,7 +367,11 @@ fn is_text_file_busy(error: &io::Error) -> bool {
     }
 }
 
-fn run_command(command: Command, timeout: Duration, operation: &'static str) -> CoreResult<CommandOutput> {
+fn run_command(
+    command: Command,
+    timeout: Duration,
+    operation: &'static str,
+) -> CoreResult<CommandOutput> {
     run_command_with_progress(command, timeout, operation, None)
 }
 
@@ -387,10 +392,7 @@ fn run_command_with_progress(
                 thread::sleep(Duration::from_millis(25));
             }
             Err(error) => {
-                return Err(external_error(
-                    operation,
-                    format!("démarrage de {program} : {error}"),
-                ));
+                return Err(external_error(operation, format!("démarrage de {program} : {error}")));
             }
         }
     };
@@ -413,7 +415,10 @@ fn run_command_with_progress(
         for line in progress_receiver.try_iter() {
             if let Some(percent) = parse_whisper_progress(&line) {
                 if let Some(callback) = progress.as_mut() {
-                    callback(ExecutionProgress::percentage(percent, "Reconnaissance audio Whisper"));
+                    callback(ExecutionProgress::percentage(
+                        percent,
+                        "Reconnaissance audio Whisper",
+                    ));
                 }
             }
         }
@@ -444,7 +449,10 @@ fn run_command_with_progress(
                 let _wait_result = child.wait();
                 let _stdout_result = join_reader(stdout_reader, operation)?;
                 let _stderr_result = join_reader(stderr_reader, operation)?;
-                return Err(external_error(operation, format!("surveillance de {program} : {error}")));
+                return Err(external_error(
+                    operation,
+                    format!("surveillance de {program} : {error}"),
+                ));
             }
         }
     };
@@ -472,7 +480,10 @@ fn run_command_with_progress(
         let truncation_note = if stderr.truncated { " [stderr tronqué]" } else { "" };
         return Err(external_error(
             operation,
-            format!("{program} a terminé avec le code {:?} : {detail}{truncation_note}", status.code()),
+            format!(
+                "{program} a terminé avec le code {:?} : {detail}{truncation_note}",
+                status.code()
+            ),
         ));
     }
     Ok(CommandOutput { stdout, stderr })
@@ -601,10 +612,7 @@ mod tests {
         // This avoids a transient ETXTBSY when tests launch freshly-written scripts
         // on filesystems that expose the destination while it is still being created.
         let staging_path = path.with_extension("tmp");
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staging_path)?;
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&staging_path)?;
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
         let mut permissions = file.metadata()?.permissions();
@@ -644,15 +652,19 @@ mod tests {
             &executable,
             "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then sleep 1.2; echo 'whisper-cli test 1.0'; exit 0; fi\nexit 1\n",
         )?;
-        let engine = WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(4));
+        let engine =
+            WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(4));
         let mut events = Vec::new();
         let version = {
             let mut callback = |event| events.push(event);
             engine.version_with_progress(&mut callback)?
         };
         assert_eq!(version, "whisper-cli test 1.0");
-        assert!(events.iter().any(|event| event.percent.is_none()
-            && event.message.contains("toujours actif")));
+        assert!(
+            events
+                .iter()
+                .any(|event| event.percent.is_none() && event.message.contains("toujours actif"))
+        );
         Ok(())
     }
 
@@ -670,7 +682,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(75));
             drop(writer);
         });
-        let engine = WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(2));
+        let engine =
+            WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(2));
         let version = engine.version();
         assert!(releaser.join().is_ok(), "le thread de libération du fichier doit se terminer");
 
@@ -705,7 +718,8 @@ mod tests {
                 "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'whisper-cli test 1.0'; exit 0; fi\nout=\nprint_progress=0\nno_prints=0\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --output-file) out=\"$2\"; shift 2 ;;\n    --print-progress) print_progress=1; shift ;;\n    --no-prints) no_prints=1; shift ;;\n    *) shift ;;\n  esac\ndone\n[ \"$print_progress\" -eq 1 ] || exit 8\n[ \"$no_prints\" -eq 1 ] || exit 9\nprintf 'whisper_print_progress_callback: progress =  25%%\n' >&2\nsleep 1.2\nprintf 'whisper_print_progress_callback: progress =  75%%\n' >&2\ncat > \"${{out}}.json\" <<'JSON'\n{WHISPER_JSON}\nJSON\n"
             ),
         )?;
-        let engine = WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(5));
+        let engine =
+            WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(5));
         let mut events: Vec<ExecutionProgress> = Vec::new();
         let output = {
             let mut callback = |event| events.push(event);
@@ -720,21 +734,28 @@ mod tests {
         assert_eq!(output.segments.len(), 2);
         assert!(events.iter().any(|event| event.percent == Some(25)));
         assert!(events.iter().any(|event| event.percent == Some(75)));
-        assert!(events.iter().any(|event| event.percent.is_none()
-            && event.message.contains("toujours actif")));
+        assert!(
+            events
+                .iter()
+                .any(|event| event.percent.is_none() && event.message.contains("toujours actif"))
+        );
         Ok(())
     }
 
     #[test]
     fn rejects_missing_offsets_and_invalid_segment_ranges() {
         assert!(parse_whisper_json(br#"{"transcription":[{"text":"x"}]}"#).is_err());
-        assert!(parse_whisper_json(
-            br#"{"transcription":[{"offsets":{"from":200,"to":100},"text":"x"}]}"#
-        ).is_err());
+        assert!(
+            parse_whisper_json(
+                br#"{"transcription":[{"offsets":{"from":200,"to":100},"text":"x"}]}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]
-    fn invokes_whisper_without_a_shell_and_persists_raw_json() -> Result<(), Box<dyn std::error::Error>> {
+    fn invokes_whisper_without_a_shell_and_persists_raw_json()
+    -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let input = dir.path().join("audio avec espaces; $source.wav");
         let model = dir.path().join("ggml-small-q5_1.bin");
@@ -747,7 +768,8 @@ mod tests {
                 "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'whisper-cli test 1.0'; exit 0; fi\ni=0\nwhile [ \"$i\" -lt 20000 ]; do printf '%s\\n' 'long stdout transcript line'; i=$((i + 1)); done\nout=\nprompt=\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --output-file) out=\"$2\"; shift 2 ;;\n    --prompt) prompt=\"$2\"; shift 2 ;;\n    *) shift ;;\n  esac\ndone\n[ \"$prompt\" = 'Sécurité réseaux. Noms propres et termes techniques : QoS, VoIP' ] || {{ echo 'prompt initial absent ou incorrect' >&2; exit 9; }}\ncat > \"${{out}}.json\" <<'JSON'\n{WHISPER_JSON}\nJSON\n"
             ),
         )?;
-        let engine = WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(10));
+        let engine =
+            WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(10));
         assert_eq!(engine.version()?, "whisper-cli test 1.0");
         let output_json = dir.path().join("run with spaces/transcript.json");
         fs::create_dir_all(output_json.parent().ok_or("parent absent")?)?;
@@ -764,7 +786,10 @@ mod tests {
         )?;
         assert_eq!(output.segments.len(), 2);
         assert!(output_json.is_file());
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(output_json)?)?["result"]["language"], "fr");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(output_json)?)?["result"]["language"],
+            "fr"
+        );
         Ok(())
     }
 
@@ -779,21 +804,25 @@ mod tests {
         fs::write(&model, b"model")?;
         write_executable(&executable, "#!/bin/sh\nexit 0\n")?;
         symlink(&real_input, &input_link)?;
-        let engine = WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(1));
-        assert!(engine.transcribe(
-            &input_link,
-            &model,
-            &dir.path().join("result.json"),
-            TranscriptionOptions::default(),
-        ).is_err());
+        let engine =
+            WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(1));
+        assert!(
+            engine
+                .transcribe(
+                    &input_link,
+                    &model,
+                    &dir.path().join("result.json"),
+                    TranscriptionOptions::default(),
+                )
+                .is_err()
+        );
         let output = dir.path().join("exists.json");
         fs::write(&output, b"existing")?;
-        assert!(engine.transcribe(
-            &real_input,
-            &model,
-            &output,
-            TranscriptionOptions::default(),
-        ).is_err());
+        assert!(
+            engine
+                .transcribe(&real_input, &model, &output, TranscriptionOptions::default(),)
+                .is_err()
+        );
         assert_eq!(fs::read(output)?, b"existing");
         Ok(())
     }
@@ -807,7 +836,8 @@ mod tests {
         fs::write(&model, b"model")?;
         let failing = dir.path().join("failing-whisper-cli");
         write_executable(&failing, "#!/bin/sh\necho 'model load failed' >&2\nexit 7\n")?;
-        let failing_engine = WhisperCliEngine::with_program(failing.into_os_string(), Duration::from_secs(1));
+        let failing_engine =
+            WhisperCliEngine::with_program(failing.into_os_string(), Duration::from_secs(1));
         let failed_output = dir.path().join("failed.json");
         let failure = failing_engine.transcribe(
             &input,
@@ -820,13 +850,18 @@ mod tests {
 
         let slow = dir.path().join("slow-whisper-cli");
         write_executable(&slow, "#!/bin/sh\nwhile :; do :; done\n")?;
-        let slow_engine = WhisperCliEngine::with_program(slow.into_os_string(), Duration::from_millis(80));
-        assert!(slow_engine.transcribe(
-            &input,
-            &model,
-            &dir.path().join("timeout.json"),
-            TranscriptionOptions::default(),
-        ).is_err());
+        let slow_engine =
+            WhisperCliEngine::with_program(slow.into_os_string(), Duration::from_millis(80));
+        assert!(
+            slow_engine
+                .transcribe(
+                    &input,
+                    &model,
+                    &dir.path().join("timeout.json"),
+                    TranscriptionOptions::default(),
+                )
+                .is_err()
+        );
         Ok(())
     }
 }

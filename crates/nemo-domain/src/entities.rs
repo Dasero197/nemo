@@ -428,7 +428,6 @@ impl JobState {
         }
     }
 
-
     /// Vérifie les transitions d'état autorisées.
     #[must_use]
     pub const fn can_transition_to(self, next: Self) -> bool {
@@ -539,9 +538,8 @@ impl Topic {
         let name = non_empty("topic.name", name.into(), 120)?;
         let slug = validate_topic_slug(slug.into())?;
         let aliases = validate_topic_aliases(aliases, &name)?;
-        let description = description
-            .map(|value| non_empty("topic.description", value, 2_000))
-            .transpose()?;
+        let description =
+            description.map(|value| non_empty("topic.description", value, 2_000)).transpose()?;
         Ok(Self {
             id: crate::TopicId::new(),
             course_id,
@@ -737,7 +735,6 @@ impl TopicRelation {
     }
 }
 
-
 /// État d'une proposition de rattachement d'une notion, soumis à décision humaine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -850,7 +847,10 @@ impl TopicSuggestion {
                         || value.chars().count() > 128
                         || value != &expected_session_id
                 })
-                || proof.quote_or_excerpt.as_ref().is_some_and(|value| value.trim().is_empty() || value.chars().count() > 4_000)
+                || proof
+                    .quote_or_excerpt
+                    .as_ref()
+                    .is_some_and(|value| value.trim().is_empty() || value.chars().count() > 4_000)
                 || invalid_position
             {
                 return Err(DomainError::invalid_field(
@@ -879,7 +879,6 @@ impl TopicSuggestion {
     }
 }
 
-
 /// Action humaine à appliquer atomiquement à une suggestion de topic.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -897,7 +896,6 @@ pub enum TopicSuggestionReviewActionKind {
     Accept,
     Reject,
 }
-
 
 /// Type de question autorisé dans le moteur de quiz v1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -954,7 +952,9 @@ impl QuestionOption {
         is_correct: bool,
     ) -> Result<Self, DomainError> {
         let key = non_empty("question.option.key", key.into(), 24)?;
-        if !key.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-') {
+        if !key.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        }) {
             return Err(DomainError::invalid_field(
                 "question.option.key",
                 "utilisez des caractères ASCII minuscules, chiffres, _ ou -",
@@ -1092,12 +1092,7 @@ impl QuestionPayload {
                 proof.end_ms,
                 proof.quote_or_excerpt.clone(),
             )?;
-            let key = (
-                proof.material_id,
-                proof.page_number,
-                proof.start_ms,
-                proof.end_ms,
-            );
+            let key = (proof.material_id, proof.page_number, proof.start_ms, proof.end_ms);
             if !evidence_keys.insert(key) {
                 return Err(DomainError::invalid_field(
                     "question.evidence",
@@ -1302,7 +1297,10 @@ impl QuestionVersion {
         payload: QuestionPayload,
     ) -> Result<Self, DomainError> {
         if version_no == 0 {
-            return Err(DomainError::invalid_field("question_version.version_no", "doit être strictement positif"));
+            return Err(DomainError::invalid_field(
+                "question_version.version_no",
+                "doit être strictement positif",
+            ));
         }
         payload.validate()?;
         Ok(Self {
@@ -1338,12 +1336,9 @@ impl QuestionVersion {
     }
 }
 
-
 fn validate_topic_slug(value: String) -> Result<String, DomainError> {
     let slug = non_empty("topic.slug", value, 120)?;
-    if !slug
-        .bytes()
-        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    if !slug.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
         || slug.starts_with('-')
         || slug.ends_with('-')
         || slug.contains("--")
@@ -1492,14 +1487,17 @@ mod tests {
         )?;
         assert_eq!(topic.aliases, vec!["CV"]);
         let too_many = (0..33).map(|index| format!("alias-{index}")).collect();
-        assert!(super::Topic::new(
-            topic.course_id,
-            "Autre notion",
-            "autre-notion",
-            None,
-            too_many,
-            None,
-        ).is_err());
+        assert!(
+            super::Topic::new(
+                topic.course_id,
+                "Autre notion",
+                "autre-notion",
+                None,
+                too_many,
+                None,
+            )
+            .is_err()
+        );
         Ok(())
     }
 
@@ -1522,10 +1520,7 @@ mod tests {
             Some("Description source".to_owned()),
         )?;
         target.absorb_aliases_from(&source)?;
-        assert_eq!(
-            target.description.as_deref(),
-            Some("Description cible\n\nDescription source"),
-        );
+        assert_eq!(target.description.as_deref(), Some("Description cible\n\nDescription source"),);
         assert!(target.aliases.iter().any(|alias| alias == "Pénalité L2"));
         assert!(target.aliases.iter().any(|alias| alias == "penalite-l2"));
         assert!(target.aliases.iter().any(|alias| alias == "ridge"));
@@ -1535,20 +1530,26 @@ mod tests {
     #[test]
     fn topic_relation_rejects_self_links_and_invalid_confidence() {
         let topic = crate::TopicId::new();
-        assert!(super::TopicRelation::new(
-            topic,
-            topic,
-            super::TopicRelationKind::RelatedTo,
-            super::TopicRelationOrigin::Manual,
-            None,
-        ).is_err());
-        assert!(super::TopicRelation::new(
-            topic,
-            crate::TopicId::new(),
-            super::TopicRelationKind::RelatedTo,
-            super::TopicRelationOrigin::Assistant,
-            Some(1.1),
-        ).is_err());
+        assert!(
+            super::TopicRelation::new(
+                topic,
+                topic,
+                super::TopicRelationKind::RelatedTo,
+                super::TopicRelationOrigin::Manual,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            super::TopicRelation::new(
+                topic,
+                crate::TopicId::new(),
+                super::TopicRelationKind::RelatedTo,
+                super::TopicRelationOrigin::Assistant,
+                Some(1.1),
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1579,33 +1580,82 @@ mod tests {
             end_ms: None,
             quote_or_excerpt: Some("régularisation".to_owned()),
         };
-        assert!(super::TopicSuggestion::new(
-            session, Some(topic), None, 0.8, vec![proof.clone()], "notion liée", "run-1",
-        ).is_ok());
-        assert!(super::TopicSuggestion::new(
-            session, None, Some("Nouveau thème".to_owned()), 0.8, vec![proof.clone()], "nouveau thème", "run-1",
-        ).is_ok());
-        assert!(super::TopicSuggestion::new(
-            session, Some(topic), Some("les deux".to_owned()), 0.8, vec![proof.clone()], "invalid", "run-1",
-        ).is_err());
-        assert!(super::TopicSuggestion::new(
-            session, None, Some("thème".to_owned()), 1.2, vec![proof.clone()], "invalid confidence", "run-1",
-        ).is_err());
+        assert!(
+            super::TopicSuggestion::new(
+                session,
+                Some(topic),
+                None,
+                0.8,
+                vec![proof.clone()],
+                "notion liée",
+                "run-1",
+            )
+            .is_ok()
+        );
+        assert!(
+            super::TopicSuggestion::new(
+                session,
+                None,
+                Some("Nouveau thème".to_owned()),
+                0.8,
+                vec![proof.clone()],
+                "nouveau thème",
+                "run-1",
+            )
+            .is_ok()
+        );
+        assert!(
+            super::TopicSuggestion::new(
+                session,
+                Some(topic),
+                Some("les deux".to_owned()),
+                0.8,
+                vec![proof.clone()],
+                "invalid",
+                "run-1",
+            )
+            .is_err()
+        );
+        assert!(
+            super::TopicSuggestion::new(
+                session,
+                None,
+                Some("thème".to_owned()),
+                1.2,
+                vec![proof.clone()],
+                "invalid confidence",
+                "run-1",
+            )
+            .is_err()
+        );
         let mismatched_session = super::TopicSuggestionEvidence {
             session_id: Some(crate::SessionId::new().to_string()),
             ..proof
         };
-        assert!(super::TopicSuggestion::new(
-            session, None, Some("preuve hors séance".to_owned()), 0.8,
-            vec![mismatched_session], "session incohérente", "run-1",
-        ).is_err());
+        assert!(
+            super::TopicSuggestion::new(
+                session,
+                None,
+                Some("preuve hors séance".to_owned()),
+                0.8,
+                vec![mismatched_session],
+                "session incohérente",
+                "run-1",
+            )
+            .is_err()
+        );
     }
-
 
     #[test]
     fn question_payload_enforces_answer_rules_and_evidence() -> Result<(), crate::DomainError> {
         let material_id = crate::MaterialId::new();
-        let evidence = super::QuestionEvidence::new(material_id, Some(2), None, None, Some("Formule clé".to_owned()))?;
+        let evidence = super::QuestionEvidence::new(
+            material_id,
+            Some(2),
+            None,
+            None,
+            Some("Formule clé".to_owned()),
+        )?;
         let valid = super::QuestionPayload::new(
             super::QuestionType::SingleChoice,
             "Quelle règle s'applique ?",
@@ -1621,34 +1671,46 @@ mod tests {
         let mut tampered = valid.clone();
         tampered.correct_option_ids.clear();
         assert!(tampered.validate().is_err());
-        assert!(super::QuestionPayload::new(
-            super::QuestionType::SingleChoice,
-            "Question invalide",
-            vec![
-                super::QuestionOption::new("a", "A", true)?,
-                super::QuestionOption::new("b", "B", true)?,
-            ],
-            "Explication",
-            vec![crate::TopicId::new()],
-            vec![evidence.clone()],
-        ).is_err());
-        assert!(super::QuestionPayload::new(
-            super::QuestionType::MultiSelect,
-            "Question sans bonne réponse",
-            vec![
-                super::QuestionOption::new("a", "A", false)?,
-                super::QuestionOption::new("b", "B", false)?,
-            ],
-            "Explication",
-            vec![crate::TopicId::new()],
-            vec![evidence],
-        ).is_err());
+        assert!(
+            super::QuestionPayload::new(
+                super::QuestionType::SingleChoice,
+                "Question invalide",
+                vec![
+                    super::QuestionOption::new("a", "A", true)?,
+                    super::QuestionOption::new("b", "B", true)?,
+                ],
+                "Explication",
+                vec![crate::TopicId::new()],
+                vec![evidence.clone()],
+            )
+            .is_err()
+        );
+        assert!(
+            super::QuestionPayload::new(
+                super::QuestionType::MultiSelect,
+                "Question sans bonne réponse",
+                vec![
+                    super::QuestionOption::new("a", "A", false)?,
+                    super::QuestionOption::new("b", "B", false)?,
+                ],
+                "Explication",
+                vec![crate::TopicId::new()],
+                vec![evidence],
+            )
+            .is_err()
+        );
         Ok(())
     }
 
     #[test]
     fn true_false_question_requires_true_false_keys() -> Result<(), crate::DomainError> {
-        let evidence = super::QuestionEvidence::new(crate::MaterialId::new(), None, Some(100), Some(250), None)?;
+        let evidence = super::QuestionEvidence::new(
+            crate::MaterialId::new(),
+            None,
+            Some(100),
+            Some(250),
+            None,
+        )?;
         let payload = super::QuestionPayload::new(
             super::QuestionType::TrueFalse,
             "La propriété est-elle vraie ?",
@@ -1661,23 +1723,27 @@ mod tests {
             vec![evidence.clone()],
         )?;
         assert_eq!(payload.correct_option_ids, vec!["true"]);
-        assert!(super::QuestionPayload::new(
-            super::QuestionType::TrueFalse,
-            "Question invalide",
-            vec![
-                super::QuestionOption::new("yes", "Oui", true)?,
-                super::QuestionOption::new("no", "Non", false)?,
-            ],
-            "Explication",
-            vec![crate::TopicId::new()],
-            vec![evidence],
-        ).is_err());
+        assert!(
+            super::QuestionPayload::new(
+                super::QuestionType::TrueFalse,
+                "Question invalide",
+                vec![
+                    super::QuestionOption::new("yes", "Oui", true)?,
+                    super::QuestionOption::new("no", "Non", false)?,
+                ],
+                "Explication",
+                vec![crate::TopicId::new()],
+                vec![evidence],
+            )
+            .is_err()
+        );
         Ok(())
     }
 
     #[test]
     fn question_version_state_transitions_are_controlled() -> Result<(), crate::DomainError> {
-        let evidence = super::QuestionEvidence::new(crate::MaterialId::new(), Some(1), None, None, None)?;
+        let evidence =
+            super::QuestionEvidence::new(crate::MaterialId::new(), Some(1), None, None, None)?;
         let payload = super::QuestionPayload::new(
             super::QuestionType::SingleChoice,
             "Question ?",
@@ -1696,5 +1762,4 @@ mod tests {
         assert!(version.transition_to(super::QuestionVersionState::Draft).is_err());
         Ok(())
     }
-
 }

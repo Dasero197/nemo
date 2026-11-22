@@ -105,10 +105,18 @@ mod tests {
     struct FakeSession;
 
     impl AudioCaptureSession for FakeSession {
-        fn check_status(&self) -> CoreResult<()> { Ok(()) }
-        fn pause(&mut self) -> CoreResult<()> { Ok(()) }
-        fn resume(&mut self) -> CoreResult<()> { Ok(()) }
-        fn frames_written(&self) -> u64 { 48_000 }
+        fn check_status(&self) -> CoreResult<()> {
+            Ok(())
+        }
+        fn pause(&mut self) -> CoreResult<()> {
+            Ok(())
+        }
+        fn resume(&mut self) -> CoreResult<()> {
+            Ok(())
+        }
+        fn frames_written(&self) -> u64 {
+            48_000
+        }
         fn stop(self: Box<Self>) -> CoreResult<AudioCaptureResult> {
             Ok(AudioCaptureResult {
                 output_path: PathBuf::from("capture.ready.wav"),
@@ -179,10 +187,7 @@ mod tests {
         assert_eq!(devices[0].id.as_deref(), Some("test:microphone-1"));
         assert!(devices[0].is_default);
         assert_eq!(
-            devices[0]
-                .default_config
-                .as_ref()
-                .map(|config| config.sample_rate_hz),
+            devices[0].default_config.as_ref().map(|config| config.sample_rate_hz),
             Some(48_000)
         );
 

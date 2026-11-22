@@ -16,7 +16,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cpal::{Data, SampleFormat, traits::{DeviceTrait, HostTrait, StreamTrait}};
+use cpal::{
+    Data, SampleFormat,
+    traits::{DeviceTrait, HostTrait, StreamTrait},
+};
 use hound::{SampleFormat as WavSampleFormat, WavSpec, WavWriter};
 use nemo_core::{
     AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession,
@@ -71,9 +74,7 @@ impl AudioCaptureEngine for CpalAudioCaptureEngine {
                 .map(|description| description.name().to_owned())
                 .unwrap_or_else(|_| device.to_string());
             let id = device.id().ok().map(|value| value.to_string());
-            let is_default = default_device
-                .as_ref()
-                .is_some_and(|default| default == &device);
+            let is_default = default_device.as_ref().is_some_and(|default| default == &device);
             let (default_config, configuration_error) = match device.default_input_config() {
                 Ok(config) => (
                     Some(AudioInputConfiguration {
@@ -155,7 +156,10 @@ impl AudioCaptureEngine for CpalAudioCaptureEngine {
         let sample_format = supported_config.sample_format();
         validate_stream_config(sample_rate_hz, channels, sample_format)?;
 
-        let parent = options.partial_path.parent().filter(|path| !path.as_os_str().is_empty())
+        let parent = options
+            .partial_path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         if !parent.is_dir() {
             return Err(capture_error(
@@ -164,13 +168,28 @@ impl AudioCaptureEngine for CpalAudioCaptureEngine {
             ));
         }
         if options.partial_path == options.ready_path {
-            return Err(capture_error("prepare_output", "les chemins partial et ready doivent être distincts"));
+            return Err(capture_error(
+                "prepare_output",
+                "les chemins partial et ready doivent être distincts",
+            ));
         }
-        if options.ready_path.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new(".")) != parent {
-            return Err(capture_error("prepare_output", "les fichiers partial et ready doivent être dans le même répertoire"));
+        if options
+            .ready_path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            != parent
+        {
+            return Err(capture_error(
+                "prepare_output",
+                "les fichiers partial et ready doivent être dans le même répertoire",
+            ));
         }
         if options.ready_path.exists() {
-            return Err(capture_error("prepare_output", format!("la destination existe déjà : {}", options.ready_path.display())));
+            return Err(capture_error(
+                "prepare_output",
+                format!("la destination existe déjà : {}", options.ready_path.display()),
+            ));
         }
 
         let partial_file = OpenOptions::new()
@@ -192,9 +211,7 @@ impl AudioCaptureEngine for CpalAudioCaptureEngine {
 
         // Le tout premier checkpoint rend également le nom `.partial` durable :
         // après un arrêt brutal très précoce, le fichier existe déjà comme WAV vide valide.
-        writer
-            .flush()
-            .map_err(|error| capture_error("initial_checkpoint", error.to_string()))?;
+        writer.flush().map_err(|error| capture_error("initial_checkpoint", error.to_string()))?;
         sync_file
             .sync_all()
             .map_err(|error| capture_error("initial_checkpoint_sync", error.to_string()))?;
@@ -251,12 +268,9 @@ impl AudioCaptureEngine for CpalAudioCaptureEngine {
                 {
                     return;
                 }
-                if let Err(message) = enqueue_cpal_data(
-                    data,
-                    sample_format,
-                    usize::from(channels),
-                    &mut producer,
-                ) {
+                if let Err(message) =
+                    enqueue_cpal_data(data, sample_format, usize::from(channels), &mut producer)
+                {
                     if message == "queue_full" {
                         callback_signals.overflow.store(true, Ordering::Release);
                     } else {
@@ -339,13 +353,9 @@ impl AudioCaptureSession for CpalAudioCaptureSession {
 
     fn stop(mut self: Box<Self>) -> CoreResult<AudioCaptureResult> {
         self.stream.take();
-        let writer = self
-            .writer
-            .take()
-            .ok_or_else(|| capture_error("stop", "thread writer déjà arrêté"))?;
-        writer
-            .join()
-            .map_err(|_| capture_error("join_writer", "le thread writer a paniqué"))?
+        let writer =
+            self.writer.take().ok_or_else(|| capture_error("stop", "thread writer déjà arrêté"))?;
+        writer.join().map_err(|_| capture_error("join_writer", "le thread writer a paniqué"))?
     }
 }
 
@@ -371,7 +381,10 @@ fn validate_options(options: &AudioCaptureOptions) -> CoreResult<()> {
     if options.checkpoint_interval < Duration::from_millis(100)
         || options.checkpoint_interval > Duration::from_secs(60)
     {
-        return Err(capture_error("validate_options", "intervalle de checkpoint hors limites (100 ms à 60 s)"));
+        return Err(capture_error(
+            "validate_options",
+            "intervalle de checkpoint hors limites (100 ms à 60 s)",
+        ));
     }
     if options.partial_path.file_name().is_none() || options.ready_path.file_name().is_none() {
         return Err(capture_error("validate_options", "nom de fichier partial/ready absent"));
@@ -379,12 +392,19 @@ fn validate_options(options: &AudioCaptureOptions) -> CoreResult<()> {
     Ok(())
 }
 
-fn validate_stream_config(sample_rate_hz: u32, channels: u16, sample_format: SampleFormat) -> CoreResult<()> {
+fn validate_stream_config(
+    sample_rate_hz: u32,
+    channels: u16,
+    sample_format: SampleFormat,
+) -> CoreResult<()> {
     if sample_rate_hz == 0 {
         return Err(capture_error("validate_stream_config", "fréquence d'échantillonnage nulle"));
     }
     if channels == 0 || usize::from(channels) > MAX_CHANNELS {
-        return Err(capture_error("validate_stream_config", format!("nombre de canaux non pris en charge : {channels}")));
+        return Err(capture_error(
+            "validate_stream_config",
+            format!("nombre de canaux non pris en charge : {channels}"),
+        ));
     }
     if !matches!(
         sample_format,
@@ -403,7 +423,9 @@ fn validate_stream_config(sample_rate_hz: u32, channels: u16, sample_format: Sam
     ) {
         return Err(capture_error(
             "validate_stream_config",
-            format!("format d'échantillon CPAL non pris en charge pour cette version : {sample_format}"),
+            format!(
+                "format d'échantillon CPAL non pris en charge pour cette version : {sample_format}"
+            ),
         ));
     }
     Ok(())
@@ -495,15 +517,33 @@ fn f64_to_pcm16(value: f64) -> i16 {
     }
 }
 
-fn i8_to_pcm16(value: i8) -> i16 { i16::from(value) << 8 }
-fn u8_to_pcm16(value: u8) -> i16 { (i16::from(value) - 128) << 8 }
-fn u16_to_pcm16(value: u16) -> i16 { (i32::from(value) - 32_768) as i16 }
-fn i24_to_pcm16(value: cpal::I24) -> i16 { (value.inner() >> 8) as i16 }
-fn u24_to_pcm16(value: cpal::U24) -> i16 { ((value.inner() - 8_388_608) >> 8) as i16 }
-fn i32_to_pcm16(value: i32) -> i16 { (value >> 16) as i16 }
-fn u32_to_pcm16(value: u32) -> i16 { ((i64::from(value) - 2_147_483_648) >> 16) as i16 }
-fn i64_to_pcm16(value: i64) -> i16 { (value >> 48) as i16 }
-fn u64_to_pcm16(value: u64) -> i16 { (((value as i128) - (1_i128 << 63)) >> 48) as i16 }
+fn i8_to_pcm16(value: i8) -> i16 {
+    i16::from(value) << 8
+}
+fn u8_to_pcm16(value: u8) -> i16 {
+    (i16::from(value) - 128) << 8
+}
+fn u16_to_pcm16(value: u16) -> i16 {
+    (i32::from(value) - 32_768) as i16
+}
+fn i24_to_pcm16(value: cpal::I24) -> i16 {
+    (value.inner() >> 8) as i16
+}
+fn u24_to_pcm16(value: cpal::U24) -> i16 {
+    ((value.inner() - 8_388_608) >> 8) as i16
+}
+fn i32_to_pcm16(value: i32) -> i16 {
+    (value >> 16) as i16
+}
+fn u32_to_pcm16(value: u32) -> i16 {
+    ((i64::from(value) - 2_147_483_648) >> 16) as i16
+}
+fn i64_to_pcm16(value: i64) -> i16 {
+    (value >> 48) as i16
+}
+fn u64_to_pcm16(value: u64) -> i16 {
+    (((value as i128) - (1_i128 << 63)) >> 48) as i16
+}
 
 #[allow(clippy::too_many_arguments)]
 fn writer_loop(
@@ -534,9 +574,7 @@ fn writer_loop(
                     .map_err(|error| capture_error("write_wav", error.to_string()))?;
             }
             written_samples = written_samples.saturating_add(sample_count as u64);
-            signals
-                .frames_written
-                .store(written_samples / u64::from(channels), Ordering::Release);
+            signals.frames_written.store(written_samples / u64::from(channels), Ordering::Release);
         } else if consumer.is_abandoned() {
             break;
         } else {
@@ -546,9 +584,7 @@ fn writer_loop(
         if last_checkpoint.elapsed() >= checkpoint_interval
             && written_samples % u64::from(channels) == 0
         {
-            writer
-                .flush()
-                .map_err(|error| capture_error("checkpoint_wav", error.to_string()))?;
+            writer.flush().map_err(|error| capture_error("checkpoint_wav", error.to_string()))?;
             sync_file
                 .sync_data()
                 .map_err(|error| capture_error("checkpoint_sync", error.to_string()))?;
@@ -557,9 +593,7 @@ fn writer_loop(
     }
 
     // Dernier checkpoint lisible même si l'arrêt est anormal ou si la file a débordé.
-    writer
-        .flush()
-        .map_err(|error| capture_error("final_checkpoint", error.to_string()))?;
+    writer.flush().map_err(|error| capture_error("final_checkpoint", error.to_string()))?;
     sync_file
         .sync_data()
         .map_err(|error| capture_error("final_checkpoint_sync", error.to_string()))?;
@@ -582,12 +616,8 @@ fn writer_loop(
         ));
     }
 
-    writer
-        .finalize()
-        .map_err(|error| capture_error("finalize_wav", error.to_string()))?;
-    sync_file
-        .sync_all()
-        .map_err(|error| capture_error("finalize_sync", error.to_string()))?;
+    writer.finalize().map_err(|error| capture_error("finalize_wav", error.to_string()))?;
+    sync_file.sync_all().map_err(|error| capture_error("finalize_sync", error.to_string()))?;
     drop(sync_file);
 
     // hard_link crée le nom final sans écraser une destination concurrente.
@@ -618,12 +648,11 @@ fn writer_loop(
 
 #[cfg(unix)]
 fn sync_parent_directory(path: &Path) -> CoreResult<()> {
-    let parent = path.parent().filter(|value| !value.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent =
+        path.parent().filter(|value| !value.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let directory = File::open(parent)
         .map_err(|error| capture_error("open_output_directory", error.to_string()))?;
-    directory
-        .sync_all()
-        .map_err(|error| capture_error("sync_output_directory", error.to_string()))
+    directory.sync_all().map_err(|error| capture_error("sync_output_directory", error.to_string()))
 }
 
 #[cfg(not(unix))]
@@ -634,41 +663,53 @@ fn sync_parent_directory(_path: &Path) -> CoreResult<()> {
 
 fn check_capture_status(signals: &CaptureSignals) -> CoreResult<()> {
     if signals.overflow.load(Ordering::Acquire) {
-        return Err(capture_error("capture_status", "file de capture saturée ; arrêt requis, le WAV partiel est conservé"));
+        return Err(capture_error(
+            "capture_status",
+            "file de capture saturée ; arrêt requis, le WAV partiel est conservé",
+        ));
     }
     if signals.device_error.load(Ordering::Acquire) {
-        return Err(capture_error("capture_status", "le périphérique audio a signalé une erreur ; arrêt requis"));
+        return Err(capture_error(
+            "capture_status",
+            "le périphérique audio a signalé une erreur ; arrêt requis",
+        ));
     }
     if signals.malformed_callback.load(Ordering::Acquire) {
-        return Err(capture_error("capture_status", "données inattendues du callback audio ; arrêt requis"));
+        return Err(capture_error(
+            "capture_status",
+            "données inattendues du callback audio ; arrêt requis",
+        ));
     }
     if signals.writer_failed.load(Ordering::Acquire) {
-        return Err(capture_error("capture_status", "le thread writer a échoué ; arrêt requis, le WAV partiel est conservé"));
+        return Err(capture_error(
+            "capture_status",
+            "le thread writer a échoué ; arrêt requis, le WAV partiel est conservé",
+        ));
     }
     Ok(())
 }
 
 fn capture_error(operation: &'static str, message: impl Into<String>) -> CoreError {
-    CoreError::External {
-        component: "audio_capture",
-        operation,
-        message: message.into(),
-    }
+    CoreError::External { component: "audio_capture", operation, message: message.into() }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, io::BufWriter, sync::{Arc, atomic::Ordering}, time::Duration};
+    use std::{
+        fs,
+        io::BufWriter,
+        sync::{Arc, atomic::Ordering},
+        time::Duration,
+    };
 
     use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
     use nemo_core::AudioCaptureOptions;
     use rtrb::RingBuffer;
 
     use super::{
-        CaptureSignals, f32_to_pcm16, f64_to_pcm16, i8_to_pcm16, i32_to_pcm16,
-        i64_to_pcm16, i24_to_pcm16, push_converted, u8_to_pcm16, u16_to_pcm16,
-        u24_to_pcm16, u32_to_pcm16,
-        u64_to_pcm16, writer_loop, check_capture_status,
+        CaptureSignals, check_capture_status, f32_to_pcm16, f64_to_pcm16, i8_to_pcm16,
+        i24_to_pcm16, i32_to_pcm16, i64_to_pcm16, push_converted, u8_to_pcm16, u16_to_pcm16,
+        u24_to_pcm16, u32_to_pcm16, u64_to_pcm16, writer_loop,
     };
 
     #[test]
@@ -720,18 +761,22 @@ mod tests {
     }
 
     #[test]
-    fn writer_checkpoints_partial_and_publishes_final_wav() -> Result<(), Box<dyn std::error::Error>> {
+    fn writer_checkpoints_partial_and_publishes_final_wav() -> Result<(), Box<dyn std::error::Error>>
+    {
         let directory = tempfile::tempdir()?;
         let partial = directory.path().join("capture.partial.wav");
         let ready = directory.path().join("capture.ready.wav");
         let file = fs::OpenOptions::new().write(true).create_new(true).open(&partial)?;
         let sync_file = file.try_clone()?;
-        let writer = WavWriter::new(BufWriter::new(file), WavSpec {
-            channels: 2,
-            sample_rate: 48_000,
-            bits_per_sample: 16,
-            sample_format: SampleFormat::Int,
-        })?;
+        let writer = WavWriter::new(
+            BufWriter::new(file),
+            WavSpec {
+                channels: 2,
+                sample_rate: 48_000,
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+            },
+        )?;
         let (mut producer, consumer) = RingBuffer::<i16>::new(32);
         assert!(producer.push_entire_slice(&[1, -1, 2, -2, 3, -3, 4, -4]).is_ok());
         drop(producer);
@@ -765,18 +810,22 @@ mod tests {
     }
 
     #[test]
-    fn writer_checkpoint_keeps_partial_wav_readable_during_capture() -> Result<(), Box<dyn std::error::Error>> {
+    fn writer_checkpoint_keeps_partial_wav_readable_during_capture()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let partial = directory.path().join("capture.partial.wav");
         let ready = directory.path().join("capture.ready.wav");
         let file = fs::OpenOptions::new().write(true).create_new(true).open(&partial)?;
         let sync_file = file.try_clone()?;
-        let writer = WavWriter::new(BufWriter::new(file), WavSpec {
-            channels: 1,
-            sample_rate: 16_000,
-            bits_per_sample: 16,
-            sample_format: SampleFormat::Int,
-        })?;
+        let writer = WavWriter::new(
+            BufWriter::new(file),
+            WavSpec {
+                channels: 1,
+                sample_rate: 16_000,
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+            },
+        )?;
         let (mut producer, consumer) = RingBuffer::<i16>::new(64);
         let signals = Arc::new(CaptureSignals::default());
         let worker_signals = Arc::clone(&signals);
@@ -784,8 +833,17 @@ mod tests {
         let worker_ready = ready.clone();
         let worker = std::thread::spawn(move || {
             writer_loop(
-                consumer, writer, sync_file, worker_signals, worker_partial, worker_ready,
-                None, "Microphone test".to_owned(), "I16".to_owned(), 16_000, 1,
+                consumer,
+                writer,
+                sync_file,
+                worker_signals,
+                worker_partial,
+                worker_ready,
+                None,
+                "Microphone test".to_owned(),
+                "I16".to_owned(),
+                16_000,
+                1,
                 Duration::from_millis(100),
             )
         });
@@ -802,11 +860,15 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(checkpoint_observed, "le checkpoint WAV n'est pas devenu lisible pendant la capture");
+        assert!(
+            checkpoint_observed,
+            "le checkpoint WAV n'est pas devenu lisible pendant la capture"
+        );
         assert!(!ready.exists(), "le fichier ready ne doit pas exister avant stop");
 
         drop(producer);
-        let result = worker.join().map_err(|_| std::io::Error::other("writer thread panicked"))??;
+        let result =
+            worker.join().map_err(|_| std::io::Error::other("writer thread panicked"))??;
         assert_eq!(result.frames_written, 8);
         assert!(ready.exists());
         assert!(!partial.exists());
@@ -821,22 +883,37 @@ mod tests {
         fs::write(&ready, b"existing-data")?;
         let file = fs::OpenOptions::new().write(true).create_new(true).open(&partial)?;
         let sync_file = file.try_clone()?;
-        let writer = WavWriter::new(BufWriter::new(file), WavSpec {
-            channels: 1,
-            sample_rate: 16_000,
-            bits_per_sample: 16,
-            sample_format: SampleFormat::Int,
-        })?;
+        let writer = WavWriter::new(
+            BufWriter::new(file),
+            WavSpec {
+                channels: 1,
+                sample_rate: 16_000,
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+            },
+        )?;
         let (mut producer, consumer) = RingBuffer::<i16>::new(8);
         assert!(producer.push_entire_slice(&[1, 2, 3, 4]).is_ok());
         drop(producer);
         let result = writer_loop(
-            consumer, writer, sync_file, Arc::new(CaptureSignals::default()), partial.clone(),
-            ready.clone(), None, "Microphone test".to_owned(), "I16".to_owned(),
-            16_000, 1, Duration::from_secs(1),
+            consumer,
+            writer,
+            sync_file,
+            Arc::new(CaptureSignals::default()),
+            partial.clone(),
+            ready.clone(),
+            None,
+            "Microphone test".to_owned(),
+            "I16".to_owned(),
+            16_000,
+            1,
+            Duration::from_secs(1),
         );
         assert!(result.is_err());
-        assert!(partial.exists(), "le partiel doit rester disponible après un échec de publication");
+        assert!(
+            partial.exists(),
+            "le partiel doit rester disponible après un échec de publication"
+        );
         assert_eq!(fs::read(&ready)?, b"existing-data");
         Ok(())
     }
@@ -848,20 +925,32 @@ mod tests {
         let ready = directory.path().join("capture.ready.wav");
         let file = fs::OpenOptions::new().write(true).create_new(true).open(&partial)?;
         let sync_file = file.try_clone()?;
-        let writer = WavWriter::new(BufWriter::new(file), WavSpec {
-            channels: 1,
-            sample_rate: 16_000,
-            bits_per_sample: 16,
-            sample_format: SampleFormat::Int,
-        })?;
+        let writer = WavWriter::new(
+            BufWriter::new(file),
+            WavSpec {
+                channels: 1,
+                sample_rate: 16_000,
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+            },
+        )?;
         let (mut producer, consumer) = RingBuffer::<i16>::new(8);
         assert!(producer.push_entire_slice(&[7, 8, 9, 10]).is_ok());
         drop(producer);
         let signals = Arc::new(CaptureSignals::default());
         signals.overflow.store(true, Ordering::Release);
         let result = writer_loop(
-            consumer, writer, sync_file, signals, partial.clone(), ready.clone(), None,
-            "Microphone test".to_owned(), "F32".to_owned(), 16_000, 1,
+            consumer,
+            writer,
+            sync_file,
+            signals,
+            partial.clone(),
+            ready.clone(),
+            None,
+            "Microphone test".to_owned(),
+            "F32".to_owned(),
+            16_000,
+            1,
             Duration::from_secs(1),
         );
         assert!(result.is_err());
@@ -878,5 +967,4 @@ mod tests {
         assert_eq!(options.queue_capacity_frames, 96_000);
         assert_eq!(options.checkpoint_interval, Duration::from_secs(2));
     }
-
 }

@@ -78,8 +78,13 @@ impl ReviewOption {
         recommended: bool,
     ) -> Result<Self, DomainError> {
         let key = review_non_empty("review_option.key", key.into(), 64)?;
-        if !key.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-') {
-            return Err(DomainError::invalid_field("review_option.key", "utilisez des caractères ASCII minuscules, chiffres, _ ou -"));
+        if !key.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        }) {
+            return Err(DomainError::invalid_field(
+                "review_option.key",
+                "utilisez des caractères ASCII minuscules, chiffres, _ ou -",
+            ));
         }
         let label = review_non_empty("review_option.label", label.into(), 120)?;
         let description = description
@@ -120,11 +125,17 @@ impl ReviewIterationItem {
         let title = review_non_empty("review_item.title", title.into(), 240)?;
         let summary = review_non_empty("review_item.summary", summary.into(), MAX_REVIEW_TEXT)?;
         if options.len() < 2 || options.len() > MAX_REVIEW_OPTIONS {
-            return Err(DomainError::invalid_field("review_item.options", "deux à huit options sont requises"));
+            return Err(DomainError::invalid_field(
+                "review_item.options",
+                "deux à huit options sont requises",
+            ));
         }
         let mut keys = std::collections::HashSet::with_capacity(options.len());
         if options.iter().any(|option| !keys.insert(option.key.to_ascii_lowercase())) {
-            return Err(DomainError::invalid_field("review_item.options", "les clés d'options doivent être uniques"));
+            return Err(DomainError::invalid_field(
+                "review_item.options",
+                "les clés d'options doivent être uniques",
+            ));
         }
         Ok(Self {
             item_ref,
@@ -181,11 +192,17 @@ impl ReviewIteration {
         let scope_ref = review_non_empty("review_iteration.scope_ref", scope_ref.into(), 128)?;
         let title = review_non_empty("review_iteration.title", title.into(), 240)?;
         if items.is_empty() || items.len() > MAX_REVIEW_ITEMS {
-            return Err(DomainError::invalid_field("review_iteration.items", "une à cinq cents propositions sont requises"));
+            return Err(DomainError::invalid_field(
+                "review_iteration.items",
+                "une à cinq cents propositions sont requises",
+            ));
         }
         let mut refs = std::collections::HashSet::with_capacity(items.len());
         if items.iter().any(|item| !refs.insert(item.item_ref.clone())) {
-            return Err(DomainError::invalid_field("review_iteration.items", "un élément est présent plusieurs fois"));
+            return Err(DomainError::invalid_field(
+                "review_iteration.items",
+                "un élément est présent plusieurs fois",
+            ));
         }
         let now = Utc::now();
         Ok(Self {
@@ -228,31 +245,57 @@ impl ReviewIteration {
         payload: Option<Value>,
     ) -> Result<(), DomainError> {
         self.ensure_in_progress()?;
-        let item_index = self.items.iter().position(|item| item.item_ref == item_ref)
-            .ok_or_else(|| DomainError::invalid_field("review_item.item_ref", "élément absent de l'itération"))?;
+        let item_index =
+            self.items.iter().position(|item| item.item_ref == item_ref).ok_or_else(|| {
+                DomainError::invalid_field("review_item.item_ref", "élément absent de l'itération")
+            })?;
         let item = &mut self.items[item_index];
         if !item.options.iter().any(|option| option.key == option_key) {
-            return Err(DomainError::invalid_field("review_item.choice", "option non proposée pour cet élément"));
+            return Err(DomainError::invalid_field(
+                "review_item.choice",
+                "option non proposée pour cet élément",
+            ));
         }
         if let Some(value) = payload.as_ref() {
             if !value.is_object() {
-                return Err(DomainError::invalid_field("review_item.selection_payload", "la réponse doit être un objet JSON"));
+                return Err(DomainError::invalid_field(
+                    "review_item.selection_payload",
+                    "la réponse doit être un objet JSON",
+                ));
             }
             let payload_size = serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len());
             if payload_size > 32 * 1024 {
-                return Err(DomainError::invalid_field("review_item.selection_payload", "la réponse dépasse 32 Kio"));
+                return Err(DomainError::invalid_field(
+                    "review_item.selection_payload",
+                    "la réponse dépasse 32 Kio",
+                ));
             }
         }
         match option_key {
             "respond" => {
-                let response = payload.as_ref().and_then(Value::as_object)
-                    .and_then(|value| value.get("text")).and_then(Value::as_str).map(str::trim);
+                let response = payload
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .and_then(|value| value.get("text"))
+                    .and_then(Value::as_str)
+                    .map(str::trim);
                 if response.is_none_or(str::is_empty) {
-                    return Err(DomainError::invalid_field("review_item.selection_payload", "une réponse textuelle non vide est requise pour `respond`"));
+                    return Err(DomainError::invalid_field(
+                        "review_item.selection_payload",
+                        "une réponse textuelle non vide est requise pour `respond`",
+                    ));
                 }
             }
-            "correct" if payload.as_ref().and_then(Value::as_object).is_none_or(|value| value.is_empty()) => {
-                return Err(DomainError::invalid_field("review_item.selection_payload", "une correction structurée est requise pour `correct`"));
+            "correct"
+                if payload
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .is_none_or(|value| value.is_empty()) =>
+            {
+                return Err(DomainError::invalid_field(
+                    "review_item.selection_payload",
+                    "une correction structurée est requise pour `correct`",
+                ));
             }
             _ => {}
         }
@@ -266,7 +309,11 @@ impl ReviewIteration {
                 self.revision_mode = false;
             }
         } else {
-            self.cursor = self.items.iter().position(|candidate| !candidate.is_decided()).unwrap_or(self.items.len());
+            self.cursor = self
+                .items
+                .iter()
+                .position(|candidate| !candidate.is_decided())
+                .unwrap_or(self.items.len());
             if self.pending_count() == 0 {
                 self.state = ReviewIterationState::AwaitingConfirmation;
             }
@@ -286,7 +333,10 @@ impl ReviewIteration {
         }
         let next_cursor = cursor.unwrap_or(0);
         if next_cursor >= self.items.len() {
-            return Err(DomainError::invalid_field("review_iteration.cursor", "position hors limites"));
+            return Err(DomainError::invalid_field(
+                "review_iteration.cursor",
+                "position hors limites",
+            ));
         }
         self.cursor = next_cursor;
         self.revision_mode = true;
@@ -298,10 +348,15 @@ impl ReviewIteration {
     /// Conserve le dernier choix de l'élément courant et avance sans le réinitialiser.
     pub fn keep_and_advance(&mut self, item_ref: &str) -> Result<(), DomainError> {
         self.ensure_in_progress()?;
-        let item_index = self.items.iter().position(|item| item.item_ref == item_ref)
-            .ok_or_else(|| DomainError::invalid_field("review_item.item_ref", "élément absent de l'itération"))?;
+        let item_index =
+            self.items.iter().position(|item| item.item_ref == item_ref).ok_or_else(|| {
+                DomainError::invalid_field("review_item.item_ref", "élément absent de l'itération")
+            })?;
         if !self.items[item_index].is_decided() {
-            return Err(DomainError::invalid_field("review_item.choice", "aucun choix précédent à conserver"));
+            return Err(DomainError::invalid_field(
+                "review_item.choice",
+                "aucun choix précédent à conserver",
+            ));
         }
         if self.revision_mode {
             self.cursor = item_index + 1;
@@ -311,7 +366,8 @@ impl ReviewIteration {
                 self.revision_mode = false;
             }
         } else {
-            self.cursor = self.items.iter().position(|item| !item.is_decided()).unwrap_or(self.items.len());
+            self.cursor =
+                self.items.iter().position(|item| !item.is_decided()).unwrap_or(self.items.len());
             if self.pending_count() == 0 {
                 self.state = ReviewIterationState::AwaitingConfirmation;
             }
@@ -324,11 +380,17 @@ impl ReviewIteration {
     pub fn choose_all(&mut self, option_key: &str) -> Result<(), DomainError> {
         self.ensure_in_progress()?;
         if matches!(option_key, "respond" | "correct") {
-            return Err(DomainError::invalid_field("review_iteration.choice", "une réponse ou une correction exige une saisie individuelle"));
+            return Err(DomainError::invalid_field(
+                "review_iteration.choice",
+                "une réponse ou une correction exige une saisie individuelle",
+            ));
         }
         for item in &self.items {
             if !item.options.iter().any(|option| option.key == option_key) {
-                return Err(DomainError::invalid_field("review_iteration.choice", format!("l'option `{option_key}` n'est pas disponible pour `{}`", item.title)));
+                return Err(DomainError::invalid_field(
+                    "review_iteration.choice",
+                    format!("l'option `{option_key}` n'est pas disponible pour `{}`", item.title),
+                ));
             }
         }
         for item in &mut self.items {
@@ -344,7 +406,10 @@ impl ReviewIteration {
 
     /// Suspend sans perdre la position ni les derniers choix.
     pub fn suspend(&mut self) -> Result<(), DomainError> {
-        if !matches!(self.state, ReviewIterationState::InProgress | ReviewIterationState::AwaitingConfirmation) {
+        if !matches!(
+            self.state,
+            ReviewIterationState::InProgress | ReviewIterationState::AwaitingConfirmation
+        ) {
             return Err(DomainError::InvalidTransition {
                 entity: "review_iteration",
                 from: self.state.to_string(),
@@ -423,10 +488,17 @@ impl ReviewIteration {
     }
 }
 
-fn review_non_empty(field: &'static str, value: String, maximum: usize) -> Result<String, DomainError> {
+fn review_non_empty(
+    field: &'static str,
+    value: String,
+    maximum: usize,
+) -> Result<String, DomainError> {
     let trimmed = value.trim();
     if trimmed.is_empty() || trimmed.chars().count() > maximum {
-        return Err(DomainError::invalid_field(field, format!("doit contenir entre 1 et {maximum} caractères")));
+        return Err(DomainError::invalid_field(
+            field,
+            format!("doit contenir entre 1 et {maximum} caractères"),
+        ));
     }
     Ok(trimmed.to_owned())
 }
@@ -455,7 +527,8 @@ mod tests {
     }
 
     #[test]
-    fn decisions_are_staged_and_last_choice_survives_revision_and_pause() -> Result<(), crate::DomainError> {
+    fn decisions_are_staged_and_last_choice_survives_revision_and_pause()
+    -> Result<(), crate::DomainError> {
         let mut iteration = ReviewIteration::new(
             "topic_suggestions",
             "session",
@@ -489,7 +562,10 @@ mod tests {
         assert!(iteration.choose("a", "respond", Some(serde_json::json!({"text": "  "}))).is_err());
         iteration.choose("a", "respond", Some(serde_json::json!({"text": "Avis utile"})))?;
         assert_eq!(iteration.items[0].selected_option.as_deref(), Some("respond"));
-        assert_eq!(iteration.items[0].selection_payload.as_ref().and_then(|value| value["text"].as_str()), Some("Avis utile"));
+        assert_eq!(
+            iteration.items[0].selection_payload.as_ref().and_then(|value| value["text"].as_str()),
+            Some("Avis utile")
+        );
         Ok(())
     }
 

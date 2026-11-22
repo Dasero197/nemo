@@ -6,16 +6,18 @@
 
 use std::{io::Read, time::Duration};
 
+use chrono::{DateTime, Utc};
+
 use reqwest::{
     blocking::{Client, Response},
-    header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE},
+    header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue, RETRY_AFTER},
     redirect::Policy,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::{
-    CredentialResolver, LlmError, LlmProvider, ProviderCapabilities,
-    ProviderKind, ProviderProfile, StructuredRequest, StructuredResponse, TokenUsage,
+    CredentialResolver, LlmError, LlmProvider, ProviderCapabilities, ProviderKind, ProviderProfile,
+    StructuredRequest, StructuredResponse, TokenUsage,
 };
 
 const MAX_HTTP_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
@@ -38,9 +40,7 @@ impl ProviderAdapter {
         profile: ProviderProfile,
         resolver: &dyn CredentialResolver,
     ) -> Result<Self, LlmError> {
-        profile
-            .validate()
-            .map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
+        profile.validate().map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
         let credential = resolver
             .resolve(&profile)
             .map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
@@ -51,18 +51,14 @@ impl ProviderAdapter {
     ///
     /// Cette entrée permet aussi aux intégrateurs de fournir un coffre de secrets
     /// différent de Secret Service ou des variables d'environnement.
-    pub fn new(
-        profile: ProviderProfile,
-        credential: Option<String>,
-    ) -> Result<Self, LlmError> {
-        profile
-            .validate()
-            .map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
+    pub fn new(profile: ProviderProfile, credential: Option<String>) -> Result<Self, LlmError> {
+        profile.validate().map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
         if credential.as_ref().is_some_and(|value| {
             value.trim().is_empty() || value.len() > 8_192 || value.chars().any(char::is_control)
         }) {
             return Err(LlmError::InvalidRequest(
-                "identifiant fournisseur vide, trop long ou contenant des caractères de contrôle".to_owned(),
+                "identifiant fournisseur vide, trop long ou contenant des caractères de contrôle"
+                    .to_owned(),
             ));
         }
         let timeout = Duration::from_secs(profile.timeout_seconds);
@@ -72,12 +68,10 @@ impl ProviderAdapter {
             // Ne jamais transférer une clé API à un hôte de redirection.
             .redirect(Policy::none())
             .build()
-            .map_err(|_| LlmError::Transport("impossible de construire le client HTTP LLM".to_owned()))?;
-        Ok(Self {
-            profile,
-            credential,
-            client,
-        })
+            .map_err(|_| {
+                LlmError::Transport("impossible de construire le client HTTP LLM".to_owned())
+            })?;
+        Ok(Self { profile, credential, client })
     }
 
     /// Identifiant de profil non secret utilisé par les sorties de configuration.
@@ -170,8 +164,7 @@ impl ProviderAdapter {
             ProviderKind::OpenAiCompatible => {
                 let system = format!(
                     "{}\n\nLe JSON doit respecter ce schéma JSON. Nemo validera aussi localement chaque champ et chaque provenance :\n{}",
-                    request.system_prompt,
-                    request.response_schema
+                    request.system_prompt, request.response_schema
                 );
                 json!({
                     "model": request.model,
@@ -206,10 +199,7 @@ impl ProviderAdapter {
         let gemini_schema = self.profile.kind == ProviderKind::Gemini;
         let schema = normalized_provider_schema(&request.response_schema, gemini_schema)?;
         let payload = self.request_payload(request, &schema);
-        let mut builder = self
-            .client
-            .post(&url)
-            .header(CONTENT_TYPE, "application/json");
+        let mut builder = self.client.post(&url).header(CONTENT_TYPE, "application/json");
 
         match self.profile.kind {
             ProviderKind::Anthropic => {
@@ -235,16 +225,19 @@ impl ProviderAdapter {
             }
         }
 
-        let response = builder
-            .json(&payload)
-            .send()
-            .map_err(map_transport_error)?;
+        let response = builder.json(&payload).send().map_err(map_transport_error)?;
         let status = response.status();
         if !status.is_success() {
             // Ne jamais reprendre le corps d'erreur : certains gateways y recopient
             // des paramètres sensibles ou des en-têtes reçus.
+            let retry_after = response.headers().get(RETRY_AFTER).and_then(parse_retry_after);
+            let status_code = status.as_u16();
             let _ = read_limited(response, MAX_ERROR_RESPONSE_BYTES);
-            return Err(LlmError::Provider(http_provider_status_message(status.as_u16())));
+            return Err(LlmError::ProviderHttpStatus {
+                status: status_code,
+                retry_after,
+                message: http_provider_status_message(status_code),
+            });
         }
         let raw = read_limited(response, MAX_HTTP_RESPONSE_BYTES)?;
         let parsed: Value = serde_json::from_str(&raw)
@@ -263,7 +256,17 @@ impl ProviderAdapter {
         })
     }
 
-    fn parse_response(&self, raw: String, value: &Value) -> Result<StructuredResponse, LlmError> {
+    fn parse_response(
+        &self,
+        raw: String,
+        value: &Value,
+        requested_max_output_tokens: u32,
+    ) -> Result<StructuredResponse, LlmError> {
+        if let Some(reason) = output_limit_finish_reason(self.profile.kind, value) {
+            return Err(LlmError::InvalidResponse(format!(
+                "réponse tronquée par le fournisseur (finish reason `{reason}` ; max_output_tokens demandé : {requested_max_output_tokens}). Augmenter max_output_tokens dans les limites du modèle ou réduire la taille des unités Map/Reduce"
+            )));
+        }
         let (output_text, usage) = match self.profile.kind {
             ProviderKind::Anthropic => (
                 collect_text(value["content"].as_array().map(Vec::as_slice))?,
@@ -273,16 +276,14 @@ impl ProviderAdapter {
                 ),
             ),
             ProviderKind::Gemini => (
-                collect_gemini_text(&value["candidates"][0]["content"]["parts"] )?,
+                collect_gemini_text(&value["candidates"][0]["content"]["parts"])?,
                 usage_from_fields(
                     value["usageMetadata"]["promptTokenCount"].as_u64(),
                     value["usageMetadata"]["candidatesTokenCount"].as_u64(),
                 ),
             ),
-            ProviderKind::OpenAi
-            | ProviderKind::OpenAiCompatible
-            | ProviderKind::LlamaCpp => (
-                collect_content_value(&value["choices"][0]["message"]["content"] )?,
+            ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::LlamaCpp => (
+                collect_content_value(&value["choices"][0]["message"]["content"])?,
                 usage_from_fields(
                     value["usage"]["prompt_tokens"].as_u64(),
                     value["usage"]["completion_tokens"].as_u64(),
@@ -293,7 +294,9 @@ impl ProviderAdapter {
                     .as_str()
                     .filter(|text| !text.trim().is_empty())
                     .map(str::to_owned)
-                    .ok_or_else(|| LlmError::InvalidResponse("contenu de réponse Ollama absent".to_owned()))?,
+                    .ok_or_else(|| {
+                        LlmError::InvalidResponse("contenu de réponse Ollama absent".to_owned())
+                    })?,
                 usage_from_fields(
                     value["prompt_eval_count"].as_u64(),
                     value["eval_count"].as_u64(),
@@ -303,6 +306,7 @@ impl ProviderAdapter {
 
         let response = StructuredResponse {
             provider_id: self.profile.kind.as_str().to_owned(),
+            provider_profile_id: Some(self.profile.id.clone()),
             // Conserver l'alias explicitement demandé ; le modèle effectif retourné
             // par le service reste disponible dans raw_response pour l'audit.
             model: self.profile.model.clone(),
@@ -310,7 +314,11 @@ impl ProviderAdapter {
             raw_response: Some(raw),
             usage,
         };
-        response.validate_for(self.profile.kind.as_str(), &self.profile.model)?;
+        response.validate_for_profile(
+            self.profile.kind.as_str(),
+            &self.profile.id,
+            &self.profile.model,
+        )?;
         Ok(response)
     }
 }
@@ -326,8 +334,16 @@ impl LlmProvider for ProviderAdapter {
             structured_json: true,
             json_schema,
             streaming: false,
-            max_context_tokens: None,
+            max_context_tokens: self.profile.max_context_tokens,
         }
+    }
+
+    fn validate_response(
+        &self,
+        response: &StructuredResponse,
+        requested_model: &str,
+    ) -> Result<(), LlmError> {
+        response.validate_for_profile(self.profile.kind.as_str(), &self.profile.id, requested_model)
     }
 
     fn generate_structured(
@@ -341,8 +357,27 @@ impl LlmProvider for ProviderAdapter {
             ));
         }
         let (raw, value) = self.send(request)?;
-        self.parse_response(raw, &value)
+        self.parse_response(raw, &value, request.max_output_tokens)
     }
+}
+
+/// Repère les terminaisons indiquant que le fournisseur a atteint son plafond
+/// de sortie. Ces réponses ne doivent pas être présentées comme de simples JSON
+/// malformés : elles nécessitent un budget supérieur ou une unité plus petite.
+fn output_limit_finish_reason(kind: ProviderKind, value: &Value) -> Option<&str> {
+    let reason = match kind {
+        ProviderKind::Gemini => value["candidates"][0]["finishReason"].as_str(),
+        ProviderKind::Anthropic => value["stop_reason"].as_str(),
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::LlamaCpp => {
+            value["choices"][0]["finish_reason"].as_str()
+        }
+        ProviderKind::Ollama => value["done_reason"].as_str(),
+    }?;
+    matches!(
+        reason.to_ascii_lowercase().as_str(),
+        "max_tokens" | "maxtokens" | "max_output_tokens" | "length"
+    )
+    .then_some(reason)
 }
 
 /// Produit le sous-ensemble de schéma accepté par le protocole du fournisseur.
@@ -391,7 +426,13 @@ fn normalize_schema_node(
                     !value.as_str().is_some_and(|schema_type| {
                         matches!(
                             schema_type,
-                            "array" | "boolean" | "integer" | "null" | "number" | "object" | "string"
+                            "array"
+                                | "boolean"
+                                | "integer"
+                                | "null"
+                                | "number"
+                                | "object"
+                                | "string"
                         )
                     })
                 })
@@ -410,10 +451,7 @@ fn normalize_schema_node(
                 output.insert(
                     "anyOf".to_owned(),
                     Value::Array(
-                        types
-                            .iter()
-                            .map(|schema_type| json!({"type": schema_type}))
-                            .collect(),
+                        types.iter().map(|schema_type| json!({"type": schema_type})).collect(),
                     ),
                 );
             }
@@ -438,23 +476,16 @@ fn normalize_schema_node(
     }
 
     if let Some(properties) = object.get("properties").and_then(Value::as_object) {
-        let source_required = object
-            .get("required")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let source_required =
+            object.get("required").and_then(Value::as_array).cloned().unwrap_or_default();
         let mut normalized_properties = Map::new();
         let mut required = Vec::with_capacity(properties.len());
         for (name, property) in properties {
             let normalized = normalize_schema_node(property, root, gemini, depth + 1)?;
-            let originally_required = source_required
-                .iter()
-                .any(|value| value.as_str() == Some(name.as_str()));
-            let property_schema = if originally_required {
-                normalized
-            } else {
-                make_nullable(normalized, gemini)?
-            };
+            let originally_required =
+                source_required.iter().any(|value| value.as_str() == Some(name.as_str()));
+            let property_schema =
+                if originally_required { normalized } else { make_nullable(normalized, gemini)? };
             normalized_properties.insert(name.clone(), property_schema);
             required.push(Value::String(name.clone()));
         }
@@ -467,10 +498,7 @@ fn normalize_schema_node(
     }
 
     if let Some(items) = object.get("items") {
-        output.insert(
-            "items".to_owned(),
-            normalize_schema_node(items, root, gemini, depth + 1)?,
-        );
+        output.insert("items".to_owned(), normalize_schema_node(items, root, gemini, depth + 1)?);
     }
 
     if let Some(additional) = object.get("additionalProperties") {
@@ -486,18 +514,33 @@ fn normalize_schema_node(
     Ok(Value::Object(output))
 }
 
+fn parse_retry_after(value: &HeaderValue) -> Option<Duration> {
+    let value = value.to_str().ok()?.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return (seconds <= 86_400).then(|| Duration::from_secs(seconds));
+    }
+    let target = DateTime::parse_from_rfc2822(value).ok()?.with_timezone(&Utc);
+    let milliseconds = (target - Utc::now()).num_milliseconds();
+    if milliseconds <= 0 || milliseconds > 86_400_000 {
+        return None;
+    }
+    u64::try_from(milliseconds).ok().map(Duration::from_millis)
+}
+
 fn http_provider_status_message(status: u16) -> String {
     match status {
-        400 => "réponse HTTP 400 — requête fournisseur invalide".to_owned(),
-        401 => "réponse HTTP 401 — authentification fournisseur refusée".to_owned(),
-        403 => "réponse HTTP 403 — autorisation fournisseur refusée".to_owned(),
-        404 => "réponse HTTP 404 — modèle ou endpoint fournisseur introuvable".to_owned(),
-        429 => "réponse HTTP 429 — quota ou débit fournisseur dépassé".to_owned(),
-        500 => "réponse HTTP 500 — erreur interne du fournisseur".to_owned(),
-        502 => "réponse HTTP 502 — passerelle fournisseur indisponible temporairement".to_owned(),
-        503 => "réponse HTTP 503 — fournisseur temporairement indisponible ou surchargé ; réessaie plus tard".to_owned(),
-        504 => "réponse HTTP 504 — fournisseur dépassé par le délai de réponse".to_owned(),
-        _ => format!("réponse HTTP {status}"),
+        400 => "requête fournisseur invalide".to_owned(),
+        401 => "authentification fournisseur refusée".to_owned(),
+        403 => "autorisation fournisseur refusée".to_owned(),
+        404 => "modèle ou endpoint fournisseur introuvable".to_owned(),
+        429 => "quota ou débit fournisseur dépassé".to_owned(),
+        500 => "erreur interne du fournisseur".to_owned(),
+        502 => "passerelle fournisseur indisponible temporairement".to_owned(),
+        503 => {
+            "fournisseur temporairement indisponible ou surchargé ; réessaie plus tard".to_owned()
+        }
+        504 => "fournisseur dépassé par le délai de réponse".to_owned(),
+        _ => format!("erreur HTTP {status}"),
     }
 }
 
@@ -535,18 +578,12 @@ fn make_nullable(schema: Value, gemini: bool) -> Result<Value, LlmError> {
         object.insert("type".to_owned(), nullable_type);
         return Ok(Value::Object(object));
     }
-    let already_nullable = object
-        .get("anyOf")
+    let already_nullable = object.get("anyOf").and_then(Value::as_array).is_some_and(|branches| {
+        branches.iter().any(|branch| branch.get("type").and_then(Value::as_str) == Some("null"))
+    }) || object
+        .get("type")
         .and_then(Value::as_array)
-        .is_some_and(|branches| {
-            branches.iter().any(|branch| {
-                branch.get("type").and_then(Value::as_str) == Some("null")
-            })
-        })
-        || object
-            .get("type")
-            .and_then(Value::as_array)
-            .is_some_and(|types| types.iter().any(|value| value.as_str() == Some("null")));
+        .is_some_and(|types| types.iter().any(|value| value.as_str() == Some("null")));
     if already_nullable {
         return Ok(Value::Object(object));
     }
@@ -560,7 +597,9 @@ fn make_nullable(schema: Value, gemini: bool) -> Result<Value, LlmError> {
 
 fn checked_header_value(value: &str) -> Result<HeaderValue, LlmError> {
     let mut header = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| {
-        LlmError::InvalidRequest("identifiant fournisseur incompatible avec un en-tête HTTP".to_owned())
+        LlmError::InvalidRequest(
+            "identifiant fournisseur incompatible avec un en-tête HTTP".to_owned(),
+        )
     })?;
     header.set_sensitive(true);
     Ok(header)
@@ -571,7 +610,9 @@ fn map_transport_error(error: reqwest::Error) -> LlmError {
         LlmError::Timeout
     } else {
         // Ne pas formatter reqwest::Error : son URL pourrait contenir une clé Gemini.
-        LlmError::Transport("requête HTTP fournisseur échouée (détails sensibles masqués)".to_owned())
+        LlmError::Transport(
+            "requête HTTP fournisseur échouée (détails sensibles masqués)".to_owned(),
+        )
     }
 }
 
@@ -591,7 +632,8 @@ fn read_limited(response: Response, limit: u64) -> Result<String, LlmError> {
 }
 
 fn collect_text(blocks: Option<&[Value]>) -> Result<String, LlmError> {
-    let blocks = blocks.ok_or_else(|| LlmError::InvalidResponse("blocs de contenu absents".to_owned()))?;
+    let blocks =
+        blocks.ok_or_else(|| LlmError::InvalidResponse("blocs de contenu absents".to_owned()))?;
     let mut output = String::new();
     for block in blocks {
         if block["type"].as_str() == Some("text") {
@@ -620,9 +662,9 @@ fn collect_content_value(content: &Value) -> Result<String, LlmError> {
     if let Some(text) = content.as_str() {
         return non_empty_output(text.to_owned());
     }
-    let blocks = content
-        .as_array()
-        .ok_or_else(|| LlmError::InvalidResponse("contenu OpenAI absent ou non textuel".to_owned()))?;
+    let blocks = content.as_array().ok_or_else(|| {
+        LlmError::InvalidResponse("contenu OpenAI absent ou non textuel".to_owned())
+    })?;
     let mut output = String::new();
     for block in blocks {
         if let Some(text) = block["text"].as_str() {
@@ -651,7 +693,6 @@ fn usage_from_fields(input: Option<u64>, output: Option<u64>) -> Option<TokenUsa
     })
 }
 
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -669,7 +710,10 @@ mod tests {
     struct StaticResolver;
 
     impl CredentialResolver for StaticResolver {
-        fn resolve(&self, profile: &ProviderProfile) -> Result<Option<String>, ProviderConfigError> {
+        fn resolve(
+            &self,
+            profile: &ProviderProfile,
+        ) -> Result<Option<String>, ProviderConfigError> {
             if profile.credential_env.is_some() {
                 Ok(Some("test-secret".to_owned()))
             } else {
@@ -690,8 +734,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn retry_after_parser_accepts_delta_seconds_and_rejects_unbounded_values() {
+        let two_seconds = HeaderValue::from_static("2");
+        assert_eq!(parse_retry_after(&two_seconds), Some(Duration::from_secs(2)));
+        let oversized = HeaderValue::from_static("86401");
+        assert_eq!(parse_retry_after(&oversized), None);
+        let invalid = HeaderValue::from_static("later");
+        assert_eq!(parse_retry_after(&invalid), None);
+        let future_date = (Utc::now() + chrono::TimeDelta::seconds(15)).to_rfc2822();
+        let date_header = HeaderValue::from_bytes(future_date.as_bytes())
+            .unwrap_or_else(|error| panic!("date HTTP valide : {error}"));
+        assert!(parse_retry_after(&date_header).is_some());
+    }
+
     fn profile(kind: ProviderKind, base_url: String, needs_key: bool) -> ProviderProfile {
-        let mut profile = ProviderProfile::new("test-provider".to_owned(), kind, "test-model".to_owned());
+        let mut profile =
+            ProviderProfile::new("test-provider".to_owned(), kind, "test-model".to_owned());
         profile.base_url = Some(base_url);
         if needs_key {
             profile.credential_env = Some("TEST_PROVIDER_KEY".to_owned());
@@ -725,11 +784,7 @@ mod tests {
                 let _ = stream.write_all(response.as_bytes());
             }
         });
-        Ok(TestServer {
-            base_url: format!("http://{address}"),
-            receiver,
-            handle,
-        })
+        Ok(TestServer { base_url: format!("http://{address}"), receiver, handle })
     }
 
     fn read_request(stream: &mut TcpStream) -> String {
@@ -751,7 +806,9 @@ mod tests {
                                     .flatten()
                             })
                             .unwrap_or(0);
-                        if bytes.len() >= header_end.saturating_add(4).saturating_add(content_length) {
+                        if bytes.len()
+                            >= header_end.saturating_add(4).saturating_add(content_length)
+                        {
                             break;
                         }
                     }
@@ -784,7 +841,8 @@ mod tests {
     }
 
     #[test]
-    fn normalized_openai_schema_inlines_refs_and_makes_every_property_required() -> Result<(), Box<dyn Error>> {
+    fn normalized_openai_schema_inlines_refs_and_makes_every_property_required()
+    -> Result<(), Box<dyn Error>> {
         let schema = crate::digest_schema()?;
         let normalized = normalized_provider_schema(&schema, false)?;
         let item = &normalized["properties"]["items"]["items"];
@@ -793,7 +851,9 @@ mod tests {
         assert!(item["required"].as_array().is_some_and(|required| {
             required.iter().any(|value| value.as_str() == Some("latex"))
                 && required.iter().any(|value| value.as_str() == Some("explanation"))
-                && item["properties"].as_object().is_some_and(|properties| required.len() == properties.len())
+                && item["properties"]
+                    .as_object()
+                    .is_some_and(|properties| required.len() == properties.len())
         }));
         assert!(item["properties"]["latex"]["anyOf"].is_array());
         assert!(item["properties"]["presentation"]["properties"]["compact"]["anyOf"].is_array());
@@ -808,7 +868,8 @@ mod tests {
     }
 
     #[test]
-    fn normalized_gemini_schema_uses_json_schema_types_and_nullable_type_arrays() -> Result<(), Box<dyn Error>> {
+    fn normalized_gemini_schema_uses_json_schema_types_and_nullable_type_arrays()
+    -> Result<(), Box<dyn Error>> {
         let schema = crate::digest_schema()?;
         let normalized = normalized_provider_schema(&schema, true)?;
         let item = &normalized["properties"]["items"]["items"];
@@ -817,19 +878,28 @@ mod tests {
         assert_eq!(normalized["properties"]["schema_version"]["type"], "integer");
         assert_eq!(item["properties"]["content"]["type"], "string");
         assert_eq!(item["properties"]["latex"]["type"], json!(["string", "null"]));
-        assert_eq!(item["properties"]["presentation"]["properties"]["compact"]["type"], json!(["string", "null"]));
-        assert_eq!(item["properties"]["presentation"]["properties"]["detailed"]["type"], json!(["string", "null"]));
+        assert_eq!(
+            item["properties"]["presentation"]["properties"]["compact"]["type"],
+            json!(["string", "null"])
+        );
+        assert_eq!(
+            item["properties"]["presentation"]["properties"]["detailed"]["type"],
+            json!(["string", "null"])
+        );
         assert_eq!(evidence["properties"]["page_number"]["type"], json!(["integer", "null"]));
         assert_eq!(evidence["additionalProperties"], Value::Bool(false));
         assert!(item["required"].as_array().is_some_and(|required| {
-            item["properties"].as_object().is_some_and(|properties| required.len() == properties.len())
+            item["properties"]
+                .as_object()
+                .is_some_and(|properties| required.len() == properties.len())
         }));
         assert!(!normalized.to_string().contains("nullable"));
         Ok(())
     }
 
     #[test]
-    fn anthropic_messages_adapter_sends_native_headers_schema_and_parses_content() -> Result<(), Box<dyn Error>> {
+    fn anthropic_messages_adapter_sends_native_headers_schema_and_parses_content()
+    -> Result<(), Box<dyn Error>> {
         let body = r#"{"content":[{"type":"text","text":"{\"ok\":true}"}],"usage":{"input_tokens":10,"output_tokens":5}}"#;
         let TestServer { base_url, receiver, handle } = spawn_server(body, "200 OK")?;
         let profile = profile(ProviderKind::Anthropic, base_url, true);
@@ -874,8 +944,10 @@ mod tests {
     }
 
     #[test]
-    fn openai_compatible_adapter_uses_portable_json_mode_and_local_schema_validation() -> Result<(), Box<dyn Error>> {
-        let body = r#"{"choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}"#;
+    fn openai_compatible_adapter_uses_portable_json_mode_and_local_schema_validation()
+    -> Result<(), Box<dyn Error>> {
+        let body =
+            r#"{"choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}"#;
         let TestServer { base_url, receiver, handle } = spawn_server(body, "200 OK")?;
         let profile = profile(ProviderKind::OpenAiCompatible, format!("{base_url}/v1"), false);
         let adapter = ProviderAdapter::from_profile(profile, &StaticResolver)?;
@@ -890,8 +962,10 @@ mod tests {
     }
 
     #[test]
-    fn ollama_adapter_uses_native_schema_format_and_non_streaming_chat() -> Result<(), Box<dyn Error>> {
-        let body = r#"{"message":{"content":"{\"ok\":true}"},"prompt_eval_count":10,"eval_count":5}"#;
+    fn ollama_adapter_uses_native_schema_format_and_non_streaming_chat()
+    -> Result<(), Box<dyn Error>> {
+        let body =
+            r#"{"message":{"content":"{\"ok\":true}"},"prompt_eval_count":10,"eval_count":5}"#;
         let TestServer { base_url, receiver, handle } = spawn_server(body, "200 OK")?;
         let profile = profile(ProviderKind::Ollama, base_url, false);
         let adapter = ProviderAdapter::from_profile(profile, &StaticResolver)?;
@@ -922,14 +996,16 @@ mod tests {
             let profile = profile(kind, kind.default_base_url().to_owned(), false);
             let adapter = ProviderAdapter::new(profile, None);
             assert!(adapter.is_ok());
-            let result = adapter.and_then(|adapter| adapter.generate_structured(&request("test-model")));
+            let result =
+                adapter.and_then(|adapter| adapter.generate_structured(&request("test-model")));
             assert!(matches!(result, Err(LlmError::InvalidRequest(_))));
         }
     }
 
     #[test]
     fn provider_error_does_not_expose_server_body_or_credentials() -> Result<(), Box<dyn Error>> {
-        let TestServer { base_url, receiver, handle } = spawn_server("{\"error\":\"test-secret leaked\"}", "401 Unauthorized")?;
+        let TestServer { base_url, receiver, handle } =
+            spawn_server("{\"error\":\"test-secret leaked\"}", "401 Unauthorized")?;
         let profile = profile(ProviderKind::OpenAi, format!("{base_url}/v1"), true);
         let adapter = ProviderAdapter::from_profile(profile, &StaticResolver)?;
         let result = adapter.generate_structured(&request("test-model"));
@@ -939,6 +1015,45 @@ mod tests {
         assert!(message.contains("401"));
         assert!(!message.contains("test-secret"));
         assert!(!message.contains("leaked"));
+        Ok(())
+    }
+
+    #[test]
+    fn output_limit_finish_reasons_are_detected_for_native_and_compatible_protocols() {
+        let gemini = json!({"candidates": [{"finishReason": "MAX_TOKENS"}]});
+        let anthropic = json!({"stop_reason": "max_tokens"});
+        let openai = json!({"choices": [{"finish_reason": "length"}]});
+        let ollama = json!({"done_reason": "length"});
+        let stopped = json!({"candidates": [{"finishReason": "STOP"}]});
+
+        assert_eq!(output_limit_finish_reason(ProviderKind::Gemini, &gemini), Some("MAX_TOKENS"));
+        assert_eq!(
+            output_limit_finish_reason(ProviderKind::Anthropic, &anthropic),
+            Some("max_tokens")
+        );
+        assert_eq!(output_limit_finish_reason(ProviderKind::OpenAi, &openai), Some("length"));
+        assert_eq!(
+            output_limit_finish_reason(ProviderKind::OpenAiCompatible, &openai),
+            Some("length")
+        );
+        assert_eq!(output_limit_finish_reason(ProviderKind::LlamaCpp, &openai), Some("length"));
+        assert_eq!(output_limit_finish_reason(ProviderKind::Ollama, &ollama), Some("length"));
+        assert_eq!(output_limit_finish_reason(ProviderKind::Gemini, &stopped), None);
+    }
+
+    #[test]
+    fn gemini_max_tokens_returns_an_actionable_truncation_error() -> Result<(), Box<dyn Error>> {
+        let body = r#"{"candidates":[{"content":{"parts":[{"text":"{\"schema_version\":1,\"items\":[{\"content\":\"partiel"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":1024}}"#;
+        let TestServer { base_url, receiver, handle } = spawn_server(body, "200 OK")?;
+        let profile = profile(ProviderKind::Gemini, base_url, true);
+        let adapter = ProviderAdapter::from_profile(profile, &StaticResolver)?;
+        let result = adapter.generate_structured(&request("test-model"));
+        let _captured = finish_server(receiver, handle)?;
+        let message = result.err().map(|error| error.to_string()).unwrap_or_default();
+        assert!(message.contains("réponse tronquée par le fournisseur"));
+        assert!(message.contains("MAX_TOKENS"));
+        assert!(message.contains("1024"));
+        assert!(!message.contains("partiel"));
         Ok(())
     }
 
@@ -958,7 +1073,10 @@ mod tests {
         let adapter = ProviderAdapter::new(profile, None);
         assert!(adapter.is_ok());
         if let Ok(adapter) = adapter {
-            assert!(matches!(adapter.generate_structured(&request("other-model")), Err(LlmError::InvalidRequest(_))));
+            assert!(matches!(
+                adapter.generate_structured(&request("other-model")),
+                Err(LlmError::InvalidRequest(_))
+            ));
         }
     }
 }

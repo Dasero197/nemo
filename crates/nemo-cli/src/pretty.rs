@@ -26,10 +26,11 @@ pub fn render_value(value: &Value) -> String {
 }
 
 pub fn heading(value: &str) -> String {
-    format!(
-        "{}\n",
-        paint(&clean_cell(value), Tone::Heading, color_enabled())
-    )
+    heading_with_color(value, color_enabled())
+}
+
+fn heading_with_color(value: &str, color: bool) -> String {
+    format!("{}\n", paint(&clean_cell(value), Tone::Heading, color))
 }
 
 pub fn label_value(label: &str, value: &str) -> String {
@@ -41,8 +42,12 @@ pub fn label_value(label: &str, value: &str) -> String {
 }
 
 pub fn status_label(status: &str) -> String {
+    status_label_with_color(status, color_enabled())
+}
+
+fn status_label_with_color(status: &str, color: bool) -> String {
     let status = clean_cell(status);
-    style_status(&status, &status, color_enabled())
+    style_status(&status, &status, color)
 }
 
 pub fn render_table(headers: &[&str], rows: &[Vec<String>], status_columns: &[usize]) -> String {
@@ -59,10 +64,16 @@ fn render_array(items: &[Value], color: bool) -> String {
             ("ref", "Réf."),
             (first_key(items, &["name", "title", "label", "suggested_label"]).unwrap_or(""), "Nom"),
             (first_key(items, &["status", "state", "review_state"]).unwrap_or(""), "État"),
-            (first_key(items, &["kind", "source_kind", "media_kind", "question_type"]).unwrap_or(""), "Type"),
+            (
+                first_key(items, &["kind", "source_kind", "media_kind", "question_type"])
+                    .unwrap_or(""),
+                "Type",
+            ),
         ]
         .into_iter()
-        .filter(|(key, _)| !key.is_empty() && items.iter().any(|item| item.get(*key).is_some_and(is_scalar)))
+        .filter(|(key, _)| {
+            !key.is_empty() && items.iter().any(|item| item.get(*key).is_some_and(is_scalar))
+        })
         .collect::<Vec<_>>();
 
         if !columns.is_empty() {
@@ -71,14 +82,18 @@ fn render_array(items: &[Value], color: bool) -> String {
                 .map(|item| {
                     columns
                         .iter()
-                        .map(|(key, _)| item.get(*key).map(human_value).unwrap_or_else(|| "—".to_owned()))
+                        .map(|(key, _)| {
+                            item.get(*key).map(human_value).unwrap_or_else(|| "—".to_owned())
+                        })
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>();
             let status_columns = columns
                 .iter()
                 .enumerate()
-                .filter_map(|(index, (key, _))| matches!(*key, "status" | "state" | "review_state").then_some(index))
+                .filter_map(|(index, (key, _))| {
+                    matches!(*key, "status" | "state" | "review_state").then_some(index)
+                })
                 .collect::<Vec<_>>();
             return render_table_with_color(
                 &columns.iter().map(|(_, label)| *label).collect::<Vec<_>>(),
@@ -209,7 +224,9 @@ fn wrap_cell(value: &str, width: usize) -> Vec<String> {
     while start < characters.len() {
         let mut end = (start + width).min(characters.len());
         if end < characters.len() {
-            if let Some(space) = characters[start..end].iter().rposition(|character| *character == ' ') {
+            if let Some(space) =
+                characters[start..end].iter().rposition(|character| *character == ' ')
+            {
                 if space > 0 {
                     end = start + space;
                 }
@@ -233,7 +250,8 @@ fn render_table_with_color(
     let widths = (0..headers.len())
         .map(|index| {
             let header_width = headers[index].chars().count().min(MAX_CELL_CHARS);
-            rows.iter().filter_map(|row| row.get(index))
+            rows.iter()
+                .filter_map(|row| row.get(index))
                 .map(|value| truncate(&clean_cell(value)).chars().count())
                 .fold(header_width, usize::max)
         })
@@ -293,9 +311,10 @@ fn table_border(widths: &[usize]) -> String {
 }
 
 fn first_key(items: &[Value], candidates: &[&'static str]) -> Option<&'static str> {
-    candidates.iter().copied().find(|key| {
-        items.iter().any(|item| item.get(*key).is_some_and(is_scalar))
-    })
+    candidates
+        .iter()
+        .copied()
+        .find(|key| items.iter().any(|item| item.get(*key).is_some_and(is_scalar)))
 }
 
 fn is_scalar(value: &Value) -> bool {
@@ -357,9 +376,7 @@ fn human_label(key: &str) -> String {
 }
 
 fn clean_cell(value: &str) -> String {
-    value.chars()
-        .map(|character| if character.is_control() { ' ' } else { character })
-        .collect()
+    value.chars().map(|character| if character.is_control() { ' ' } else { character }).collect()
 }
 
 fn truncate(value: &str) -> String {
@@ -375,16 +392,53 @@ fn truncate(value: &str) -> String {
 
 fn style_status(value: &str, status: &str, color: bool) -> String {
     let normalized = status.trim().to_ascii_lowercase();
-    let tone = if ["ok", "ready", "approved", "completed", "done", "valid", "active", "restored", "réussi", "terminé", "correct", "approuvé"]
-        .contains(&normalized.as_str())
+    let tone = if [
+        "ok",
+        "ready",
+        "approved",
+        "completed",
+        "done",
+        "valid",
+        "active",
+        "restored",
+        "réussi",
+        "terminé",
+        "correct",
+        "approuvé",
+    ]
+    .contains(&normalized.as_str())
     {
         Some(Tone::Success)
-    } else if ["warning", "pending", "needs_review", "in_progress", "optional_missing", "attention", "avertissement", "optionnel", "à relire", "à vérifier"]
-        .contains(&normalized.as_str())
+    } else if [
+        "warning",
+        "pending",
+        "needs_review",
+        "in_progress",
+        "optional_missing",
+        "attention",
+        "avertissement",
+        "optionnel",
+        "à relire",
+        "à vérifier",
+    ]
+    .contains(&normalized.as_str())
     {
         Some(Tone::Warning)
-    } else if ["error", "failed", "rejected", "invalid", "unsafe", "cancelled", "erreur", "échec", "rejeté", "incorrect", "dangereux", "invalide"]
-        .contains(&normalized.as_str())
+    } else if [
+        "error",
+        "failed",
+        "rejected",
+        "invalid",
+        "unsafe",
+        "cancelled",
+        "erreur",
+        "échec",
+        "rejeté",
+        "incorrect",
+        "dangereux",
+        "invalide",
+    ]
+    .contains(&normalized.as_str())
     {
         Some(Tone::Error)
     } else {
@@ -416,7 +470,9 @@ fn color_enabled() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{render_array, render_object, Tone, paint};
+    use super::{
+        Tone, heading_with_color, paint, render_array, render_object, status_label_with_color,
+    };
     use serde_json::json;
 
     #[test]
@@ -435,7 +491,8 @@ mod tests {
     #[test]
     fn object_values_are_labeled_and_color_can_be_disabled() {
         let value = json!({"status":"ready","created_at":"2026-11-18"});
-        let rendered = value.as_object().map(|fields| render_object(fields, false)).unwrap_or_default();
+        let rendered =
+            value.as_object().map(|fields| render_object(fields, false)).unwrap_or_default();
         assert!(rendered.contains("État"));
         assert!(rendered.contains("Créé le"));
         assert!(!rendered.contains('\x1b'));
@@ -453,7 +510,8 @@ mod tests {
                 }
             }
         });
-        let rendered = value.as_object().map(|fields| render_object(fields, false)).unwrap_or_default();
+        let rendered =
+            value.as_object().map(|fields| render_object(fields, false)).unwrap_or_default();
         assert!(rendered.contains("material.ref"));
         assert!(rendered.contains("material.metadata.topic.label"));
         assert!(rendered.contains("material.metadata.tags[0]"));
@@ -471,7 +529,7 @@ mod tests {
 
     #[test]
     fn headings_and_status_labels_strip_terminal_control_characters() {
-        assert_eq!(super::heading("Titre\n\x1b[31m"), "Titre  [31m\n");
-        assert_eq!(super::status_label("OK\n"), "OK ");
+        assert_eq!(heading_with_color("Titre\n\x1b[31m", false), "Titre  [31m\n");
+        assert_eq!(status_label_with_color("OK\n", false), "OK ");
     }
 }

@@ -15,11 +15,7 @@ pub enum CoreError {
     #[error("erreur de persistance : {0}")]
     Persistence(String),
     #[error("composant externe `{component}` pendant `{operation}` : {message}")]
-    External {
-        component: &'static str,
-        operation: &'static str,
-        message: String,
-    },
+    External { component: &'static str, operation: &'static str, message: String },
 }
 
 /// Résultat normalisé des ports.

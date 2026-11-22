@@ -30,7 +30,8 @@ impl TranscriptionOptions {
     pub fn validate(self) -> CoreResult<Self> {
         let language = self.language.trim().to_ascii_lowercase();
         let valid_language = language == "auto"
-            || ((2..=3).contains(&language.len()) && language.bytes().all(|byte| byte.is_ascii_alphabetic()));
+            || ((2..=3).contains(&language.len())
+                && language.bytes().all(|byte| byte.is_ascii_alphabetic()));
         if !valid_language {
             return Err(CoreError::Conflict(
                 "la langue doit être `auto` ou un code ISO de deux ou trois lettres".to_owned(),
@@ -45,7 +46,10 @@ impl TranscriptionOptions {
         let initial_prompt = self
             .initial_prompt
             .map(|prompt| {
-                if prompt.chars().any(|character| character.is_control() && !character.is_whitespace()) {
+                if prompt
+                    .chars()
+                    .any(|character| character.is_control() && !character.is_whitespace())
+                {
                     return Err(CoreError::Conflict(
                         "le prompt contient un caractère de contrôle interdit".to_owned(),
                     ));
@@ -62,7 +66,7 @@ impl TranscriptionOptions {
                     "le lexique contient un caractère de contrôle interdit".to_owned(),
                 ));
             }
-            let term = term.split_whitespace().collect::<Vec<_>>().join(" " );
+            let term = term.split_whitespace().collect::<Vec<_>>().join(" ");
             if term.is_empty() {
                 continue;
             }
@@ -98,7 +102,9 @@ impl TranscriptionOptions {
     #[must_use]
     pub fn effective_prompt(&self) -> Option<String> {
         let mut parts = Vec::new();
-        if let Some(prompt) = self.initial_prompt.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        if let Some(prompt) =
+            self.initial_prompt.as_deref().map(str::trim).filter(|value| !value.is_empty())
+        {
             parts.push(prompt.to_owned());
         }
         if !self.lexicon_terms.is_empty() {
@@ -176,7 +182,10 @@ impl TranscriptionOutput {
                     index + 1
                 )));
             }
-            if segment.confidence.is_some_and(|value| !value.is_finite() || !(0.0..=1.0).contains(&value)) {
+            if segment
+                .confidence
+                .is_some_and(|value| !value.is_finite() || !(0.0..=1.0).contains(&value))
+            {
                 return Err(CoreError::Conflict(format!(
                     "confiance invalide pour le segment {}",
                     index + 1
@@ -195,7 +204,9 @@ pub trait TranscriptionEngine: Send + Sync {
 
     /// Variante observable du contrôle de version du moteur externe.
     fn version_with_progress(&self, progress: &mut ProgressCallback<'_>) -> CoreResult<String> {
-        progress(ExecutionProgress::activity("Vérification de la version du moteur de transcription ASR"));
+        progress(ExecutionProgress::activity(
+            "Vérification de la version du moteur de transcription ASR",
+        ));
         let version = self.version()?;
         progress(ExecutionProgress::activity("Version du moteur de transcription ASR vérifiée"));
         Ok(version)
@@ -251,7 +262,10 @@ mod tests {
             _output_json: &Path,
             _options: TranscriptionOptions,
         ) -> CoreResult<TranscriptionOutput> {
-            Ok(TranscriptionOutput { detected_language: Some("fr".to_owned()), segments: Vec::new() })
+            Ok(TranscriptionOutput {
+                detected_language: Some("fr".to_owned()),
+                segments: Vec::new(),
+            })
         }
     }
 
@@ -283,10 +297,42 @@ mod tests {
 
     #[test]
     fn options_reject_invalid_languages_and_thread_counts() {
-        assert!(TranscriptionOptions { language: "fr;touch".to_owned(), threads: 4, ..TranscriptionOptions::default() }.validate().is_err());
-        assert!(TranscriptionOptions { language: "f".to_owned(), threads: 4, ..TranscriptionOptions::default() }.validate().is_err());
-        assert!(TranscriptionOptions { language: "fr".to_owned(), threads: 0, ..TranscriptionOptions::default() }.validate().is_err());
-        assert!(TranscriptionOptions { language: "fr".to_owned(), threads: 65, ..TranscriptionOptions::default() }.validate().is_err());
+        assert!(
+            TranscriptionOptions {
+                language: "fr;touch".to_owned(),
+                threads: 4,
+                ..TranscriptionOptions::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            TranscriptionOptions {
+                language: "f".to_owned(),
+                threads: 4,
+                ..TranscriptionOptions::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            TranscriptionOptions {
+                language: "fr".to_owned(),
+                threads: 0,
+                ..TranscriptionOptions::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            TranscriptionOptions {
+                language: "fr".to_owned(),
+                threads: 65,
+                ..TranscriptionOptions::default()
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]
@@ -306,8 +352,10 @@ mod tests {
     }
 
     #[test]
-    fn old_serialized_options_deserialize_with_empty_context() -> Result<(), Box<dyn std::error::Error>> {
-        let options: TranscriptionOptions = serde_json::from_str(r#"{"language":"fr","threads":2}"#)?;
+    fn old_serialized_options_deserialize_with_empty_context()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let options: TranscriptionOptions =
+            serde_json::from_str(r#"{"language":"fr","threads":2}"#)?;
         assert_eq!(options.initial_prompt, None);
         assert!(options.lexicon_terms.is_empty());
         Ok(())
@@ -316,24 +364,30 @@ mod tests {
     #[test]
     fn prompt_and_lexicon_limits_are_enforced() {
         let long_prompt = "x".repeat(401);
-        assert!(TranscriptionOptions {
-            initial_prompt: Some(long_prompt),
-            ..TranscriptionOptions::default()
-        }
-        .validate()
-        .is_err());
-        assert!(TranscriptionOptions {
-            lexicon_terms: (0..33).map(|index| format!("terme-{index}")).collect(),
-            ..TranscriptionOptions::default()
-        }
-        .validate()
-        .is_err());
-        assert!(TranscriptionOptions {
-            lexicon_terms: vec!["x".repeat(65)],
-            ..TranscriptionOptions::default()
-        }
-        .validate()
-        .is_err());
+        assert!(
+            TranscriptionOptions {
+                initial_prompt: Some(long_prompt),
+                ..TranscriptionOptions::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            TranscriptionOptions {
+                lexicon_terms: (0..33).map(|index| format!("terme-{index}")).collect(),
+                ..TranscriptionOptions::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            TranscriptionOptions {
+                lexicon_terms: vec!["x".repeat(65)],
+                ..TranscriptionOptions::default()
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]

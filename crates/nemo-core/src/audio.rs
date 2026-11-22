@@ -48,11 +48,7 @@ impl AudioNormalizationOptions {
     /// Format d'interopérabilité retenu pour le premier adaptateur Whisper.
     #[must_use]
     pub const fn whisper_pcm16k_mono() -> Self {
-        Self {
-            sample_rate_hz: 16_000,
-            channels: 1,
-            enhancement: AudioEnhancementPreset::Speech,
-        }
+        Self { sample_rate_hz: 16_000, channels: 1, enhancement: AudioEnhancementPreset::Speech }
     }
 
     /// Vérifie les paramètres avant de les transmettre à un moteur externe.
@@ -165,7 +161,10 @@ mod tests {
 
     impl AudioEngine for FakeAudioEngine {
         fn versions(&self) -> CoreResult<AudioToolchainVersion> {
-            Ok(AudioToolchainVersion { ffmpeg: "ffmpeg test".to_owned(), ffprobe: "ffprobe test".to_owned() })
+            Ok(AudioToolchainVersion {
+                ffmpeg: "ffmpeg test".to_owned(),
+                ffprobe: "ffprobe test".to_owned(),
+            })
         }
 
         fn inspect(&self, _input: &Path) -> CoreResult<AudioInspection> {
@@ -241,9 +240,41 @@ mod tests {
 
     #[test]
     fn normalization_options_reject_unsupported_bounds() {
-        assert!(AudioNormalizationOptions { sample_rate_hz: 7_999, channels: 1, enhancement: super::AudioEnhancementPreset::Passthrough }.validate().is_err());
-        assert!(AudioNormalizationOptions { sample_rate_hz: 192_001, channels: 1, enhancement: super::AudioEnhancementPreset::Passthrough }.validate().is_err());
-        assert!(AudioNormalizationOptions { sample_rate_hz: 16_000, channels: 0, enhancement: super::AudioEnhancementPreset::Passthrough }.validate().is_err());
-        assert!(AudioNormalizationOptions { sample_rate_hz: 16_000, channels: 9, enhancement: super::AudioEnhancementPreset::Passthrough }.validate().is_err());
+        assert!(
+            AudioNormalizationOptions {
+                sample_rate_hz: 7_999,
+                channels: 1,
+                enhancement: super::AudioEnhancementPreset::Passthrough
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            AudioNormalizationOptions {
+                sample_rate_hz: 192_001,
+                channels: 1,
+                enhancement: super::AudioEnhancementPreset::Passthrough
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            AudioNormalizationOptions {
+                sample_rate_hz: 16_000,
+                channels: 0,
+                enhancement: super::AudioEnhancementPreset::Passthrough
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            AudioNormalizationOptions {
+                sample_rate_hz: 16_000,
+                channels: 9,
+                enhancement: super::AudioEnhancementPreset::Passthrough
+            }
+            .validate()
+            .is_err()
+        );
     }
 }

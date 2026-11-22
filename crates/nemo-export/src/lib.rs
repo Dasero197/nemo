@@ -8,9 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use nemo_llm::{
-    DigestImportance, DigestItem, DigestItemKind, DigestPurpose,
-};
+use nemo_llm::{DigestImportance, DigestItem, DigestItemKind, DigestPurpose};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -18,8 +16,8 @@ mod theme;
 mod typst;
 
 pub use theme::{
-    ElementLayout, ElementTheme, PageOrientation, PageTheme, PaperSize, PdfTheme, ThemeColors,
-    ThemeIdentity, TypographyTheme, MAX_THEME_TOML_BYTES,
+    ElementLayout, ElementTheme, MAX_THEME_TOML_BYTES, PageOrientation, PageTheme, PaperSize,
+    PdfTheme, ThemeColors, ThemeIdentity, TypographyTheme,
 };
 pub use typst::{
     TypstTemplateModules, render_typst_source, render_typst_template_modules,
@@ -191,13 +189,9 @@ impl PdfProfile {
     fn categories(self) -> BTreeSet<ElementCategory> {
         use ElementCategory as C;
         let categories: &[C] = match self {
-            Self::Essential => &[
-                C::EssentialPoint,
-                C::Definition,
-                C::Formula,
-                C::KeyCommand,
-                C::ProfessorEmphasis,
-            ],
+            Self::Essential => {
+                &[C::EssentialPoint, C::Definition, C::Formula, C::KeyCommand, C::ProfessorEmphasis]
+            }
             Self::Understanding => &[
                 C::CourseOutline,
                 C::Section,
@@ -209,13 +203,7 @@ impl PdfProfile {
                 C::ComprehensionQuestion,
                 C::GlossaryEntry,
             ],
-            Self::Practice => &[
-                C::Example,
-                C::Exercise,
-                C::Application,
-                C::KeyCommand,
-                C::Formula,
-            ],
+            Self::Practice => &[C::Example, C::Exercise, C::Application, C::KeyCommand, C::Formula],
             Self::Exam => &[
                 C::EssentialPoint,
                 C::Summary,
@@ -401,7 +389,8 @@ impl SelectionOptions {
         let mut selected = if let Some(included) = &self.include {
             included.iter().copied().collect::<BTreeSet<_>>()
         } else {
-            self.profile.categories()
+            self.profile
+                .categories()
                 .into_iter()
                 .filter(|category| catalog.contains(*category))
                 .collect()
@@ -415,11 +404,7 @@ impl SelectionOptions {
         if selected.is_empty() {
             return Err(ExportError::EmptySelection);
         }
-        Ok(ALL_CATEGORIES
-            .iter()
-            .copied()
-            .filter(|category| selected.contains(category))
-            .collect())
+        Ok(ALL_CATEGORIES.iter().copied().filter(|category| selected.contains(category)).collect())
     }
 }
 
@@ -695,10 +680,7 @@ mod tests {
     }
 
     fn reviewed(id: &str, kind: DigestItemKind, state: ReviewState) -> ReviewedDigestItem {
-        ReviewedDigestItem {
-            item: item(id, kind, &format!("contenu {id}")),
-            review_state: state,
-        }
+        ReviewedDigestItem { item: item(id, kind, &format!("contenu {id}")), review_state: state }
     }
 
     fn metadata() -> DocumentMetadata {
@@ -797,7 +779,11 @@ mod tests {
         };
         assert_eq!(
             complete.resolve(&catalog).expect("resolved"),
-            vec![ElementCategory::Definition, ElementCategory::QuestionDraft, ElementCategory::Application]
+            vec![
+                ElementCategory::Definition,
+                ElementCategory::QuestionDraft,
+                ElementCategory::Application
+            ]
         );
     }
 
@@ -881,15 +867,30 @@ mod tests {
     #[test]
     fn rejects_unknown_duplicate_empty_and_unavailable_categories() {
         assert!(matches!(
-            SelectionOptions::parse(PdfProfile::Complete, Some("not_real"), None, DetailLevel::Standard),
+            SelectionOptions::parse(
+                PdfProfile::Complete,
+                Some("not_real"),
+                None,
+                DetailLevel::Standard
+            ),
             Err(ExportError::UnknownCategory(_))
         ));
         assert_eq!(
-            SelectionOptions::parse(PdfProfile::Complete, Some("definition,definition"), None, DetailLevel::Standard),
+            SelectionOptions::parse(
+                PdfProfile::Complete,
+                Some("definition,definition"),
+                None,
+                DetailLevel::Standard
+            ),
             Err(ExportError::DuplicateCategory("definition".to_owned()))
         );
         assert_eq!(
-            SelectionOptions::parse(PdfProfile::Complete, Some("definition,,formula"), None, DetailLevel::Standard),
+            SelectionOptions::parse(
+                PdfProfile::Complete,
+                Some("definition,,formula"),
+                None,
+                DetailLevel::Standard
+            ),
             Err(ExportError::InvalidCategoryList)
         );
         let catalog = ElementCatalog::from_reviewed_items(&[reviewed(
@@ -904,7 +905,10 @@ mod tests {
             DetailLevel::Standard,
         )
         .expect("syntactically valid");
-        assert_eq!(options.resolve(&catalog), Err(ExportError::CategoryUnavailable("formula".to_owned())));
+        assert_eq!(
+            options.resolve(&catalog),
+            Err(ExportError::CategoryUnavailable("formula".to_owned()))
+        );
     }
 
     #[test]
@@ -913,11 +917,21 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         assert_eq!(
-            SelectionOptions::parse(PdfProfile::Complete, Some(&too_many), None, DetailLevel::Standard),
+            SelectionOptions::parse(
+                PdfProfile::Complete,
+                Some(&too_many),
+                None,
+                DetailLevel::Standard
+            ),
             Err(ExportError::InvalidCategoryList)
         );
         assert_eq!(
-            SelectionOptions::parse(PdfProfile::Complete, Some("definition,  "), None, DetailLevel::Standard),
+            SelectionOptions::parse(
+                PdfProfile::Complete,
+                Some("definition,  "),
+                None,
+                DetailLevel::Standard
+            ),
             Err(ExportError::InvalidCategoryList)
         );
     }
@@ -947,10 +961,8 @@ mod tests {
             compact: Some("version courte".to_owned()),
             detailed: Some("version développée".to_owned()),
         });
-        let source = vec![ReviewedDigestItem {
-            item: digest_item,
-            review_state: ReviewState::Approved,
-        }];
+        let source =
+            vec![ReviewedDigestItem { item: digest_item, review_state: ReviewState::Approved }];
         for (level, expected) in [
             (DetailLevel::Compact, "version courte"),
             (DetailLevel::Standard, "contenu canonique"),
@@ -977,10 +989,8 @@ mod tests {
             compact: Some("digest run".to_owned()),
             detailed: Some("lance la génération du digest".to_owned()),
         });
-        let source = vec![ReviewedDigestItem {
-            item: command,
-            review_state: ReviewState::Approved,
-        }];
+        let source =
+            vec![ReviewedDigestItem { item: command, review_state: ReviewState::Approved }];
         let options = SelectionOptions {
             profile: PdfProfile::Practice,
             include: Some(vec![ElementCategory::KeyCommand]),
@@ -1044,7 +1054,8 @@ mod tests {
         let document = ApprovedDigestDocument::build(metadata(), &source, &options)
             .expect("document construit");
         let serialized = serde_json::to_vec(&document).expect("serialization");
-        let decoded: ApprovedDigestDocument = serde_json::from_slice(&serialized).expect("désérialisation");
+        let decoded: ApprovedDigestDocument =
+            serde_json::from_slice(&serialized).expect("désérialisation");
         assert_eq!(decoded, document);
     }
 
@@ -1076,7 +1087,9 @@ mod tests {
     #[test]
     fn document_item_limit_is_enforced() {
         let items = (0..=MAX_DOCUMENT_ITEMS)
-            .map(|index| reviewed(&index.to_string(), DigestItemKind::Definition, ReviewState::Approved))
+            .map(|index| {
+                reviewed(&index.to_string(), DigestItemKind::Definition, ReviewState::Approved)
+            })
             .collect::<Vec<_>>();
         let options = SelectionOptions {
             profile: PdfProfile::Complete,

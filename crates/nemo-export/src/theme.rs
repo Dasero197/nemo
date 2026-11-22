@@ -24,10 +24,7 @@ pub struct PdfTheme {
 impl Default for PdfTheme {
     fn default() -> Self {
         Self {
-            theme: ThemeIdentity {
-                name: "default".to_owned(),
-                version: 1,
-            },
+            theme: ThemeIdentity { name: "default".to_owned(), version: 1 },
             page: PageTheme::default(),
             typography: TypographyTheme::default(),
             colors: ThemeColors::default(),
@@ -44,8 +41,8 @@ impl PdfTheme {
                 "le fichier dépasse la limite de {MAX_THEME_TOML_BYTES} octets"
             )));
         }
-        let theme: Self = toml::from_str(source)
-            .map_err(|error| ExportError::InvalidTheme(error.to_string()))?;
+        let theme: Self =
+            toml::from_str(source).map_err(|error| ExportError::InvalidTheme(error.to_string()))?;
         theme.validate()?;
         Ok(theme)
     }
@@ -58,9 +55,7 @@ impl PdfTheme {
                 byte.is_ascii_alphanumeric() || (index > 0 && matches!(byte, b'-' | b'_'))
             })
         {
-            return Err(ExportError::InvalidTheme(
-                "nom ou version du thème invalide".to_owned(),
-            ));
+            return Err(ExportError::InvalidTheme("nom ou version du thème invalide".to_owned()));
         }
 
         for (field, value) in [
@@ -259,11 +254,7 @@ pub struct ElementTheme {
 
 impl Default for ElementTheme {
     fn default() -> Self {
-        Self {
-            layout: ElementLayout::Auto,
-            columns: 1,
-            spacing: "8pt".to_owned(),
-        }
+        Self { layout: ElementLayout::Auto, columns: 1, spacing: "8pt".to_owned() }
     }
 }
 

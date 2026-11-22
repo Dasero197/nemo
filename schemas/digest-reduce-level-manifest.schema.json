@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Nemo Digest Reduce Level Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "artifact_kind",
+    "level",
+    "plan_sha256",
+    "status",
+    "created_at",
+    "updated_at",
+    "units"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "artifact_kind": { "const": "digest_reduce_level_manifest" },
+    "level": { "type": "integer", "minimum": 1 },
+    "plan_sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "status": { "enum": ["pending", "running", "failed", "completed"] },
+    "created_at": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "updated_at": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "units": {
+      "type": "array",
+      "maxItems": 50000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["work_unit_id", "sequence", "status", "attempt"],
+        "properties": {
+          "work_unit_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "sequence": { "type": "integer", "minimum": 1 },
+          "status": { "enum": ["pending", "running", "failed", "succeeded"] },
+          "attempt": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "started_at": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "finished_at": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "last_error": { "type": "string", "minLength": 1, "maxLength": 8000 },
+          "request_sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+          "response_sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+          "result_sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+          "failure_sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" }
+        }
+      }
+    }
+  }
+}

@@ -5,19 +5,37 @@
 //! jamais sérialiser ses identifiants dans un `StructuredRequest` ou une réponse.
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 
 pub mod adapters;
+mod digest_fragment;
+mod fallback;
 pub mod providers;
+mod retry;
+mod runtime;
 pub use adapters::ProviderAdapter;
-pub use providers::{
-    delete_provider_credential, store_provider_credential, CredentialResolver, DefaultSource,
-    DefaultsRegistry, EnvironmentCredentialResolver, KeyringCredentialResolver,
-    ProviderConfigError, ProviderKind, ProviderProfile, ProviderProtocol, ProviderRegistry,
-    ResolvedDefault,
+pub use digest_fragment::{
+    DIGEST_FRAGMENT_ARTIFACT_SCHEMA_VERSION, DIGEST_FRAGMENT_PROMPT_VERSION,
+    DIGEST_FRAGMENT_SCHEMA_VERSION, DigestFragment, DigestFragmentArtifact, DigestFragmentEvidence,
+    DigestFragmentItem, DigestFragmentProcessingMetadata, digest_fragment_artifact_schema,
+    digest_fragment_schema,
 };
+pub use fallback::{FallbackProvider, ProviderRoute};
+pub use providers::{
+    CredentialKeyringStatus, CredentialResolver, CredentialSource, DefaultSource, DefaultsRegistry,
+    EnvironmentCredentialResolver, KeyringCredentialResolver, ProviderConfigError,
+    ProviderCredentialInspection, ProviderDigestBudgetRatios, ProviderDigestTokenBudgets,
+    ProviderKind, ProviderProfile, ProviderProtocol,
+    ProviderRegistry, ProviderRuntimeConfig, ResolvedDefault, delete_provider_credential,
+    inspect_provider_credential, store_provider_credential,
+};
+pub use retry::{RetryPolicy, RetrySleeper, RetryStats, RetryingProvider};
+pub use runtime::{ManagedProvider, ProviderRuntimeManager, QuotaManagedProvider};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -38,8 +56,6 @@ pub const TOPIC_SUGGESTION_PROMPT_VERSION: &str = "topic-assistant-v1";
 /// Version immuable du prompt système livré avec ce crate.
 pub const DIGEST_PROMPT_VERSION: &str = "digest-v2";
 const MAX_MODEL_ID_CHARS: usize = 256;
-const MAX_PROMPT_CHARS: usize = 200_000;
-const MAX_OUTPUT_TOKENS: u32 = 32_768;
 const MAX_DIGEST_ITEMS: usize = 500;
 const MAX_ITEM_ID_CHARS: usize = 128;
 const MAX_ITEM_CONTENT_CHARS: usize = 20_000;
@@ -55,14 +71,20 @@ const MAX_TOPIC_SUGGESTION_EVIDENCE: usize = 16;
 
 /// Schéma JSON versionné utilisé pour les requêtes à sortie contrainte.
 pub fn digest_schema() -> Result<Value, LlmError> {
-    serde_json::from_str(include_str!("../../../schemas/digest.schema.json"))
-        .map_err(|error| LlmError::InvalidResponse(format!("schéma digest embarqué invalide : {error}")))
+    serde_json::from_str(include_str!("../../../schemas/digest.schema.json")).map_err(|error| {
+        LlmError::InvalidResponse(format!("schéma digest embarqué invalide : {error}"))
+    })
 }
 
 /// Schéma JSON versionné des propositions de rattachement aux topics.
 pub fn topic_suggestion_schema() -> Result<Value, LlmError> {
-    serde_json::from_str(include_str!("../../../schemas/topic-suggestions.schema.json"))
-        .map_err(|error| LlmError::InvalidResponse(format!("schéma de suggestions topics embarqué invalide : {error}")))
+    serde_json::from_str(include_str!("../../../schemas/topic-suggestions.schema.json")).map_err(
+        |error| {
+            LlmError::InvalidResponse(format!(
+                "schéma de suggestions topics embarqué invalide : {error}"
+            ))
+        },
+    )
 }
 
 /// Prompt système versionné embarqué dans le binaire.
@@ -111,24 +133,18 @@ impl StructuredRequest {
         if self.prompt_version.trim().is_empty() {
             return Err(LlmError::InvalidRequest("version de prompt vide".to_owned()));
         }
-        if self.system_prompt.trim().is_empty()
-            || self.user_prompt.trim().is_empty()
-            || self.system_prompt.chars().count() > MAX_PROMPT_CHARS
-            || self.user_prompt.chars().count() > MAX_PROMPT_CHARS
-        {
-            return Err(LlmError::InvalidRequest(
-                "prompt vide ou supérieur à la limite autorisée".to_owned(),
-            ));
+        if self.system_prompt.trim().is_empty() || self.user_prompt.trim().is_empty() {
+            return Err(LlmError::InvalidRequest("prompt vide".to_owned()));
         }
         if !self.temperature.is_finite() || !(0.0..=2.0).contains(&self.temperature) {
             return Err(LlmError::InvalidRequest(
                 "temperature doit être comprise entre 0 et 2".to_owned(),
             ));
         }
-        if self.max_output_tokens == 0 || self.max_output_tokens > MAX_OUTPUT_TOKENS {
-            return Err(LlmError::InvalidRequest(format!(
-                "max_output_tokens doit être compris entre 1 et {MAX_OUTPUT_TOKENS}"
-            )));
+        if self.max_output_tokens == 0 {
+            return Err(LlmError::InvalidRequest(
+                "max_output_tokens doit être strictement positif".to_owned(),
+            ));
         }
         if !self.response_schema.is_object() {
             return Err(LlmError::InvalidRequest(
@@ -153,6 +169,9 @@ pub struct TokenUsage {
 #[serde(deny_unknown_fields)]
 pub struct StructuredResponse {
     pub provider_id: String,
+    /// Identifiant du profil local réellement utilisé ; absent dans les anciens artefacts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_profile_id: Option<String>,
     pub model: String,
     /// Texte JSON renvoyé par le modèle, même si son contenu est invalide.
     pub output_text: String,
@@ -163,21 +182,48 @@ pub struct StructuredResponse {
 
 impl StructuredResponse {
     /// Vérifie l'identité fournisseur/modèle et les limites avant validation JSON.
-    pub fn validate_for(&self, expected_provider: &str, expected_model: &str) -> Result<(), LlmError> {
+    pub fn validate_for(
+        &self,
+        expected_provider: &str,
+        expected_model: &str,
+    ) -> Result<(), LlmError> {
         if self.provider_id != expected_provider || self.model != expected_model {
             return Err(LlmError::InvalidResponse(
                 "l'identité du fournisseur ou du modèle ne correspond pas à la requête".to_owned(),
             ));
         }
-        if self.output_text.trim().is_empty() || self.output_text.len() > MAX_DIGEST_RESPONSE_BYTES {
+        if self.output_text.trim().is_empty() || self.output_text.len() > MAX_DIGEST_RESPONSE_BYTES
+        {
             return Err(LlmError::InvalidResponse(format!(
                 "sortie vide ou supérieure à la limite de {MAX_DIGEST_RESPONSE_BYTES} octets"
             )));
         }
-        if self.raw_response.as_ref().is_some_and(|raw| raw.len() > MAX_RAW_PROVIDER_RESPONSE_BYTES) {
+        if self.raw_response.as_ref().is_some_and(|raw| raw.len() > MAX_RAW_PROVIDER_RESPONSE_BYTES)
+        {
             return Err(LlmError::InvalidResponse(format!(
                 "réponse brute supérieure à la limite de {MAX_RAW_PROVIDER_RESPONSE_BYTES} octets"
             )));
+        }
+        Ok(())
+    }
+
+    /// Vérifie également le profil local lorsqu'il est présent dans la réponse.
+    pub fn validate_for_profile(
+        &self,
+        expected_provider: &str,
+        expected_profile_id: &str,
+        expected_model: &str,
+    ) -> Result<(), LlmError> {
+        self.validate_for(expected_provider, expected_model)?;
+        if self
+            .provider_profile_id
+            .as_deref()
+            .is_some_and(|profile_id| profile_id != expected_profile_id)
+        {
+            return Err(LlmError::InvalidResponse(
+                "le profil fournisseur de la réponse ne correspond pas à la route sélectionnée"
+                    .to_owned(),
+            ));
         }
         Ok(())
     }
@@ -199,6 +245,37 @@ pub trait LlmProvider: Send + Sync {
         &self,
         request: &StructuredRequest,
     ) -> Result<StructuredResponse, LlmError>;
+
+    /// Valide l'identité de la réponse. Les routeurs multi-profils peuvent
+    /// accepter un modèle secondaire après l'avoir vérifié sur sa route exacte.
+    fn validate_response(
+        &self,
+        response: &StructuredResponse,
+        requested_model: &str,
+    ) -> Result<(), LlmError> {
+        response.validate_for(self.id(), requested_model)
+    }
+
+    /// Indique que ce fournisseur applique déjà sa politique de retry par route.
+    fn manages_retry_policy(&self) -> bool {
+        false
+    }
+
+    /// Statistiques agrégées des tentatives et bascules exécutées par ce fournisseur.
+    fn retry_stats(&self) -> RetryStats {
+        RetryStats::default()
+    }
+
+    /// Profils qui ont effectivement répondu pendant la durée de vie du routeur.
+    fn provider_profiles_used(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Signature déterministe de la configuration de routage, sans secret.
+    /// Elle est destinée à comparer la chaîne fournisseur lors d'une reprise.
+    fn routing_signature(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Erreurs distinguant contrat, transport et réponse du modèle.
@@ -214,10 +291,98 @@ pub enum LlmError {
     Timeout,
     #[error("le fournisseur LLM a refusé la requête : {0}")]
     Provider(String),
+    #[error("HTTP {status} — {message}")]
+    ProviderHttpStatus { status: u16, retry_after: Option<Duration>, message: String },
     #[error("réponse du fournisseur invalide : {0}")]
     InvalidResponse(String),
+    #[error("échec de tous les profils fournisseur admissibles : {summary}")]
+    ProviderFallbackExhausted { summary: String },
+    #[error(
+        "profil fournisseur `{profile_id}` en cooldown (réessayer dans environ {retry_after_ms} ms)"
+    )]
+    ProviderCoolingDown { profile_id: String, retry_after_ms: u64 },
+    #[error("quota fournisseur {quota} insuffisant : {requested} requis, limite {limit}")]
+    ProviderQuotaExceeded { quota: &'static str, requested: u64, limit: u64 },
     #[error("digest invalide : {0}")]
     InvalidDigest(String),
+}
+
+impl LlmError {
+    /// Indique uniquement les défaillances reconnues comme transitoires.
+    #[must_use]
+    pub const fn is_retryable(&self) -> bool {
+        match self {
+            Self::Timeout | Self::Transport(_) => true,
+            Self::ProviderHttpStatus { status, .. } => {
+                matches!(*status, 408 | 425 | 429 | 500 | 502 | 503 | 504)
+            }
+            Self::InvalidRequest(_)
+            | Self::Unsupported(_)
+            | Self::Provider(_)
+            | Self::ProviderFallbackExhausted { .. }
+            | Self::ProviderCoolingDown { .. }
+            | Self::ProviderQuotaExceeded { .. }
+            | Self::InvalidResponse(_)
+            | Self::InvalidDigest(_) => false,
+        }
+    }
+
+    /// Délai demandé par le serveur lorsqu'un header Retry-After a été reconnu.
+    #[must_use]
+    pub const fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::ProviderHttpStatus { retry_after, .. } => *retry_after,
+            _ => None,
+        }
+    }
+
+    /// Erreurs pour lesquelles une autre configuration indépendante peut être essayée.
+    #[must_use]
+    pub const fn is_fallback_eligible(&self) -> bool {
+        match self {
+            Self::Timeout
+            | Self::Transport(_)
+            | Self::ProviderCoolingDown { .. }
+            | Self::ProviderQuotaExceeded { .. } => true,
+            Self::ProviderHttpStatus { status, .. } => {
+                matches!(*status, 401 | 403 | 408 | 425 | 429 | 500 | 502 | 503 | 504)
+            }
+            Self::InvalidRequest(_)
+            | Self::Unsupported(_)
+            | Self::Provider(_)
+            | Self::ProviderFallbackExhausted { .. }
+            | Self::InvalidResponse(_)
+            | Self::InvalidDigest(_) => false,
+        }
+    }
+
+    /// Résumé sans corps HTTP ni secret utilisable dans le journal de failover.
+    #[must_use]
+    pub fn safe_failure_code(&self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::Transport(_) => "transport",
+            Self::ProviderHttpStatus { status: 401, .. } => "HTTP 401",
+            Self::ProviderHttpStatus { status: 403, .. } => "HTTP 403",
+            Self::ProviderHttpStatus { status: 408, .. } => "HTTP 408",
+            Self::ProviderHttpStatus { status: 425, .. } => "HTTP 425",
+            Self::ProviderHttpStatus { status: 429, .. } => "HTTP 429",
+            Self::ProviderHttpStatus { status: 500, .. } => "HTTP 500",
+            Self::ProviderHttpStatus { status: 502, .. } => "HTTP 502",
+            Self::ProviderHttpStatus { status: 503, .. } => "HTTP 503",
+            Self::ProviderHttpStatus { status: 504, .. } => "HTTP 504",
+            Self::ProviderHttpStatus { .. } => "HTTP non admissible",
+            Self::InvalidRequest(_) => "requête invalide",
+            Self::Unsupported(_) => "capacité non prise en charge",
+            Self::Provider(_) => "erreur fournisseur non classée",
+            Self::ProviderFallbackExhausted { .. } => "chaîne fallback épuisée",
+            Self::ProviderCoolingDown { .. } => "cooldown actif",
+            Self::ProviderQuotaExceeded { quota, .. } if *quota == "RPM" => "quota RPM atteint",
+            Self::ProviderQuotaExceeded { .. } => "quota TPM atteint",
+            Self::InvalidResponse(_) => "réponse invalide",
+            Self::InvalidDigest(_) => "digest invalide",
+        }
+    }
 }
 
 /// Types de contenu prévus par le contrat Nemo Digest v2.
@@ -430,7 +595,9 @@ impl TopicSuggestionDraft {
         allowed_topic_ids: &[String],
     ) -> Result<Self, LlmError> {
         if raw_json.len() > MAX_DIGEST_RESPONSE_BYTES {
-            return Err(LlmError::InvalidResponse("réponse de suggestions supérieure à la limite autorisée".to_owned()));
+            return Err(LlmError::InvalidResponse(
+                "réponse de suggestions supérieure à la limite autorisée".to_owned(),
+            ));
         }
         let draft: Self = serde_json::from_str(raw_json).map_err(|error| {
             LlmError::InvalidResponse(format!("JSON de suggestions non conforme : {error}"))
@@ -461,13 +628,15 @@ impl TopicSuggestionDraft {
         for (index, suggestion) in self.suggestions.iter().enumerate() {
             if suggestion.topic_id.is_some() == suggestion.new_topic_label.is_some() {
                 return Err(LlmError::InvalidResponse(format!(
-                    "la suggestion {} doit désigner un topic existant ou un nouveau label", index + 1
+                    "la suggestion {} doit désigner un topic existant ou un nouveau label",
+                    index + 1
                 )));
             }
             if let Some(topic_id) = suggestion.topic_id.as_deref() {
                 if !allowed.contains(topic_id) {
                     return Err(LlmError::InvalidResponse(format!(
-                        "la suggestion {} référence un topic hors du cours autorisé", index + 1
+                        "la suggestion {} référence un topic hors du cours autorisé",
+                        index + 1
                     )));
                 }
                 if !unique_targets.insert(format!("id:{topic_id}")) {
@@ -482,7 +651,8 @@ impl TopicSuggestionDraft {
                     || label.chars().any(char::is_control)
                 {
                     return Err(LlmError::InvalidResponse(format!(
-                        "label invalide dans la suggestion {}", index + 1
+                        "label invalide dans la suggestion {}",
+                        index + 1
                     )));
                 }
                 if !unique_targets.insert(format!("label:{}", label.trim().to_lowercase())) {
@@ -493,24 +663,35 @@ impl TopicSuggestionDraft {
             }
             if !suggestion.confidence.is_finite() || !(0.0..=1.0).contains(&suggestion.confidence) {
                 return Err(LlmError::InvalidResponse(format!(
-                    "confiance invalide dans la suggestion {}", index + 1
+                    "confiance invalide dans la suggestion {}",
+                    index + 1
                 )));
             }
             if suggestion.reason.trim().is_empty()
                 || suggestion.reason.chars().count() > MAX_TOPIC_SUGGESTION_REASON_CHARS
-                || suggestion.reason.chars().any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+                || suggestion.reason.chars().any(|character| {
+                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+                })
             {
                 return Err(LlmError::InvalidResponse(format!(
-                    "raison vide ou trop longue dans la suggestion {}", index + 1
+                    "raison vide ou trop longue dans la suggestion {}",
+                    index + 1
                 )));
             }
-            if suggestion.evidence.is_empty() || suggestion.evidence.len() > MAX_TOPIC_SUGGESTION_EVIDENCE {
+            if suggestion.evidence.is_empty()
+                || suggestion.evidence.len() > MAX_TOPIC_SUGGESTION_EVIDENCE
+            {
                 return Err(LlmError::InvalidResponse(format!(
-                    "la suggestion {} doit avoir entre 1 et {MAX_TOPIC_SUGGESTION_EVIDENCE} preuves", index + 1
+                    "la suggestion {} doit avoir entre 1 et {MAX_TOPIC_SUGGESTION_EVIDENCE} preuves",
+                    index + 1
                 )));
             }
             for evidence in &suggestion.evidence {
-                validate_evidence(&format!("topic-suggestion-{}", index + 1), evidence, &source_map)?;
+                validate_evidence(
+                    &format!("topic-suggestion-{}", index + 1),
+                    evidence,
+                    &source_map,
+                )?;
             }
         }
         Ok(())
@@ -611,24 +792,25 @@ fn validate_item(
 fn validate_v2_pedagogy(item: &DigestItem) -> Result<(), LlmError> {
     if item.purposes.is_empty() || item.purposes.len() > 5 {
         return Err(LlmError::InvalidDigest(format!(
-            "l'élément `{}` doit déclarer entre 1 et 5 finalités pédagogiques", item.id
+            "l'élément `{}` doit déclarer entre 1 et 5 finalités pédagogiques",
+            item.id
         )));
     }
     let mut purposes = HashSet::with_capacity(item.purposes.len());
     if item.purposes.iter().any(|purpose| !purposes.insert(*purpose)) {
         return Err(LlmError::InvalidDigest(format!(
-            "finalité pédagogique dupliquée pour l'élément `{}`", item.id
+            "finalité pédagogique dupliquée pour l'élément `{}`",
+            item.id
         )));
     }
     if item.importance.is_none() {
         return Err(LlmError::InvalidDigest(format!(
-            "importance pédagogique absente pour l'élément `{}`", item.id
+            "importance pédagogique absente pour l'élément `{}`",
+            item.id
         )));
     }
     let presentation = item.presentation.as_ref().ok_or_else(|| {
-        LlmError::InvalidDigest(format!(
-            "objet presentation absent pour l'élément `{}`", item.id
-        ))
+        LlmError::InvalidDigest(format!("objet presentation absent pour l'élément `{}`", item.id))
     })?;
     for (field, value, max_chars) in [
         ("compact", presentation.compact.as_deref(), 4_000_usize),
@@ -637,10 +819,13 @@ fn validate_v2_pedagogy(item: &DigestItem) -> Result<(), LlmError> {
         if let Some(value) = value {
             if value.trim().is_empty()
                 || value.chars().count() > max_chars
-                || value.chars().any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+                || value.chars().any(|character| {
+                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+                })
             {
                 return Err(LlmError::InvalidDigest(format!(
-                    "représentation {field} vide, trop longue ou contenant des caractères de contrôle pour `{}`", item.id
+                    "représentation {field} vide, trop longue ou contenant des caractères de contrôle pour `{}`",
+                    item.id
                 )));
             }
         }
@@ -687,9 +872,10 @@ fn validate_evidence(
         (Some(page), None, None) if page > 0 && source.page_numbers.contains(&page) => Ok(()),
         (None, Some(start), Some(end))
             if start < end
-                && source.time_ranges.iter().any(|range| {
-                    start >= range.start_ms && end <= range.end_ms
-                }) =>
+                && source
+                    .time_ranges
+                    .iter()
+                    .any(|range| start >= range.start_ms && end <= range.end_ms) =>
         {
             Ok(())
         }
@@ -700,11 +886,9 @@ fn validate_evidence(
             "page {page} absente de la ressource `{}`",
             evidence.resource_id
         ))),
-        (None, Some(start), Some(end)) if start >= end => {
-            Err(LlmError::InvalidDigest(format!(
-                "intervalle temporel invalide dans la preuve de `{item_id}`"
-            )))
-        }
+        (None, Some(start), Some(end)) if start >= end => Err(LlmError::InvalidDigest(format!(
+            "intervalle temporel invalide dans la preuve de `{item_id}`"
+        ))),
         (None, Some(_), Some(_)) => Err(LlmError::InvalidDigest(format!(
             "intervalle temporel hors source dans la preuve de `{item_id}`"
         ))),
@@ -771,17 +955,13 @@ mod tests {
         text_source.time_ranges.clear();
         text_source.allow_resource_only = true;
         text_source.text_chunks = vec!["un extrait exact du fichier texte".to_owned()];
-        let mut value: Value = serde_json::from_str(&valid_json()).map_err(|error| {
-            LlmError::InvalidDigest(error.to_string())
-        })?;
+        let mut value: Value = serde_json::from_str(&valid_json())
+            .map_err(|error| LlmError::InvalidDigest(error.to_string()))?;
         let evidence = value["items"][0]["evidence"][0]
             .as_object_mut()
             .ok_or_else(|| LlmError::InvalidDigest("preuve de test absente".to_owned()))?;
         evidence.remove("page_number");
-        evidence.insert(
-            "quote_or_excerpt".to_owned(),
-            Value::String("extrait exact".to_owned()),
-        );
+        evidence.insert("quote_or_excerpt".to_owned(), Value::String("extrait exact".to_owned()));
         let draft = DigestDraft::parse_and_validate(&value.to_string(), &[text_source])?;
         assert_eq!(draft.items.len(), 1);
         Ok(())
@@ -794,34 +974,28 @@ mod tests {
         text_source.time_ranges.clear();
         text_source.allow_resource_only = true;
         text_source.text_chunks = vec!["contenu réellement présent".to_owned()];
-        let mut value: Value = serde_json::from_str(&valid_json()).map_err(|error| {
-            LlmError::InvalidDigest(error.to_string())
-        })?;
+        let mut value: Value = serde_json::from_str(&valid_json())
+            .map_err(|error| LlmError::InvalidDigest(error.to_string()))?;
         let evidence = value["items"][0]["evidence"][0]
             .as_object_mut()
             .ok_or_else(|| LlmError::InvalidDigest("preuve de test absente".to_owned()))?;
         evidence.remove("page_number");
-        evidence.insert(
-            "quote_or_excerpt".to_owned(),
-            Value::String("citation inventée".to_owned()),
-        );
+        evidence
+            .insert("quote_or_excerpt".to_owned(), Value::String("citation inventée".to_owned()));
         assert!(DigestDraft::parse_and_validate(&value.to_string(), &[text_source]).is_err());
         Ok(())
     }
 
     #[test]
     fn rejects_resource_only_quote_for_paged_sources() -> Result<(), LlmError> {
-        let mut value: Value = serde_json::from_str(&valid_json()).map_err(|error| {
-            LlmError::InvalidDigest(error.to_string())
-        })?;
+        let mut value: Value = serde_json::from_str(&valid_json())
+            .map_err(|error| LlmError::InvalidDigest(error.to_string()))?;
         let evidence = value["items"][0]["evidence"][0]
             .as_object_mut()
             .ok_or_else(|| LlmError::InvalidDigest("preuve de test absente".to_owned()))?;
         evidence.remove("page_number");
-        evidence.insert(
-            "quote_or_excerpt".to_owned(),
-            Value::String("extrait sans page".to_owned()),
-        );
+        evidence
+            .insert("quote_or_excerpt".to_owned(), Value::String("extrait sans page".to_owned()));
         assert!(DigestDraft::parse_and_validate(&value.to_string(), &[source()]).is_err());
         Ok(())
     }
@@ -857,7 +1031,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_time_ranges_and_unlocated_evidence() -> Result<(), Box<dyn std::error::Error>> {
+    fn rejects_invalid_time_ranges_and_unlocated_evidence() -> Result<(), Box<dyn std::error::Error>>
+    {
         let invalid = serde_json::json!({
             "schema_version": 1,
             "items": [{
@@ -919,31 +1094,64 @@ mod tests {
         let draft = parsed.ok();
         assert_eq!(draft.as_ref().map(|value| value.schema_version), Some(2));
         assert_eq!(draft.as_ref().map(|value| value.items[0].purposes.len()), Some(2));
-        assert_eq!(draft.as_ref().and_then(|value| value.items[0].importance), Some(DigestImportance::Essential));
-        assert_eq!(draft.as_ref().and_then(|value| value.items[0].presentation.as_ref()).and_then(|value| value.compact.as_deref()), Some("Définition condensée."));
-        assert_eq!(draft.as_ref().map(|value| value.items[0].content.as_str()), Some("Une définition issue du support."));
+        assert_eq!(
+            draft.as_ref().and_then(|value| value.items[0].importance),
+            Some(DigestImportance::Essential)
+        );
+        assert_eq!(
+            draft
+                .as_ref()
+                .and_then(|value| value.items[0].presentation.as_ref())
+                .and_then(|value| value.compact.as_deref()),
+            Some("Définition condensée.")
+        );
+        assert_eq!(
+            draft.as_ref().map(|value| value.items[0].content.as_str()),
+            Some("Une définition issue du support.")
+        );
         let serialized = draft.as_ref().and_then(|value| serde_json::to_value(value).ok());
-        assert_eq!(serialized.as_ref().and_then(|value| value["items"][0]["presentation"]["detailed"].as_str()), None);
-        assert!(serialized.as_ref().is_some_and(|value| value["items"][0]["presentation"].get("detailed").is_some_and(Value::is_null)));
+        assert_eq!(
+            serialized
+                .as_ref()
+                .and_then(|value| value["items"][0]["presentation"]["detailed"].as_str()),
+            None
+        );
+        assert!(serialized.as_ref().is_some_and(|value| {
+            value["items"][0]["presentation"].get("detailed").is_some_and(Value::is_null)
+        }));
     }
 
     #[test]
     fn v2_digest_requires_non_empty_unique_purposes_importance_and_presentation() {
         let mut missing_purpose: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
         missing_purpose["items"][0]["purposes"] = serde_json::json!([]);
-        assert!(DigestDraft::parse_and_validate(&missing_purpose.to_string(), &[source()]).is_err());
+        assert!(
+            DigestDraft::parse_and_validate(&missing_purpose.to_string(), &[source()]).is_err()
+        );
 
         let mut duplicate_purpose: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
         duplicate_purpose["items"][0]["purposes"] = serde_json::json!(["apply", "apply"]);
-        assert!(DigestDraft::parse_and_validate(&duplicate_purpose.to_string(), &[source()]).is_err());
+        assert!(
+            DigestDraft::parse_and_validate(&duplicate_purpose.to_string(), &[source()]).is_err()
+        );
 
         let mut missing_importance: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
-        let _ = missing_importance["items"][0].as_object_mut().and_then(|item| item.remove("importance"));
-        assert!(DigestDraft::parse_and_validate(&missing_importance.to_string(), &[source()]).is_err());
+        let _ = missing_importance["items"][0]
+            .as_object_mut()
+            .and_then(|item| item.remove("importance"));
+        assert!(
+            DigestDraft::parse_and_validate(&missing_importance.to_string(), &[source()]).is_err()
+        );
 
-        let mut missing_presentation: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
-        let _ = missing_presentation["items"][0].as_object_mut().and_then(|item| item.remove("presentation"));
-        assert!(DigestDraft::parse_and_validate(&missing_presentation.to_string(), &[source()]).is_err());
+        let mut missing_presentation: Value =
+            serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
+        let _ = missing_presentation["items"][0]
+            .as_object_mut()
+            .and_then(|item| item.remove("presentation"));
+        assert!(
+            DigestDraft::parse_and_validate(&missing_presentation.to_string(), &[source()])
+                .is_err()
+        );
 
         let mut empty_variant: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
         empty_variant["items"][0]["presentation"]["compact"] = serde_json::json!("  ");
@@ -954,15 +1162,24 @@ mod tests {
     fn v2_digest_rejects_invalid_importance_and_oversized_variants() {
         let mut invalid_importance: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
         invalid_importance["items"][0]["importance"] = serde_json::json!("critical");
-        assert!(DigestDraft::parse_and_validate(&invalid_importance.to_string(), &[source()]).is_err());
+        assert!(
+            DigestDraft::parse_and_validate(&invalid_importance.to_string(), &[source()]).is_err()
+        );
 
         let mut oversized_compact: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
-        oversized_compact["items"][0]["presentation"]["compact"] = serde_json::json!("x".repeat(4_001));
-        assert!(DigestDraft::parse_and_validate(&oversized_compact.to_string(), &[source()]).is_err());
+        oversized_compact["items"][0]["presentation"]["compact"] =
+            serde_json::json!("x".repeat(4_001));
+        assert!(
+            DigestDraft::parse_and_validate(&oversized_compact.to_string(), &[source()]).is_err()
+        );
 
-        let mut unknown_presentation_field: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
+        let mut unknown_presentation_field: Value =
+            serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
         unknown_presentation_field["items"][0]["presentation"]["font_size"] = serde_json::json!(12);
-        assert!(DigestDraft::parse_and_validate(&unknown_presentation_field.to_string(), &[source()]).is_err());
+        assert!(
+            DigestDraft::parse_and_validate(&unknown_presentation_field.to_string(), &[source()])
+                .is_err()
+        );
     }
 
     #[test]
@@ -978,7 +1195,10 @@ mod tests {
             "revision_checklist",
         ] {
             value["items"][0]["kind"] = serde_json::json!(kind);
-            assert!(DigestDraft::parse_and_validate(&value.to_string(), &[source()]).is_ok(), "kind invalide : {kind}");
+            assert!(
+                DigestDraft::parse_and_validate(&value.to_string(), &[source()]).is_ok(),
+                "kind invalide : {kind}"
+            );
         }
         value["items"][0]["kind"] = serde_json::json!("unknown_element");
         assert!(DigestDraft::parse_and_validate(&value.to_string(), &[source()]).is_err());
@@ -1016,7 +1236,8 @@ mod tests {
     fn rejects_approved_state_and_unknown_fields_from_the_model() {
         let approved = valid_json().replace("needs_review", "approved");
         assert!(DigestDraft::parse_and_validate(&approved, &[source()]).is_err());
-        let unknown = valid_json().replace("\"schema_version\":1", "\"schema_version\":1,\"accepted\":true");
+        let unknown =
+            valid_json().replace("\"schema_version\":1", "\"schema_version\":1,\"accepted\":true");
         assert!(DigestDraft::parse_and_validate(&unknown, &[source()]).is_err());
     }
 
@@ -1036,15 +1257,39 @@ mod tests {
         let schema = digest_schema();
         assert!(schema.is_ok());
         let schema = schema.ok();
-        assert_eq!(schema.as_ref().and_then(|value| value["properties"]["schema_version"]["const"].as_u64()), Some(2));
-        assert_eq!(schema.as_ref().and_then(|value| value["$defs"]["item"]["properties"]["purposes"]["minItems"].as_u64()), Some(1));
-        assert_eq!(schema.as_ref().and_then(|value| value["$defs"]["item"]["properties"]["presentation"]["required"][0].as_str()), Some("compact"));
+        assert_eq!(
+            schema
+                .as_ref()
+                .and_then(|value| value["properties"]["schema_version"]["const"].as_u64()),
+            Some(2)
+        );
+        assert_eq!(
+            schema.as_ref().and_then(|value| {
+                value["$defs"]["item"]["properties"]["purposes"]["minItems"].as_u64()
+            }),
+            Some(1)
+        );
+        assert_eq!(
+            schema.as_ref().and_then(|value| value["$defs"]["item"]["properties"]["presentation"]
+                ["required"][0]
+                .as_str()),
+            Some("compact")
+        );
+    }
+
+    #[test]
+    fn structured_response_without_profile_id_remains_backward_compatible() {
+        let raw = r#"{"provider_id":"openai","model":"model-a","output_text":"{}","raw_response":null,"usage":null}"#;
+        let parsed = serde_json::from_str::<StructuredResponse>(raw);
+        assert!(parsed.as_ref().is_ok_and(|response| response.provider_profile_id.is_none()));
+        assert!(parsed.is_ok_and(|response| response.validate_for("openai", "model-a").is_ok()));
     }
 
     #[test]
     fn provider_response_must_match_requested_identity_and_size() {
         let response = StructuredResponse {
             provider_id: "ollama".to_owned(),
+            provider_profile_id: None,
             model: "gemma-local".to_owned(),
             output_text: "{}".to_owned(),
             raw_response: None,
@@ -1103,12 +1348,17 @@ mod tests {
                     "quote_or_excerpt": "régularisation L2 réduit le surapprentissage"
                 }]
             }]
-        }).to_string();
+        })
+        .to_string();
         assert!(TopicSuggestionDraft::parse_and_validate(&valid, &sources, &allowed).is_ok());
         let unknown = valid.replace("topic-1", "topic-unknown");
         assert!(TopicSuggestionDraft::parse_and_validate(&unknown, &sources, &allowed).is_err());
-        let fabricated_quote = valid.replace("régularisation L2 réduit le surapprentissage", "texte inventé");
-        assert!(TopicSuggestionDraft::parse_and_validate(&fabricated_quote, &sources, &allowed).is_err());
+        let fabricated_quote =
+            valid.replace("régularisation L2 réduit le surapprentissage", "texte inventé");
+        assert!(
+            TopicSuggestionDraft::parse_and_validate(&fabricated_quote, &sources, &allowed)
+                .is_err()
+        );
     }
 
     #[test]
@@ -1141,10 +1391,15 @@ mod tests {
                 "topic_id": "topic-1", "new_topic_label": "Autre notion", "confidence": 0.8,
                 "reason": "Cible ambiguë.", "evidence": evidence
             }]
-        }).to_string();
-        assert!(TopicSuggestionDraft::parse_and_validate(
-            &both_targets, &sources, &["topic-1".to_owned()],
-        ).is_err());
+        })
+        .to_string();
+        assert!(
+            TopicSuggestionDraft::parse_and_validate(
+                &both_targets,
+                &sources,
+                &["topic-1".to_owned()],
+            )
+            .is_err()
+        );
     }
-
 }

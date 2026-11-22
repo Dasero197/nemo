@@ -1,16 +1,15 @@
 use crate::CoreResult;
 use nemo_domain::{
     AcademicYear, Course, CourseId, JobId, JobState, Material, MaterialId, ProcessingJob,
-    ProcessingRun, ReviewIteration, ReviewIterationId, Session, SessionId, Topic, TopicId,
-    TopicRelation, TopicSuggestion, TopicSuggestionId, TopicSuggestionReviewAction,
-    TopicSuggestionState, QuestionId, QuestionVersionId, QuizQuestion, QuestionVersion,
-    QuestionPayload, QuestionState, QuestionVersionState, QuestionVersionReviewAction, QuizPlanId, QuizSessionId, YearId,
+    ProcessingRun, QuestionId, QuestionPayload, QuestionState, QuestionVersion, QuestionVersionId,
+    QuestionVersionReviewAction, QuestionVersionState, QuizPlanId, QuizQuestion, QuizSessionId,
+    ReviewIteration, ReviewIterationId, Session, SessionId, Topic, TopicId, TopicRelation,
+    TopicSuggestion, TopicSuggestionId, TopicSuggestionReviewAction, TopicSuggestionState, YearId,
+};
+use nemo_quiz::{
+    GradedAnswer, QuizAnswer, QuizHistorySnapshot, QuizPlanRecord, QuizSession, QuizSessionDetails,
 };
 use serde::Serialize;
-use nemo_quiz::{
-    GradedAnswer, QuizAnswer, QuizHistorySnapshot, QuizPlanRecord, QuizSession,
-    QuizSessionDetails,
-};
 
 /// Référence typée enregistrée dans l'historique de navigation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -137,9 +136,18 @@ pub trait TopicRepository: Send + Sync {
     fn create_topic_relation(&self, relation: &TopicRelation) -> CoreResult<()>;
     fn list_topic_relations(&self, topic_id: TopicId) -> CoreResult<Vec<TopicRelation>>;
     fn attach_topic_to_session(&self, topic_id: TopicId, session_id: SessionId) -> CoreResult<()>;
-    fn detach_topic_from_session(&self, topic_id: TopicId, session_id: SessionId) -> CoreResult<()>;
-    fn attach_topic_to_material(&self, topic_id: TopicId, material_id: MaterialId) -> CoreResult<()>;
-    fn detach_topic_from_material(&self, topic_id: TopicId, material_id: MaterialId) -> CoreResult<()>;
+    fn detach_topic_from_session(&self, topic_id: TopicId, session_id: SessionId)
+    -> CoreResult<()>;
+    fn attach_topic_to_material(
+        &self,
+        topic_id: TopicId,
+        material_id: MaterialId,
+    ) -> CoreResult<()>;
+    fn detach_topic_from_material(
+        &self,
+        topic_id: TopicId,
+        material_id: MaterialId,
+    ) -> CoreResult<()>;
     /// Persiste un run d'assistance et ses propositions validées dans une transaction.
     #[allow(clippy::too_many_arguments)]
     fn create_topic_suggestion_run(
@@ -221,12 +229,20 @@ pub trait QuizRepository: Send + Sync {
     fn create_quiz_session(&self, session: &QuizSession) -> CoreResult<QuizSessionDetails>;
     fn get_quiz_session(&self, id: QuizSessionId) -> CoreResult<Option<QuizSessionDetails>>;
     /// Enregistre une réponse une seule fois et la corrige depuis la version figée du plan.
-    fn record_quiz_answer(&self, session_id: QuizSessionId, answer: &QuizAnswer) -> CoreResult<GradedAnswer>;
+    fn record_quiz_answer(
+        &self,
+        session_id: QuizSessionId,
+        answer: &QuizAnswer,
+    ) -> CoreResult<GradedAnswer>;
     /// Termine atomiquement la session après réception de toutes les réponses.
     fn complete_quiz_session(&self, id: QuizSessionId) -> CoreResult<QuizSessionDetails>;
     /// Abandonne une session en cours sans l'inclure dans les statistiques de performance.
     fn abandon_quiz_session(&self, id: QuizSessionId) -> CoreResult<QuizSession>;
-    fn list_quiz_sessions(&self, course_id: Option<CourseId>, limit: usize) -> CoreResult<Vec<QuizSession>>;
+    fn list_quiz_sessions(
+        &self,
+        course_id: Option<CourseId>,
+        limit: usize,
+    ) -> CoreResult<Vec<QuizSession>>;
     /// Reconstruit les agrégats uniquement depuis les réponses des sessions terminées.
     fn quiz_history(&self, course_id: CourseId) -> CoreResult<QuizHistorySnapshot>;
 }
@@ -245,9 +261,28 @@ pub trait ReviewIterationRepository: Send + Sync {
 }
 
 /// Contrat agrégé consommé par les cas d'usage.
-pub trait NemoRepository: AcademicRepository + ContextRepository + MaterialRepository + TopicRepository + QuestionRepository + QuizRepository + ReviewIterationRepository + ProcessingJobRepository {}
-impl<T> NemoRepository for T where T: AcademicRepository + ContextRepository + MaterialRepository + TopicRepository + QuestionRepository + QuizRepository + ReviewIterationRepository + ProcessingJobRepository {}
-
+pub trait NemoRepository:
+    AcademicRepository
+    + ContextRepository
+    + MaterialRepository
+    + TopicRepository
+    + QuestionRepository
+    + QuizRepository
+    + ReviewIterationRepository
+    + ProcessingJobRepository
+{
+}
+impl<T> NemoRepository for T where
+    T: AcademicRepository
+        + ContextRepository
+        + MaterialRepository
+        + TopicRepository
+        + QuestionRepository
+        + QuizRepository
+        + ReviewIterationRepository
+        + ProcessingJobRepository
+{
+}
 
 /// Port de persistance des jobs et de leurs tentatives immuables.
 pub trait ProcessingJobRepository: Send + Sync {
@@ -271,10 +306,17 @@ pub trait ProcessingJobRepository: Send + Sync {
     fn list_processing_runs(&self, job_id: JobId) -> CoreResult<Vec<ProcessingRun>>;
 
     /// Démarre une tentative et crée son run dans une seule transaction.
-    fn start_processing_attempt(
+    fn start_processing_attempt(&self, job: &ProcessingJob, run: &ProcessingRun) -> CoreResult<()>;
+
+    /// Augmente explicitement le plafond d'un job échoué/interrompu après contrôle
+    /// optimiste de son état, de son compteur et de son ancien plafond.
+    fn extend_processing_job_attempt_limit(
         &self,
-        job: &ProcessingJob,
-        run: &ProcessingRun,
+        job_id: JobId,
+        expected_state: JobState,
+        expected_attempt_count: u32,
+        expected_max_attempts: u32,
+        new_max_attempts: u32,
     ) -> CoreResult<()>;
 
     /// Persiste une transition/progression ; si un run est fourni, sa finalisation

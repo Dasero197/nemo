@@ -19,16 +19,17 @@ use std::{
 };
 
 use axum::{
-    body::{to_bytes, Body},
+    Json, Router,
+    body::{Body, to_bytes},
     extract::{DefaultBodyLimit, State},
-    http::{header, HeaderMap, HeaderValue, Response, StatusCode},
+    http::{HeaderMap, HeaderValue, Response, StatusCode, header},
     response::IntoResponse,
     routing::{get, post},
-    Json, Router,
 };
+use chrono::Utc;
+use http_body_util::BodyExt;
 use nemo_app::{NemoApp, QuizAnswer, QuizSessionState};
 use nemo_domain::{QuestionType, QuizSessionId};
-use http_body_util::BodyExt;
 use qrcode::QrCode;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -37,10 +38,9 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     process::{Child, Command as TokioCommand},
-    sync::{watch, Mutex},
+    sync::{Mutex, watch},
 };
 use uuid::Uuid;
-use chrono::Utc;
 
 pub const DEFAULT_WEB_TTL_MINUTES: u64 = 30;
 pub const MAX_WEB_TTL_MINUTES: u64 = 1_440;
@@ -60,10 +60,7 @@ pub struct WebQuizOptions {
 
 impl Default for WebQuizOptions {
     fn default() -> Self {
-        Self {
-            lan: false,
-            ttl_minutes: DEFAULT_WEB_TTL_MINUTES,
-        }
+        Self { lan: false, ttl_minutes: DEFAULT_WEB_TTL_MINUTES }
     }
 }
 
@@ -173,7 +170,9 @@ pub enum WebUploadError {
     NoUpload,
     #[error("impossible de créer l'espace temporaire pour le fichier : {0}")]
     Temporary(String),
-    #[error("cloudflared est absent du PATH ; installe-le depuis https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/")]
+    #[error(
+        "cloudflared est absent du PATH ; installe-le depuis https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/"
+    )]
     CloudflaredMissing,
     #[error("impossible de démarrer Quick Tunnel Cloudflare : {0}")]
     TunnelStart(String),
@@ -246,11 +245,7 @@ pub fn receive_file_over_lan(
     })?;
 
     let path = staging_directory.join(&original_name);
-    Ok(UploadedFile {
-        path,
-        original_name,
-        _temporary_directory: temporary_directory,
-    })
+    Ok(UploadedFile { path, original_name, _temporary_directory: temporary_directory })
 }
 
 struct BoundWebQuizServer {
@@ -271,22 +266,17 @@ impl BoundWebQuizServer {
         let app = Arc::new(app);
         let app_for_lookup = Arc::clone(&app);
         let reference = session_reference.to_owned();
-        let details = tokio::task::spawn_blocking(move || {
-            app_for_lookup.show_quiz_session(&reference)
-        })
-        .await
-        .map_err(|error| WebQuizError::Runtime(error.to_string()))?
-        .map_err(|error| WebQuizError::App(error.to_string()))?;
+        let details =
+            tokio::task::spawn_blocking(move || app_for_lookup.show_quiz_session(&reference))
+                .await
+                .map_err(|error| WebQuizError::Runtime(error.to_string()))?
+                .map_err(|error| WebQuizError::App(error.to_string()))?;
         if details.session.state != QuizSessionState::InProgress {
             return Err(WebQuizError::SessionNotInProgress);
         }
         let session_id = details.session.id;
         let token = Uuid::new_v4().to_string();
-        let advertised_ip = if options.lan {
-            Some(detect_lan_ipv4()?)
-        } else {
-            None
-        };
+        let advertised_ip = if options.lan { Some(detect_lan_ipv4()?) } else { None };
         let bind_ip = advertised_ip.unwrap_or(Ipv4Addr::LOCALHOST);
         let listener = TcpListener::bind(SocketAddr::from((bind_ip, 0))).await?;
         let port = listener.local_addr()?.port();
@@ -304,13 +294,7 @@ impl BoundWebQuizServer {
         });
         let router = build_router(state);
 
-        Ok(Self {
-            listener,
-            router,
-            access_url,
-            shutdown_receiver,
-            expires_at,
-        })
+        Ok(Self { listener, router, access_url, shutdown_receiver, expires_at })
     }
 
     fn access_url(&self) -> &str {
@@ -326,10 +310,7 @@ impl BoundWebQuizServer {
     }
 }
 
-async fn wait_for_shutdown(
-    mut shutdown_receiver: watch::Receiver<bool>,
-    expires_at: Instant,
-) {
+async fn wait_for_shutdown(mut shutdown_receiver: watch::Receiver<bool>, expires_at: Instant) {
     let expires_at = tokio::time::Instant::from_std(expires_at);
     tokio::select! {
         _ = tokio::time::sleep_until(expires_at) => {},
@@ -350,7 +331,10 @@ struct BoundDeviceUpload {
 }
 
 impl BoundDeviceUpload {
-    async fn bind(staging_directory: &Path, transport: DeviceUploadTransport) -> Result<Self, WebUploadError> {
+    async fn bind(
+        staging_directory: &Path,
+        transport: DeviceUploadTransport,
+    ) -> Result<Self, WebUploadError> {
         let advertised_ip = if transport == DeviceUploadTransport::CloudflareQuickTunnel {
             Ipv4Addr::LOCALHOST
         } else {
@@ -372,14 +356,7 @@ impl BoundDeviceUpload {
             uploaded_name: Mutex::new(None),
         });
         let router = build_upload_router(Arc::clone(&state));
-        Ok(Self {
-            listener,
-            router,
-            access_url,
-            state,
-            shutdown_receiver,
-            expires_at,
-        })
+        Ok(Self { listener, router, access_url, state, shutdown_receiver, expires_at })
     }
 
     fn access_url(&self) -> &str {
@@ -396,12 +373,7 @@ impl BoundDeviceUpload {
         axum::serve(self.listener, self.router)
             .with_graceful_shutdown(wait_for_shutdown(self.shutdown_receiver, self.expires_at))
             .await?;
-        state
-            .uploaded_name
-            .lock()
-            .await
-            .take()
-            .ok_or(WebUploadError::NoUpload)
+        state.uploaded_name.lock().await.take().ok_or(WebUploadError::NoUpload)
     }
 }
 
@@ -410,13 +382,11 @@ struct StartedCloudflareTunnel {
     child: Child,
 }
 
-async fn start_cloudflare_quick_tunnel(port: u16) -> Result<StartedCloudflareTunnel, WebUploadError> {
+async fn start_cloudflare_quick_tunnel(
+    port: u16,
+) -> Result<StartedCloudflareTunnel, WebUploadError> {
     let mut child = TokioCommand::new("cloudflared")
-        .args([
-            "tunnel",
-            "--no-autoupdate",
-            "--url",
-        ])
+        .args(["tunnel", "--no-autoupdate", "--url"])
         .arg(format!("http://127.0.0.1:{port}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -430,9 +400,10 @@ async fn start_cloudflare_quick_tunnel(port: u16) -> Result<StartedCloudflareTun
             }
         })?;
 
-    let stderr = child.stderr.take().ok_or_else(|| {
-        WebUploadError::TunnelStart("flux de diagnostic inaccessible".to_owned())
-    })?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| WebUploadError::TunnelStart("flux de diagnostic inaccessible".to_owned()))?;
     let mut lines = BufReader::new(stderr).lines();
     let url_result = tokio::time::timeout(Duration::from_secs(30), async {
         while let Ok(Some(line)) = lines.next_line().await {
@@ -469,9 +440,7 @@ fn extract_trycloudflare_url(line: &str) -> Option<String> {
     let candidate = tail[..end].trim_end_matches(|character: char| {
         matches!(character, '.' | ',' | ';' | ':' | '"' | '\'' | ')' | ']')
     });
-    candidate
-        .contains(".trycloudflare.com")
-        .then(|| candidate.to_owned())
+    candidate.contains(".trycloudflare.com").then(|| candidate.to_owned())
 }
 
 struct DeviceUploadState {
@@ -518,7 +487,10 @@ impl UploadApiError {
     }
 
     const fn expired() -> Self {
-        Self { status: StatusCode::GONE, message: "Le lien d'import a expiré. Relance la commande dans Nemo." }
+        Self {
+            status: StatusCode::GONE,
+            message: "Le lien d'import a expiré. Relance la commande dans Nemo.",
+        }
     }
 
     const fn conflict() -> Self {
@@ -530,21 +502,24 @@ impl UploadApiError {
     }
 
     const fn too_large() -> Self {
-        Self { status: StatusCode::PAYLOAD_TOO_LARGE, message: "Le fichier dépasse la limite de 512 Mio." }
+        Self {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            message: "Le fichier dépasse la limite de 512 Mio.",
+        }
     }
 
     const fn receive_failed() -> Self {
-        Self { status: StatusCode::INTERNAL_SERVER_ERROR, message: "Impossible de recevoir le fichier ; tu peux réessayer avec ce lien." }
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: "Impossible de recevoir le fichier ; tu peux réessayer avec ce lien.",
+        }
     }
 }
 
 impl IntoResponse for UploadApiError {
     fn into_response(self) -> Response<Body> {
-        let mut response = (
-            self.status,
-            Json(serde_json::json!({"error": self.message})),
-        )
-            .into_response();
+        let mut response =
+            (self.status, Json(serde_json::json!({"error": self.message}))).into_response();
         let _ = response
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -579,18 +554,14 @@ async fn receive_upload(
         .map_err(|_| UploadApiError::conflict())?;
 
     let destination = state.staging_directory.join(&file_name);
-    let mut output = match tokio_fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&destination)
-        .await
-    {
-        Ok(output) => output,
-        Err(_) => {
-            state.upload_state.store(0, Ordering::Release);
-            return Err(UploadApiError::receive_failed());
-        }
-    };
+    let mut output =
+        match tokio_fs::OpenOptions::new().write(true).create_new(true).open(&destination).await {
+            Ok(output) => output,
+            Err(_) => {
+                state.upload_state.store(0, Ordering::Release);
+                return Err(UploadApiError::receive_failed());
+            }
+        };
     let mut body = request.into_body();
     let mut bytes_received = 0_u64;
     let deadline = tokio::time::Instant::from_std(state.expires_at);
@@ -604,21 +575,14 @@ async fn receive_upload(
                 continue;
             };
             let chunk_size = u64::try_from(chunk.len()).map_err(|_| UploadApiError::too_large())?;
-            bytes_received = bytes_received
-                .checked_add(chunk_size)
-                .ok_or_else(UploadApiError::too_large)?;
+            bytes_received =
+                bytes_received.checked_add(chunk_size).ok_or_else(UploadApiError::too_large)?;
             if bytes_received > state.max_bytes {
                 return Err(UploadApiError::too_large());
             }
-            output
-                .write_all(&chunk)
-                .await
-                .map_err(|_| UploadApiError::receive_failed())?;
+            output.write_all(&chunk).await.map_err(|_| UploadApiError::receive_failed())?;
         }
-        output
-            .sync_all()
-            .await
-            .map_err(|_| UploadApiError::receive_failed())?;
+        output.sync_all().await.map_err(|_| UploadApiError::receive_failed())?;
         Ok::<(), UploadApiError>(())
     }
     .await;
@@ -644,10 +608,7 @@ async fn receive_upload(
         .into_response())
 }
 
-fn authorize_upload(
-    state: &DeviceUploadState,
-    headers: &HeaderMap,
-) -> Result<(), UploadApiError> {
+fn authorize_upload(state: &DeviceUploadState, headers: &HeaderMap) -> Result<(), UploadApiError> {
     if Instant::now() >= state.expires_at {
         return Err(UploadApiError::expired());
     }
@@ -793,30 +754,47 @@ impl ApiError {
     }
 
     const fn invalid_answer() -> Self {
-        Self { status: StatusCode::UNPROCESSABLE_ENTITY, message: "La réponse ne correspond pas à la question attendue." }
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            message: "La réponse ne correspond pas à la question attendue.",
+        }
     }
 
     const fn conflict() -> Self {
-        Self { status: StatusCode::CONFLICT, message: "Cette session de quiz n'accepte plus de réponse." }
+        Self {
+            status: StatusCode::CONFLICT,
+            message: "Cette session de quiz n'accepte plus de réponse.",
+        }
     }
 
     const fn bad_request() -> Self {
-        Self { status: StatusCode::BAD_REQUEST, message: "Le corps JSON de la réponse est invalide." }
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: "Le corps JSON de la réponse est invalide.",
+        }
     }
 
     const fn payload_too_large() -> Self {
-        Self { status: StatusCode::PAYLOAD_TOO_LARGE, message: "La réponse envoyée est trop volumineuse." }
+        Self {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            message: "La réponse envoyée est trop volumineuse.",
+        }
     }
 
     const fn internal() -> Self {
-        Self { status: StatusCode::INTERNAL_SERVER_ERROR, message: "Opération impossible pour cette session." }
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: "Opération impossible pour cette session.",
+        }
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response<Body> {
         let mut response = (self.status, Json(ErrorBody { error: self.message })).into_response();
-        let _ = response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        let _ = response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         response
     }
 }
@@ -835,10 +813,15 @@ async fn style_css() -> Response<Body> {
 
 fn asset_response(content_type: &'static str, content: impl Into<Body>) -> Response<Body> {
     let mut response = Response::new(content.into());
-    let _ = response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-    let _ = response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    let _ = response.headers_mut().insert("x-content-type-options", HeaderValue::from_static("nosniff"));
-    let _ = response.headers_mut().insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    let _ =
+        response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    let _ =
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let _ = response
+        .headers_mut()
+        .insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    let _ =
+        response.headers_mut().insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     let _ = response.headers_mut().insert(
         "content-security-policy",
         HeaderValue::from_static(
@@ -995,10 +978,12 @@ fn build_quiz_view(details: &nemo_app::QuizSessionDetails) -> QuizView {
             id: question.question_id.to_string(),
             question_type: question.payload.question_type,
             prompt: question.payload.prompt.clone(),
-            options: question.payload.options.iter().map(|option| QuizOptionView {
-                key: option.key.clone(),
-                text: option.text.clone(),
-            }).collect(),
+            options: question
+                .payload
+                .options
+                .iter()
+                .map(|option| QuizOptionView { key: option.key.clone(), text: option.text.clone() })
+                .collect(),
             answered: answered.contains(&question.question_id),
         })
         .collect::<Vec<_>>();
@@ -1029,7 +1014,8 @@ where
     T: Serialize,
 {
     let mut response = Json(value).into_response();
-    let _ = response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let _ =
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 
@@ -1040,26 +1026,23 @@ fn detect_lan_ipv4() -> io::Result<Ipv4Addr> {
     socket.connect((Ipv4Addr::new(192, 0, 2, 1), 80))?;
     match socket.local_addr()?.ip() {
         std::net::IpAddr::V4(address) if address.is_private() => Ok(address),
-        _ => Err(io::Error::new(io::ErrorKind::AddrNotAvailable, "aucune adresse IPv4 privée détectée pour le réseau local")),
+        _ => Err(io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            "aucune adresse IPv4 privée détectée pour le réseau local",
+        )),
     }
 }
 
 fn render_qr(url: &str) -> Result<String, WebQuizError> {
-    let terminal_width = std::env::var("COLUMNS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(80);
+    let terminal_width =
+        std::env::var("COLUMNS").ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(80);
     render_qr_for_width(url, terminal_width)
 }
 
 fn render_qr_for_width(url: &str, terminal_width: usize) -> Result<String, WebQuizError> {
     let code = QrCode::new(url.as_bytes()).map_err(|error| WebQuizError::Qr(error.to_string()))?;
     let horizontal_modules = if terminal_width >= 100 { 2 } else { 1 };
-    Ok(code
-        .render::<char>()
-        .quiet_zone(true)
-        .module_dimensions(horizontal_modules, 1)
-        .build())
+    Ok(code.render::<char>().quiet_zone(true).module_dimensions(horizontal_modules, 1).build())
 }
 
 #[cfg(test)]
@@ -1088,13 +1071,16 @@ mod tests {
         let course = app.create_course("Apprentissage automatique", None)?;
         app.use_reference(&course.id.short_ref())?;
         let topic = app.create_topic(
-            "Régularisation", Some(&course.id.short_ref()), None, Vec::new(), None,
+            "Régularisation",
+            Some(&course.id.short_ref()),
+            None,
+            Vec::new(),
+            None,
         )?;
         let source_path = directory.path().join("support.txt");
         std::fs::write(&source_path, "La régularisation L2 pénalise les coefficients élevés.")?;
-        let material = app.ingest_add(
-            &source_path, "professor_material", Some(&course.id.short_ref()), None,
-        )?;
+        let material =
+            app.ingest_add(&source_path, "professor_material", Some(&course.id.short_ref()), None)?;
         let options = match question_type {
             QuestionType::SingleChoice => vec![
                 nemo_app::QuestionOption::new("a", "Pénaliser les coefficients élevés", true)?,
@@ -1124,7 +1110,8 @@ mod tests {
                 Some("pénalise les coefficients élevés".to_owned()),
             )?],
         )?;
-        let (_question, version) = app.create_question_draft(payload, Some(&course.id.short_ref()))?;
+        let (_question, version) =
+            app.create_question_draft(payload, Some(&course.id.short_ref()))?;
         app.start_question_review_iteration(Some(&course.id.short_ref()))?;
         app.choose_review_iteration_item(&version.id.to_string(), "approve", None)?;
         app.confirm_review_iteration()?;
@@ -1229,53 +1216,46 @@ mod tests {
 
     #[test]
     fn uploaded_filenames_are_decoded_but_cannot_escape_the_staging_directory() {
-        assert_eq!(decode_upload_filename("rapport%20de%20TP%20%C3%A9t%C3%A9.pdf").ok().as_deref(),
-            Some("rapport de TP été.pdf"));
+        assert_eq!(
+            decode_upload_filename("rapport%20de%20TP%20%C3%A9t%C3%A9.pdf").ok().as_deref(),
+            Some("rapport de TP été.pdf")
+        );
         for invalid in ["", "%2e%2e%2Fsecret", "a%2Fb.pdf", "a%5Cb.pdf", "%00", "%ZZ"] {
-            assert!(decode_upload_filename(invalid).is_err(), "accepted invalid filename {invalid}");
+            assert!(
+                decode_upload_filename(invalid).is_err(),
+                "accepted invalid filename {invalid}"
+            );
         }
     }
 
     #[tokio::test]
-    async fn upload_api_requires_token_receives_one_file_and_stops_accepting_more() -> Result<(), Box<dyn Error>> {
+    async fn upload_api_requires_token_receives_one_file_and_stops_accepting_more()
+    -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let (router, state, mut shutdown_receiver) = upload_test_router(&directory, 100);
-        let unauthorized = call(
-            router.clone(),
-            build_upload_request(None, "rapport.pdf", Body::from("PDF"))?,
-        )
-        .await;
+        let unauthorized =
+            call(router.clone(), build_upload_request(None, "rapport.pdf", Body::from("PDF"))?)
+                .await;
         assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
         assert!(!directory.path().join("rapport.pdf").exists());
 
         let uploaded = call(
             router.clone(),
-            build_upload_request(
-                Some(TEST_TOKEN),
-                "rapport%20TP.pdf",
-                Body::from("contenu PDF"),
-            )?,
+            build_upload_request(Some(TEST_TOKEN), "rapport%20TP.pdf", Body::from("contenu PDF"))?,
         )
         .await;
         assert_eq!(uploaded.status(), StatusCode::CREATED);
         let response = read_json(uploaded).await?;
         assert_eq!(response["filename"], "rapport TP.pdf");
         assert_eq!(response["size_bytes"], 11);
-        assert_eq!(
-            std::fs::read(directory.path().join("rapport TP.pdf"))?,
-            b"contenu PDF"
-        );
+        assert_eq!(std::fs::read(directory.path().join("rapport TP.pdf"))?, b"contenu PDF");
         assert_eq!(state.upload_state.load(Ordering::Acquire), 2);
         shutdown_receiver.changed().await?;
         assert!(*shutdown_receiver.borrow());
 
         let second_upload = call(
             router,
-            build_upload_request(
-                Some(TEST_TOKEN),
-                "second.pdf",
-                Body::from("autre contenu"),
-            )?,
+            build_upload_request(Some(TEST_TOKEN), "second.pdf", Body::from("autre contenu"))?,
         )
         .await;
         assert_eq!(second_upload.status(), StatusCode::CONFLICT);
@@ -1284,31 +1264,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_upload_is_removed_and_the_same_link_can_be_retried() -> Result<(), Box<dyn Error>> {
+    async fn oversized_upload_is_removed_and_the_same_link_can_be_retried()
+    -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let (router, state, _shutdown_receiver) = upload_test_router(&directory, 4);
         let oversized = call(
             router.clone(),
-            build_upload_request(
-                Some(TEST_TOKEN),
-                "audio.wav",
-                Body::from("12345"),
-            )?,
+            build_upload_request(Some(TEST_TOKEN), "audio.wav", Body::from("12345"))?,
         )
         .await;
         assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert!(!directory.path().join("audio.wav").exists());
         assert_eq!(state.upload_state.load(Ordering::Acquire), 0);
 
-        let retry = call(
-            router,
-            build_upload_request(
-                Some(TEST_TOKEN),
-                "audio.wav",
-                Body::from("1234"),
-            )?,
-        )
-        .await;
+        let retry =
+            call(router, build_upload_request(Some(TEST_TOKEN), "audio.wav", Body::from("1234"))?)
+                .await;
         assert_eq!(retry.status(), StatusCode::CREATED);
         assert_eq!(std::fs::read(directory.path().join("audio.wav"))?, b"1234");
         Ok(())
@@ -1320,10 +1291,7 @@ mod tests {
             extract_trycloudflare_url("https://calm-name.trycloudflare.com connected"),
             Some("https://calm-name.trycloudflare.com".to_owned()),
         );
-        assert_eq!(
-            extract_trycloudflare_url("INF https://example.com connected"),
-            None,
-        );
+        assert_eq!(extract_trycloudflare_url("INF https://example.com connected"), None,);
         assert_eq!(
             extract_trycloudflare_url("Waiting for https://random.trycloudflare.com"),
             Some("https://random.trycloudflare.com".to_owned()),
@@ -1331,7 +1299,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upload_page_has_one_unfiltered_file_picker_and_no_other_actions() -> Result<(), Box<dyn Error>> {
+    async fn upload_page_has_one_unfiltered_file_picker_and_no_other_actions()
+    -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let (router, _state, _shutdown_receiver) = upload_test_router(&directory, 100);
         let response = call(router, Request::builder().uri("/").body(Body::empty())?).await;
@@ -1346,7 +1315,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_upload_server_returns_the_file_and_stops_after_success() -> Result<(), Box<dyn Error>> {
+    async fn live_upload_server_returns_the_file_and_stops_after_success()
+    -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
@@ -1372,10 +1342,7 @@ mod tests {
         let response = String::from_utf8(response)?;
         assert!(response.starts_with("HTTP/1.1 201"), "{response}");
         assert!(response.contains("\"filename\":\"rapport TP.txt\""), "{response}");
-        assert_eq!(
-            std::fs::read(directory.path().join("rapport TP.txt"))?,
-            body
-        );
+        assert_eq!(std::fs::read(directory.path().join("rapport TP.txt"))?, body);
 
         tokio::time::timeout(Duration::from_secs(2), server_task).await???;
         let stopped = tokio::time::timeout(
@@ -1403,14 +1370,9 @@ mod tests {
         body: Option<&str>,
     ) -> Result<(u16, String, String), Box<dyn Error>> {
         let mut stream = tokio::net::TcpStream::connect(address).await?;
-        let authorization = token.map_or_else(String::new, |value| {
-            format!("Authorization: Bearer {value}\r\n")
-        });
-        let content_type = if body.is_some() {
-            "Content-Type: application/json\r\n"
-        } else {
-            ""
-        };
+        let authorization =
+            token.map_or_else(String::new, |value| format!("Authorization: Bearer {value}\r\n"));
+        let content_type = if body.is_some() { "Content-Type: application/json\r\n" } else { "" };
         let body = body.unwrap_or_default();
         let request = format!(
             "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n{authorization}{content_type}Content-Length: {}\r\n\r\n{body}",
@@ -1421,9 +1383,9 @@ mod tests {
         let mut response = Vec::new();
         tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response)).await??;
         let response = String::from_utf8(response)?;
-        let (headers, raw_body) = response.split_once("\r\n\r\n").ok_or_else(|| {
-            io::Error::other("réponse HTTP sans séparateur d'en-têtes")
-        })?;
+        let (headers, raw_body) = response
+            .split_once("\r\n\r\n")
+            .ok_or_else(|| io::Error::other("réponse HTTP sans séparateur d'en-têtes"))?;
         let status = headers
             .lines()
             .next()
@@ -1465,7 +1427,9 @@ mod tests {
     fn ttl_is_bounded_and_zero_is_rejected() -> Result<(), WebQuizError> {
         assert_eq!(WebQuizOptions::default().validate()?.as_secs(), DEFAULT_WEB_TTL_MINUTES * 60);
         assert!(WebQuizOptions { lan: false, ttl_minutes: 0 }.validate().is_err());
-        assert!(WebQuizOptions { lan: false, ttl_minutes: MAX_WEB_TTL_MINUTES + 1 }.validate().is_err());
+        assert!(
+            WebQuizOptions { lan: false, ttl_minutes: MAX_WEB_TTL_MINUTES + 1 }.validate().is_err()
+        );
         let minimum = WebQuizOptions { lan: false, ttl_minutes: 1 }.validate()?;
         let maximum = WebQuizOptions { lan: false, ttl_minutes: MAX_WEB_TTL_MINUTES }.validate()?;
         assert_eq!(minimum.as_secs(), 60);
@@ -1500,14 +1464,22 @@ mod tests {
         );
 
         let mut wrong_headers = HeaderMap::new();
-        assert!(wrong_headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer wrong-token")).is_none());
+        assert!(
+            wrong_headers
+                .insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer wrong-token"))
+                .is_none()
+        );
         assert_eq!(
             authorize(&state, &wrong_headers).err().map(|error| error.status),
             Some(StatusCode::UNAUTHORIZED),
         );
 
         let mut valid_headers = HeaderMap::new();
-        assert!(valid_headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer test-secret-token")).is_none());
+        assert!(
+            valid_headers
+                .insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer test-secret-token"))
+                .is_none()
+        );
         assert!(authorize(&state, &valid_headers).is_ok());
 
         state.expires_at = Instant::now() - Duration::from_secs(1);
@@ -1520,11 +1492,9 @@ mod tests {
 
     #[test]
     fn quiz_view_hides_answer_keys_for_all_question_types() -> Result<(), Box<dyn Error>> {
-        for question_type in [
-            QuestionType::SingleChoice,
-            QuestionType::MultiSelect,
-            QuestionType::TrueFalse,
-        ] {
+        for question_type in
+            [QuestionType::SingleChoice, QuestionType::MultiSelect, QuestionType::TrueFalse]
+        {
             let directory = tempfile::tempdir()?;
             let (app, session_id) = create_test_quiz_with_type(&directory, question_type)?;
             let details = app.show_quiz_session(&session_id.to_string())?;
@@ -1548,28 +1518,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn quiz_api_is_authenticated_scoped_and_does_not_leak_answer_keys() -> Result<(), Box<dyn Error>> {
+    async fn quiz_api_is_authenticated_scoped_and_does_not_leak_answer_keys()
+    -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let (app, session_id) = create_test_quiz(&directory)?;
-        let router = test_router(
-            app,
-            session_id,
-            TEST_TOKEN,
-            Instant::now() + Duration::from_secs(60),
-        );
+        let router =
+            test_router(app, session_id, TEST_TOKEN, Instant::now() + Duration::from_secs(60));
 
         let unauthorized = call(
             router.clone(),
             build_test_request(Method::GET, "/api/quiz", None, Body::empty())?,
-        ).await;
+        )
+        .await;
         assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
 
         let response = call(
             router.clone(),
             build_test_request(Method::GET, "/api/quiz", Some(TEST_TOKEN), Body::empty())?,
-        ).await;
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers().get(header::CACHE_CONTROL).and_then(|value| value.to_str().ok()), Some("no-store"));
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).and_then(|value| value.to_str().ok()),
+            Some("no-store")
+        );
         let view = read_json(response).await?;
         assert_eq!(view["question_count"], 1);
         assert_eq!(view["answered_count"], 0);
@@ -1582,47 +1554,56 @@ mod tests {
         let admin_route = call(
             router.clone(),
             build_test_request(Method::GET, "/api/admin", Some(TEST_TOKEN), Body::empty())?,
-        ).await;
+        )
+        .await;
         assert_eq!(admin_route.status(), StatusCode::NOT_FOUND);
 
-        let page = call(
-            router,
-            build_test_request(Method::GET, "/", None, Body::empty())?,
-        ).await;
+        let page = call(router, build_test_request(Method::GET, "/", None, Body::empty())?).await;
         assert_eq!(page.status(), StatusCode::OK);
-        assert_eq!(page.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()), Some("text/html; charset=utf-8"));
-        assert_eq!(page.headers().get("x-content-type-options").and_then(|value| value.to_str().ok()), Some("nosniff"));
+        assert_eq!(
+            page.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(
+            page.headers().get("x-content-type-options").and_then(|value| value.to_str().ok()),
+            Some("nosniff")
+        );
         assert!(page.headers().contains_key("content-security-policy"));
         Ok(())
     }
 
     #[tokio::test]
-    async fn answer_api_authenticates_before_parsing_and_bounds_json_payloads() -> Result<(), Box<dyn Error>> {
+    async fn answer_api_authenticates_before_parsing_and_bounds_json_payloads()
+    -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let (app, session_id) = create_test_quiz(&directory)?;
-        let router = test_router(
-            app,
-            session_id,
-            TEST_TOKEN,
-            Instant::now() + Duration::from_secs(60),
-        );
+        let router =
+            test_router(app, session_id, TEST_TOKEN, Instant::now() + Duration::from_secs(60));
 
         let unauthorized = call(
             router.clone(),
             build_test_request(Method::POST, "/api/answer", None, Body::from("not-json"))?,
-        ).await;
+        )
+        .await;
         assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
 
         let wrong_token = call(
             router.clone(),
-            build_test_request(Method::POST, "/api/answer", Some("wrong-token"), Body::from("not-json"))?,
-        ).await;
+            build_test_request(
+                Method::POST,
+                "/api/answer",
+                Some("wrong-token"),
+                Body::from("not-json"),
+            )?,
+        )
+        .await;
         assert_eq!(wrong_token.status(), StatusCode::UNAUTHORIZED);
 
         let malformed = call(
             router.clone(),
             build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), Body::from("{"))?,
-        ).await;
+        )
+        .await;
         assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
 
         let unknown_field = call(
@@ -1633,7 +1614,8 @@ mod tests {
                 Some(TEST_TOKEN),
                 Body::from(r#"{"question_id":"q","option_ids":[],"admin":true}"#),
             )?,
-        ).await;
+        )
+        .await;
         assert_eq!(unknown_field.status(), StatusCode::BAD_REQUEST);
 
         let oversized = call(
@@ -1644,30 +1626,29 @@ mod tests {
                 Some(TEST_TOKEN),
                 Body::from(vec![b'x'; MAX_ANSWER_BODY_BYTES + 1]),
             )?,
-        ).await;
+        )
+        .await;
         assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
         let view_response = call(
             router,
             build_test_request(Method::GET, "/api/quiz", Some(TEST_TOKEN), Body::empty())?,
-        ).await;
+        )
+        .await;
         let view = read_json(view_response).await?;
         assert_eq!(view["answered_count"], 0);
         Ok(())
     }
 
     #[tokio::test]
-    async fn answer_api_rejects_wrong_question_duplicate_unknown_and_multiple_single_choice_options() -> Result<(), Box<dyn Error>> {
+    async fn answer_api_rejects_wrong_question_duplicate_unknown_and_multiple_single_choice_options()
+    -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let (app, session_id) = create_test_quiz(&directory)?;
         let details = app.show_quiz_session(&session_id.to_string())?;
         let question_id = details.plan.ordered_questions[0].question_id.to_string();
-        let router = test_router(
-            app,
-            session_id,
-            TEST_TOKEN,
-            Instant::now() + Duration::from_secs(60),
-        );
+        let router =
+            test_router(app, session_id, TEST_TOKEN, Instant::now() + Duration::from_secs(60));
 
         let cases = [
             serde_json::json!({ "question_id": "wrong-question", "option_ids": ["a"] }),
@@ -1684,41 +1665,47 @@ mod tests {
                     Some(TEST_TOKEN),
                     Body::from(payload.to_string()),
                 )?,
-            ).await;
+            )
+            .await;
             assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         }
 
         let view_response = call(
             router,
             build_test_request(Method::GET, "/api/quiz", Some(TEST_TOKEN), Body::empty())?,
-        ).await;
+        )
+        .await;
         let view = read_json(view_response).await?;
         assert_eq!(view["answered_count"], 0);
         Ok(())
     }
 
     #[tokio::test]
-    async fn correct_answer_is_persisted_quiz_finishes_and_replay_is_rejected() -> Result<(), Box<dyn Error>> {
+    async fn correct_answer_is_persisted_quiz_finishes_and_replay_is_rejected()
+    -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let (app, session_id) = create_test_quiz(&directory)?;
         let details = app.show_quiz_session(&session_id.to_string())?;
         let question_id = details.plan.ordered_questions[0].question_id.to_string();
-        let router = test_router(
-            app,
-            session_id,
-            TEST_TOKEN,
-            Instant::now() + Duration::from_secs(60),
-        );
+        let router =
+            test_router(app, session_id, TEST_TOKEN, Instant::now() + Duration::from_secs(60));
         let payload = serde_json::json!({
             "question_id": question_id,
             "option_ids": ["a"],
             "elapsed_ms": 1250,
-        }).to_string();
+        })
+        .to_string();
 
         let response = call(
             router.clone(),
-            build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), Body::from(payload.clone()))?,
-        ).await;
+            build_test_request(
+                Method::POST,
+                "/api/answer",
+                Some(TEST_TOKEN),
+                Body::from(payload.clone()),
+            )?,
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         let feedback = read_json(response).await?;
         assert_eq!(feedback["is_correct"].as_bool(), Some(true));
@@ -1730,13 +1717,15 @@ mod tests {
         let replay = call(
             router.clone(),
             build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), Body::from(payload))?,
-        ).await;
+        )
+        .await;
         assert_eq!(replay.status(), StatusCode::CONFLICT);
 
         let view_response = call(
             router,
             build_test_request(Method::GET, "/api/quiz", Some(TEST_TOKEN), Body::empty())?,
-        ).await;
+        )
+        .await;
         let view = read_json(view_response).await?;
         assert_eq!(view["completed"].as_bool(), Some(true));
         assert_eq!(view["answered_count"], 1);
@@ -1745,35 +1734,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn simultaneous_submissions_for_one_question_are_serialized() -> Result<(), Box<dyn Error>> {
+    async fn simultaneous_submissions_for_one_question_are_serialized() -> Result<(), Box<dyn Error>>
+    {
         let directory = tempfile::tempdir()?;
         let (app, session_id) = create_test_quiz(&directory)?;
         let details = app.show_quiz_session(&session_id.to_string())?;
         let question_id = details.plan.ordered_questions[0].question_id.to_string();
-        let router = test_router(
-            app,
-            session_id,
-            TEST_TOKEN,
-            Instant::now() + Duration::from_secs(60),
+        let router =
+            test_router(app, session_id, TEST_TOKEN, Instant::now() + Duration::from_secs(60));
+        let body = Body::from(
+            serde_json::json!({
+                "question_id": question_id,
+                "option_ids": ["a"],
+            })
+            .to_string(),
         );
-        let body = Body::from(serde_json::json!({
-            "question_id": question_id,
-            "option_ids": ["a"],
-        }).to_string());
-        let first_request = build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), body)?;
+        let first_request =
+            build_test_request(Method::POST, "/api/answer", Some(TEST_TOKEN), body)?;
         let second_request = build_test_request(
             Method::POST,
             "/api/answer",
             Some(TEST_TOKEN),
-            Body::from(serde_json::json!({
-                "question_id": question_id,
-                "option_ids": ["a"],
-            }).to_string()),
+            Body::from(
+                serde_json::json!({
+                    "question_id": question_id,
+                    "option_ids": ["a"],
+                })
+                .to_string(),
+            ),
         )?;
-        let (first, second) = tokio::join!(
-            call(router.clone(), first_request),
-            call(router, second_request),
-        );
+        let (first, second) =
+            tokio::join!(call(router.clone(), first_request), call(router, second_request),);
         let statuses = [first.status(), second.status()];
         assert!(statuses.contains(&StatusCode::OK));
         assert!(statuses.contains(&StatusCode::CONFLICT));
@@ -1786,12 +1777,14 @@ mod tests {
         tokio::time::timeout(
             Duration::from_secs(1),
             wait_for_shutdown(shutdown_receiver, Instant::now() + Duration::from_millis(10)),
-        ).await?;
+        )
+        .await?;
         Ok(())
     }
 
     #[tokio::test]
-    async fn shutdown_signal_fires_after_quiz_completion_notification() -> Result<(), Box<dyn Error>> {
+    async fn shutdown_signal_fires_after_quiz_completion_notification() -> Result<(), Box<dyn Error>>
+    {
         let (shutdown_sender, shutdown_receiver) = watch::channel(false);
         let shutdown_task = tokio::spawn(wait_for_shutdown(
             shutdown_receiver,
@@ -1803,7 +1796,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn server_binds_to_loopback_by_default_and_generates_a_fragment_token_url() -> Result<(), Box<dyn Error>> {
+    async fn server_binds_to_loopback_by_default_and_generates_a_fragment_token_url()
+    -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let (app, session_id) = create_test_quiz(&directory)?;
         let reference = session_id.to_string();
@@ -1812,7 +1806,8 @@ mod tests {
             &reference,
             WebQuizOptions::default(),
             Duration::from_secs(60),
-        ).await?;
+        )
+        .await?;
         assert_eq!(server.listener.local_addr()?.ip(), std::net::IpAddr::V4(Ipv4Addr::LOCALHOST));
         assert!(server.access_url.starts_with("http://127.0.0.1:"));
         assert!(server.access_url.contains("/#token="));
@@ -1820,27 +1815,40 @@ mod tests {
     }
 
     #[test]
-    fn qr_renderer_returns_a_consistent_terminal_matrix_for_the_access_url() -> Result<(), Box<dyn Error>> {
+    fn qr_renderer_returns_a_consistent_terminal_matrix_for_the_access_url()
+    -> Result<(), Box<dyn Error>> {
         let url = "http://192.168.1.42:43127/#token=01234567-89ab-cdef-0123-456789abcdef";
         let compact = render_qr_for_width(url, 48)?;
         let wide = render_qr_for_width(url, 120)?;
         let compact_rows = compact.lines().collect::<Vec<_>>();
         let wide_rows = wide.lines().collect::<Vec<_>>();
-        let compact_widths = compact_rows.iter().map(|row| row.chars().count()).collect::<HashSet<_>>();
+        let compact_widths =
+            compact_rows.iter().map(|row| row.chars().count()).collect::<HashSet<_>>();
         let wide_widths = wide_rows.iter().map(|row| row.chars().count()).collect::<HashSet<_>>();
 
         assert!(compact_rows.len() > 20, "la matrice QR compacte est anormalement courte");
-        assert_eq!(compact_widths.len(), 1, "les lignes du QR compact doivent avoir une largeur constante");
-        assert_eq!(wide_widths.len(), 1, "les lignes du QR large doivent avoir une largeur constante");
+        assert_eq!(
+            compact_widths.len(),
+            1,
+            "les lignes du QR compact doivent avoir une largeur constante"
+        );
+        assert_eq!(
+            wide_widths.len(),
+            1,
+            "les lignes du QR large doivent avoir une largeur constante"
+        );
         assert!(compact.chars().any(|character| character != ' ' && character != '\n'));
         assert!(!compact.contains("01234567-89ab-cdef-0123-456789abcdef"));
-        assert!(wide_widths.iter().max().copied().unwrap_or(0)
-            > compact_widths.iter().max().copied().unwrap_or(0));
+        assert!(
+            wide_widths.iter().max().copied().unwrap_or(0)
+                > compact_widths.iter().max().copied().unwrap_or(0)
+        );
         Ok(())
     }
 
     #[tokio::test]
-    async fn live_http_server_serves_the_quiz_persists_the_answer_and_stops_on_completion() -> Result<(), Box<dyn Error>> {
+    async fn live_http_server_serves_the_quiz_persists_the_answer_and_stops_on_completion()
+    -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let (app, session_id) = create_test_quiz(&directory)?;
         let session_reference = session_id.to_string();
@@ -1849,7 +1857,8 @@ mod tests {
             &session_reference,
             WebQuizOptions::default(),
             Duration::from_secs(60),
-        ).await?;
+        )
+        .await?;
         // Le serveur génère un jeton par instance. Le scénario réseau doit
         // utiliser celui publié dans le fragment URL, comme le navigateur.
         let server_token = server
@@ -1867,25 +1876,23 @@ mod tests {
         assert!(headers.to_ascii_lowercase().contains("content-security-policy"));
         assert!(headers.to_ascii_lowercase().contains("x-content-type-options"));
 
-        let (status, _, javascript) = network_request(address, "GET", "/app.js", None, None).await?;
+        let (status, _, javascript) =
+            network_request(address, "GET", "/app.js", None, None).await?;
         assert_eq!(status, StatusCode::OK.as_u16());
         assert!(javascript.contains("Authorization"));
-        let (status, _, stylesheet) = network_request(address, "GET", "/style.css", None, None).await?;
+        let (status, _, stylesheet) =
+            network_request(address, "GET", "/style.css", None, None).await?;
         assert_eq!(status, StatusCode::OK.as_u16());
         assert!(stylesheet.contains(".shell"));
 
-        let (status, _, _) = network_request(address, "GET", "/api/admin", Some(&server_token), None).await?;
+        let (status, _, _) =
+            network_request(address, "GET", "/api/admin", Some(&server_token), None).await?;
         assert_eq!(status, StatusCode::NOT_FOUND.as_u16());
         let (status, _, _) = network_request(address, "GET", "/api/quiz", None, None).await?;
         assert_eq!(status, StatusCode::UNAUTHORIZED.as_u16());
 
-        let (status, _, quiz_body) = network_request(
-            address,
-            "GET",
-            "/api/quiz",
-            Some(&server_token),
-            None,
-        ).await?;
+        let (status, _, quiz_body) =
+            network_request(address, "GET", "/api/quiz", Some(&server_token), None).await?;
         assert_eq!(status, StatusCode::OK.as_u16());
         let quiz: serde_json::Value = serde_json::from_str(&quiz_body)?;
         assert_eq!(quiz["question_count"].as_u64(), Some(1));
@@ -1900,14 +1907,11 @@ mod tests {
             "question_id": question_id,
             "option_ids": ["a"],
             "elapsed_ms": 420,
-        }).to_string();
-        let (status, _, feedback_body) = network_request(
-            address,
-            "POST",
-            "/api/answer",
-            Some(&server_token),
-            Some(&answer),
-        ).await?;
+        })
+        .to_string();
+        let (status, _, feedback_body) =
+            network_request(address, "POST", "/api/answer", Some(&server_token), Some(&answer))
+                .await?;
         assert_eq!(status, StatusCode::OK.as_u16());
         let feedback: serde_json::Value = serde_json::from_str(&feedback_body)?;
         assert_eq!(feedback["is_correct"].as_bool(), Some(true));
@@ -1932,7 +1936,8 @@ mod tests {
             &session_reference,
             WebQuizOptions::default(),
             Duration::from_millis(30),
-        ).await?;
+        )
+        .await?;
         let (_address, server_task) = spawn_http_server(server)?;
 
         tokio::time::timeout(Duration::from_secs(1), server_task).await???;
@@ -1940,29 +1945,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn multi_select_question_accepts_multiple_distinct_valid_options() -> Result<(), Box<dyn Error>> {
+    async fn multi_select_question_accepts_multiple_distinct_valid_options()
+    -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let (app, session_id) = create_test_quiz_with_type(&directory, QuestionType::MultiSelect)?;
         let details = app.show_quiz_session(&session_id.to_string())?;
         let question_id = details.plan.ordered_questions[0].question_id.to_string();
-        let router = test_router(
-            app,
-            session_id,
-            TEST_TOKEN,
-            Instant::now() + Duration::from_secs(60),
-        );
+        let router =
+            test_router(app, session_id, TEST_TOKEN, Instant::now() + Duration::from_secs(60));
         let response = call(
             router,
             build_test_request(
                 Method::POST,
                 "/api/answer",
                 Some(TEST_TOKEN),
-                Body::from(serde_json::json!({
-                    "question_id": question_id,
-                    "option_ids": ["a", "b"],
-                }).to_string()),
+                Body::from(
+                    serde_json::json!({
+                        "question_id": question_id,
+                        "option_ids": ["a", "b"],
+                    })
+                    .to_string(),
+                ),
             )?,
-        ).await;
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         let feedback = read_json(response).await?;
         assert_eq!(feedback["is_correct"].as_bool(), Some(true));
@@ -1976,24 +1982,24 @@ mod tests {
         let (app, session_id) = create_test_quiz_with_type(&directory, QuestionType::TrueFalse)?;
         let details = app.show_quiz_session(&session_id.to_string())?;
         let question_id = details.plan.ordered_questions[0].question_id.to_string();
-        let router = test_router(
-            app,
-            session_id,
-            TEST_TOKEN,
-            Instant::now() + Duration::from_secs(60),
-        );
+        let router =
+            test_router(app, session_id, TEST_TOKEN, Instant::now() + Duration::from_secs(60));
         let response = call(
             router,
             build_test_request(
                 Method::POST,
                 "/api/answer",
                 Some(TEST_TOKEN),
-                Body::from(serde_json::json!({
-                    "question_id": question_id,
-                    "option_ids": ["true"],
-                }).to_string()),
+                Body::from(
+                    serde_json::json!({
+                        "question_id": question_id,
+                        "option_ids": ["true"],
+                    })
+                    .to_string(),
+                ),
             )?,
-        ).await;
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         let feedback = read_json(response).await?;
         assert_eq!(feedback["is_correct"].as_bool(), Some(true));
@@ -2001,29 +2007,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn passing_a_question_is_persisted_as_an_incorrect_answer() -> Result<(), Box<dyn Error>> {
+    async fn passing_a_question_is_persisted_as_an_incorrect_answer() -> Result<(), Box<dyn Error>>
+    {
         let directory = tempfile::tempdir()?;
         let (app, session_id) = create_test_quiz(&directory)?;
         let details = app.show_quiz_session(&session_id.to_string())?;
         let question_id = details.plan.ordered_questions[0].question_id.to_string();
-        let router = test_router(
-            app,
-            session_id,
-            TEST_TOKEN,
-            Instant::now() + Duration::from_secs(60),
-        );
+        let router =
+            test_router(app, session_id, TEST_TOKEN, Instant::now() + Duration::from_secs(60));
         let response = call(
             router,
             build_test_request(
                 Method::POST,
                 "/api/answer",
                 Some(TEST_TOKEN),
-                Body::from(serde_json::json!({
-                    "question_id": question_id,
-                    "option_ids": [],
-                }).to_string()),
+                Body::from(
+                    serde_json::json!({
+                        "question_id": question_id,
+                        "option_ids": [],
+                    })
+                    .to_string(),
+                ),
             )?,
-        ).await;
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         let feedback = read_json(response).await?;
         assert_eq!(feedback["is_correct"].as_bool(), Some(false));
@@ -2038,13 +2045,16 @@ mod tests {
         let (app, session_id) = create_test_quiz(&directory)?;
         let details = app.show_quiz_session(&session_id.to_string())?;
         let question = &details.plan.ordered_questions[0];
-        app.answer_quiz(session_id, &QuizAnswer {
-            question_id: question.question_id,
-            version_id: question.version_id,
-            selected_option_ids: vec!["a".to_owned()],
-            elapsed_ms: Some(500),
-            answered_at: Utc::now(),
-        })?;
+        app.answer_quiz(
+            session_id,
+            &QuizAnswer {
+                question_id: question.question_id,
+                version_id: question.version_id,
+                selected_option_ids: vec!["a".to_owned()],
+                elapsed_ms: Some(500),
+                answered_at: Utc::now(),
+            },
+        )?;
         app.finish_quiz(session_id)?;
         let reference = session_id.to_string();
         let result = BoundWebQuizServer::bind(
@@ -2052,7 +2062,8 @@ mod tests {
             &reference,
             WebQuizOptions::default(),
             Duration::from_secs(60),
-        ).await;
+        )
+        .await;
         assert!(matches!(result, Err(WebQuizError::SessionNotInProgress)));
         Ok(())
     }
@@ -2061,18 +2072,14 @@ mod tests {
     async fn expired_token_is_rejected_by_the_http_api() -> Result<(), Box<dyn Error>> {
         let directory = tempfile::tempdir()?;
         let (app, session_id) = create_test_quiz(&directory)?;
-        let router = test_router(
-            app,
-            session_id,
-            TEST_TOKEN,
-            Instant::now() - Duration::from_secs(1),
-        );
+        let router =
+            test_router(app, session_id, TEST_TOKEN, Instant::now() - Duration::from_secs(1));
         let response = call(
             router,
             build_test_request(Method::GET, "/api/quiz", Some(TEST_TOKEN), Body::empty())?,
-        ).await;
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::GONE);
         Ok(())
     }
-
 }

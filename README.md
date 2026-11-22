@@ -24,7 +24,7 @@ Premier incrément Phase 1 livré :
 - copie atomique des originaux dans le vault et manifeste `metadata.json` ;
 - déduplication par empreinte au sein d'un cours ;
 - associations ressource–séance many-to-many, idempotentes et limitées au cours propriétaire ;
-- commandes `doc list`, `doc show`, `doc link` et `doc unlink`.
+- commandes `doc list`, `doc show`, `doc open`, `doc link` et `doc unlink`. `doc list` affiche les ressources de la séance courante, puis du cours courant à défaut ; `doc list --all` parcourt toute la bibliothèque, y compris les ressources sans séance. Les filtres `--session` et `--course` acceptent une référence ou reprennent le contexte courant.
 
 Incréments Phase 2 livrés après le POC ASR initial : contexte initial et lexique facultatifs pour Whisper (Patch 007), progression observable des traitements FFmpeg/Whisper et sortie NDJSON (Patch 008), puis correction humaine des segments avec révisions approuvées immuables et indexation FTS5 mise à jour (Patch 009).
 
@@ -119,12 +119,13 @@ nemo config providers use ollama-local
 
 # Pour un profil distant : saisie masquée, confirmation, stockage dans le trousseau système
 nemo config providers set-credential claude-main
+nemo config providers credential-status claude-main
 nemo config providers remove-credential claude-main
 ```
 
 Les profils décrivent le protocole et le modèle. Les adaptateurs HTTP natifs (Anthropic, Gemini, OpenAI, compatible OpenAI, Ollama et llama.cpp) sont intégrés et testés via des serveurs HTTP simulés. Une API qui ne respecte aucun protocole pris en charge nécessitera un nouvel adaptateur `LlmProvider`, sans modifier les entités ni le domaine. Les endpoints distants exigent HTTPS ; HTTP n'est accepté que sur loopback pour les runtimes locaux. Les identifiants sont pris en charge par le trousseau système et par variable d'environnement.
 
-Les identifiants sont résolus d'abord depuis le trousseau système (Secret Service sous Linux), puis depuis la variable configurée avec `--api-key-env`. `set-credential` saisit la valeur sans l'afficher et ne la place ni dans les arguments, ni dans `providers.toml` ; `remove-credential` retire uniquement l'entrée du trousseau. Un trousseau verrouillé ou inaccessible produit une erreur explicite si aucun fallback d'environnement n'est disponible.
+Les identifiants sont résolus d'abord depuis le trousseau système (Secret Service sous Linux), puis depuis la variable configurée avec `--api-key-env`. Attention : `--api-key-env` ne stocke pas une clé ; il enregistre seulement le nom d'une variable de repli. `set-credential` saisit la valeur sans l'afficher, l'enregistre puis la relit pour vérifier le stockage ; elle n'est placée ni dans les arguments, ni dans `providers.toml`. `credential-status` indique si la source effective est le trousseau, l'environnement ou aucune source, sans afficher le secret. `remove-credential` retire uniquement l'entrée du trousseau. Sous Linux, Nemo utilise directement le backend Secret Service D-Bus ; le trousseau de session doit être disponible et déverrouillé.
 
 Les fonctions d'ingestion, de recherche, de transcription locale, d'extraction PDF/OCR, de digest avec revue, de taxonomie, de banque de questions, de quiz, de sauvegarde/restauration, d'export PDF et d'historique Git sont implémentées. « Implémenté » ne signifie pas que tous les parcours ont déjà été validés sur les appareils et documents réels de l'utilisateur. Restent notamment les essais du transfert depuis téléphone/ordinateur, de la capture micro, les mesures comparatives ASR, des PDF réels et de leur rendu, de la restauration d'une sauvegarde déplacée, du trousseau système sur la machine cible et du parcours web sur téléphone. Le débruitage et la gestion académique (devoirs, échéances, notes et tableau de bord) ne font pas partie des fonctions livrées ; la gestion académique reste reportée à une branche ultérieure.
 
@@ -224,6 +225,9 @@ cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" ingest add ~/Downlo
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" ingest add --upload --source lab_report --session <session-ref>
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" ingest add --upload --upload-tunnel --source lab_report --session <session-ref>
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" doc list --course <course-ref>
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" doc list
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" doc list --all
+cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" doc open <resource-ref>
 
 # Supprimer un lien ou une ressource définitivement
 cargo run -p nemo-cli -- --vault "$HOME/Documents/NemoVault" doc unlink <resource-ref> [--session <session-ref>]
@@ -293,7 +297,7 @@ Cette liste couvre les commandes et sous-commandes déclarées par la CLI. Les o
 | `use`, `status`, `today` | `use` sélectionne le contexte ; `status` affiche l'état courant ; `today` affiche la vue du jour. |
 | `context` | `context show` consulte le contexte courant ; `context clear` l'efface. |
 | `ingest` | `ingest add` importe depuis un chemin local ou `--upload` ; `ingest record` capture l'audio dans la séance active ; `ingest recover` récupère une capture ; `ingest discard` supprime le staging non importé. |
-| `doc` | `doc add`, `doc list`, `doc show`, `doc link`, `doc unlink` gèrent les ressources ; `doc remove` supprime définitivement une ressource, ses dérivées et ses liens. |
+| `doc` | `doc add`, `doc list`, `doc show`, `doc open`, `doc link`, `doc unlink` gèrent les ressources ; `doc list` affiche la séance courante, puis le cours courant à défaut, et `doc list --all` toute la bibliothèque ; `--session` et `--course` reprennent leur référence dans le contexte s'ils sont écrits sans valeur ; `doc remove` supprime définitivement une ressource, ses dérivées et ses liens. |
 | `find`, `index` | `find` recherche du contenu indexé ; `index rebuild` reconstruit l'index FTS5. |
 | `audio` | `audio devices`, `audio inspect`, `audio normalize`. |
 | `transcribe`, `extract` | `transcribe` transcrit une ressource audio avec Whisper local ; `extract` extrait un PDF, avec OCR facultatif. |
@@ -500,7 +504,17 @@ nemo digest prepare <session-ref>
 nemo digest run <session-ref> [--provider <profile-id>] [--model <model-id>] [--packet <packet-ref>]
 ```
 
-La génération utilise un profil fournisseur configuré (`nemo config providers`) et crée un run immuable qui reste à valider humainement.
+La génération utilise un profil fournisseur configuré (`nemo config providers`) et crée un run immuable qui reste à valider humainement. Les petits paquets conservent le mode `single_shot` ; les paquets dépassant le budget d'entrée sélectionnent automatiquement le pipeline Map-Reduce, avec validation et checkpoints indépendants des unités Map et Reduce. Les preuves du digest final sont résolues depuis le paquet préparé et tous les éléments restent `needs_review`.
+
+Les runs Map-Reduce récupérables sont consultables et reprenables explicitement :
+
+```bash
+nemo digest runs list
+nemo digest runs list --limit 50
+nemo digest resume <run-ref>
+```
+
+La reprise crée une nouvelle tentative du même job, conserve l'ancienne tentative et réutilise les checkpoints valides. Elle refuse une configuration fournisseur/routage ou un paquet qui diffère du run d'origine. Le détail des garanties et limites (estimateur de tokens, quotas runtime en mémoire du processus, tests synthétiques) est décrit dans [l'audit du pipeline digest](docs/DIGEST_PIPELINE_AUDIT.md).
 
 ### Extraction PDF versionnée
 

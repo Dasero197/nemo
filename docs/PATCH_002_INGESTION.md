@@ -9,11 +9,13 @@ Ce patch démarre la Phase 1 du contrat NEMO v1.0. Il implémente l'import local
 ```bash
 nemo ingest add <PATH> --source <SOURCE_KIND> [--course REF] [--session REF]
 nemo doc add <PATH> --source <SOURCE_KIND> [--course REF] [--session REF]
-nemo doc list [--course REF | --session REF]
+nemo doc list [--all | --course [REF] | --session [REF]]
 nemo doc show <RESOURCE_REF>
 nemo doc link <RESOURCE_REF> <SESSION_REF>...
 nemo doc unlink <RESOURCE_REF> <SESSION_REF>
 ```
+
+`nemo doc list` affiche les ressources de la séance courante ; s'il n'y a pas de séance courante, elle affiche celles du cours courant, et échoue clairement si aucun des deux n'est sélectionné. `--session` et `--course` peuvent recevoir une référence explicite ou, sans valeur, reprendre respectivement la séance ou le cours courant. Pour consulter toute la bibliothèque, y compris les ressources sans association, utiliser `nemo doc list --all` ; ces ressources peuvent ensuite être rattachées avec `nemo doc link <RESOURCE_REF> <SESSION_REF>`. Les modes `--all`, `--course` et `--session` ne se combinent pas. Toutes ces vues donnent le nom, la référence, l'empreinte et le chemin du fichier, ainsi que le cours et les séances associées (référence, date et titre). Pour ouvrir l'original à partir de sa référence, utiliser `nemo doc open <RESOURCE_REF>`.
 
 `--source` est obligatoire. Il distingue la provenance intellectuelle (`professor_lecture`, `professor_material`, `exercise`, `personal_note`, `external_reference`, `other`) du format matériel détecté. Une cible `--course` ou `--session` est obligatoire si aucun cours n'est sélectionné dans le contexte courant. Un `--session` déduit le cours et vérifie la cohérence des associations.
 

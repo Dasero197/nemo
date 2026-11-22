@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 chrono.workspace = true
+fs2.workspace = true
 hex.workspace = true
 nemo-core = { path = "../nemo-core" }
 nemo-asr = { path = "../nemo-asr" }

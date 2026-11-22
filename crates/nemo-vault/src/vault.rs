@@ -411,7 +411,8 @@ mod tests {
     }
 
     #[test]
-    fn reports_available_space_and_rejects_an_impossible_write() -> Result<(), Box<dyn std::error::Error>> {
+    fn reports_available_space_and_rejects_an_impossible_write()
+    -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let vault = Vault::initialize(temp.path().join("vault"), "Africa/Porto-Novo")?;
         assert!(vault.available_space_bytes()? > 0);

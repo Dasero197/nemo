@@ -10,23 +10,22 @@ use std::{
 use chrono::{DateTime, NaiveDate, Utc};
 use nemo_core::{
     AcademicRepository, ContextRepository, CoreError, CoreResult, CurrentContext,
-    MaterialRegistration, MaterialRepository, ProcessingJobRepository, SearchHit,
-    SearchRepository, SelectedReference, TopicRepository, QuestionRepository, QuizRepository,
+    MaterialRegistration, MaterialRepository, ProcessingJobRepository, QuestionRepository,
+    QuizRepository, SearchHit, SearchRepository, SelectedReference, TopicRepository,
 };
 use nemo_domain::{
-    AcademicYear, Course, CourseId, CourseStatus, JobId, JobState, Material, MaterialId, ProcessingFailure,
-    ProcessingJob, ProcessingRun, ProcessingRunState, ProcessingStage, ProcessingTarget, Session,
-    ReviewIteration, ReviewIterationId, ReviewIterationState, SessionId, Topic, TopicId,
-    TopicRelation, TopicSuggestion, TopicSuggestionEvidence, TopicSuggestionId,
-    TopicSuggestionReviewAction, TopicSuggestionReviewActionKind, TopicSuggestionState, YearId,
-    QuestionId, QuestionVersionId, QuizQuestion, QuestionVersion, QuestionPayload,
-    QuestionState, QuestionVersionState, QuestionVersionReviewAction,
-    QuestionVersionReviewActionKind, QuizPlanId, QuizSessionId,
+    AcademicYear, Course, CourseId, CourseStatus, JobId, JobState, Material, MaterialId,
+    ProcessingFailure, ProcessingJob, ProcessingRun, ProcessingRunState, ProcessingStage,
+    ProcessingTarget, QuestionId, QuestionPayload, QuestionState, QuestionVersion,
+    QuestionVersionId, QuestionVersionReviewAction, QuestionVersionReviewActionKind,
+    QuestionVersionState, QuizPlanId, QuizQuestion, QuizSessionId, ReviewIteration,
+    ReviewIterationId, ReviewIterationState, Session, SessionId, Topic, TopicId, TopicRelation,
+    TopicSuggestion, TopicSuggestionEvidence, TopicSuggestionId, TopicSuggestionReviewAction,
+    TopicSuggestionReviewActionKind, TopicSuggestionState, YearId,
 };
 use nemo_quiz::{
-    grade_answer, grade_quiz, GradedAnswer, QuizAnswer, QuizHistorySnapshot, QuizPlan,
-    QuizPlanRecord, QuizSession, QuizSessionDetails, QuizSessionState, QuestionPerformance,
-    TopicPerformance,
+    GradedAnswer, QuestionPerformance, QuizAnswer, QuizHistorySnapshot, QuizPlan, QuizPlanRecord,
+    QuizSession, QuizSessionDetails, QuizSessionState, TopicPerformance, grade_answer, grade_quiz,
 };
 use rusqlite::{
     Connection, Error as SqlError, OptionalExtension, Row, TransactionBehavior, ffi::ErrorCode,
@@ -93,20 +92,15 @@ impl SqliteStore {
     pub fn backup_to(&self, destination: impl AsRef<Path>) -> Result<(), StoreError> {
         let destination = destination.as_ref();
         if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(|source| StoreError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
+            fs::create_dir_all(parent)
+                .map_err(|source| StoreError::Io { path: parent.to_path_buf(), source })?;
         }
 
         OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(destination)
-            .map_err(|source| StoreError::Io {
-                path: destination.to_path_buf(),
-                source,
-            })?;
+            .map_err(|source| StoreError::Io { path: destination.to_path_buf(), source })?;
 
         let result = (|| {
             let source = self.lock_store().map_err(StoreError::Migration)?;
@@ -339,7 +333,8 @@ impl SqliteStore {
             let mut rows = statement.query([])?;
             if rows.next()?.is_some() {
                 return Err(StoreError::Migration(
-                    "la migration des provenances de ressources a créé des références invalides".to_owned(),
+                    "la migration des provenances de ressources a créé des références invalides"
+                        .to_owned(),
                 ));
             }
         }
@@ -561,10 +556,9 @@ impl ContextRepository for SqliteStore {
             .map_err(map_sql_error)?
             .ok_or_else(|| CoreError::NotFound { entity: "cours", reference: id.to_string() })?;
         transaction.execute("UPDATE academic_years SET is_active=0", []).map_err(map_sql_error)?;
-        transaction.execute(
-            "UPDATE academic_years SET is_active=1 WHERE id=?1",
-            params![year_id],
-        ).map_err(map_sql_error)?;
+        transaction
+            .execute("UPDATE academic_years SET is_active=1 WHERE id=?1", params![year_id])
+            .map_err(map_sql_error)?;
         transaction.execute(
             "UPDATE app_context SET academic_year_id=?1,course_id=?2,session_id=NULL WHERE singleton_id=1",
             params![year_id, id.to_string()],
@@ -583,10 +577,9 @@ impl ContextRepository for SqliteStore {
             entity: "séance", reference: id.to_string(),
         })?;
         transaction.execute("UPDATE academic_years SET is_active=0", []).map_err(map_sql_error)?;
-        transaction.execute(
-            "UPDATE academic_years SET is_active=1 WHERE id=?1",
-            params![parent.1],
-        ).map_err(map_sql_error)?;
+        transaction
+            .execute("UPDATE academic_years SET is_active=1 WHERE id=?1", params![parent.1])
+            .map_err(map_sql_error)?;
         transaction.execute(
             "UPDATE app_context SET academic_year_id=?1,course_id=?2,session_id=?3 WHERE singleton_id=1",
             params![parent.1, parent.0, id.to_string()],
@@ -841,40 +834,38 @@ impl MaterialRepository for SqliteStore {
         let transaction = connection.transaction().map_err(map_sql_error)?;
         let id = material_id.to_string();
         let exists = transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM materials WHERE id=?1)",
-                params![&id],
-                |row| row.get::<_, bool>(0),
-            )
+            .query_row("SELECT EXISTS(SELECT 1 FROM materials WHERE id=?1)", params![&id], |row| {
+                row.get::<_, bool>(0)
+            })
             .map_err(map_sql_error)?;
         if !exists {
             return Ok(false);
         }
 
-        transaction.execute(
-            "DELETE FROM evidence_refs WHERE material_id=?1",
-            params![&id],
-        ).map_err(map_sql_error)?;
-        transaction.execute(
-            "DELETE FROM question_evidence WHERE material_id=?1",
-            params![&id],
-        ).map_err(map_sql_error)?;
-        transaction.execute(
-            "DELETE FROM material_topics WHERE material_id=?1",
-            params![&id],
-        ).map_err(map_sql_error)?;
-        transaction.execute(
-            "DELETE FROM session_materials WHERE material_id=?1",
-            params![&id],
-        ).map_err(map_sql_error)?;
-        transaction.execute(
-            "DELETE FROM search_documents WHERE target_type='material' AND target_id=?1",
-            params![&id],
-        ).map_err(map_sql_error)?;
-        transaction.execute(
-            "DELETE FROM tag_suggestions WHERE target_type='material' AND target_id=?1",
-            params![&id],
-        ).map_err(map_sql_error)?;
+        transaction
+            .execute("DELETE FROM evidence_refs WHERE material_id=?1", params![&id])
+            .map_err(map_sql_error)?;
+        transaction
+            .execute("DELETE FROM question_evidence WHERE material_id=?1", params![&id])
+            .map_err(map_sql_error)?;
+        transaction
+            .execute("DELETE FROM material_topics WHERE material_id=?1", params![&id])
+            .map_err(map_sql_error)?;
+        transaction
+            .execute("DELETE FROM session_materials WHERE material_id=?1", params![&id])
+            .map_err(map_sql_error)?;
+        transaction
+            .execute(
+                "DELETE FROM search_documents WHERE target_type='material' AND target_id=?1",
+                params![&id],
+            )
+            .map_err(map_sql_error)?;
+        transaction
+            .execute(
+                "DELETE FROM tag_suggestions WHERE target_type='material' AND target_id=?1",
+                params![&id],
+            )
+            .map_err(map_sql_error)?;
 
         let job_ids = transaction
             .prepare("SELECT id FROM processing_jobs WHERE target_type='material' AND target_id=?1")
@@ -884,14 +875,12 @@ impl MaterialRepository for SqliteStore {
             .collect::<Result<Vec<_>, _>>()
             .map_err(map_sql_error)?;
         for job_id in job_ids {
-            transaction.execute(
-                "DELETE FROM processing_runs WHERE job_id=?1",
-                params![&job_id],
-            ).map_err(map_sql_error)?;
-            transaction.execute(
-                "DELETE FROM processing_jobs WHERE id=?1",
-                params![&job_id],
-            ).map_err(map_sql_error)?;
+            transaction
+                .execute("DELETE FROM processing_runs WHERE job_id=?1", params![&job_id])
+                .map_err(map_sql_error)?;
+            transaction
+                .execute("DELETE FROM processing_jobs WHERE id=?1", params![&job_id])
+                .map_err(map_sql_error)?;
         }
 
         let changed = transaction
@@ -993,21 +982,30 @@ impl TopicRepository for SqliteStore {
 
     fn get_topic(&self, id: TopicId) -> CoreResult<Option<Topic>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
-        connection.query_row(
-            "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state
+        connection
+            .query_row(
+                "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state
              FROM topics WHERE id=?1",
-            params![id.to_string()],
-            row_to_topic,
-        ).optional().map_err(map_sql_error)
+                params![id.to_string()],
+                row_to_topic,
+            )
+            .optional()
+            .map_err(map_sql_error)
     }
 
     fn list_topics(&self, course_id: CourseId) -> CoreResult<Vec<Topic>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let mut statement = connection.prepare(
-            "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state
+        let mut statement = connection
+            .prepare(
+                "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state
              FROM topics WHERE course_id=?1 ORDER BY lower(name),id",
-        ).map_err(map_sql_error)?;
-        collect_rows(statement.query_map(params![course_id.to_string()], row_to_topic).map_err(map_sql_error)?)
+            )
+            .map_err(map_sql_error)?;
+        collect_rows(
+            statement
+                .query_map(params![course_id.to_string()], row_to_topic)
+                .map_err(map_sql_error)?,
+        )
     }
 
     fn update_topic(&self, topic: &Topic) -> CoreResult<()> {
@@ -1043,26 +1041,44 @@ impl TopicRepository for SqliteStore {
 
     fn merge_topics(&self, source: TopicId, target: TopicId) -> CoreResult<Topic> {
         if source == target {
-            return Err(CoreError::Conflict("un topic ne peut pas être fusionné avec lui-même".to_owned()));
+            return Err(CoreError::Conflict(
+                "un topic ne peut pas être fusionné avec lui-même".to_owned(),
+            ));
         }
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
-        let source_topic = transaction.query_row(
-            "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state
+        let source_topic = transaction
+            .query_row(
+                "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state
              FROM topics WHERE id=?1",
-            params![source.to_string()], row_to_topic,
-        ).optional().map_err(map_sql_error)?
-            .ok_or_else(|| CoreError::NotFound { entity: "topic source", reference: source.to_string() })?;
-        let mut target_topic = transaction.query_row(
-            "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state
+                params![source.to_string()],
+                row_to_topic,
+            )
+            .optional()
+            .map_err(map_sql_error)?
+            .ok_or_else(|| CoreError::NotFound {
+                entity: "topic source",
+                reference: source.to_string(),
+            })?;
+        let mut target_topic = transaction
+            .query_row(
+                "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state
              FROM topics WHERE id=?1",
-            params![target.to_string()], row_to_topic,
-        ).optional().map_err(map_sql_error)?
-            .ok_or_else(|| CoreError::NotFound { entity: "topic cible", reference: target.to_string() })?;
+                params![target.to_string()],
+                row_to_topic,
+            )
+            .optional()
+            .map_err(map_sql_error)?
+            .ok_or_else(|| CoreError::NotFound {
+                entity: "topic cible",
+                reference: target.to_string(),
+            })?;
         if source_topic.course_id != target_topic.course_id {
-            return Err(CoreError::Conflict("les topics à fusionner doivent appartenir au même cours".to_owned()));
+            return Err(CoreError::Conflict(
+                "les topics à fusionner doivent appartenir au même cours".to_owned(),
+            ));
         }
         validate_topic_course_active(&transaction, source_topic.course_id)?;
         // La cible ne peut pas être un descendant de la source : la fusion
@@ -1076,21 +1092,28 @@ impl TopicRepository for SqliteStore {
             )?;
         }
         target_topic.absorb_aliases_from(&source_topic)?;
-        validate_topic_terms_unique(&transaction, &target_topic, &[source_topic.id, target_topic.id])?;
+        validate_topic_terms_unique(
+            &transaction,
+            &target_topic,
+            &[source_topic.id, target_topic.id],
+        )?;
         if target_topic.parent_id == Some(source_topic.id) {
-            target_topic.parent_id = source_topic.parent_id.filter(|parent| *parent != target_topic.id);
+            target_topic.parent_id =
+                source_topic.parent_id.filter(|parent| *parent != target_topic.id);
         }
         let aliases_json = serde_json::to_string(&target_topic.aliases)
             .map_err(|error| CoreError::Persistence(error.to_string()))?;
-        transaction.execute(
-            "UPDATE topics SET aliases_json=?1,parent_id=?2,description=?3 WHERE id=?4",
-            params![
-                aliases_json,
-                target_topic.parent_id.map(|id| id.to_string()),
-                target_topic.description,
-                target.to_string(),
-            ],
-        ).map_err(map_sql_error)?;
+        transaction
+            .execute(
+                "UPDATE topics SET aliases_json=?1,parent_id=?2,description=?3 WHERE id=?4",
+                params![
+                    aliases_json,
+                    target_topic.parent_id.map(|id| id.to_string()),
+                    target_topic.description,
+                    target.to_string(),
+                ],
+            )
+            .map_err(map_sql_error)?;
 
         transaction.execute(
             "INSERT INTO session_topics(session_id,topic_id,origin,confidence)
@@ -1102,7 +1125,8 @@ impl TopicRepository for SqliteStore {
                                THEN NULL ELSE COALESCE(session_topics.confidence,excluded.confidence) END",
             params![target.to_string(), source.to_string()],
         ).map_err(map_sql_error)?;
-        transaction.execute("DELETE FROM session_topics WHERE topic_id=?1", params![source.to_string()])
+        transaction
+            .execute("DELETE FROM session_topics WHERE topic_id=?1", params![source.to_string()])
             .map_err(map_sql_error)?;
         transaction.execute(
             "INSERT INTO material_topics(material_id,topic_id,origin,confidence)
@@ -1114,40 +1138,53 @@ impl TopicRepository for SqliteStore {
                                THEN NULL ELSE COALESCE(material_topics.confidence,excluded.confidence) END",
             params![target.to_string(), source.to_string()],
         ).map_err(map_sql_error)?;
-        transaction.execute("DELETE FROM material_topics WHERE topic_id=?1", params![source.to_string()])
+        transaction
+            .execute("DELETE FROM material_topics WHERE topic_id=?1", params![source.to_string()])
             .map_err(map_sql_error)?;
-        transaction.execute(
-            "INSERT OR IGNORE INTO question_topics(question_id,topic_id)
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO question_topics(question_id,topic_id)
              SELECT question_id,?1 FROM question_topics WHERE topic_id=?2",
-            params![target.to_string(), source.to_string()],
-        ).map_err(map_sql_error)?;
-        transaction.execute("DELETE FROM question_topics WHERE topic_id=?1", params![source.to_string()])
+                params![target.to_string(), source.to_string()],
+            )
+            .map_err(map_sql_error)?;
+        transaction
+            .execute("DELETE FROM question_topics WHERE topic_id=?1", params![source.to_string()])
             .map_err(map_sql_error)?;
 
         // Les liens directs source↔cible deviendraient des auto-relations : ils sont écartés.
-        transaction.execute(
-            "DELETE FROM topic_relations
+        transaction
+            .execute(
+                "DELETE FROM topic_relations
              WHERE (source_topic_id=?1 AND target_topic_id=?2)
                 OR (source_topic_id=?2 AND target_topic_id=?1)",
-            params![source.to_string(), target.to_string()],
-        ).map_err(map_sql_error)?;
-        transaction.execute(
-            "UPDATE topic_relations SET source_topic_id=?1 WHERE source_topic_id=?2",
-            params![target.to_string(), source.to_string()],
-        ).map_err(map_sql_error)?;
-        transaction.execute(
-            "UPDATE topic_relations SET target_topic_id=?1 WHERE target_topic_id=?2",
-            params![target.to_string(), source.to_string()],
-        ).map_err(map_sql_error)?;
+                params![source.to_string(), target.to_string()],
+            )
+            .map_err(map_sql_error)?;
+        transaction
+            .execute(
+                "UPDATE topic_relations SET source_topic_id=?1 WHERE source_topic_id=?2",
+                params![target.to_string(), source.to_string()],
+            )
+            .map_err(map_sql_error)?;
+        transaction
+            .execute(
+                "UPDATE topic_relations SET target_topic_id=?1 WHERE target_topic_id=?2",
+                params![target.to_string(), source.to_string()],
+            )
+            .map_err(map_sql_error)?;
         // Les enfants de la source sont re-rattachés à la cible avant suppression.
-        transaction.execute(
-            "UPDATE topics SET parent_id=?1 WHERE parent_id=?2 AND id<>?1",
-            params![target.to_string(), source.to_string()],
-        ).map_err(map_sql_error)?;
+        transaction
+            .execute(
+                "UPDATE topics SET parent_id=?1 WHERE parent_id=?2 AND id<>?1",
+                params![target.to_string(), source.to_string()],
+            )
+            .map_err(map_sql_error)?;
         // Une fusion peut réunir deux arêtes équivalentes ; on garde la provenance
         // manuelle approuvée lorsqu'elle existe, sinon l'enregistrement le plus stable.
-        transaction.execute(
-            "DELETE FROM topic_relations WHERE id IN (
+        transaction
+            .execute(
+                "DELETE FROM topic_relations WHERE id IN (
                 SELECT id FROM (
                     SELECT id, ROW_NUMBER() OVER (
                         PARTITION BY source_topic_id,target_topic_id,relation_kind
@@ -1158,13 +1195,17 @@ impl TopicRepository for SqliteStore {
                     WHERE source_topic_id=?1 OR target_topic_id=?1
                 ) WHERE duplicate_rank>1
             )",
-            params![target.to_string()],
-        ).map_err(map_sql_error)?;
-        transaction.execute(
-            "UPDATE tag_suggestions SET canonical_topic_id=?1 WHERE canonical_topic_id=?2",
-            params![target.to_string(), source.to_string()],
-        ).map_err(map_sql_error)?;
-        transaction.execute("DELETE FROM topics WHERE id=?1", params![source.to_string()])
+                params![target.to_string()],
+            )
+            .map_err(map_sql_error)?;
+        transaction
+            .execute(
+                "UPDATE tag_suggestions SET canonical_topic_id=?1 WHERE canonical_topic_id=?2",
+                params![target.to_string(), source.to_string()],
+            )
+            .map_err(map_sql_error)?;
+        transaction
+            .execute("DELETE FROM topics WHERE id=?1", params![source.to_string()])
             .map_err(map_sql_error)?;
         transaction.commit().map_err(map_sql_error)?;
         // `target_topic` reflète déjà les champs modifiés ; ne pas relire via
@@ -1177,27 +1218,39 @@ impl TopicRepository for SqliteStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
-        let endpoint_courses: Option<(String, String)> = transaction.query_row(
-            "SELECT source.course_id,target.course_id
+        let endpoint_courses: Option<(String, String)> = transaction
+            .query_row(
+                "SELECT source.course_id,target.course_id
              FROM topics source JOIN topics target ON target.id=?2
              WHERE source.id=?1",
-            params![relation.source_topic_id.to_string(), relation.target_topic_id.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional().map_err(map_sql_error)?;
-        let (source_course, target_course) = endpoint_courses.ok_or_else(|| CoreError::NotFound {
-            entity: "topic de relation",
-            reference: format!("{} → {}", relation.source_topic_id, relation.target_topic_id),
-        })?;
+                params![relation.source_topic_id.to_string(), relation.target_topic_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(map_sql_error)?;
+        let (source_course, target_course) =
+            endpoint_courses.ok_or_else(|| CoreError::NotFound {
+                entity: "topic de relation",
+                reference: format!("{} → {}", relation.source_topic_id, relation.target_topic_id),
+            })?;
         if source_course != target_course {
-            return Err(CoreError::Conflict("une relation ne peut relier que des topics du même cours".to_owned()));
+            return Err(CoreError::Conflict(
+                "une relation ne peut relier que des topics du même cours".to_owned(),
+            ));
         }
         validate_topic_course_active(&transaction, parse_id::<CourseId>(&source_course)?)?;
-        let duplicate = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM topic_relations
+        let duplicate = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM topic_relations
              WHERE source_topic_id=?1 AND target_topic_id=?2 AND relation_kind=?3)",
-            params![relation.source_topic_id.to_string(), relation.target_topic_id.to_string(), relation.relation_kind.as_str()],
-            |row| row.get::<_, bool>(0),
-        ).map_err(map_sql_error)?;
+                params![
+                    relation.source_topic_id.to_string(),
+                    relation.target_topic_id.to_string(),
+                    relation.relation_kind.as_str()
+                ],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(map_sql_error)?;
         if duplicate {
             return Err(CoreError::Conflict("cette relation existe déjà".to_owned()));
         }
@@ -1225,7 +1278,11 @@ impl TopicRepository for SqliteStore {
              FROM topic_relations WHERE source_topic_id=?1 OR target_topic_id=?1
              ORDER BY relation_kind,source_topic_id,target_topic_id,id",
         ).map_err(map_sql_error)?;
-        collect_rows(statement.query_map(params![topic_id.to_string()], row_to_topic_relation).map_err(map_sql_error)?)
+        collect_rows(
+            statement
+                .query_map(params![topic_id.to_string()], row_to_topic_relation)
+                .map_err(map_sql_error)?,
+        )
     }
 
     fn attach_topic_to_session(&self, topic_id: TopicId, session_id: SessionId) -> CoreResult<()> {
@@ -1233,16 +1290,20 @@ impl TopicRepository for SqliteStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
-        let same_course = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM topics t
+        let same_course = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM topics t
              JOIN courses c ON c.id=t.course_id
              JOIN sessions s ON s.course_id=t.course_id
              WHERE t.id=?1 AND s.id=?2 AND c.status='active' AND s.status<>'archived')",
-            params![topic_id.to_string(), session_id.to_string()],
-            |row| row.get::<_, bool>(0),
-        ).map_err(map_sql_error)?;
+                params![topic_id.to_string(), session_id.to_string()],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(map_sql_error)?;
         if !same_course {
-            return Err(CoreError::Conflict("le topic et la séance doivent appartenir au même cours".to_owned()));
+            return Err(CoreError::Conflict(
+                "le topic et la séance doivent appartenir au même cours".to_owned(),
+            ));
         }
         transaction.execute(
             "INSERT INTO session_topics(session_id,topic_id,origin,confidence) VALUES (?1,?2,'manual',NULL)
@@ -1253,33 +1314,50 @@ impl TopicRepository for SqliteStore {
         Ok(())
     }
 
-    fn detach_topic_from_session(&self, topic_id: TopicId, session_id: SessionId) -> CoreResult<()> {
+    fn detach_topic_from_session(
+        &self,
+        topic_id: TopicId,
+        session_id: SessionId,
+    ) -> CoreResult<()> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let changed = connection.execute(
-            "DELETE FROM session_topics WHERE topic_id=?1 AND session_id=?2",
-            params![topic_id.to_string(), session_id.to_string()],
-        ).map_err(map_sql_error)?;
+        let changed = connection
+            .execute(
+                "DELETE FROM session_topics WHERE topic_id=?1 AND session_id=?2",
+                params![topic_id.to_string(), session_id.to_string()],
+            )
+            .map_err(map_sql_error)?;
         if changed == 0 {
-            return Err(CoreError::NotFound { entity: "association topic-séance", reference: format!("{} / {}", topic_id, session_id) });
+            return Err(CoreError::NotFound {
+                entity: "association topic-séance",
+                reference: format!("{} / {}", topic_id, session_id),
+            });
         }
         Ok(())
     }
 
-    fn attach_topic_to_material(&self, topic_id: TopicId, material_id: MaterialId) -> CoreResult<()> {
+    fn attach_topic_to_material(
+        &self,
+        topic_id: TopicId,
+        material_id: MaterialId,
+    ) -> CoreResult<()> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
-        let same_course = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM topics t
+        let same_course = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM topics t
              JOIN courses c ON c.id=t.course_id
              JOIN materials m ON m.course_id=t.course_id
              WHERE t.id=?1 AND m.id=?2 AND c.status='active')",
-            params![topic_id.to_string(), material_id.to_string()],
-            |row| row.get::<_, bool>(0),
-        ).map_err(map_sql_error)?;
+                params![topic_id.to_string(), material_id.to_string()],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(map_sql_error)?;
         if !same_course {
-            return Err(CoreError::Conflict("le topic et la ressource doivent appartenir au même cours".to_owned()));
+            return Err(CoreError::Conflict(
+                "le topic et la ressource doivent appartenir au même cours".to_owned(),
+            ));
         }
         transaction.execute(
             "INSERT INTO material_topics(material_id,topic_id,origin,confidence) VALUES (?1,?2,'manual',NULL)
@@ -1290,14 +1368,23 @@ impl TopicRepository for SqliteStore {
         Ok(())
     }
 
-    fn detach_topic_from_material(&self, topic_id: TopicId, material_id: MaterialId) -> CoreResult<()> {
+    fn detach_topic_from_material(
+        &self,
+        topic_id: TopicId,
+        material_id: MaterialId,
+    ) -> CoreResult<()> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let changed = connection.execute(
-            "DELETE FROM material_topics WHERE topic_id=?1 AND material_id=?2",
-            params![topic_id.to_string(), material_id.to_string()],
-        ).map_err(map_sql_error)?;
+        let changed = connection
+            .execute(
+                "DELETE FROM material_topics WHERE topic_id=?1 AND material_id=?2",
+                params![topic_id.to_string(), material_id.to_string()],
+            )
+            .map_err(map_sql_error)?;
         if changed == 0 {
-            return Err(CoreError::NotFound { entity: "association topic-ressource", reference: format!("{} / {}", topic_id, material_id) });
+            return Err(CoreError::NotFound {
+                entity: "association topic-ressource",
+                reference: format!("{} / {}", topic_id, material_id),
+            });
         }
         Ok(())
     }
@@ -1313,16 +1400,23 @@ impl TopicRepository for SqliteStore {
         created_at: &str,
         suggestions: &[TopicSuggestion],
     ) -> CoreResult<()> {
-        if run_id.trim().is_empty() || provider.trim().is_empty() || model.trim().is_empty()
-            || input_manifest_path.trim().is_empty() || created_at.trim().is_empty()
+        if run_id.trim().is_empty()
+            || provider.trim().is_empty()
+            || model.trim().is_empty()
+            || input_manifest_path.trim().is_empty()
+            || created_at.trim().is_empty()
             || !matches!(validation_state, "valid" | "invalid" | "failed")
             || (validation_state == "valid" && suggestions.is_empty())
             || (validation_state != "valid" && !suggestions.is_empty())
         {
-            return Err(CoreError::Conflict("métadonnées de run de suggestions invalides".to_owned()));
+            return Err(CoreError::Conflict(
+                "métadonnées de run de suggestions invalides".to_owned(),
+            ));
         }
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         let mut unique_targets = HashSet::with_capacity(suggestions.len());
         transaction.execute(
             "INSERT INTO assistance_runs(id,purpose,provider,model,input_manifest_path,output_path,validation_state,created_at)
@@ -1330,10 +1424,18 @@ impl TopicRepository for SqliteStore {
             params![run_id, provider, model, input_manifest_path, output_path, validation_state, created_at],
         ).map_err(map_sql_error)?;
         for suggestion in suggestions {
-            let target_key = match (suggestion.suggested_topic_id, suggestion.suggested_label.as_deref()) {
+            let target_key = match (
+                suggestion.suggested_topic_id,
+                suggestion.suggested_label.as_deref(),
+            ) {
                 (Some(topic_id), None) => format!("id:{topic_id}"),
-                (None, Some(label)) if !label.trim().is_empty() => format!("label:{}", label.trim().to_lowercase()),
-                _ => return Err(CoreError::Conflict("une suggestion doit cibler exactement un topic existant ou un nouveau label".to_owned())),
+                (None, Some(label)) if !label.trim().is_empty() => {
+                    format!("label:{}", label.trim().to_lowercase())
+                }
+                _ => return Err(CoreError::Conflict(
+                    "une suggestion doit cibler exactement un topic existant ou un nouveau label"
+                        .to_owned(),
+                )),
             };
             if suggestion.model_run_id != run_id
                 || suggestion.state != TopicSuggestionState::Pending
@@ -1344,24 +1446,42 @@ impl TopicRepository for SqliteStore {
                 || suggestion.reason.trim().is_empty()
                 || !unique_targets.insert(target_key)
             {
-                return Err(CoreError::Conflict("suggestion associée à un run différent, déjà décidée, dupliquée ou invalide".to_owned()));
+                return Err(CoreError::Conflict(
+                    "suggestion associée à un run différent, déjà décidée, dupliquée ou invalide"
+                        .to_owned(),
+                ));
             }
-            let session_course: Option<(String, String)> = transaction.query_row(
-                "SELECT s.course_id,c.status FROM sessions s JOIN courses c ON c.id=s.course_id
+            let session_course: Option<(String, String)> = transaction
+                .query_row(
+                    "SELECT s.course_id,c.status FROM sessions s JOIN courses c ON c.id=s.course_id
                  WHERE s.id=?1 AND s.status<>'archived'",
-                params![suggestion.target_session_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            ).optional().map_err(map_sql_error)?;
+                    params![suggestion.target_session_id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(map_sql_error)?;
             let Some((course_id, course_status)) = session_course else {
-                return Err(CoreError::NotFound { entity: "séance cible", reference: suggestion.target_session_id.to_string() });
+                return Err(CoreError::NotFound {
+                    entity: "séance cible",
+                    reference: suggestion.target_session_id.to_string(),
+                });
             };
             if course_status != "active" {
-                return Err(CoreError::Conflict("les suggestions sont interdites dans un cours archivé".to_owned()));
+                return Err(CoreError::Conflict(
+                    "les suggestions sont interdites dans un cours archivé".to_owned(),
+                ));
             }
             let target_session_id = suggestion.target_session_id.to_string();
             for evidence in &suggestion.evidence {
-                if evidence.session_id.as_deref().is_some_and(|value| value != target_session_id.as_str()) {
-                    return Err(CoreError::Conflict("la séance indiquée par une preuve ne correspond pas à la séance cible".to_owned()));
+                if evidence
+                    .session_id
+                    .as_deref()
+                    .is_some_and(|value| value != target_session_id.as_str())
+                {
+                    return Err(CoreError::Conflict(
+                        "la séance indiquée par une preuve ne correspond pas à la séance cible"
+                            .to_owned(),
+                    ));
                 }
                 let linked_source = transaction.query_row(
                     "SELECT EXISTS(SELECT 1 FROM session_materials WHERE session_id=?1 AND material_id=?2)",
@@ -1369,21 +1489,31 @@ impl TopicRepository for SqliteStore {
                     |row| row.get::<_, bool>(0),
                 ).map_err(map_sql_error)?;
                 if !linked_source {
-                    return Err(CoreError::Conflict("une preuve de suggestion ne provient pas d'une ressource liée à la séance".to_owned()));
+                    return Err(CoreError::Conflict(
+                        "une preuve de suggestion ne provient pas d'une ressource liée à la séance"
+                            .to_owned(),
+                    ));
                 }
             }
             if let Some(topic_id) = suggestion.suggested_topic_id {
-                let topic_course: Option<String> = transaction.query_row(
-                    "SELECT course_id FROM topics WHERE id=?1 AND review_state='approved'",
-                    params![topic_id.to_string()],
-                    |row| row.get(0),
-                ).optional().map_err(map_sql_error)?;
+                let topic_course: Option<String> = transaction
+                    .query_row(
+                        "SELECT course_id FROM topics WHERE id=?1 AND review_state='approved'",
+                        params![topic_id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(map_sql_error)?;
                 if topic_course.as_deref() != Some(course_id.as_str()) {
-                    return Err(CoreError::Conflict("la suggestion référence un topic absent, non approuvé ou hors du cours".to_owned()));
+                    return Err(CoreError::Conflict(
+                        "la suggestion référence un topic absent, non approuvé ou hors du cours"
+                            .to_owned(),
+                    ));
                 }
             }
-            let evidence_json = serde_json::to_string(&suggestion.evidence)
-                .map_err(|error| CoreError::Persistence(format!("sérialisation des preuves de topic : {error}")))?;
+            let evidence_json = serde_json::to_string(&suggestion.evidence).map_err(|error| {
+                CoreError::Persistence(format!("sérialisation des preuves de topic : {error}"))
+            })?;
             transaction.execute(
                 "INSERT INTO tag_suggestions(id,target_type,target_id,suggested_label,canonical_topic_id,model_run_id,confidence,state,created_at,reason,evidence_json)
                  VALUES (?1,'session',?2,?3,?4,?5,?6,'pending',?7,?8,?9)",
@@ -1417,10 +1547,17 @@ impl TopicRepository for SqliteStore {
                AND (?1 IS NULL OR s.course_id=?1) AND (?2 IS NULL OR ts.state=?2)
              ORDER BY ts.created_at DESC,ts.id DESC"
         ).map_err(map_sql_error)?;
-        collect_rows(statement.query_map(
-            params![course_id.map(|value| value.to_string()), state.map(|value| value.as_str())],
-            row_to_topic_suggestion,
-        ).map_err(map_sql_error)?)
+        collect_rows(
+            statement
+                .query_map(
+                    params![
+                        course_id.map(|value| value.to_string()),
+                        state.map(|value| value.as_str())
+                    ],
+                    row_to_topic_suggestion,
+                )
+                .map_err(map_sql_error)?,
+        )
     }
 
     fn get_topic_suggestion(&self, id: TopicSuggestionId) -> CoreResult<Option<TopicSuggestion>> {
@@ -1439,7 +1576,9 @@ impl TopicRepository for SqliteStore {
         proposed_topic: Option<&Topic>,
     ) -> CoreResult<TopicSuggestion> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         let mut suggestion = transaction.query_row(
             "SELECT id,target_id,suggested_label,canonical_topic_id,model_run_id,confidence,state,created_at,reason,evidence_json
              FROM tag_suggestions WHERE id=?1 AND target_type='session' AND model_run_id IS NOT NULL AND evidence_json<>'[]'",
@@ -1447,42 +1586,75 @@ impl TopicRepository for SqliteStore {
         ).optional().map_err(map_sql_error)?
             .ok_or_else(|| CoreError::NotFound { entity: "suggestion topic", reference: id.to_string() })?;
         if suggestion.state != TopicSuggestionState::Pending {
-            return Err(CoreError::Conflict("cette suggestion a déjà été acceptée ou rejetée".to_owned()));
+            return Err(CoreError::Conflict(
+                "cette suggestion a déjà été acceptée ou rejetée".to_owned(),
+            ));
         }
-        let (course_id, session_status): (String, String) = transaction.query_row(
-            "SELECT s.course_id,s.status FROM sessions s JOIN courses c ON c.id=s.course_id
+        let (course_id, session_status): (String, String) = transaction
+            .query_row(
+                "SELECT s.course_id,s.status FROM sessions s JOIN courses c ON c.id=s.course_id
              WHERE s.id=?1 AND c.status='active'",
-            params![suggestion.target_session_id.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional().map_err(map_sql_error)?
-            .ok_or_else(|| CoreError::Conflict("la séance ou son cours n'est plus actif".to_owned()))?;
+                params![suggestion.target_session_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(map_sql_error)?
+            .ok_or_else(|| {
+                CoreError::Conflict("la séance ou son cours n'est plus actif".to_owned())
+            })?;
         if session_status == "archived" {
-            return Err(CoreError::Conflict("impossible d'accepter une suggestion sur une séance archivée".to_owned()));
+            return Err(CoreError::Conflict(
+                "impossible d'accepter une suggestion sur une séance archivée".to_owned(),
+            ));
         }
         let topic_id = match suggestion.suggested_topic_id {
             Some(topic_id) => {
                 if proposed_topic.is_some() {
-                    return Err(CoreError::Conflict("une suggestion de topic existant ne doit pas recevoir un nouveau topic".to_owned()));
+                    return Err(CoreError::Conflict(
+                        "une suggestion de topic existant ne doit pas recevoir un nouveau topic"
+                            .to_owned(),
+                    ));
                 }
-                let topic_course: Option<String> = transaction.query_row(
-                    "SELECT course_id FROM topics WHERE id=?1 AND review_state='approved'",
-                    params![topic_id.to_string()], |row| row.get(0),
-                ).optional().map_err(map_sql_error)?;
+                let topic_course: Option<String> = transaction
+                    .query_row(
+                        "SELECT course_id FROM topics WHERE id=?1 AND review_state='approved'",
+                        params![topic_id.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(map_sql_error)?;
                 if topic_course.as_deref() != Some(course_id.as_str()) {
-                    return Err(CoreError::Conflict("le topic suggéré n'est plus approuvé dans le cours cible".to_owned()));
+                    return Err(CoreError::Conflict(
+                        "le topic suggéré n'est plus approuvé dans le cours cible".to_owned(),
+                    ));
                 }
                 topic_id
             }
             None => {
-                let topic = proposed_topic.ok_or_else(|| CoreError::Conflict("la suggestion d'un nouveau label exige un topic construit".to_owned()))?;
-                if topic.course_id.to_string() != course_id || suggestion.suggested_label.as_deref() != Some(topic.name.as_str()) {
-                    return Err(CoreError::Conflict("le nouveau topic ne correspond pas au cours ou au label suggéré".to_owned()));
+                let topic = proposed_topic.ok_or_else(|| {
+                    CoreError::Conflict(
+                        "la suggestion d'un nouveau label exige un topic construit".to_owned(),
+                    )
+                })?;
+                if topic.course_id.to_string() != course_id
+                    || suggestion.suggested_label.as_deref() != Some(topic.name.as_str())
+                {
+                    return Err(CoreError::Conflict(
+                        "le nouveau topic ne correspond pas au cours ou au label suggéré"
+                            .to_owned(),
+                    ));
                 }
                 validate_topic_course_active(&transaction, topic.course_id)?;
-                validate_topic_parent(&transaction, topic.course_id, topic.parent_id, Some(topic.id))?;
+                validate_topic_parent(
+                    &transaction,
+                    topic.course_id,
+                    topic.parent_id,
+                    Some(topic.id),
+                )?;
                 validate_topic_terms_unique(&transaction, topic, &[])?;
-                let aliases_json = serde_json::to_string(&topic.aliases)
-                    .map_err(|error| CoreError::Persistence(format!("sérialisation des alias du topic : {error}")))?;
+                let aliases_json = serde_json::to_string(&topic.aliases).map_err(|error| {
+                    CoreError::Persistence(format!("sérialisation des alias du topic : {error}"))
+                })?;
                 transaction.execute(
                     "INSERT INTO topics(id,course_id,name,slug,parent_id,aliases_json,description,review_state)
                      VALUES (?1,?2,?3,?4,?5,?6,?7,'approved')",
@@ -1511,7 +1683,9 @@ impl TopicRepository for SqliteStore {
 
     fn reject_topic_suggestion(&self, id: TopicSuggestionId) -> CoreResult<TopicSuggestion> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         let mut suggestion = transaction.query_row(
             "SELECT id,target_id,suggested_label,canonical_topic_id,model_run_id,confidence,state,created_at,reason,evidence_json
              FROM tag_suggestions WHERE id=?1 AND target_type='session' AND model_run_id IS NOT NULL AND evidence_json<>'[]'",
@@ -1519,12 +1693,16 @@ impl TopicRepository for SqliteStore {
         ).optional().map_err(map_sql_error)?
             .ok_or_else(|| CoreError::NotFound { entity: "suggestion topic", reference: id.to_string() })?;
         if suggestion.state != TopicSuggestionState::Pending {
-            return Err(CoreError::Conflict("cette suggestion a déjà été acceptée ou rejetée".to_owned()));
+            return Err(CoreError::Conflict(
+                "cette suggestion a déjà été acceptée ou rejetée".to_owned(),
+            ));
         }
-        transaction.execute(
-            "UPDATE tag_suggestions SET state='rejected' WHERE id=?1 AND state='pending'",
-            params![id.to_string()],
-        ).map_err(map_sql_error)?;
+        transaction
+            .execute(
+                "UPDATE tag_suggestions SET state='rejected' WHERE id=?1 AND state='pending'",
+                params![id.to_string()],
+            )
+            .map_err(map_sql_error)?;
         suggestion.state = TopicSuggestionState::Rejected;
         transaction.commit().map_err(map_sql_error)?;
         Ok(suggestion)
@@ -1535,14 +1713,20 @@ impl TopicRepository for SqliteStore {
         actions: &[TopicSuggestionReviewAction],
     ) -> CoreResult<Vec<TopicSuggestion>> {
         if actions.is_empty() || actions.len() > 500 {
-            return Err(CoreError::Conflict("la revue groupée doit contenir entre 1 et 500 décisions".to_owned()));
+            return Err(CoreError::Conflict(
+                "la revue groupée doit contenir entre 1 et 500 décisions".to_owned(),
+            ));
         }
         let mut unique_ids = HashSet::with_capacity(actions.len());
         if actions.iter().any(|action| !unique_ids.insert(action.suggestion_id)) {
-            return Err(CoreError::Conflict("une suggestion apparaît plusieurs fois dans la revue groupée".to_owned()));
+            return Err(CoreError::Conflict(
+                "une suggestion apparaît plusieurs fois dans la revue groupée".to_owned(),
+            ));
         }
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         let mut suggestions = Vec::with_capacity(actions.len());
 
         // Prévalidation complète avant toute mutation : un élément périmé annule tout le lot.
@@ -1559,7 +1743,10 @@ impl TopicRepository for SqliteStore {
                     | (TopicSuggestionReviewActionKind::Reject, TopicSuggestionState::Rejected)
             );
             if suggestion.state != TopicSuggestionState::Pending && !already_applied {
-                return Err(CoreError::Conflict(format!("la suggestion {} a déjà reçu une décision différente", action.suggestion_id.short_ref())));
+                return Err(CoreError::Conflict(format!(
+                    "la suggestion {} a déjà reçu une décision différente",
+                    action.suggestion_id.short_ref()
+                )));
             }
             if already_applied {
                 suggestions.push(suggestion);
@@ -1567,13 +1754,26 @@ impl TopicRepository for SqliteStore {
             }
             match action.action {
                 TopicSuggestionReviewActionKind::Reject if action.proposed_topic.is_some() => {
-                    return Err(CoreError::Conflict("une décision de rejet ne peut pas contenir de nouveau topic".to_owned()));
+                    return Err(CoreError::Conflict(
+                        "une décision de rejet ne peut pas contenir de nouveau topic".to_owned(),
+                    ));
                 }
-                TopicSuggestionReviewActionKind::Accept if suggestion.suggested_topic_id.is_some() && action.proposed_topic.is_some() => {
-                    return Err(CoreError::Conflict("une suggestion de topic existant ne peut pas créer un nouveau topic".to_owned()));
+                TopicSuggestionReviewActionKind::Accept
+                    if suggestion.suggested_topic_id.is_some()
+                        && action.proposed_topic.is_some() =>
+                {
+                    return Err(CoreError::Conflict(
+                        "une suggestion de topic existant ne peut pas créer un nouveau topic"
+                            .to_owned(),
+                    ));
                 }
-                TopicSuggestionReviewActionKind::Accept if suggestion.suggested_topic_id.is_none() && action.proposed_topic.is_none() => {
-                    return Err(CoreError::Conflict("l'acceptation d'un nouveau label exige un topic validé".to_owned()));
+                TopicSuggestionReviewActionKind::Accept
+                    if suggestion.suggested_topic_id.is_none()
+                        && action.proposed_topic.is_none() =>
+                {
+                    return Err(CoreError::Conflict(
+                        "l'acceptation d'un nouveau label exige un topic validé".to_owned(),
+                    ));
                 }
                 _ => {}
             }
@@ -1597,7 +1797,9 @@ impl TopicRepository for SqliteStore {
                         params![action.suggestion_id.to_string()],
                     ).map_err(map_sql_error)?;
                     if changed != 1 {
-                        return Err(CoreError::Conflict("la suggestion a changé pendant la validation groupée".to_owned()));
+                        return Err(CoreError::Conflict(
+                            "la suggestion a changé pendant la validation groupée".to_owned(),
+                        ));
                     }
                     suggestion.state = TopicSuggestionState::Rejected;
                 }
@@ -1610,7 +1812,10 @@ impl TopicRepository for SqliteStore {
                     ).optional().map_err(map_sql_error)?
                         .ok_or_else(|| CoreError::Conflict("la séance ou son cours n'est plus actif".to_owned()))?;
                     if session_status == "archived" {
-                        return Err(CoreError::Conflict("impossible d'accepter une suggestion sur une séance archivée".to_owned()));
+                        return Err(CoreError::Conflict(
+                            "impossible d'accepter une suggestion sur une séance archivée"
+                                .to_owned(),
+                        ));
                     }
                     let topic_id = match suggestion.suggested_topic_id {
                         Some(topic_id) => {
@@ -1619,20 +1824,37 @@ impl TopicRepository for SqliteStore {
                                 params![topic_id.to_string()], |row| row.get(0),
                             ).optional().map_err(map_sql_error)?;
                             if topic_course.as_deref() != Some(course_id.as_str()) {
-                                return Err(CoreError::Conflict("le topic suggéré n'est plus approuvé dans le cours cible".to_owned()));
+                                return Err(CoreError::Conflict(
+                                    "le topic suggéré n'est plus approuvé dans le cours cible"
+                                        .to_owned(),
+                                ));
                             }
                             topic_id
                         }
                         None => {
-                            let topic = action.proposed_topic.as_ref().ok_or_else(|| CoreError::Conflict("nouveau topic absent".to_owned()))?;
-                            if topic.course_id.to_string() != course_id || suggestion.suggested_label.as_deref() != Some(topic.name.as_str()) {
+                            let topic = action.proposed_topic.as_ref().ok_or_else(|| {
+                                CoreError::Conflict("nouveau topic absent".to_owned())
+                            })?;
+                            if topic.course_id.to_string() != course_id
+                                || suggestion.suggested_label.as_deref()
+                                    != Some(topic.name.as_str())
+                            {
                                 return Err(CoreError::Conflict("le nouveau topic ne correspond pas au cours ou au label suggéré".to_owned()));
                             }
                             validate_topic_course_active(&transaction, topic.course_id)?;
-                            validate_topic_parent(&transaction, topic.course_id, topic.parent_id, Some(topic.id))?;
+                            validate_topic_parent(
+                                &transaction,
+                                topic.course_id,
+                                topic.parent_id,
+                                Some(topic.id),
+                            )?;
                             validate_topic_terms_unique(&transaction, topic, &[])?;
-                            let aliases_json = serde_json::to_string(&topic.aliases)
-                                .map_err(|error| CoreError::Persistence(format!("sérialisation des alias du topic : {error}")))?;
+                            let aliases_json =
+                                serde_json::to_string(&topic.aliases).map_err(|error| {
+                                    CoreError::Persistence(format!(
+                                        "sérialisation des alias du topic : {error}"
+                                    ))
+                                })?;
                             transaction.execute(
                                 "INSERT INTO topics(id,course_id,name,slug,parent_id,aliases_json,description,review_state)
                                  VALUES (?1,?2,?3,?4,?5,?6,?7,'approved')",
@@ -1654,7 +1876,9 @@ impl TopicRepository for SqliteStore {
                         params![topic_id.to_string(),action.suggestion_id.to_string()],
                     ).map_err(map_sql_error)?;
                     if changed != 1 {
-                        return Err(CoreError::Conflict("la suggestion a changé pendant la validation groupée".to_owned()));
+                        return Err(CoreError::Conflict(
+                            "la suggestion a changé pendant la validation groupée".to_owned(),
+                        ));
                     }
                     suggestion.suggested_topic_id = Some(topic_id);
                     suggestion.state = TopicSuggestionState::Accepted;
@@ -1677,10 +1901,12 @@ fn validate_topic_terms_unique(
         .chain(candidate.aliases.iter().map(String::as_str))
         .map(str::to_lowercase)
         .collect::<HashSet<_>>();
-    let mut statement = connection.prepare(
-        "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state
+    let mut statement = connection
+        .prepare(
+            "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state
          FROM topics WHERE course_id=?1",
-    ).map_err(map_sql_error)?;
+        )
+        .map_err(map_sql_error)?;
     let existing_topics = collect_rows(
         statement
             .query_map(params![candidate.course_id.to_string()], row_to_topic)
@@ -1704,16 +1930,23 @@ fn validate_topic_terms_unique(
 }
 
 fn validate_topic_course_active(connection: &Connection, course_id: CourseId) -> CoreResult<()> {
-    let status: Option<String> = connection.query_row(
-        "SELECT status FROM courses WHERE id=?1",
-        params![course_id.to_string()],
-        |row| row.get(0),
-    ).optional().map_err(map_sql_error)?;
+    let status: Option<String> = connection
+        .query_row(
+            "SELECT status FROM courses WHERE id=?1",
+            params![course_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sql_error)?;
     match status.as_deref() {
         Some("active") => Ok(()),
-        Some("archived") => Err(CoreError::Conflict("le cours est archivé ; sa taxonomie est en lecture seule".to_owned())),
+        Some("archived") => Err(CoreError::Conflict(
+            "le cours est archivé ; sa taxonomie est en lecture seule".to_owned(),
+        )),
         Some(_) => Err(CoreError::Conflict("état du cours non reconnu".to_owned())),
-        None => Err(CoreError::NotFound { entity: "cours du topic", reference: course_id.to_string() }),
+        None => {
+            Err(CoreError::NotFound { entity: "cours du topic", reference: course_id.to_string() })
+        }
     }
 }
 
@@ -1723,34 +1956,52 @@ fn validate_topic_parent(
     parent_id: Option<TopicId>,
     topic_id: Option<TopicId>,
 ) -> CoreResult<()> {
-    let Some(parent_id) = parent_id else { return Ok(()); };
+    let Some(parent_id) = parent_id else {
+        return Ok(());
+    };
     if topic_id == Some(parent_id) {
         return Err(CoreError::Conflict("un topic ne peut pas être son propre parent".to_owned()));
     }
-    let parent_course: Option<String> = connection.query_row(
-        "SELECT course_id FROM topics WHERE id=?1",
-        params![parent_id.to_string()],
-        |row| row.get(0),
-    ).optional().map_err(map_sql_error)?;
+    let parent_course: Option<String> = connection
+        .query_row(
+            "SELECT course_id FROM topics WHERE id=?1",
+            params![parent_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sql_error)?;
     match parent_course {
         Some(parent_course) if parent_course == course_id.to_string() => {}
-        Some(_) => return Err(CoreError::Conflict("un topic parent doit appartenir au même cours".to_owned())),
-        None => return Err(CoreError::NotFound { entity: "topic parent", reference: parent_id.to_string() }),
+        Some(_) => {
+            return Err(CoreError::Conflict(
+                "un topic parent doit appartenir au même cours".to_owned(),
+            ));
+        }
+        None => {
+            return Err(CoreError::NotFound {
+                entity: "topic parent",
+                reference: parent_id.to_string(),
+            });
+        }
     }
     if let Some(topic_id) = topic_id {
-        let creates_cycle = connection.query_row(
-            "WITH RECURSIVE ancestors(id,parent_id) AS (
+        let creates_cycle = connection
+            .query_row(
+                "WITH RECURSIVE ancestors(id,parent_id) AS (
                 SELECT id,parent_id FROM topics WHERE id=?1
                 UNION
                 SELECT parent.id,parent.parent_id
                 FROM topics parent JOIN ancestors child ON parent.id=child.parent_id
              )
              SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?2)",
-            params![parent_id.to_string(), topic_id.to_string()],
-            |row| row.get::<_, bool>(0),
-        ).map_err(map_sql_error)?;
+                params![parent_id.to_string(), topic_id.to_string()],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(map_sql_error)?;
         if creates_cycle {
-            return Err(CoreError::Conflict("la hiérarchie des topics ne peut pas contenir de cycle".to_owned()));
+            return Err(CoreError::Conflict(
+                "la hiérarchie des topics ne peut pas contenir de cycle".to_owned(),
+            ));
         }
     }
     Ok(())
@@ -1795,12 +2046,15 @@ impl QuestionRepository for SqliteStore {
 
     fn get_question(&self, id: QuestionId) -> CoreResult<Option<QuizQuestion>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
-        connection.query_row(
-            "SELECT id,course_id,question_type,active_version_id,active_state,created_at
+        connection
+            .query_row(
+                "SELECT id,course_id,question_type,active_version_id,active_state,created_at
              FROM quiz_questions WHERE id=?1",
-            params![id.to_string()],
-            row_to_question,
-        ).optional().map_err(map_sql_error)
+                params![id.to_string()],
+                row_to_question,
+            )
+            .optional()
+            .map_err(map_sql_error)
     }
 
     fn list_questions(
@@ -1810,41 +2064,59 @@ impl QuestionRepository for SqliteStore {
         limit: usize,
     ) -> CoreResult<Vec<QuizQuestion>> {
         if limit == 0 || limit > 500 {
-            return Err(CoreError::Conflict("la limite de questions doit être comprise entre 1 et 500".to_owned()));
+            return Err(CoreError::Conflict(
+                "la limite de questions doit être comprise entre 1 et 500".to_owned(),
+            ));
         }
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let mut statement = connection.prepare(
-            "SELECT id,course_id,question_type,active_version_id,active_state,created_at
+        let mut statement = connection
+            .prepare(
+                "SELECT id,course_id,question_type,active_version_id,active_state,created_at
              FROM quiz_questions
              WHERE (?1 IS NULL OR course_id=?1) AND (?2 IS NULL OR active_state=?2)
              ORDER BY created_at DESC,id LIMIT ?3",
-        ).map_err(map_sql_error)?;
-        collect_rows(statement.query_map(
-            params![course_id.map(|id| id.to_string()), state.map(|value| value.as_str()), i64::try_from(limit).unwrap_or(500)],
-            row_to_question,
-        ).map_err(map_sql_error)?)
+            )
+            .map_err(map_sql_error)?;
+        collect_rows(
+            statement
+                .query_map(
+                    params![
+                        course_id.map(|id| id.to_string()),
+                        state.map(|value| value.as_str()),
+                        i64::try_from(limit).unwrap_or(500)
+                    ],
+                    row_to_question,
+                )
+                .map_err(map_sql_error)?,
+        )
     }
 
     fn get_question_version(&self, id: QuestionVersionId) -> CoreResult<Option<QuestionVersion>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
-        connection.query_row(
-            "SELECT id,question_id,version_no,payload_json,state,created_at,approved_at
+        connection
+            .query_row(
+                "SELECT id,question_id,version_no,payload_json,state,created_at,approved_at
              FROM question_versions WHERE id=?1",
-            params![id.to_string()],
-            row_to_question_version,
-        ).optional().map_err(map_sql_error)
+                params![id.to_string()],
+                row_to_question_version,
+            )
+            .optional()
+            .map_err(map_sql_error)
     }
 
     fn list_question_versions(&self, question_id: QuestionId) -> CoreResult<Vec<QuestionVersion>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let mut statement = connection.prepare(
-            "SELECT id,question_id,version_no,payload_json,state,created_at,approved_at
+        let mut statement = connection
+            .prepare(
+                "SELECT id,question_id,version_no,payload_json,state,created_at,approved_at
              FROM question_versions WHERE question_id=?1 ORDER BY version_no DESC",
-        ).map_err(map_sql_error)?;
-        collect_rows(statement.query_map(
-            params![question_id.to_string()],
-            row_to_question_version,
-        ).map_err(map_sql_error)?)
+            )
+            .map_err(map_sql_error)?;
+        collect_rows(
+            statement
+                .query_map(params![question_id.to_string()], row_to_question_version)
+                .map_err(map_sql_error)?,
+        )
     }
 
     fn create_question_revision(
@@ -1856,27 +2128,40 @@ impl QuestionRepository for SqliteStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
-        let question = transaction.query_row(
-            "SELECT id,course_id,question_type,active_version_id,active_state,created_at
+        let question = transaction
+            .query_row(
+                "SELECT id,course_id,question_type,active_version_id,active_state,created_at
              FROM quiz_questions WHERE id=?1",
-            params![question_id.to_string()],
-            row_to_question,
-        ).optional().map_err(map_sql_error)?
-            .ok_or_else(|| CoreError::NotFound { entity: "question", reference: question_id.to_string() })?;
+                params![question_id.to_string()],
+                row_to_question,
+            )
+            .optional()
+            .map_err(map_sql_error)?
+            .ok_or_else(|| CoreError::NotFound {
+                entity: "question",
+                reference: question_id.to_string(),
+            })?;
         if question.state == QuestionState::Archived {
-            return Err(CoreError::Conflict("une question archivée ne peut pas recevoir de nouvelle version".to_owned()));
+            return Err(CoreError::Conflict(
+                "une question archivée ne peut pas recevoir de nouvelle version".to_owned(),
+            ));
         }
         if payload.question_type != question.question_type {
-            return Err(CoreError::Conflict("le type d'une question est immuable entre ses versions".to_owned()));
+            return Err(CoreError::Conflict(
+                "le type d'une question est immuable entre ses versions".to_owned(),
+            ));
         }
         validate_question_payload_scope(&transaction, question.course_id, payload)?;
-        let last_version: i64 = transaction.query_row(
-            "SELECT COALESCE(MAX(version_no),0) FROM question_versions WHERE question_id=?1",
-            params![question_id.to_string()],
-            |row| row.get(0),
-        ).map_err(map_sql_error)?;
-        let version_no = u32::try_from(last_version + 1)
-            .map_err(|error| CoreError::Persistence(format!("numéro de version hors limites : {error}")))?;
+        let last_version: i64 = transaction
+            .query_row(
+                "SELECT COALESCE(MAX(version_no),0) FROM question_versions WHERE question_id=?1",
+                params![question_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(map_sql_error)?;
+        let version_no = u32::try_from(last_version + 1).map_err(|error| {
+            CoreError::Persistence(format!("numéro de version hors limites : {error}"))
+        })?;
         let version = QuestionVersion::draft(question_id, version_no, payload.clone())?;
         insert_question_version(&transaction, &version)?;
         insert_question_associations(&transaction, question_id, payload)?;
@@ -1893,29 +2178,43 @@ impl QuestionRepository for SqliteStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
-        let mut version = transaction.query_row(
-            "SELECT id,question_id,version_no,payload_json,state,created_at,approved_at
+        let mut version = transaction
+            .query_row(
+                "SELECT id,question_id,version_no,payload_json,state,created_at,approved_at
              FROM question_versions WHERE id=?1",
-            params![version_id.to_string()],
-            row_to_question_version,
-        ).optional().map_err(map_sql_error)?
-            .ok_or_else(|| CoreError::NotFound { entity: "question version", reference: version_id.to_string() })?;
+                params![version_id.to_string()],
+                row_to_question_version,
+            )
+            .optional()
+            .map_err(map_sql_error)?
+            .ok_or_else(|| CoreError::NotFound {
+                entity: "question version",
+                reference: version_id.to_string(),
+            })?;
         version.transition_to(next_state)?;
-        transaction.execute(
-            "UPDATE question_versions SET state=?1,approved_at=?2 WHERE id=?3",
-            params![version.state.as_str(), version.approved_at.map(|value| value.to_rfc3339()), version.id.to_string()],
-        ).map_err(map_sql_error)?;
+        transaction
+            .execute(
+                "UPDATE question_versions SET state=?1,approved_at=?2 WHERE id=?3",
+                params![
+                    version.state.as_str(),
+                    version.approved_at.map(|value| value.to_rfc3339()),
+                    version.id.to_string()
+                ],
+            )
+            .map_err(map_sql_error)?;
         if next_state == QuestionVersionState::Approved {
             transaction.execute(
                 "UPDATE quiz_questions SET active_version_id=?1,active_state='active' WHERE id=?2",
                 params![version.id.to_string(), version.question_id.to_string()],
             ).map_err(map_sql_error)?;
         } else if next_state == QuestionVersionState::Archived {
-            transaction.execute(
-                "UPDATE quiz_questions SET active_version_id=NULL,active_state='disabled'
+            transaction
+                .execute(
+                    "UPDATE quiz_questions SET active_version_id=NULL,active_state='disabled'
                  WHERE id=?1 AND active_version_id=?2",
-                params![version.question_id.to_string(), version.id.to_string()],
-            ).map_err(map_sql_error)?;
+                    params![version.question_id.to_string(), version.id.to_string()],
+                )
+                .map_err(map_sql_error)?;
         }
         transaction.commit().map_err(map_sql_error)?;
         Ok(version)
@@ -2119,63 +2418,99 @@ impl QuizRepository for SqliteStore {
     fn create_quiz_plan(&self, record: &QuizPlanRecord) -> CoreResult<()> {
         record.plan.validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
         if record.plan.ordered_questions.is_empty() {
-            return Err(CoreError::Conflict("un plan sans question ne peut pas être enregistré".to_owned()));
+            return Err(CoreError::Conflict(
+                "un plan sans question ne peut pas être enregistré".to_owned(),
+            ));
         }
         if record.created_at < record.plan.selected_at {
-            return Err(CoreError::Conflict("la date d'enregistrement d'un plan ne peut précéder sa sélection".to_owned()));
+            return Err(CoreError::Conflict(
+                "la date d'enregistrement d'un plan ne peut précéder sa sélection".to_owned(),
+            ));
         }
-        let plan_json = serde_json::to_string(&record.plan)
-            .map_err(|error| CoreError::Persistence(format!("sérialisation du plan de quiz : {error}")))?;
+        let plan_json = serde_json::to_string(&record.plan).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation du plan de quiz : {error}"))
+        })?;
         let scope_json = serde_json::to_string(&serde_json::json!({
             "course_id": record.plan.course_id,
             "topic_ids": record.plan.requested_topic_ids,
             "requested_count": record.plan.requested_count,
-        })).map_err(|error| CoreError::Persistence(format!("sérialisation du périmètre du quiz : {error}")))?;
+        }))
+        .map_err(|error| {
+            CoreError::Persistence(format!("sérialisation du périmètre du quiz : {error}"))
+        })?;
         let course_id_text = record.plan.course_id.to_string();
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
 
-        let existing: Option<String> = transaction.query_row(
-            "SELECT plan_json FROM quiz_plans WHERE id=?1",
-            params![record.id.to_string()],
-            |row| row.get(0),
-        ).optional().map_err(map_sql_error)?;
+        let existing: Option<String> = transaction
+            .query_row(
+                "SELECT plan_json FROM quiz_plans WHERE id=?1",
+                params![record.id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sql_error)?;
         if let Some(existing) = existing {
             if existing == plan_json {
                 transaction.commit().map_err(map_sql_error)?;
                 return Ok(());
             }
-            return Err(CoreError::Conflict("cet identifiant de plan est déjà associé à un contenu différent".to_owned()));
+            return Err(CoreError::Conflict(
+                "cet identifiant de plan est déjà associé à un contenu différent".to_owned(),
+            ));
         }
 
-        let course_status: Option<String> = transaction.query_row(
-            "SELECT status FROM courses WHERE id=?1",
-            params![record.plan.course_id.to_string()],
-            |row| row.get(0),
-        ).optional().map_err(map_sql_error)?;
+        let course_status: Option<String> = transaction
+            .query_row(
+                "SELECT status FROM courses WHERE id=?1",
+                params![record.plan.course_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sql_error)?;
         match course_status.as_deref() {
             Some(status) if status != CourseStatus::Archived.as_str() => {}
-            Some(_) => return Err(CoreError::Conflict("un cours archivé ne peut pas recevoir de nouveau plan de quiz".to_owned())),
-            None => return Err(CoreError::NotFound { entity: "cours du quiz", reference: record.plan.course_id.to_string() }),
+            Some(_) => {
+                return Err(CoreError::Conflict(
+                    "un cours archivé ne peut pas recevoir de nouveau plan de quiz".to_owned(),
+                ));
+            }
+            None => {
+                return Err(CoreError::NotFound {
+                    entity: "cours du quiz",
+                    reference: record.plan.course_id.to_string(),
+                });
+            }
         }
 
         for question_id in &record.plan.candidate_question_ids {
-            let candidate_course: Option<String> = transaction.query_row(
-                "SELECT course_id FROM quiz_questions q
+            let candidate_course: Option<String> = transaction
+                .query_row(
+                    "SELECT course_id FROM quiz_questions q
                  WHERE q.id=?1 AND q.active_state='active'
                    AND NOT EXISTS (
                      SELECT 1 FROM question_reports r
                      WHERE r.question_id=q.id AND r.state='pending'
                    )",
-                params![question_id.to_string()],
-                |row| row.get(0),
-            ).optional().map_err(map_sql_error)?;
+                    params![question_id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_sql_error)?;
             match candidate_course.as_deref() {
                 Some(value) if value == course_id_text.as_str() => {}
-                Some(_) => return Err(CoreError::Conflict(format!("la question candidate {question_id} n'appartient pas au cours du plan"))),
-                None => return Err(CoreError::Conflict(format!("la question candidate {question_id} n'est plus active"))),
+                Some(_) => {
+                    return Err(CoreError::Conflict(format!(
+                        "la question candidate {question_id} n'appartient pas au cours du plan"
+                    )));
+                }
+                None => {
+                    return Err(CoreError::Conflict(format!(
+                        "la question candidate {question_id} n'est plus active"
+                    )));
+                }
             }
         }
 
@@ -2204,29 +2539,51 @@ impl QuizRepository for SqliteStore {
                 payload_json,
                 approved_at,
                 created_at,
-            }) = stored else {
-                return Err(CoreError::Conflict(format!("la version sélectionnée {} n'est plus la version active de {}", planned.version_id, planned.question_id)));
+            }) = stored
+            else {
+                return Err(CoreError::Conflict(format!(
+                    "la version sélectionnée {} n'est plus la version active de {}",
+                    planned.version_id, planned.question_id
+                )));
             };
             if course_id != course_id_text
                 || question_state != QuestionState::Active.as_str()
                 || version_state != QuestionVersionState::Approved.as_str()
                 || u32::try_from(version_no).ok() != Some(planned.version_no)
             {
-                return Err(CoreError::Conflict(format!("la question {} ou sa version approuvée a changé depuis la sélection", planned.question_id)));
+                return Err(CoreError::Conflict(format!(
+                    "la question {} ou sa version approuvée a changé depuis la sélection",
+                    planned.question_id
+                )));
             }
-            let stored_payload: QuestionPayload = serde_json::from_str(&payload_json)
-                .map_err(|error| CoreError::Persistence(format!("lecture du payload de {} : {error}", planned.question_id)))?;
+            let stored_payload: QuestionPayload =
+                serde_json::from_str(&payload_json).map_err(|error| {
+                    CoreError::Persistence(format!(
+                        "lecture du payload de {} : {error}",
+                        planned.question_id
+                    ))
+                })?;
             stored_payload.validate()?;
             if stored_payload != planned.payload {
-                return Err(CoreError::Conflict(format!("le contenu de la version {} diffère du plan", planned.version_id)));
+                return Err(CoreError::Conflict(format!(
+                    "le contenu de la version {} diffère du plan",
+                    planned.version_id
+                )));
             }
-            let created_at = parse_sql_datetime(0, &created_at).map_err(|error| CoreError::Persistence(error.to_string()))?;
+            let created_at = parse_sql_datetime(0, &created_at)
+                .map_err(|error| CoreError::Persistence(error.to_string()))?;
             let approved_at = approved_at
                 .map(|value| parse_sql_datetime(0, &value))
                 .transpose()
                 .map_err(|error| CoreError::Persistence(error.to_string()))?;
-            if created_at > record.plan.selected_at || approved_at.is_none_or(|value| value > record.plan.selected_at || value < created_at) {
-                return Err(CoreError::Conflict(format!("les dates de la version {} sont incompatibles avec l'instant de sélection", planned.version_id)));
+            if created_at > record.plan.selected_at
+                || approved_at
+                    .is_none_or(|value| value > record.plan.selected_at || value < created_at)
+            {
+                return Err(CoreError::Conflict(format!(
+                    "les dates de la version {} sont incompatibles avec l'instant de sélection",
+                    planned.version_id
+                )));
             }
         }
 
@@ -2236,22 +2593,29 @@ impl QuizRepository for SqliteStore {
             params![record.id.to_string(), scope_json, record.plan.intent, plan_json, record.created_at.to_rfc3339()],
         ).map_err(map_sql_error)?;
         for (index, planned) in record.plan.ordered_questions.iter().enumerate() {
-            let position = i64::try_from(index + 1)
-                .map_err(|error| CoreError::Persistence(format!("position de question hors limites : {error}")))?;
-            let rationale = serde_json::to_string(&planned.rationale)
-                .map_err(|error| CoreError::Persistence(format!("sérialisation de la justification : {error}")))?;
+            let position = i64::try_from(index + 1).map_err(|error| {
+                CoreError::Persistence(format!("position de question hors limites : {error}"))
+            })?;
+            let rationale = serde_json::to_string(&planned.rationale).map_err(|error| {
+                CoreError::Persistence(format!("sérialisation de la justification : {error}"))
+            })?;
             transaction.execute(
                 "INSERT INTO quiz_plan_questions(quiz_plan_id,question_id,question_version_id,position,selection_reason)
                  VALUES (?1,?2,?3,?4,?5)",
                 params![record.id.to_string(), planned.question_id.to_string(), planned.version_id.to_string(), position, rationale],
             ).map_err(map_sql_error)?;
         }
-        let sealed = transaction.execute(
-            "UPDATE quiz_plans SET state='ready' WHERE id=?1 AND state='building'",
-            params![record.id.to_string()],
-        ).map_err(map_sql_error)?;
+        let sealed = transaction
+            .execute(
+                "UPDATE quiz_plans SET state='ready' WHERE id=?1 AND state='building'",
+                params![record.id.to_string()],
+            )
+            .map_err(map_sql_error)?;
         if sealed != 1 {
-            return Err(CoreError::Conflict("le plan de quiz n'a pas pu être scellé après l'enregistrement de ses questions".to_owned()));
+            return Err(CoreError::Conflict(
+                "le plan de quiz n'a pas pu être scellé après l'enregistrement de ses questions"
+                    .to_owned(),
+            ));
         }
         transaction.commit().map_err(map_sql_error)?;
         Ok(())
@@ -2264,20 +2628,31 @@ impl QuizRepository for SqliteStore {
 
     fn create_quiz_session(&self, session: &QuizSession) -> CoreResult<QuizSessionDetails> {
         session.validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
-        if session.state != QuizSessionState::InProgress || session.finished_at.is_some() || session.grade.is_some() {
-            return Err(CoreError::Conflict("une nouvelle session doit être en cours, sans date de fin ni correction".to_owned()));
+        if session.state != QuizSessionState::InProgress
+            || session.finished_at.is_some()
+            || session.grade.is_some()
+        {
+            return Err(CoreError::Conflict(
+                "une nouvelle session doit être en cours, sans date de fin ni correction"
+                    .to_owned(),
+            ));
         }
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
-        let plan = load_quiz_plan(&transaction, session.plan_id)?
-            .ok_or_else(|| CoreError::NotFound { entity: "plan de quiz", reference: session.plan_id.to_string() })?;
+        let plan = load_quiz_plan(&transaction, session.plan_id)?.ok_or_else(|| {
+            CoreError::NotFound { entity: "plan de quiz", reference: session.plan_id.to_string() }
+        })?;
         if plan.plan.course_id != session.course_id || plan.plan.ordered_questions.is_empty() {
-            return Err(CoreError::Conflict("le plan ne correspond pas à la session ou ne contient aucune question".to_owned()));
+            return Err(CoreError::Conflict(
+                "le plan ne correspond pas à la session ou ne contient aucune question".to_owned(),
+            ));
         }
         if session.started_at < plan.plan.selected_at {
-            return Err(CoreError::Conflict("une session ne peut pas commencer avant la sélection du plan".to_owned()));
+            return Err(CoreError::Conflict(
+                "une session ne peut pas commencer avant la sélection du plan".to_owned(),
+            ));
         }
         let existing = load_quiz_session_details(&transaction, session.id)?;
         if let Some(existing) = existing {
@@ -2289,13 +2664,16 @@ impl QuizRepository for SqliteStore {
                 transaction.commit().map_err(map_sql_error)?;
                 return Ok(existing);
             }
-            return Err(CoreError::Conflict("cet identifiant de session est déjà utilisé".to_owned()));
+            return Err(CoreError::Conflict(
+                "cet identifiant de session est déjà utilisé".to_owned(),
+            ));
         }
         // Un plan peut être relu après une révision : sa version exacte reste valable
         // tant que cette version est encore approuvée et que la question n'est pas signalée.
         for planned in &plan.plan.ordered_questions {
-            let eligible: bool = transaction.query_row(
-                "SELECT EXISTS(
+            let eligible: bool = transaction
+                .query_row(
+                    "SELECT EXISTS(
                    SELECT 1 FROM quiz_plan_questions pq
                    JOIN quiz_questions q ON q.id=pq.question_id
                    JOIN question_versions v ON v.id=pq.question_version_id AND v.question_id=q.id
@@ -2306,10 +2684,15 @@ impl QuizRepository for SqliteStore {
                        WHERE r.question_id=q.id AND r.state='pending'
                      )
                  )",
-                params![session.plan_id.to_string(), planned.question_id.to_string(),
-                    planned.version_id.to_string(), session.course_id.to_string()],
-                |row| row.get(0),
-            ).map_err(map_sql_error)?;
+                    params![
+                        session.plan_id.to_string(),
+                        planned.question_id.to_string(),
+                        planned.version_id.to_string(),
+                        session.course_id.to_string()
+                    ],
+                    |row| row.get(0),
+                )
+                .map_err(map_sql_error)?;
             if !eligible {
                 return Err(CoreError::Conflict(format!(
                     "la question {} n'est plus approuvée, active ou disponible après signalement",
@@ -2317,10 +2700,13 @@ impl QuizRepository for SqliteStore {
                 )));
             }
         }
-        let selected_topics_json = serde_json::to_string(&plan.plan.requested_topic_ids)
-            .map_err(|error| CoreError::Persistence(format!("sérialisation des thèmes de session : {error}")))?;
-        let question_count = i64::try_from(plan.plan.question_count())
-            .map_err(|error| CoreError::Persistence(format!("nombre de questions hors limites : {error}")))?;
+        let selected_topics_json =
+            serde_json::to_string(&plan.plan.requested_topic_ids).map_err(|error| {
+                CoreError::Persistence(format!("sérialisation des thèmes de session : {error}"))
+            })?;
+        let question_count = i64::try_from(plan.plan.question_count()).map_err(|error| {
+            CoreError::Persistence(format!("nombre de questions hors limites : {error}"))
+        })?;
         transaction.execute(
             "INSERT INTO quiz_sessions(id,course_id,selected_topics_json,question_count,started_at,finished_at,
                                        quiz_plan_id,state,grade_json,correct_count,score_basis_points,elapsed_total_ms)
@@ -2331,8 +2717,9 @@ impl QuizRepository for SqliteStore {
         transaction.commit().map_err(map_sql_error)?;
         // `connection` détient déjà le mutex : réutiliser la garde après le commit
         // évite de tenter un second verrouillage de la même connexion.
-        load_quiz_session_details(&connection, session.id)?
-            .ok_or_else(|| CoreError::Persistence("la session créée est introuvable après commit".to_owned()))
+        load_quiz_session_details(&connection, session.id)?.ok_or_else(|| {
+            CoreError::Persistence("la session créée est introuvable après commit".to_owned())
+        })
     }
 
     fn get_quiz_session(&self, id: QuizSessionId) -> CoreResult<Option<QuizSessionDetails>> {
@@ -2340,14 +2727,21 @@ impl QuizRepository for SqliteStore {
         load_quiz_session_details(&connection, id)
     }
 
-    fn record_quiz_answer(&self, session_id: QuizSessionId, answer: &QuizAnswer) -> CoreResult<GradedAnswer> {
+    fn record_quiz_answer(
+        &self,
+        session_id: QuizSessionId,
+        answer: &QuizAnswer,
+    ) -> CoreResult<GradedAnswer> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
-        let details = load_quiz_session_details(&transaction, session_id)?
-            .ok_or_else(|| CoreError::NotFound { entity: "session de quiz", reference: session_id.to_string() })?;
-        if let Some(existing) = details.answers.iter().find(|existing| existing.question_id == answer.question_id) {
+        let details = load_quiz_session_details(&transaction, session_id)?.ok_or_else(|| {
+            CoreError::NotFound { entity: "session de quiz", reference: session_id.to_string() }
+        })?;
+        if let Some(existing) =
+            details.answers.iter().find(|existing| existing.question_id == answer.question_id)
+        {
             if existing == answer {
                 let graded = grade_answer(&details.plan, existing)
                     .map_err(|error| CoreError::Conflict(error.to_string()))?;
@@ -2360,31 +2754,51 @@ impl QuizRepository for SqliteStore {
             )));
         }
         if details.session.state != QuizSessionState::InProgress {
-            return Err(CoreError::Conflict("la session de quiz n'est plus ouverte aux réponses".to_owned()));
+            return Err(CoreError::Conflict(
+                "la session de quiz n'est plus ouverte aux réponses".to_owned(),
+            ));
         }
         if answer.answered_at < details.session.started_at || answer.answered_at > Utc::now() {
-            return Err(CoreError::Conflict("la réponse est horodatée hors de la fenêtre temporelle de la session".to_owned()));
+            return Err(CoreError::Conflict(
+                "la réponse est horodatée hors de la fenêtre temporelle de la session".to_owned(),
+            ));
         }
         let graded = grade_answer(&details.plan, answer)
             .map_err(|error| CoreError::Conflict(error.to_string()))?;
-        let planned = details.plan.ordered_questions.iter()
+        let planned = details
+            .plan
+            .ordered_questions
+            .iter()
             .find(|item| item.question_id == answer.question_id)
-            .ok_or_else(|| CoreError::Conflict("la réponse vise une question hors plan".to_owned()))?;
-        let version_number: i64 = transaction.query_row(
-            "SELECT version_no FROM question_versions WHERE id=?1 AND question_id=?2",
-            params![answer.version_id.to_string(), answer.question_id.to_string()],
-            |row| row.get(0),
-        ).optional().map_err(map_sql_error)?
-            .ok_or_else(|| CoreError::Conflict("la version exacte de la réponse est introuvable".to_owned()))?;
+            .ok_or_else(|| {
+                CoreError::Conflict("la réponse vise une question hors plan".to_owned())
+            })?;
+        let version_number: i64 = transaction
+            .query_row(
+                "SELECT version_no FROM question_versions WHERE id=?1 AND question_id=?2",
+                params![answer.version_id.to_string(), answer.question_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sql_error)?
+            .ok_or_else(|| {
+                CoreError::Conflict("la version exacte de la réponse est introuvable".to_owned())
+            })?;
         if u32::try_from(version_number).ok() != Some(planned.version_no) {
-            return Err(CoreError::Conflict("le numéro de version de la réponse ne correspond pas au plan".to_owned()));
+            return Err(CoreError::Conflict(
+                "le numéro de version de la réponse ne correspond pas au plan".to_owned(),
+            ));
         }
-        let elapsed_ms = answer.elapsed_ms.map(i64::try_from).transpose()
-            .map_err(|error| CoreError::Conflict(format!("durée de réponse hors limites : {error}")))?;
-        let selected_json = serde_json::to_string(&answer.selected_option_ids)
-            .map_err(|error| CoreError::Persistence(format!("sérialisation des options sélectionnées : {error}")))?;
-        let grade_json = serde_json::to_string(&graded)
-            .map_err(|error| CoreError::Persistence(format!("sérialisation de la correction : {error}")))?;
+        let elapsed_ms = answer.elapsed_ms.map(i64::try_from).transpose().map_err(|error| {
+            CoreError::Conflict(format!("durée de réponse hors limites : {error}"))
+        })?;
+        let selected_json =
+            serde_json::to_string(&answer.selected_option_ids).map_err(|error| {
+                CoreError::Persistence(format!("sérialisation des options sélectionnées : {error}"))
+            })?;
+        let grade_json = serde_json::to_string(&graded).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation de la correction : {error}"))
+        })?;
         let answer_id = format!("{}:{}", session_id, answer.question_id);
         transaction.execute(
             "INSERT INTO quiz_answers(id,quiz_session_id,question_id,question_version,selected_options_json,
@@ -2403,38 +2817,55 @@ impl QuizRepository for SqliteStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
-        let details = load_quiz_session_details(&transaction, id)?
-            .ok_or_else(|| CoreError::NotFound { entity: "session de quiz", reference: id.to_string() })?;
+        let details = load_quiz_session_details(&transaction, id)?.ok_or_else(|| {
+            CoreError::NotFound { entity: "session de quiz", reference: id.to_string() }
+        })?;
         if details.session.state == QuizSessionState::Completed {
             transaction.commit().map_err(map_sql_error)?;
             return Ok(details);
         }
         if details.session.state != QuizSessionState::InProgress {
-            return Err(CoreError::Conflict("une session abandonnée ne peut pas être terminée".to_owned()));
+            return Err(CoreError::Conflict(
+                "une session abandonnée ne peut pas être terminée".to_owned(),
+            ));
         }
         let grade = grade_quiz(&details.plan, &details.answers)
             .map_err(|error| CoreError::Conflict(error.to_string()))?;
-        let grade_json = serde_json::to_string(&grade)
-            .map_err(|error| CoreError::Persistence(format!("sérialisation du résultat du quiz : {error}")))?;
-        let correct_count = i64::try_from(grade.correct_count)
-            .map_err(|error| CoreError::Persistence(format!("nombre de bonnes réponses hors limites : {error}")))?;
+        let grade_json = serde_json::to_string(&grade).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation du résultat du quiz : {error}"))
+        })?;
+        let correct_count = i64::try_from(grade.correct_count).map_err(|error| {
+            CoreError::Persistence(format!("nombre de bonnes réponses hors limites : {error}"))
+        })?;
         let score_basis_points = i64::from(grade.score_basis_points);
-        let elapsed_total_ms = i64::try_from(grade.elapsed_total_ms)
-            .map_err(|error| CoreError::Persistence(format!("durée totale hors limites : {error}")))?;
+        let elapsed_total_ms = i64::try_from(grade.elapsed_total_ms).map_err(|error| {
+            CoreError::Persistence(format!("durée totale hors limites : {error}"))
+        })?;
         let finished_at = Utc::now();
-        let changed = transaction.execute(
-            "UPDATE quiz_sessions SET state='completed',finished_at=?1,grade_json=?2,
+        let changed = transaction
+            .execute(
+                "UPDATE quiz_sessions SET state='completed',finished_at=?1,grade_json=?2,
                  correct_count=?3,score_basis_points=?4,elapsed_total_ms=?5
              WHERE id=?6 AND state='in_progress'",
-            params![finished_at.to_rfc3339(), grade_json, correct_count, score_basis_points,
-                elapsed_total_ms, id.to_string()],
-        ).map_err(map_sql_error)?;
+                params![
+                    finished_at.to_rfc3339(),
+                    grade_json,
+                    correct_count,
+                    score_basis_points,
+                    elapsed_total_ms,
+                    id.to_string()
+                ],
+            )
+            .map_err(map_sql_error)?;
         if changed != 1 {
-            return Err(CoreError::Conflict("la session a changé pendant sa finalisation".to_owned()));
+            return Err(CoreError::Conflict(
+                "la session a changé pendant sa finalisation".to_owned(),
+            ));
         }
         transaction.commit().map_err(map_sql_error)?;
-        load_quiz_session_details(&connection, id)?
-            .ok_or_else(|| CoreError::Persistence("la session terminée est introuvable après commit".to_owned()))
+        load_quiz_session_details(&connection, id)?.ok_or_else(|| {
+            CoreError::Persistence("la session terminée est introuvable après commit".to_owned())
+        })
     }
 
     fn abandon_quiz_session(&self, id: QuizSessionId) -> CoreResult<QuizSession> {
@@ -2442,40 +2873,60 @@ impl QuizRepository for SqliteStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
-        let details = load_quiz_session_details(&transaction, id)?
-            .ok_or_else(|| CoreError::NotFound { entity: "session de quiz", reference: id.to_string() })?;
+        let details = load_quiz_session_details(&transaction, id)?.ok_or_else(|| {
+            CoreError::NotFound { entity: "session de quiz", reference: id.to_string() }
+        })?;
         if details.session.state == QuizSessionState::Abandoned {
             transaction.commit().map_err(map_sql_error)?;
             return Ok(details.session);
         }
         if details.session.state != QuizSessionState::InProgress {
-            return Err(CoreError::Conflict("une session terminée ne peut pas être abandonnée".to_owned()));
+            return Err(CoreError::Conflict(
+                "une session terminée ne peut pas être abandonnée".to_owned(),
+            ));
         }
         transaction.execute(
             "UPDATE quiz_sessions SET state='abandoned',finished_at=?1 WHERE id=?2 AND state='in_progress'",
             params![Utc::now().to_rfc3339(), id.to_string()],
         ).map_err(map_sql_error)?;
         transaction.commit().map_err(map_sql_error)?;
-        load_quiz_session_details(&connection, id)?
-            .map(|details| details.session)
-            .ok_or_else(|| CoreError::Persistence("la session abandonnée est introuvable après commit".to_owned()))
+        load_quiz_session_details(&connection, id)?.map(|details| details.session).ok_or_else(
+            || {
+                CoreError::Persistence(
+                    "la session abandonnée est introuvable après commit".to_owned(),
+                )
+            },
+        )
     }
 
-    fn list_quiz_sessions(&self, course_id: Option<CourseId>, limit: usize) -> CoreResult<Vec<QuizSession>> {
+    fn list_quiz_sessions(
+        &self,
+        course_id: Option<CourseId>,
+        limit: usize,
+    ) -> CoreResult<Vec<QuizSession>> {
         if !(1..=500).contains(&limit) {
-            return Err(CoreError::Conflict("la limite de sessions de quiz doit être comprise entre 1 et 500".to_owned()));
+            return Err(CoreError::Conflict(
+                "la limite de sessions de quiz doit être comprise entre 1 et 500".to_owned(),
+            ));
         }
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let mut statement = connection.prepare(
-            "SELECT id,quiz_plan_id,course_id,state,started_at,finished_at,grade_json
+        let mut statement = connection
+            .prepare(
+                "SELECT id,quiz_plan_id,course_id,state,started_at,finished_at,grade_json
              FROM quiz_sessions WHERE quiz_plan_id IS NOT NULL
                AND (?1 IS NULL OR course_id=?1)
              ORDER BY started_at DESC,id DESC LIMIT ?2",
-        ).map_err(map_sql_error)?;
-        let rows = statement.query_map(
-            params![course_id.map(|value| value.to_string()), i64::try_from(limit).unwrap_or(500)],
-            row_to_quiz_session,
-        ).map_err(map_sql_error)?;
+            )
+            .map_err(map_sql_error)?;
+        let rows = statement
+            .query_map(
+                params![
+                    course_id.map(|value| value.to_string()),
+                    i64::try_from(limit).unwrap_or(500)
+                ],
+                row_to_quiz_session,
+            )
+            .map_err(map_sql_error)?;
         collect_rows(rows)
     }
 
@@ -2491,65 +2942,124 @@ impl QuizRepository for SqliteStore {
                AND a.question_version_id IS NOT NULL
              ORDER BY a.answered_at,a.id",
         ).map_err(map_sql_error)?;
-        let rows = statement.query_map(params![course_id.to_string()], |row| {
-            Ok((
-                row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?,
-                row.get::<_, String>(3)?, row.get::<_, String>(4)?,
-            ))
-        }).map_err(map_sql_error)?;
-        let mut questions: BTreeMap<(QuestionId, QuestionVersionId), (u32, u32, DateTime<Utc>)> = BTreeMap::new();
+        let rows = statement
+            .query_map(params![course_id.to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(map_sql_error)?;
+        let mut questions: BTreeMap<(QuestionId, QuestionVersionId), (u32, u32, DateTime<Utc>)> =
+            BTreeMap::new();
         let mut topics: BTreeMap<TopicId, (u32, u32, DateTime<Utc>)> = BTreeMap::new();
         for row in rows {
-            let (question_text, version_text, is_correct, answered_at_text, payload_json) = row.map_err(map_sql_error)?;
-            let question_id = question_text.parse::<QuestionId>()
-                .map_err(|error| CoreError::Persistence(format!("identifiant de question invalide dans l'historique : {error}")))?;
-            let version_id = version_text.parse::<QuestionVersionId>()
-                .map_err(|error| CoreError::Persistence(format!("identifiant de version invalide dans l'historique : {error}")))?;
+            let (question_text, version_text, is_correct, answered_at_text, payload_json) =
+                row.map_err(map_sql_error)?;
+            let question_id = question_text.parse::<QuestionId>().map_err(|error| {
+                CoreError::Persistence(format!(
+                    "identifiant de question invalide dans l'historique : {error}"
+                ))
+            })?;
+            let version_id = version_text.parse::<QuestionVersionId>().map_err(|error| {
+                CoreError::Persistence(format!(
+                    "identifiant de version invalide dans l'historique : {error}"
+                ))
+            })?;
             let answered_at = DateTime::parse_from_rfc3339(&answered_at_text)
-                .map_err(|error| CoreError::Persistence(format!("date de réponse invalide : {error}")))?
+                .map_err(|error| {
+                    CoreError::Persistence(format!("date de réponse invalide : {error}"))
+                })?
                 .with_timezone(&Utc);
-            let payload: QuestionPayload = serde_json::from_str(&payload_json)
-                .map_err(|error| CoreError::Persistence(format!("payload de question invalide dans l'historique : {error}")))?;
+            let payload: QuestionPayload =
+                serde_json::from_str(&payload_json).map_err(|error| {
+                    CoreError::Persistence(format!(
+                        "payload de question invalide dans l'historique : {error}"
+                    ))
+                })?;
             payload.validate()?;
-            let question_entry = questions.entry((question_id, version_id)).or_insert((0, 0, answered_at));
-            question_entry.0 = question_entry.0.checked_add(1)
-                .ok_or_else(|| CoreError::Persistence("compteur de tentatives de question hors limites".to_owned()))?;
+            let question_entry =
+                questions.entry((question_id, version_id)).or_insert((0, 0, answered_at));
+            question_entry.0 = question_entry.0.checked_add(1).ok_or_else(|| {
+                CoreError::Persistence("compteur de tentatives de question hors limites".to_owned())
+            })?;
             if is_correct {
-                question_entry.1 = question_entry.1.checked_add(1)
-                    .ok_or_else(|| CoreError::Persistence("compteur de bonnes réponses hors limites".to_owned()))?;
+                question_entry.1 = question_entry.1.checked_add(1).ok_or_else(|| {
+                    CoreError::Persistence("compteur de bonnes réponses hors limites".to_owned())
+                })?;
             }
             question_entry.2 = question_entry.2.max(answered_at);
             for topic_id in payload.topic_ids {
                 let topic_entry = topics.entry(topic_id).or_insert((0, 0, answered_at));
-                topic_entry.0 = topic_entry.0.checked_add(1)
-                    .ok_or_else(|| CoreError::Persistence("compteur de tentatives de thème hors limites".to_owned()))?;
+                topic_entry.0 = topic_entry.0.checked_add(1).ok_or_else(|| {
+                    CoreError::Persistence(
+                        "compteur de tentatives de thème hors limites".to_owned(),
+                    )
+                })?;
                 if is_correct {
-                    topic_entry.1 = topic_entry.1.checked_add(1)
-                        .ok_or_else(|| CoreError::Persistence("compteur de bonnes réponses de thème hors limites".to_owned()))?;
+                    topic_entry.1 = topic_entry.1.checked_add(1).ok_or_else(|| {
+                        CoreError::Persistence(
+                            "compteur de bonnes réponses de thème hors limites".to_owned(),
+                        )
+                    })?;
                 }
                 topic_entry.2 = topic_entry.2.max(answered_at);
             }
         }
         let snapshot = QuizHistorySnapshot {
-            questions: questions.into_iter().map(|((question_id, version_id), (attempts, correct_answers, last_attempted_at))| {
-                QuestionPerformance { question_id, version_id, attempts, correct_answers, last_attempted_at: Some(last_attempted_at) }
-            }).collect(),
-            topics: topics.into_iter().map(|(topic_id, (attempts, correct_answers, last_attempted_at))| {
-                TopicPerformance { topic_id, attempts, correct_answers, last_attempted_at: Some(last_attempted_at) }
-            }).collect(),
+            questions: questions
+                .into_iter()
+                .map(
+                    |(
+                        (question_id, version_id),
+                        (attempts, correct_answers, last_attempted_at),
+                    )| {
+                        QuestionPerformance {
+                            question_id,
+                            version_id,
+                            attempts,
+                            correct_answers,
+                            last_attempted_at: Some(last_attempted_at),
+                        }
+                    },
+                )
+                .collect(),
+            topics: topics
+                .into_iter()
+                .map(|(topic_id, (attempts, correct_answers, last_attempted_at))| {
+                    TopicPerformance {
+                        topic_id,
+                        attempts,
+                        correct_answers,
+                        last_attempted_at: Some(last_attempted_at),
+                    }
+                })
+                .collect(),
         };
-        snapshot.validate().map_err(|error| CoreError::Persistence(format!("historique de quiz invalide : {error}")))?;
+        snapshot.validate().map_err(|error| {
+            CoreError::Persistence(format!("historique de quiz invalide : {error}"))
+        })?;
         Ok(snapshot)
     }
 }
 
 impl nemo_core::ReviewIterationRepository for SqliteStore {
     fn create_review_iteration(&self, iteration: &ReviewIteration) -> CoreResult<()> {
-        if iteration.revision != 0 || iteration.state != ReviewIterationState::InProgress || iteration.completed_at.is_some() {
-            return Err(CoreError::Conflict("une nouvelle itération doit commencer à la révision zéro en état in_progress".to_owned()));
+        if iteration.revision != 0
+            || iteration.state != ReviewIterationState::InProgress
+            || iteration.completed_at.is_some()
+        {
+            return Err(CoreError::Conflict(
+                "une nouvelle itération doit commencer à la révision zéro en état in_progress"
+                    .to_owned(),
+            ));
         }
-        let items_json = serde_json::to_string(&iteration.items)
-            .map_err(|error| CoreError::Persistence(format!("sérialisation des éléments de revue : {error}")))?;
+        let items_json = serde_json::to_string(&iteration.items).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation des éléments de revue : {error}"))
+        })?;
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         connection.execute(
             "INSERT INTO review_iterations(id,kind,scope_type,scope_ref,title,state,cursor,revision_mode,items_json,revision,created_at,updated_at,completed_at)
@@ -2587,17 +3097,22 @@ impl nemo_core::ReviewIterationRepository for SqliteStore {
             "SELECT id,kind,scope_type,scope_ref,title,state,cursor,revision_mode,items_json,revision,created_at,updated_at,completed_at
              FROM review_iterations ORDER BY created_at DESC,id DESC LIMIT ?1"
         ).map_err(map_sql_error)?;
-        let rows = statement.query_map(params![limit], row_to_review_iteration).map_err(map_sql_error)?;
+        let rows =
+            statement.query_map(params![limit], row_to_review_iteration).map_err(map_sql_error)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(map_sql_error)
     }
 
     fn save_review_iteration(&self, iteration: &ReviewIteration) -> CoreResult<ReviewIteration> {
-        let items_json = serde_json::to_string(&iteration.items)
-            .map_err(|error| CoreError::Persistence(format!("sérialisation des éléments de revue : {error}")))?;
-        let next_revision = iteration.revision.checked_add(1)
-            .ok_or_else(|| CoreError::Conflict("compteur de révision d'itération épuisé".to_owned()))?;
+        let items_json = serde_json::to_string(&iteration.items).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation des éléments de revue : {error}"))
+        })?;
+        let next_revision = iteration.revision.checked_add(1).ok_or_else(|| {
+            CoreError::Conflict("compteur de révision d'itération épuisé".to_owned())
+        })?;
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         let changed = transaction.execute(
             "UPDATE review_iterations SET state=?1,cursor=?2,revision_mode=?3,items_json=?4,revision=revision+1,updated_at=?5,completed_at=?6
              WHERE id=?7 AND revision=?8",
@@ -2606,7 +3121,10 @@ impl nemo_core::ReviewIterationRepository for SqliteStore {
                 iteration.id.to_string(), i64::try_from(iteration.revision).unwrap_or(i64::MAX)],
         ).map_err(map_sql_error)?;
         if changed != 1 {
-            return Err(CoreError::Conflict("l'itération a été modifiée par une autre opération ; rechargez son état courant".to_owned()));
+            return Err(CoreError::Conflict(
+                "l'itération a été modifiée par une autre opération ; rechargez son état courant"
+                    .to_owned(),
+            ));
         }
         transaction.commit().map_err(map_sql_error)?;
         let mut saved = iteration.clone();
@@ -2619,7 +3137,8 @@ impl ProcessingJobRepository for SqliteStore {
     fn create_processing_job(&self, job: &ProcessingJob) -> CoreResult<()> {
         if job.state != JobState::Queued || job.attempt_count != 0 || job.progress != 0.0 {
             return Err(CoreError::Conflict(
-                "un nouveau job doit être en attente, à zéro tentative et sans progression".to_owned(),
+                "un nouveau job doit être en attente, à zéro tentative et sans progression"
+                    .to_owned(),
             ));
         }
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
@@ -2689,9 +3208,13 @@ impl ProcessingJobRepository for SqliteStore {
 
     fn find_processing_jobs_by_prefix(&self, prefix: &str) -> CoreResult<Vec<ProcessingJob>> {
         let prefix = prefix.trim().to_ascii_lowercase();
-        if prefix.len() < 4 || prefix.len() > 36 || !prefix.chars().all(|value| value.is_ascii_hexdigit()) {
+        if prefix.len() < 4
+            || prefix.len() > 36
+            || !prefix.chars().all(|value| value.is_ascii_hexdigit())
+        {
             return Err(CoreError::Conflict(
-                "référence de job invalide : utilise au moins quatre caractères hexadécimaux".to_owned(),
+                "référence de job invalide : utilise au moins quatre caractères hexadécimaux"
+                    .to_owned(),
             ));
         }
         let pattern = format!("{prefix}%");
@@ -2708,9 +3231,7 @@ impl ProcessingJobRepository for SqliteStore {
             )
             .map_err(map_sql_error)?;
         collect_rows(
-            statement
-                .query_map(params![pattern], row_to_processing_job)
-                .map_err(map_sql_error)?,
+            statement.query_map(params![pattern], row_to_processing_job).map_err(map_sql_error)?,
         )
     }
 
@@ -2737,7 +3258,10 @@ impl ProcessingJobRepository for SqliteStore {
             .map_err(map_sql_error)?;
         collect_rows(
             statement
-                .query_map(params![state.map(JobState::as_str), limit as i64], row_to_processing_job)
+                .query_map(
+                    params![state.map(JobState::as_str), limit as i64],
+                    row_to_processing_job,
+                )
                 .map_err(map_sql_error)?,
         )
     }
@@ -2760,11 +3284,7 @@ impl ProcessingJobRepository for SqliteStore {
         )
     }
 
-    fn start_processing_attempt(
-        &self,
-        job: &ProcessingJob,
-        run: &ProcessingRun,
-    ) -> CoreResult<()> {
+    fn start_processing_attempt(&self, job: &ProcessingJob, run: &ProcessingRun) -> CoreResult<()> {
         if job.state != JobState::Running
             || run.state != ProcessingRunState::Running
             || run.job_id != job.id
@@ -2829,6 +3349,44 @@ impl ProcessingJobRepository for SqliteStore {
         Ok(())
     }
 
+    fn extend_processing_job_attempt_limit(
+        &self,
+        job_id: JobId,
+        expected_state: JobState,
+        expected_attempt_count: u32,
+        expected_max_attempts: u32,
+        new_max_attempts: u32,
+    ) -> CoreResult<()> {
+        if !matches!(expected_state, JobState::Failed | JobState::Interrupted)
+            || expected_attempt_count != expected_max_attempts
+            || new_max_attempts <= expected_max_attempts
+        {
+            return Err(CoreError::Conflict(
+                "le plafond de tentatives ne peut être étendu que pour un job digest échoué/interrompu et arrivé à sa limite".to_owned(),
+            ));
+        }
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let changed = connection.execute(
+            "UPDATE processing_jobs
+             SET max_attempts=?1,updated_at=?2
+             WHERE id=?3 AND job_type='digest' AND state=?4 AND attempt_count=?5 AND max_attempts=?6",
+            params![
+                i64::from(new_max_attempts),
+                Utc::now().to_rfc3339(),
+                job_id.to_string(),
+                expected_state.as_str(),
+                i64::from(expected_attempt_count),
+                i64::from(expected_max_attempts),
+            ],
+        ).map_err(map_sql_error)?;
+        if changed != 1 {
+            return Err(CoreError::Conflict(
+                "le job a changé pendant l'extension de son plafond de tentatives".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     fn persist_processing_job(
         &self,
         job: &ProcessingJob,
@@ -2843,11 +3401,12 @@ impl ProcessingJobRepository for SqliteStore {
         }
         if job.state == JobState::Running && expected_state != JobState::Running {
             return Err(CoreError::Conflict(
-                "un job ne peut passer à running qu'en créant atomiquement un nouveau run".to_owned(),
+                "un job ne peut passer à running qu'en créant atomiquement un nouveau run"
+                    .to_owned(),
             ));
         }
-        let requires_run_finalization = expected_state == JobState::Running
-            && job.state != JobState::Running;
+        let requires_run_finalization =
+            expected_state == JobState::Running && job.state != JobState::Running;
         if requires_run_finalization != finalized_run.is_some() {
             return Err(CoreError::Conflict(
                 "la finalisation d'une tentative active doit inclure exactement son run".to_owned(),
@@ -2932,20 +3491,29 @@ impl ProcessingJobRepository for SqliteStore {
 }
 
 fn load_quiz_plan(connection: &Connection, id: QuizPlanId) -> CoreResult<Option<QuizPlanRecord>> {
-    let stored: Option<(String, String, String)> = connection.query_row(
-        "SELECT plan_json,created_at,state FROM quiz_plans WHERE id=?1",
-        params![id.to_string()],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).optional().map_err(map_sql_error)?;
+    let stored: Option<(String, String, String)> = connection
+        .query_row(
+            "SELECT plan_json,created_at,state FROM quiz_plans WHERE id=?1",
+            params![id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(map_sql_error)?;
     let Some((plan_json, created_at, state)) = stored else { return Ok(None) };
     if state != "ready" {
-        return Err(CoreError::Persistence(format!("plan de quiz {id} non scellé (état `{state}`)")));
+        return Err(CoreError::Persistence(format!(
+            "plan de quiz {id} non scellé (état `{state}`)"
+        )));
     }
-    let plan: QuizPlan = serde_json::from_str(&plan_json)
-        .map_err(|error| CoreError::Persistence(format!("lecture du plan de quiz {id} : {error}")))?;
-    plan.validate().map_err(|error| CoreError::Persistence(format!("plan de quiz {id} invalide : {error}")))?;
+    let plan: QuizPlan = serde_json::from_str(&plan_json).map_err(|error| {
+        CoreError::Persistence(format!("lecture du plan de quiz {id} : {error}"))
+    })?;
+    plan.validate()
+        .map_err(|error| CoreError::Persistence(format!("plan de quiz {id} invalide : {error}")))?;
     let created_at = DateTime::parse_from_rfc3339(&created_at)
-        .map_err(|error| CoreError::Persistence(format!("date de création du plan invalide : {error}")))?
+        .map_err(|error| {
+            CoreError::Persistence(format!("date de création du plan invalide : {error}"))
+        })?
         .with_timezone(&Utc);
     let record = QuizPlanRecord { id, plan, created_at };
     if record.created_at < record.plan.selected_at || record.plan.ordered_questions.is_empty() {
@@ -2958,42 +3526,60 @@ fn load_quiz_session_details(
     connection: &Connection,
     id: QuizSessionId,
 ) -> CoreResult<Option<QuizSessionDetails>> {
-    let session = connection.query_row(
-        "SELECT id,quiz_plan_id,course_id,state,started_at,finished_at,grade_json
+    let session = connection
+        .query_row(
+            "SELECT id,quiz_plan_id,course_id,state,started_at,finished_at,grade_json
          FROM quiz_sessions WHERE id=?1 AND quiz_plan_id IS NOT NULL",
-        params![id.to_string()],
-        row_to_quiz_session,
-    ).optional().map_err(map_sql_error)?;
+            params![id.to_string()],
+            row_to_quiz_session,
+        )
+        .optional()
+        .map_err(map_sql_error)?;
     let Some(session) = session else { return Ok(None) };
-    let plan = load_quiz_plan(connection, session.plan_id)?
-        .ok_or_else(|| CoreError::Persistence(format!("plan {} référencé par une session absent", session.plan_id)))?;
-    let mut statement = connection.prepare(
-        "SELECT question_id,question_version_id,selected_options_json,elapsed_ms,answered_at
+    let plan = load_quiz_plan(connection, session.plan_id)?.ok_or_else(|| {
+        CoreError::Persistence(format!("plan {} référencé par une session absent", session.plan_id))
+    })?;
+    let mut statement = connection
+        .prepare(
+            "SELECT question_id,question_version_id,selected_options_json,elapsed_ms,answered_at
          FROM quiz_answers WHERE quiz_session_id=?1 ORDER BY rowid",
-    ).map_err(map_sql_error)?;
-    let rows = statement.query_map(params![id.to_string()], |row| {
-        let question_id: String = row.get(0)?;
-        let version_id: Option<String> = row.get(1)?;
-        let selected_options: String = row.get(2)?;
-        let elapsed_ms: Option<i64> = row.get(3)?;
-        let answered_at: String = row.get(4)?;
-        let version_id = version_id.ok_or_else(|| conversion_error(1, std::io::Error::new(
-            std::io::ErrorKind::InvalidData, "identifiant de version absent pour une session persistée",
-        )))?;
-        let selected_option_ids = serde_json::from_str(&selected_options)
-            .map_err(|error| conversion_error(2, error))?;
-        let elapsed_ms = elapsed_ms.map(|value| u64::try_from(value).map_err(|error| conversion_error(3, error))).transpose()?;
-        Ok(QuizAnswer {
-            question_id: parse_sql_id(0, &question_id)?,
-            version_id: parse_sql_id(1, &version_id)?,
-            selected_option_ids,
-            elapsed_ms,
-            answered_at: parse_sql_datetime(4, &answered_at)?,
+        )
+        .map_err(map_sql_error)?;
+    let rows = statement
+        .query_map(params![id.to_string()], |row| {
+            let question_id: String = row.get(0)?;
+            let version_id: Option<String> = row.get(1)?;
+            let selected_options: String = row.get(2)?;
+            let elapsed_ms: Option<i64> = row.get(3)?;
+            let answered_at: String = row.get(4)?;
+            let version_id = version_id.ok_or_else(|| {
+                conversion_error(
+                    1,
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "identifiant de version absent pour une session persistée",
+                    ),
+                )
+            })?;
+            let selected_option_ids = serde_json::from_str(&selected_options)
+                .map_err(|error| conversion_error(2, error))?;
+            let elapsed_ms = elapsed_ms
+                .map(|value| u64::try_from(value).map_err(|error| conversion_error(3, error)))
+                .transpose()?;
+            Ok(QuizAnswer {
+                question_id: parse_sql_id(0, &question_id)?,
+                version_id: parse_sql_id(1, &version_id)?,
+                selected_option_ids,
+                elapsed_ms,
+                answered_at: parse_sql_datetime(4, &answered_at)?,
+            })
         })
-    }).map_err(map_sql_error)?;
+        .map_err(map_sql_error)?;
     let answers = collect_rows(rows)?;
     let details = QuizSessionDetails { session, plan: plan.plan, answers };
-    details.validate().map_err(|error| CoreError::Persistence(format!("session de quiz {id} invalide : {error}")))?;
+    details.validate().map_err(|error| {
+        CoreError::Persistence(format!("session de quiz {id} invalide : {error}"))
+    })?;
     Ok(Some(details))
 }
 
@@ -3012,7 +3598,12 @@ fn row_to_quiz_session(row: &Row<'_>) -> rusqlite::Result<QuizSession> {
         "in_progress" => QuizSessionState::InProgress,
         "completed" => QuizSessionState::Completed,
         "abandoned" => QuizSessionState::Abandoned,
-        _ => return Err(conversion_error(3, std::io::Error::new(std::io::ErrorKind::InvalidData, "état de session inconnu"))),
+        _ => {
+            return Err(conversion_error(
+                3,
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "état de session inconnu"),
+            ));
+        }
     };
     let session = QuizSession {
         id: parse_sql_id(0, &id)?,
@@ -3082,17 +3673,11 @@ fn row_to_processing_job(row: &Row<'_>) -> rusqlite::Result<ProcessingJob> {
         job_type: parse_sql_enum(3, &job_type)?,
         state: parse_sql_enum(4, &state)?,
         progress: row.get(5)?,
-        stage: stage
-            .map(|value| parse_sql_enum(6, &value))
-            .transpose()?,
+        stage: stage.map(|value| parse_sql_enum(6, &value)).transpose()?,
         attempt_count,
         max_attempts,
-        started_at: started_at
-            .map(|value| parse_sql_datetime(9, &value))
-            .transpose()?,
-        finished_at: finished_at
-            .map(|value| parse_sql_datetime(10, &value))
-            .transpose()?,
+        started_at: started_at.map(|value| parse_sql_datetime(9, &value)).transpose()?,
+        finished_at: finished_at.map(|value| parse_sql_datetime(10, &value)).transpose()?,
         failure,
         created_at: parse_sql_datetime(13, &created_at)?,
         updated_at: parse_sql_datetime(14, &updated_at)?,
@@ -3111,8 +3696,8 @@ fn row_to_processing_run(row: &Row<'_>) -> rusqlite::Result<ProcessingRun> {
     let error_message: Option<String> = row.get(14)?;
     let created_at: String = row.get(15)?;
     let finished_at: Option<String> = row.get(16)?;
-    let options = serde_json::from_str(&options_json)
-        .map_err(|error| conversion_error(6, error))?;
+    let options =
+        serde_json::from_str(&options_json).map_err(|error| conversion_error(6, error))?;
     let attempt_number =
         u32::try_from(attempt_number).map_err(|error| conversion_error(2, error))?;
 
@@ -3132,9 +3717,7 @@ fn row_to_processing_run(row: &Row<'_>) -> rusqlite::Result<ProcessingRun> {
         state: parse_sql_enum(12, &state)?,
         failure: parse_processing_failure(13, error_code, error_message)?,
         created_at: parse_sql_datetime(15, &created_at)?,
-        finished_at: finished_at
-            .map(|value| parse_sql_datetime(16, &value))
-            .transpose()?,
+        finished_at: finished_at.map(|value| parse_sql_datetime(16, &value)).transpose()?,
     })
 }
 
@@ -3175,38 +3758,60 @@ fn validate_question_payload_scope(
     validate_topic_course_active(connection, course_id)?;
     let course_id_text = course_id.to_string();
     for topic_id in &payload.topic_ids {
-        let topic_course: Option<String> = connection.query_row(
-            "SELECT course_id FROM topics WHERE id=?1",
-            params![topic_id.to_string()],
-            |row| row.get(0),
-        ).optional().map_err(map_sql_error)?;
+        let topic_course: Option<String> = connection
+            .query_row(
+                "SELECT course_id FROM topics WHERE id=?1",
+                params![topic_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sql_error)?;
         match topic_course.as_deref() {
             Some(value) if value == course_id_text.as_str() => {}
-            Some(_) => return Err(CoreError::Conflict("une notion de la question appartient à un autre cours".to_owned())),
-            None => return Err(CoreError::NotFound { entity: "topic de question", reference: topic_id.to_string() }),
+            Some(_) => {
+                return Err(CoreError::Conflict(
+                    "une notion de la question appartient à un autre cours".to_owned(),
+                ));
+            }
+            None => {
+                return Err(CoreError::NotFound {
+                    entity: "topic de question",
+                    reference: topic_id.to_string(),
+                });
+            }
         }
     }
     for proof in &payload.evidence {
-        let material_course: Option<String> = connection.query_row(
-            "SELECT course_id FROM materials WHERE id=?1",
-            params![proof.material_id.to_string()],
-            |row| row.get(0),
-        ).optional().map_err(map_sql_error)?;
+        let material_course: Option<String> = connection
+            .query_row(
+                "SELECT course_id FROM materials WHERE id=?1",
+                params![proof.material_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sql_error)?;
         match material_course.as_deref() {
             Some(value) if value == course_id_text.as_str() => {}
-            Some(_) => return Err(CoreError::Conflict("une preuve de question appartient à un autre cours".to_owned())),
-            None => return Err(CoreError::NotFound { entity: "ressource de preuve", reference: proof.material_id.to_string() }),
+            Some(_) => {
+                return Err(CoreError::Conflict(
+                    "une preuve de question appartient à un autre cours".to_owned(),
+                ));
+            }
+            None => {
+                return Err(CoreError::NotFound {
+                    entity: "ressource de preuve",
+                    reference: proof.material_id.to_string(),
+                });
+            }
         }
     }
     Ok(())
 }
 
-fn insert_question_version(
-    connection: &Connection,
-    version: &QuestionVersion,
-) -> CoreResult<()> {
-    let payload_json = serde_json::to_string(&version.payload)
-        .map_err(|error| CoreError::Persistence(format!("sérialisation de la question : {error}")))?;
+fn insert_question_version(connection: &Connection, version: &QuestionVersion) -> CoreResult<()> {
+    let payload_json = serde_json::to_string(&version.payload).map_err(|error| {
+        CoreError::Persistence(format!("sérialisation de la question : {error}"))
+    })?;
     connection.execute(
         "INSERT INTO question_versions(id,question_id,version_no,payload_json,state,created_at,approved_at)
          VALUES (?1,?2,?3,?4,?5,?6,NULL)",
@@ -3240,16 +3845,20 @@ fn insert_question_associations(
     payload: &QuestionPayload,
 ) -> CoreResult<()> {
     for topic_id in &payload.topic_ids {
-        connection.execute(
-            "INSERT OR IGNORE INTO question_topics(question_id,topic_id) VALUES (?1,?2)",
-            params![question_id.to_string(), topic_id.to_string()],
-        ).map_err(map_sql_error)?;
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO question_topics(question_id,topic_id) VALUES (?1,?2)",
+                params![question_id.to_string(), topic_id.to_string()],
+            )
+            .map_err(map_sql_error)?;
     }
     for proof in &payload.evidence {
-        let start_ms = proof.start_ms.map(i64::try_from).transpose()
-            .map_err(|error| CoreError::Conflict(format!("début de preuve hors limites : {error}")))?;
-        let end_ms = proof.end_ms.map(i64::try_from).transpose()
-            .map_err(|error| CoreError::Conflict(format!("fin de preuve hors limites : {error}")))?;
+        let start_ms = proof.start_ms.map(i64::try_from).transpose().map_err(|error| {
+            CoreError::Conflict(format!("début de preuve hors limites : {error}"))
+        })?;
+        let end_ms = proof.end_ms.map(i64::try_from).transpose().map_err(|error| {
+            CoreError::Conflict(format!("fin de preuve hors limites : {error}"))
+        })?;
         connection.execute(
             "INSERT OR IGNORE INTO question_evidence(question_id,material_id,page_number,start_ms,end_ms)
              VALUES (?1,?2,?3,?4,?5)",
@@ -3367,7 +3976,8 @@ fn row_to_question_version(row: &Row<'_>) -> rusqlite::Result<QuestionVersion> {
     let state: String = row.get(4)?;
     let created_at: String = row.get(5)?;
     let approved_at: Option<String> = row.get(6)?;
-    let payload = serde_json::from_str(&payload_json).map_err(|error| conversion_error(3, error))?;
+    let payload =
+        serde_json::from_str(&payload_json).map_err(|error| conversion_error(3, error))?;
     let version_no = u32::try_from(version_no).map_err(|error| conversion_error(2, error))?;
     Ok(QuestionVersion {
         id: parse_sql_id(0, &id)?,
@@ -3386,7 +3996,8 @@ fn row_to_topic(row: &Row<'_>) -> rusqlite::Result<Topic> {
     let parent_id: Option<String> = row.get(4)?;
     let aliases_json: String = row.get(5)?;
     let review_state: String = row.get(7)?;
-    let aliases = serde_json::from_str(&aliases_json).map_err(|error| conversion_error(5, error))?;
+    let aliases =
+        serde_json::from_str(&aliases_json).map_err(|error| conversion_error(5, error))?;
     Ok(Topic {
         id: parse_sql_id(0, &id)?,
         course_id: parse_sql_id(1, &course_id)?,
@@ -3406,8 +4017,8 @@ fn row_to_topic_suggestion(row: &Row<'_>) -> rusqlite::Result<TopicSuggestion> {
     let state: String = row.get(6)?;
     let created_at: String = row.get(7)?;
     let evidence_json: String = row.get(9)?;
-    let evidence: Vec<TopicSuggestionEvidence> = serde_json::from_str(&evidence_json)
-        .map_err(|error| conversion_error(9, error))?;
+    let evidence: Vec<TopicSuggestionEvidence> =
+        serde_json::from_str(&evidence_json).map_err(|error| conversion_error(9, error))?;
     let confidence: f64 = row.get(5)?;
     Ok(TopicSuggestion {
         id: parse_sql_id(0, &id)?,
@@ -3510,7 +4121,14 @@ impl SearchRepository for SqliteStore {
              VALUES (?1,?2,?3,?4,?5,?6)
              ON CONFLICT(target_type,target_id) DO UPDATE SET
                title=excluded.title, content=excluded.content, updated_at=excluded.updated_at",
-                params![document_id, target_type, target_id, title, content, Utc::now().to_rfc3339()],
+                params![
+                    document_id,
+                    target_type,
+                    target_id,
+                    title,
+                    content,
+                    Utc::now().to_rfc3339()
+                ],
             )
             .map_err(map_sql_error)?;
         Ok(())
@@ -3606,29 +4224,29 @@ fn map_sql_error(error: SqlError) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::SqliteStore;
-    use std::fs;
     use chrono::NaiveDate;
+    use chrono::Utc;
     use nemo_core::SearchRepository;
     use nemo_core::{
         AcademicRepository, ContextRepository, CurrentContext, MaterialRepository,
-        ProcessingJobRepository, ReviewIterationRepository, SelectedReference, TopicRepository,
-        QuestionRepository, QuizRepository,
+        ProcessingJobRepository, QuestionRepository, QuizRepository, ReviewIterationRepository,
+        SelectedReference, TopicRepository,
     };
     use nemo_domain::{
-        AcademicYear, Course, JobState, Material, MediaKind, ProcessingFailure,
-        ProcessingJob, ProcessingJobType, ProcessingStage, ProcessingTarget, RunMetadata,
-        RunValidationState, Session, SourceKind, Topic, TopicRelation, TopicRelationKind,
-        TopicRelationOrigin, TopicSuggestion, TopicSuggestionEvidence, TopicSuggestionState,
-        ReviewIteration, ReviewIterationItem, ReviewOption, ReviewIterationState,
-        QuestionEvidence, QuestionOption, QuestionPayload, QuestionType, QuestionState,
-        QuestionVersionState, QuestionVersionReviewAction, QuestionVersionReviewActionKind,
-        QuestionId, QuestionVersionId, QuizSessionId, TopicId,
+        AcademicYear, Course, JobState, Material, MediaKind, ProcessingFailure, ProcessingJob,
+        ProcessingJobType, ProcessingStage, ProcessingTarget, QuestionEvidence, QuestionId,
+        QuestionOption, QuestionPayload, QuestionState, QuestionType, QuestionVersionId,
+        QuestionVersionReviewAction, QuestionVersionReviewActionKind, QuestionVersionState,
+        QuizSessionId, ReviewIteration, ReviewIterationItem, ReviewIterationState, ReviewOption,
+        RunMetadata, RunValidationState, Session, SourceKind, Topic, TopicId, TopicRelation,
+        TopicRelationKind, TopicRelationOrigin, TopicSuggestion, TopicSuggestionEvidence,
+        TopicSuggestionState,
     };
     use nemo_quiz::{
-        build_deterministic_plan, QuizAnswer, QuizCandidate, QuizPlanRecord,
-        QuizSelectionRequest, QuizSession, QuizSessionState,
+        QuizAnswer, QuizCandidate, QuizPlanRecord, QuizSelectionRequest, QuizSession,
+        QuizSessionState, build_deterministic_plan,
     };
-    use chrono::Utc;
+    use std::fs;
 
     fn run_metadata() -> Result<RunMetadata, nemo_domain::DomainError> {
         RunMetadata::new(
@@ -3669,16 +4287,16 @@ mod tests {
         store.start_processing_attempt(&job, &first_run)?;
         assert!(store.start_processing_attempt(&job, &first_run).is_err());
 
-        let mut progressed = store.get_processing_job(job.id)?.ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "job absent")
-        })?;
+        let mut progressed = store
+            .get_processing_job(job.id)?
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "job absent"))?;
         progressed.update_progress(ProcessingStage::Transcribe, 0.55)?;
         store.persist_processing_job(&progressed, JobState::Running, None)?;
 
         let failure = ProcessingFailure::new("engine_failed", "moteur de test indisponible")?;
-        let mut failed_job = store.get_processing_job(job.id)?.ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "job absent")
-        })?;
+        let mut failed_job = store
+            .get_processing_job(job.id)?
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "job absent"))?;
         failed_job.mark_failed(failure.clone())?;
         let mut failed_run = store
             .list_processing_runs(job.id)?
@@ -3688,35 +4306,34 @@ mod tests {
         failed_run.mark_failed(failure)?;
         store.persist_processing_job(&failed_job, JobState::Running, Some(&failed_run))?;
 
-        let mut retried_job = store.get_processing_job(job.id)?.ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "job absent")
-        })?;
+        let mut retried_job = store
+            .get_processing_job(job.id)?
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "job absent"))?;
         retried_job.retry()?;
         store.persist_processing_job(&retried_job, JobState::Failed, None)?;
-        job = store.get_processing_job(job.id)?.ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "job absent")
-        })?;
+        job = store
+            .get_processing_job(job.id)?
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "job absent"))?;
         let second_run = job.start_attempt(run_metadata()?)?;
         store.start_processing_attempt(&job, &second_run)?;
 
-        let mut completed_job = store.get_processing_job(job.id)?.ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "job absent")
-        })?;
+        let mut completed_job = store
+            .get_processing_job(job.id)?
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "job absent"))?;
         completed_job.mark_succeeded()?;
-        let mut completed_run = store
-            .list_processing_runs(job.id)?
-            .into_iter()
-            .last()
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "second run absent"))?;
+        let mut completed_run =
+            store.list_processing_runs(job.id)?.into_iter().last().ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, "second run absent")
+            })?;
         completed_run.mark_succeeded(
             Some("outputs/transcript.json".to_owned()),
             RunValidationState::Valid,
         )?;
         store.persist_processing_job(&completed_job, JobState::Running, Some(&completed_run))?;
 
-        let final_job = store.get_processing_job(job.id)?.ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "job absent")
-        })?;
+        let final_job = store
+            .get_processing_job(job.id)?
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "job absent"))?;
         assert_eq!(final_job.state, JobState::Succeeded);
         assert_eq!(final_job.attempt_count, 2);
         assert_eq!(final_job.progress, 1.0);
@@ -3811,7 +4428,10 @@ mod tests {
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        assert_eq!(legacy_running, ("interrupted".to_owned(), Some("legacy_run_state_unknown".to_owned()), 0));
+        assert_eq!(
+            legacy_running,
+            ("interrupted".to_owned(), Some("legacy_run_state_unknown".to_owned()), 0)
+        );
         let legacy_limits: (i64, i64) = connection.query_row(
             "SELECT attempt_count,max_attempts FROM processing_jobs WHERE id='legacy-many'",
             [],
@@ -4037,7 +4657,8 @@ mod tests {
     }
 
     #[test]
-    fn selecting_course_or_session_also_activates_its_academic_year() -> Result<(), Box<dyn std::error::Error>> {
+    fn selecting_course_or_session_also_activates_its_academic_year()
+    -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
         let first_year = AcademicYear::new("2025-2026", None, None, "Africa/Porto-Novo")?;
@@ -4065,7 +4686,8 @@ mod tests {
     }
 
     #[test]
-    fn clearing_current_context_keeps_recent_selection_history() -> Result<(), Box<dyn std::error::Error>> {
+    fn clearing_current_context_keeps_recent_selection_history()
+    -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
         let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
@@ -4250,15 +4872,15 @@ mod tests {
         Ok(())
     }
 
-
-
     #[test]
-    fn topic_suggestion_acceptance_is_atomic_and_preserves_manual_association() -> Result<(), Box<dyn std::error::Error>> {
+    fn topic_suggestion_acceptance_is_atomic_and_preserves_manual_association()
+    -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
         let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
         store.create_year(&year)?;
-        let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+        let course =
+            Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
         store.create_course(&course)?;
         let date = NaiveDate::from_ymd_opt(2026, 11, 13).ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
@@ -4278,7 +4900,8 @@ mod tests {
             serde_json::json!({}),
         )?;
         store.register_material(&material, Some(session.id))?;
-        let topic = Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
+        let topic =
+            Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
         store.create_topic(&topic)?;
 
         let run_id = uuid::Uuid::now_v7().to_string();
@@ -4309,7 +4932,12 @@ mod tests {
             &created_at,
             std::slice::from_ref(&suggestion),
         )?;
-        assert_eq!(store.list_topic_suggestions(Some(course.id), Some(TopicSuggestionState::Pending))?.len(), 1);
+        assert_eq!(
+            store
+                .list_topic_suggestions(Some(course.id), Some(TopicSuggestionState::Pending))?
+                .len(),
+            1
+        );
 
         // L'association manuelle est créée avant la décision assistant. L'acceptation ne doit
         // ni changer sa provenance ni injecter le score de confiance IA.
@@ -4318,7 +4946,8 @@ mod tests {
         assert_eq!(accepted.state, TopicSuggestionState::Accepted);
         assert_eq!(accepted.suggested_topic_id, Some(topic.id));
         assert!(store.accept_topic_suggestion(suggestion.id, None).is_err());
-        let connection = store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
+        let connection =
+            store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
         let (origin, confidence): (String, Option<f64>) = connection.query_row(
             "SELECT origin,confidence FROM session_topics WHERE session_id=?1 AND topic_id=?2",
             rusqlite::params![session.id.to_string(), topic.id.to_string()],
@@ -4347,17 +4976,22 @@ mod tests {
         )?;
         // Simule un appel direct au port qui contourne le constructeur métier.
         invalid.evidence[0].session_id = Some(other_session.id.to_string());
-        assert!(store.create_topic_suggestion_run(
-            &invalid_run_id,
-            "openai_compatible",
-            "test-model",
-            ".nemo/assistance/topic-suggestions/invalid/input.json",
-            None,
-            "valid",
-            &created_at,
-            &[invalid],
-        ).is_err());
-        let connection = store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
+        assert!(
+            store
+                .create_topic_suggestion_run(
+                    &invalid_run_id,
+                    "openai_compatible",
+                    "test-model",
+                    ".nemo/assistance/topic-suggestions/invalid/input.json",
+                    None,
+                    "valid",
+                    &created_at,
+                    &[invalid],
+                )
+                .is_err()
+        );
+        let connection =
+            store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
         let failed_run_count: i64 = connection.query_row(
             "SELECT COUNT(*) FROM assistance_runs WHERE id=?1",
             rusqlite::params![invalid_run_id],
@@ -4371,12 +5005,14 @@ mod tests {
     }
 
     #[test]
-    fn topics_round_trip_associations_relations_and_merge_atomically() -> Result<(), Box<dyn std::error::Error>> {
+    fn topics_round_trip_associations_relations_and_merge_atomically()
+    -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
         let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
         store.create_year(&year)?;
-        let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+        let course =
+            Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
         store.create_course(&course)?;
         let date = NaiveDate::from_ymd_opt(2026, 11, 13).ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
@@ -4397,21 +5033,35 @@ mod tests {
         )?;
         store.register_material(&material, None)?;
 
-        let root = Topic::new(course.id, "Régularisation", "regularisation", None, vec!["penalty".to_owned()], None)?;
-        let child = Topic::new(course.id, "Régularisation L2", "regularisation-l2", Some(root.id), Vec::new(), None)?;
+        let root = Topic::new(
+            course.id,
+            "Régularisation",
+            "regularisation",
+            None,
+            vec!["penalty".to_owned()],
+            None,
+        )?;
+        let child = Topic::new(
+            course.id,
+            "Régularisation L2",
+            "regularisation-l2",
+            Some(root.id),
+            Vec::new(),
+            None,
+        )?;
         let sibling = Topic::new(course.id, "Validation", "validation", None, Vec::new(), None)?;
         store.create_topic(&root)?;
         store.create_topic(&child)?;
         store.create_topic(&sibling)?;
         assert_eq!(store.list_topics(course.id)?.len(), 3);
         assert_eq!(store.get_topic(root.id)?, Some(root.clone()));
-        let alias_collision = Topic::new(
-            course.id, "Pénalité", "penalite", None, vec!["PENALTY".to_owned()], None,
-        )?;
+        let alias_collision =
+            Topic::new(course.id, "Pénalité", "penalite", None, vec!["PENALTY".to_owned()], None)?;
         assert!(store.create_topic(&alias_collision).is_err());
 
         {
-            let connection = store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
+            let connection =
+                store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
             connection.execute(
                 "INSERT INTO session_topics(session_id,topic_id,origin,confidence) VALUES (?1,?2,'assistant',0.72)",
                 rusqlite::params![session.id.to_string(), root.id.to_string()],
@@ -4443,7 +5093,8 @@ mod tests {
         store.create_topic_relation(&relation)?;
         assert!(store.create_topic_relation(&relation).is_err());
         {
-            let connection = store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
+            let connection =
+                store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
             let assistant_relation_id = nemo_domain::TopicRelationId::new().to_string();
             connection.execute(
                 "INSERT INTO topic_relations(id,source_topic_id,target_topic_id,relation_kind,origin,confidence,approved_at)
@@ -4476,7 +5127,8 @@ mod tests {
         assert_eq!(redirected_relations[0].source_topic_id, root.id);
         assert_eq!(redirected_relations[0].origin, TopicRelationOrigin::Manual);
 
-        let connection = store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
+        let connection =
+            store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
         let session_links: i64 = connection.query_row(
             "SELECT COUNT(*) FROM session_topics WHERE session_id=?1 AND topic_id=?2",
             rusqlite::params![session.id.to_string(), root.id.to_string()],
@@ -4509,11 +5161,12 @@ mod tests {
             [],
             |row| row.get(0),
         )?;
-        let (second_session_origin, second_session_confidence): (String, Option<f64>) = connection.query_row(
-            "SELECT origin,confidence FROM session_topics WHERE session_id=?1 AND topic_id=?2",
-            rusqlite::params![second_session.id.to_string(), root.id.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        let (second_session_origin, second_session_confidence): (String, Option<f64>) = connection
+            .query_row(
+                "SELECT origin,confidence FROM session_topics WHERE session_id=?1 AND topic_id=?2",
+                rusqlite::params![second_session.id.to_string(), root.id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
         assert_eq!(session_origin, "manual");
         assert_eq!(material_origin, "manual");
         assert_eq!(second_session_origin, "manual");
@@ -4524,17 +5177,25 @@ mod tests {
     }
 
     #[test]
-    fn topic_hierarchy_rejects_cycles_and_direct_child_merge_preserves_description() -> Result<(), Box<dyn std::error::Error>> {
+    fn topic_hierarchy_rejects_cycles_and_direct_child_merge_preserves_description()
+    -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
         let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
         store.create_year(&year)?;
-        let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+        let course =
+            Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
         store.create_course(&course)?;
         let root = Topic::new(
-            course.id, "Modèles", "modeles", None, Vec::new(), Some("Famille de modèles".to_owned()),
+            course.id,
+            "Modèles",
+            "modeles",
+            None,
+            Vec::new(),
+            Some("Famille de modèles".to_owned()),
         )?;
-        let middle = Topic::new(course.id, "Régression", "regression", Some(root.id), Vec::new(), None)?;
+        let middle =
+            Topic::new(course.id, "Régression", "regression", Some(root.id), Vec::new(), None)?;
         let leaf = Topic::new(course.id, "Ridge", "ridge", Some(middle.id), Vec::new(), None)?;
         store.create_topic(&root)?;
         store.create_topic(&middle)?;
@@ -4569,7 +5230,8 @@ mod tests {
         store.create_topic(&topic)?;
         course.status = nemo_domain::CourseStatus::Archived;
         store.update_course(&course)?;
-        let second = Topic::new(course.id, "Classification", "classification", None, Vec::new(), None)?;
+        let second =
+            Topic::new(course.id, "Classification", "classification", None, Vec::new(), None)?;
         assert!(store.create_topic(&second).is_err());
         let mut renamed = topic;
         renamed.rename("Régression linéaire", "regression-lineaire")?;
@@ -4578,7 +5240,8 @@ mod tests {
     }
 
     #[test]
-    fn topic_links_and_relations_cannot_cross_course_boundaries() -> Result<(), Box<dyn std::error::Error>> {
+    fn topic_links_and_relations_cannot_cross_course_boundaries()
+    -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
         let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
@@ -4593,22 +5256,38 @@ mod tests {
         let session_b = Session::new(course_b.id, date, None)?;
         store.create_session(&session_b)?;
         let material_b = Material::new(
-            course_b.id, SourceKind::PersonalNote, MediaKind::Text, "b.txt",
-            "courses/b/materials/b.txt", "f".repeat(64), 1, serde_json::json!({}),
+            course_b.id,
+            SourceKind::PersonalNote,
+            MediaKind::Text,
+            "b.txt",
+            "courses/b/materials/b.txt",
+            "f".repeat(64),
+            1,
+            serde_json::json!({}),
         )?;
         store.register_material(&material_b, None)?;
         let topic_a = Topic::new(course_a.id, "Régression", "regression", None, Vec::new(), None)?;
-        let topic_b = Topic::new(course_b.id, "Probabilité", "probabilite", None, Vec::new(), None)?;
+        let topic_b =
+            Topic::new(course_b.id, "Probabilité", "probabilite", None, Vec::new(), None)?;
         store.create_topic(&topic_a)?;
         store.create_topic(&topic_b)?;
         let invalid_child = Topic::new(
-            course_b.id, "Sous-notion", "sous-notion", Some(topic_a.id), Vec::new(), None,
+            course_b.id,
+            "Sous-notion",
+            "sous-notion",
+            Some(topic_a.id),
+            Vec::new(),
+            None,
         )?;
         assert!(store.create_topic(&invalid_child).is_err());
         assert!(store.attach_topic_to_session(topic_a.id, session_b.id).is_err());
         assert!(store.attach_topic_to_material(topic_a.id, material_b.id).is_err());
         let cross_relation = TopicRelation::new(
-            topic_a.id, topic_b.id, TopicRelationKind::RelatedTo, TopicRelationOrigin::Manual, None,
+            topic_a.id,
+            topic_b.id,
+            TopicRelationKind::RelatedTo,
+            TopicRelationOrigin::Manual,
+            None,
         )?;
         assert!(store.create_topic_relation(&cross_relation).is_err());
         assert!(store.merge_topics(topic_a.id, topic_b.id).is_err());
@@ -4618,14 +5297,17 @@ mod tests {
     }
 
     #[test]
-    fn question_drafts_and_versions_are_persisted_immutably() -> Result<(), Box<dyn std::error::Error>> {
+    fn question_drafts_and_versions_are_persisted_immutably()
+    -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
         let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
         store.create_year(&year)?;
-        let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+        let course =
+            Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
         store.create_course(&course)?;
-        let topic = Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
+        let topic =
+            Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
         store.create_topic(&topic)?;
         let material = Material::new(
             course.id,
@@ -4648,7 +5330,13 @@ mod tests {
             ],
             "La pénalité L2 décourage les coefficients de grande amplitude.",
             vec![topic.id],
-            vec![QuestionEvidence::new(material.id, Some(4), None, None, Some("pénalité quadratique".to_owned()))?],
+            vec![QuestionEvidence::new(
+                material.id,
+                Some(4),
+                None,
+                None,
+                Some("pénalité quadratique".to_owned()),
+            )?],
         )?;
         let (question, first_version) = store.create_question_draft(course.id, &payload)?;
         assert_eq!(question.state, QuestionState::Draft);
@@ -4679,18 +5367,26 @@ mod tests {
         assert_eq!(normalized_options, 3);
         assert_eq!(normalized_topics, 1);
         assert_eq!(normalized_evidence, 1);
-        assert!(connection.execute(
-            "UPDATE question_versions SET payload_json='{}' WHERE id=?1",
-            rusqlite::params![first_version.id.to_string()],
-        ).is_err(), "le contenu d'une version doit être immuable");
+        assert!(
+            connection
+                .execute(
+                    "UPDATE question_versions SET payload_json='{}' WHERE id=?1",
+                    rusqlite::params![first_version.id.to_string()],
+                )
+                .is_err(),
+            "le contenu d'une version doit être immuable"
+        );
         drop(connection);
 
-        let mut submitted = store.transition_question_version(first_version.id, QuestionVersionState::PendingReview)?;
+        let mut submitted = store
+            .transition_question_version(first_version.id, QuestionVersionState::PendingReview)?;
         assert_eq!(submitted.state, QuestionVersionState::PendingReview);
-        let approved = store.transition_question_version(first_version.id, QuestionVersionState::Approved)?;
+        let approved =
+            store.transition_question_version(first_version.id, QuestionVersionState::Approved)?;
         assert_eq!(approved.state, QuestionVersionState::Approved);
         assert!(approved.approved_at.is_some());
-        let active = store.get_question(question.id)?.ok_or("question absente après approbation")?;
+        let active =
+            store.get_question(question.id)?.ok_or("question absente après approbation")?;
         assert_eq!(active.state, QuestionState::Active);
         assert_eq!(active.active_version_id, Some(first_version.id));
 
@@ -4709,18 +5405,23 @@ mod tests {
         assert_eq!(second_version.version_no, 2);
         assert_eq!(second_version.state, QuestionVersionState::Draft);
         assert_eq!(store.get_question_version(first_version.id)?.as_ref(), Some(&approved));
-        submitted = store.transition_question_version(second_version.id, QuestionVersionState::PendingReview)?;
+        submitted = store
+            .transition_question_version(second_version.id, QuestionVersionState::PendingReview)?;
         assert_eq!(submitted.state, QuestionVersionState::PendingReview);
-        let second_approved = store.transition_question_version(second_version.id, QuestionVersionState::Approved)?;
+        let second_approved =
+            store.transition_question_version(second_version.id, QuestionVersionState::Approved)?;
         assert_eq!(second_approved.version_no, 2);
-        let active_after_revision = store.get_question(question.id)?.ok_or("question absente après révision")?;
+        let active_after_revision =
+            store.get_question(question.id)?.ok_or("question absente après révision")?;
         assert_eq!(active_after_revision.active_version_id, Some(second_version.id));
         assert_eq!(store.list_question_versions(question.id)?.len(), 2);
         let archived_question = store.archive_question(question.id)?;
         assert_eq!(archived_question.state, QuestionState::Archived);
         assert_eq!(archived_question.active_version_id, None);
         let archived_versions = store.list_question_versions(question.id)?;
-        assert!(archived_versions.iter().all(|version| version.state == QuestionVersionState::Archived));
+        assert!(
+            archived_versions.iter().all(|version| version.state == QuestionVersionState::Archived)
+        );
         assert!(archived_versions.iter().all(|version| {
             if version.version_no == 1 || version.version_no == 2 {
                 version.approved_at.is_some()
@@ -4741,13 +5442,20 @@ mod tests {
         let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
         let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
         store.create_year(&year)?;
-        let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+        let course =
+            Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
         store.create_course(&course)?;
-        let topic = Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
+        let topic =
+            Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
         store.create_topic(&topic)?;
         let material = Material::new(
-            course.id, SourceKind::ProfessorMaterial, MediaKind::Pdf, "support.pdf",
-            "courses/apprentissage-automatique/materials/support.pdf", "f".repeat(64), 128,
+            course.id,
+            SourceKind::ProfessorMaterial,
+            MediaKind::Pdf,
+            "support.pdf",
+            "courses/apprentissage-automatique/materials/support.pdf",
+            "f".repeat(64),
+            128,
             serde_json::json!({}),
         )?;
         store.register_material(&material, None)?;
@@ -4764,17 +5472,14 @@ mod tests {
         )?;
         let (draft_question, draft_version) = store.create_question_draft(course.id, &payload)?;
         store.transition_question_version(draft_version.id, QuestionVersionState::PendingReview)?;
-        let approved = store.transition_question_version(draft_version.id, QuestionVersionState::Approved)?;
+        let approved =
+            store.transition_question_version(draft_version.id, QuestionVersionState::Approved)?;
         let question = store.get_question(draft_question.id)?.ok_or("question absente")?;
         let selected_at = Utc::now();
         let request = QuizSelectionRequest::new(course.id, vec![topic.id], 1, 0, None)?;
         let candidate = QuizCandidate::new(question, approved.clone());
-        let plan = build_deterministic_plan(
-            &request,
-            &[candidate],
-            &Default::default(),
-            selected_at,
-        )?;
+        let plan =
+            build_deterministic_plan(&request, &[candidate], &Default::default(), selected_at)?;
         let plan_record = QuizPlanRecord::new(plan, Utc::now())?;
         store.create_quiz_plan(&plan_record)?;
         // La répétition du même identifiant et du même snapshot ne crée pas un doublon.
@@ -4801,16 +5506,24 @@ mod tests {
         let graded = store.record_quiz_answer(session.id, &answer)?;
         assert!(graded.is_correct);
         assert_eq!(graded.version_id, approved.id);
-        assert_eq!(store.record_quiz_answer(session.id, &answer)?, graded, "répéter la même réponse est idempotent");
-        let conflicting_answer = QuizAnswer {
-            selected_option_ids: vec!["b".to_owned()],
-            ..answer.clone()
-        };
-        assert!(store.record_quiz_answer(session.id, &conflicting_answer).is_err(), "une réponse différente ne peut pas écraser la première");
+        assert_eq!(
+            store.record_quiz_answer(session.id, &answer)?,
+            graded,
+            "répéter la même réponse est idempotent"
+        );
+        let conflicting_answer =
+            QuizAnswer { selected_option_ids: vec!["b".to_owned()], ..answer.clone() };
+        assert!(
+            store.record_quiz_answer(session.id, &conflicting_answer).is_err(),
+            "une réponse différente ne peut pas écraser la première"
+        );
         details = store.get_quiz_session(session.id)?.ok_or("session absente")?;
         assert_eq!(details.answers.as_slice(), std::slice::from_ref(&answer));
         assert_eq!(details.session.state, QuizSessionState::InProgress);
-        assert!(store.quiz_history(course.id)?.questions.is_empty(), "une session incomplète n'alimente pas l'historique");
+        assert!(
+            store.quiz_history(course.id)?.questions.is_empty(),
+            "une session incomplète n'alimente pas l'historique"
+        );
 
         let completed = store.complete_quiz_session(session.id)?;
         assert_eq!(completed.session.state, QuizSessionState::Completed);
@@ -4818,9 +5531,21 @@ mod tests {
         assert_eq!(grade.correct_count, 1);
         assert_eq!(grade.total_count, 1);
         assert_eq!(grade.score_basis_points, 10_000);
-        assert_eq!(store.complete_quiz_session(session.id)?, completed, "la finalisation répétée est idempotente");
-        assert_eq!(store.record_quiz_answer(session.id, &answer)?, graded, "répéter la même réponse après finalisation retourne la correction persistée");
-        assert_eq!(store.create_quiz_session(&session)?, completed, "rejouer la création retrouve la même session même après sa fin");
+        assert_eq!(
+            store.complete_quiz_session(session.id)?,
+            completed,
+            "la finalisation répétée est idempotente"
+        );
+        assert_eq!(
+            store.record_quiz_answer(session.id, &answer)?,
+            graded,
+            "répéter la même réponse après finalisation retourne la correction persistée"
+        );
+        assert_eq!(
+            store.create_quiz_session(&session)?,
+            completed,
+            "rejouer la création retrouve la même session même après sa fin"
+        );
 
         let history = store.quiz_history(course.id)?;
         assert_eq!(history.questions.len(), 1);
@@ -4846,7 +5571,10 @@ mod tests {
                 ],
             )?;
         }
-        assert!(store.create_quiz_session(&second_session).is_err(), "une question signalée doit être retirée avant le démarrage d'un nouveau quiz");
+        assert!(
+            store.create_quiz_session(&second_session).is_err(),
+            "une question signalée doit être retirée avant le démarrage d'un nouveau quiz"
+        );
         {
             let connection = rusqlite::Connection::open(store.path())?;
             connection.execute(
@@ -4870,19 +5598,29 @@ mod tests {
         assert_eq!(store.list_quiz_sessions(Some(course.id), 10)?.len(), 2);
 
         let connection = rusqlite::Connection::open(store.path())?;
-        assert!(connection.execute(
-            "UPDATE quiz_plans SET plan_json='{}' WHERE id=?1",
-            rusqlite::params![plan_record.id.to_string()],
-        ).is_err(), "un plan enregistré doit être immuable");
+        assert!(
+            connection
+                .execute(
+                    "UPDATE quiz_plans SET plan_json='{}' WHERE id=?1",
+                    rusqlite::params![plan_record.id.to_string()],
+                )
+                .is_err(),
+            "un plan enregistré doit être immuable"
+        );
         assert!(connection.execute(
             "INSERT INTO quiz_plan_questions(quiz_plan_id,question_id,question_version_id,position,selection_reason)
              VALUES (?1,?2,?3,2,'{}')",
             rusqlite::params![plan_record.id.to_string(), draft_question.id.to_string(), approved.id.to_string()],
         ).is_err(), "aucune question ne peut être ajoutée après le scellement du plan");
-        assert!(connection.execute(
-            "UPDATE quiz_answers SET is_correct=0 WHERE quiz_session_id=?1",
-            rusqlite::params![session.id.to_string()],
-        ).is_err(), "une réponse persistée doit être immuable");
+        assert!(
+            connection
+                .execute(
+                    "UPDATE quiz_answers SET is_correct=0 WHERE quiz_session_id=?1",
+                    rusqlite::params![session.id.to_string()],
+                )
+                .is_err(),
+            "une réponse persistée doit être immuable"
+        );
         drop(connection);
         assert_eq!(store.integrity_check()?, "ok");
         assert_eq!(store.foreign_key_violations()?, 0);
@@ -4907,8 +5645,12 @@ mod tests {
                 "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
             )?;
             for (version, sql) in [
-                (1, super::MIGRATION_1), (2, super::MIGRATION_2), (3, super::MIGRATION_3),
-                (4, super::MIGRATION_4), (5, super::MIGRATION_5), (6, super::MIGRATION_6),
+                (1, super::MIGRATION_1),
+                (2, super::MIGRATION_2),
+                (3, super::MIGRATION_3),
+                (4, super::MIGRATION_4),
+                (5, super::MIGRATION_5),
+                (6, super::MIGRATION_6),
                 (7, super::MIGRATION_7),
             ] {
                 connection.execute_batch(sql)?;
@@ -4918,8 +5660,13 @@ mod tests {
                 )?;
             }
             let material = Material::new(
-                course.id, SourceKind::ProfessorMaterial, MediaKind::Pdf, "support.pdf",
-                "courses/cours-historique/materials/support.pdf", "d".repeat(64), 12,
+                course.id,
+                SourceKind::ProfessorMaterial,
+                MediaKind::Pdf,
+                "support.pdf",
+                "courses/cours-historique/materials/support.pdf",
+                "d".repeat(64),
+                12,
                 serde_json::json!({}),
             )?;
             let payload = QuestionPayload::new(
@@ -4946,7 +5693,13 @@ mod tests {
             connection.execute(
                 "INSERT INTO courses(id,academic_year_id,name,slug,status,created_at,updated_at)
                  VALUES (?1,?2,?3,?4,'active',?5,?5)",
-                rusqlite::params![course.id.to_string(), year.id.to_string(), course.name, course.slug, course.created_at.to_rfc3339()],
+                rusqlite::params![
+                    course.id.to_string(),
+                    year.id.to_string(),
+                    course.name,
+                    course.slug,
+                    course.created_at.to_rfc3339()
+                ],
             )?;
             connection.execute(
                 "INSERT INTO topics(id,course_id,name,slug) VALUES (?1,?2,'Notions générales','notions-generales')",
@@ -5003,11 +5756,15 @@ mod tests {
         assert_eq!(store.migration_version()?, 9);
         let connection = rusqlite::Connection::open(&path)?;
         let state: String = connection.query_row(
-            "SELECT state FROM quiz_sessions WHERE id=?1", rusqlite::params![incomplete_session_id.to_string()], |row| row.get(0),
+            "SELECT state FROM quiz_sessions WHERE id=?1",
+            rusqlite::params![incomplete_session_id.to_string()],
+            |row| row.get(0),
         )?;
         assert_eq!(state, "abandoned");
         let exact_version: String = connection.query_row(
-            "SELECT question_version_id FROM quiz_answers WHERE id='legacy-completed-answer'", [], |row| row.get(0),
+            "SELECT question_version_id FROM quiz_answers WHERE id='legacy-completed-answer'",
+            [],
+            |row| row.get(0),
         )?;
         assert_eq!(exact_version, version_id.to_string());
         let plan_column_exists: bool = connection.query_row(
@@ -5019,7 +5776,10 @@ mod tests {
         assert_eq!(history.questions.len(), 1);
         assert_eq!(history.questions[0].question_id, question_id);
         assert_eq!(history.questions[0].version_id, version_id);
-        assert_eq!(history.questions[0].attempts, 1, "la réponse terminée historique est conservée");
+        assert_eq!(
+            history.questions[0].attempts, 1,
+            "la réponse terminée historique est conservée"
+        );
         assert_eq!(history.questions[0].correct_answers, 1);
         assert_eq!(history.topics.len(), 1);
         assert_eq!(history.topics[0].topic_id, topic_id);
@@ -5031,18 +5791,26 @@ mod tests {
     }
 
     #[test]
-    fn question_review_actions_are_atomic_and_reject_stale_versions() -> Result<(), Box<dyn std::error::Error>> {
+    fn question_review_actions_are_atomic_and_reject_stale_versions()
+    -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
         let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
         store.create_year(&year)?;
-        let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+        let course =
+            Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
         store.create_course(&course)?;
-        let topic = Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
+        let topic =
+            Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
         store.create_topic(&topic)?;
         let material = Material::new(
-            course.id, SourceKind::ProfessorMaterial, MediaKind::Pdf, "support.pdf",
-            "courses/apprentissage-automatique/materials/support.pdf", "e".repeat(64), 128,
+            course.id,
+            SourceKind::ProfessorMaterial,
+            MediaKind::Pdf,
+            "support.pdf",
+            "courses/apprentissage-automatique/materials/support.pdf",
+            "e".repeat(64),
+            128,
             serde_json::json!({}),
         )?;
         store.register_material(&material, None)?;
@@ -5058,8 +5826,10 @@ mod tests {
             vec![QuestionEvidence::new(material.id, Some(2), None, None, None)?],
         )?;
 
-        let (approved_question, approved_draft) = store.create_question_draft(course.id, &payload)?;
-        let (rejected_question, rejected_draft) = store.create_question_draft(course.id, &payload)?;
+        let (approved_question, approved_draft) =
+            store.create_question_draft(course.id, &payload)?;
+        let (rejected_question, rejected_draft) =
+            store.create_question_draft(course.id, &payload)?;
         let (stale_question, stale_draft) = store.create_question_draft(course.id, &payload)?;
         let newer_draft = store.create_question_revision(stale_question.id, &payload)?;
 
@@ -5080,7 +5850,9 @@ mod tests {
             "une décision précédente du lot doit être annulée si une version plus récente est détectée",
         );
         assert_eq!(
-            store.get_question(approved_question.id)?.and_then(|question| question.active_version_id),
+            store
+                .get_question(approved_question.id)?
+                .and_then(|question| question.active_version_id),
             None,
         );
 
@@ -5101,10 +5873,12 @@ mod tests {
         assert_eq!(reviewed[1].state, QuestionVersionState::Rejected);
         assert_eq!(reviewed[1].approved_at, None);
 
-        let active = store.get_question(approved_question.id)?.ok_or("question approuvée absente")?;
+        let active =
+            store.get_question(approved_question.id)?.ok_or("question approuvée absente")?;
         assert_eq!(active.state, QuestionState::Active);
         assert_eq!(active.active_version_id, Some(approved_draft.id));
-        let rejected = store.get_question(rejected_question.id)?.ok_or("question rejetée absente")?;
+        let rejected =
+            store.get_question(rejected_question.id)?.ok_or("question rejetée absente")?;
         assert_eq!(rejected.state, QuestionState::Draft);
         assert_eq!(rejected.active_version_id, None);
 
@@ -5116,7 +5890,8 @@ mod tests {
         }];
         let revision_result = store.apply_question_version_review_actions(&revision_decisions)?;
         assert_eq!(revision_result[0].state, QuestionVersionState::Rejected);
-        let still_active = store.get_question(approved_question.id)?.ok_or("question active absente")?;
+        let still_active =
+            store.get_question(approved_question.id)?.ok_or("question active absente")?;
         assert_eq!(still_active.state, QuestionState::Active);
         assert_eq!(still_active.active_version_id, Some(approved_draft.id));
 
@@ -5127,7 +5902,9 @@ mod tests {
         }];
         store.apply_question_version_review_actions(&newest_decision)?;
         assert_eq!(
-            store.get_question(approved_question.id)?.and_then(|question| question.active_version_id),
+            store
+                .get_question(approved_question.id)?
+                .and_then(|question| question.active_version_id),
             Some(newest_revision.id),
         );
         // La reprise de l'ancienne approbation ne doit pas réactiver une version obsolète.
@@ -5137,7 +5914,9 @@ mod tests {
         }];
         store.apply_question_version_review_actions(&retry_old_approval)?;
         assert_eq!(
-            store.get_question(approved_question.id)?.and_then(|question| question.active_version_id),
+            store
+                .get_question(approved_question.id)?
+                .and_then(|question| question.active_version_id),
             Some(newest_revision.id),
         );
 
@@ -5151,7 +5930,8 @@ mod tests {
     }
 
     #[test]
-    fn question_evidence_and_topics_must_belong_to_question_course() -> Result<(), Box<dyn std::error::Error>> {
+    fn question_evidence_and_topics_must_belong_to_question_course()
+    -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
         let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
@@ -5160,17 +5940,26 @@ mod tests {
         let course_b = Course::new(year.id, "Statistiques", "statistiques")?;
         store.create_course(&course_a)?;
         store.create_course(&course_b)?;
-        let topic_b = Topic::new(course_b.id, "Probabilité", "probabilite", None, Vec::new(), None)?;
+        let topic_b =
+            Topic::new(course_b.id, "Probabilité", "probabilite", None, Vec::new(), None)?;
         store.create_topic(&topic_b)?;
         let material_b = Material::new(
-            course_b.id, SourceKind::ProfessorMaterial, MediaKind::Pdf, "b.pdf",
-            "courses/statistiques/materials/b.pdf", "d".repeat(64), 128, serde_json::json!({}),
+            course_b.id,
+            SourceKind::ProfessorMaterial,
+            MediaKind::Pdf,
+            "b.pdf",
+            "courses/statistiques/materials/b.pdf",
+            "d".repeat(64),
+            128,
+            serde_json::json!({}),
         )?;
         store.register_material(&material_b, None)?;
         let invalid_topic_payload = QuestionPayload::new(
-            QuestionType::SingleChoice, "Question ?",
+            QuestionType::SingleChoice,
+            "Question ?",
             vec![QuestionOption::new("a", "A", true)?, QuestionOption::new("b", "B", false)?],
-            "Explication.", vec![topic_b.id],
+            "Explication.",
+            vec![topic_b.id],
             vec![QuestionEvidence::new(material_b.id, Some(1), None, None, None)?],
         )?;
         assert!(store.create_question_draft(course_a.id, &invalid_topic_payload).is_err());
@@ -5178,9 +5967,11 @@ mod tests {
         let valid_topic = Topic::new(course_a.id, "Modèles", "modeles", None, Vec::new(), None)?;
         store.create_topic(&valid_topic)?;
         let invalid_evidence_payload = QuestionPayload::new(
-            QuestionType::SingleChoice, "Question ?",
+            QuestionType::SingleChoice,
+            "Question ?",
             vec![QuestionOption::new("a", "A", true)?, QuestionOption::new("b", "B", false)?],
-            "Explication.", vec![valid_topic.id],
+            "Explication.",
+            vec![valid_topic.id],
             vec![QuestionEvidence::new(material_b.id, Some(1), None, None, None)?],
         )?;
         assert!(store.create_question_draft(course_a.id, &invalid_evidence_payload).is_err());
@@ -5188,28 +5979,41 @@ mod tests {
     }
 
     #[test]
-    fn review_iteration_persists_choices_cursor_and_enforces_single_open_iteration() -> Result<(), Box<dyn std::error::Error>> {
+    fn review_iteration_persists_choices_cursor_and_enforces_single_open_iteration()
+    -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
-        let make_item = |reference: &str| ReviewIterationItem::new(
-            reference,
-            "generated_topic",
-            format!("Proposition {reference}"),
-            "Élément proposé par le modèle.",
-            serde_json::json!({"evidence": ["source-1"]}),
-            vec![
-                ReviewOption::new("accept", "Accepter", None, true)?,
-                ReviewOption::new("reject", "Rejeter", None, false)?,
-            ],
-        );
+        let make_item = |reference: &str| {
+            ReviewIterationItem::new(
+                reference,
+                "generated_topic",
+                format!("Proposition {reference}"),
+                "Élément proposé par le modèle.",
+                serde_json::json!({"evidence": ["source-1"]}),
+                vec![
+                    ReviewOption::new("accept", "Accepter", None, true)?,
+                    ReviewOption::new("reject", "Rejeter", None, false)?,
+                ],
+            )
+        };
         let mut iteration = ReviewIteration::new(
-            "topic_suggestions", "course", "course-1", "Revue des notions",
+            "topic_suggestions",
+            "course",
+            "course-1",
+            "Revue des notions",
             vec![make_item("item-1")?, make_item("item-2")?],
         )?;
         store.create_review_iteration(&iteration)?;
-        assert_eq!(store.current_review_iteration()?.as_ref().map(|value| value.id), Some(iteration.id));
+        assert_eq!(
+            store.current_review_iteration()?.as_ref().map(|value| value.id),
+            Some(iteration.id)
+        );
         let competing = ReviewIteration::new(
-            "digest_items", "run", "run-2", "Autre revue", vec![make_item("item-3")?],
+            "digest_items",
+            "run",
+            "run-2",
+            "Autre revue",
+            vec![make_item("item-3")?],
         )?;
         assert!(store.create_review_iteration(&competing).is_err());
 
@@ -5226,21 +6030,37 @@ mod tests {
         iteration.suspend()?;
         let suspended = store.save_review_iteration(&iteration)?;
         assert_eq!(suspended.state, ReviewIterationState::Suspended);
-        assert_eq!(store.current_review_iteration()?.as_ref().map(|value| value.state), Some(ReviewIterationState::Suspended));
+        assert_eq!(
+            store.current_review_iteration()?.as_ref().map(|value| value.state),
+            Some(ReviewIterationState::Suspended)
+        );
         let competing_after_suspend = ReviewIteration::new(
-            "digest_items", "run", "run-3", "Revue concurrente", vec![make_item("item-4")?],
+            "digest_items",
+            "run",
+            "run-3",
+            "Revue concurrente",
+            vec![make_item("item-4")?],
         )?;
-        assert!(store.create_review_iteration(&competing_after_suspend).is_err(),
-            "une itération suspendue doit rester l'unique itération courante");
+        assert!(
+            store.create_review_iteration(&competing_after_suspend).is_err(),
+            "une itération suspendue doit rester l'unique itération courante"
+        );
         stale.choose("item-2", "reject", None)?;
-        assert!(store.save_review_iteration(&stale).is_err(), "une révision périmée ne doit pas écraser le curseur courant");
+        assert!(
+            store.save_review_iteration(&stale).is_err(),
+            "une révision périmée ne doit pas écraser le curseur courant"
+        );
 
         let mut resumed = store.current_review_iteration()?.ok_or("itération courante absente")?;
         resumed.resume()?;
         let resumed = store.save_review_iteration(&resumed)?;
         assert_eq!(resumed.cursor, 1);
         assert_eq!(resumed.items[0].selected_option.as_deref(), Some("accept"));
-        assert_eq!(store.list_review_iterations(10)?.len(), 1, "les itérations suspendues ou actives restent consultables dans l'historique");
+        assert_eq!(
+            store.list_review_iterations(10)?.len(),
+            1,
+            "les itérations suspendues ou actives restent consultables dans l'historique"
+        );
         assert_eq!(store.integrity_check()?, "ok");
         assert_eq!(store.foreign_key_violations()?, 0);
         Ok(())
@@ -5271,5 +6091,4 @@ mod tests {
         assert_eq!(fs::read(&backup_path)?, original_bytes);
         Ok(())
     }
-
 }

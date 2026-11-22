@@ -40,10 +40,7 @@ fn run_nemo(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Result<Val
 }
 
 fn run_nemo_human(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Result<String> {
-    let mut command_args = vec![
-        OsString::from("--vault"),
-        vault.as_os_str().to_owned(),
-    ];
+    let mut command_args = vec![OsString::from("--vault"), vault.as_os_str().to_owned()];
     command_args.extend(args);
     let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
         .args(&command_args)
@@ -130,6 +127,7 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
         ],
     )?;
     assert_eq!(report["material"]["source_kind"], "lab_report");
+    let report_id = required_string(&report["material"], "id")?;
 
     let search = run_nemo(
         &vault,
@@ -143,6 +141,74 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
     let materials =
         run_nemo(&vault, &config_home, string_args(&["doc", "list", "--course", course_id]))?;
     assert_eq!(materials.as_array().map(Vec::len), Some(2));
+    let current_session_filter =
+        run_nemo(&vault, &config_home, string_args(&["doc", "list", "--session"]))?;
+    assert_eq!(current_session_filter.as_array().map(Vec::len), Some(2));
+    let current_course_filter =
+        run_nemo(&vault, &config_home, string_args(&["doc", "list", "--course"]))?;
+    assert_eq!(current_course_filter.as_array().map(Vec::len), Some(2));
+    run_nemo(&vault, &config_home, string_args(&["use", course_id]))?;
+    let current_course_default = run_nemo(&vault, &config_home, string_args(&["doc", "list"]))?;
+    assert_eq!(current_course_default.as_array().map(Vec::len), Some(2));
+    assert!(
+        run_nemo(&vault, &config_home, string_args(&["doc", "list", "--session"])).is_err(),
+        "bare --session should fail if the current context has no session"
+    );
+    run_nemo(&vault, &config_home, string_args(&["context", "clear"]))?;
+    assert!(
+        run_nemo(&vault, &config_home, string_args(&["doc", "list"])).is_err(),
+        "default list should fail when neither a session nor a course is current"
+    );
+    assert!(
+        run_nemo(&vault, &config_home, string_args(&["doc", "list", "--course"])).is_err(),
+        "bare --course should fail when no course is current"
+    );
+    let no_context_all = run_nemo(&vault, &config_home, string_args(&["doc", "list", "--all"]))?;
+    assert_eq!(no_context_all.as_array().map(Vec::len), Some(2));
+    run_nemo(&vault, &config_home, string_args(&["use", session_id]))?;
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["doc", "unlink", report_id, "--session", session_id]),
+    )?;
+    let current_session_materials = run_nemo(&vault, &config_home, string_args(&["doc", "list"]))?;
+    assert_eq!(current_session_materials.as_array().map(Vec::len), Some(1));
+    assert!(
+        current_session_materials
+            .as_array()
+            .is_some_and(|items| items.iter().all(|item| item["id"] != report_id)),
+        "default list should only include resources linked to the current session"
+    );
+    let unlinked_materials =
+        run_nemo(&vault, &config_home, string_args(&["doc", "list", "--all"]))?;
+    let orphan = unlinked_materials
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["id"] == report_id))
+        .with_context(|| {
+            format!("unlinked document missing from full list: {unlinked_materials}")
+        })?;
+    assert_eq!(orphan["sessions"].as_array().map(Vec::len), Some(0));
+    assert_eq!(required_string(orphan, "original_name")?, "rapport-tp.txt");
+    assert!(!required_string(orphan, "stored_path")?.is_empty());
+    assert!(required_string(orphan, "open_command")?.contains("nemo doc open"));
+    let unlinked_human_list =
+        run_nemo_human(&vault, &config_home, string_args(&["doc", "list", "--all"]))?;
+    assert!(unlinked_human_list.contains("SHA-256"));
+    assert!(unlinked_human_list.contains("nemo doc open"));
+    assert!(unlinked_human_list.contains("document non lié"));
+
+    run_nemo(&vault, &config_home, string_args(&["doc", "link", report_id, session_id]))?;
+    let relinked_materials =
+        run_nemo(&vault, &config_home, string_args(&["doc", "list", "--course", course_id]))?;
+    let relinked_report = relinked_materials
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["id"] == report_id))
+        .with_context(|| {
+            format!("relinked document missing from course list: {relinked_materials}")
+        })?;
+    assert_eq!(relinked_report["sessions"].as_array().map(Vec::len), Some(1));
+    assert_eq!(relinked_report["sessions"][0]["id"], session_id);
+    assert_eq!(relinked_report["sessions"][0]["title"], "E2E local workflow");
 
     let topic = run_nemo(
         &vault,
@@ -213,11 +279,7 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
     let backup = run_nemo(&vault, &config_home, string_args(&["backup", "--verify"]))?;
     let backup_path = PathBuf::from(required_string(&backup["backup"], "path")?);
     assert_eq!(backup["verification"]["database_present"], true);
-    let human_backups = run_nemo_human(
-        &vault,
-        &config_home,
-        string_args(&["backup", "list"]),
-    )?;
+    let human_backups = run_nemo_human(&vault, &config_home, string_args(&["backup", "list"]))?;
     assert!(human_backups.contains("Sauvegardes locales"));
     assert!(human_backups.contains("Manifest"));
     assert!(human_backups.contains(required_string(&backup["backup"], "backup_id")?));
@@ -289,8 +351,7 @@ fn cli_setup_creates_and_reopens_a_vault_and_configures_a_local_provider() -> Re
     assert!(!initialized["credential_stored_in_keyring"].as_bool().unwrap_or(true));
     assert!(required_string(&initialized, "database")?.ends_with("/.nemo/state.sqlite3"));
 
-    let reopened =
-        run_nemo(&vault, &config_home, string_args(&["setup", "--skip-provider"]))?;
+    let reopened = run_nemo(&vault, &config_home, string_args(&["setup", "--skip-provider"]))?;
     assert_eq!(required_string(&reopened, "timezone")?, "UTC");
 
     let configured = run_nemo(
@@ -308,12 +369,10 @@ fn cli_setup_creates_and_reopens_a_vault_and_configures_a_local_provider() -> Re
     assert_eq!(required_string(&configured["provider"], "id")?, "ollama-main");
     assert_eq!(required_string(&configured, "default_provider")?, "ollama-main");
 
-    let providers =
-        run_nemo(&vault, &config_home, string_args(&["config", "providers", "list"]))?;
+    let providers = run_nemo(&vault, &config_home, string_args(&["config", "providers", "list"]))?;
     assert_eq!(required_string(&providers, "default_provider")?, "ollama-main");
     assert_eq!(providers["providers"][0]["model"], "setup-smoke-model");
-    let defaults =
-        run_nemo(&vault, &config_home, string_args(&["config", "defaults", "show"]))?;
+    let defaults = run_nemo(&vault, &config_home, string_args(&["config", "defaults", "show"]))?;
     assert_eq!(defaults["configured"]["digest.provider"], "ollama-main");
 
     let doctor = run_nemo(&vault, &config_home, string_args(&["doctor"]))?;

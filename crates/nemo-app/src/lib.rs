@@ -2,35 +2,47 @@
 #![forbid(unsafe_code)]
 
 mod backup;
+mod digest;
 mod error;
 mod service;
 
 pub use backup::{
-    BackupError, BackupListEntry, BackupManifestStatus, BackupOptions, BackupSummary,
-    BackupRestoreReport, BackupVerification,
+    BackupError, BackupListEntry, BackupManifestStatus, BackupOptions, BackupRestoreReport,
+    BackupSummary, BackupVerification,
+};
+pub use digest::{
+    DIGEST_PIPELINE_MANIFEST_SCHEMA_VERSION, DIGEST_REDUCE_PLAN_SCHEMA_VERSION,
+    DIGEST_REDUCE_PROMPT_VERSION, DIGEST_REDUCE_TOKEN_ESTIMATOR, DIGEST_TOKEN_ESTIMATOR,
+    DigestGenerationPlan, DigestMapExecution, DigestMapUnitStatus, DigestPipelineManifest,
+    DigestPipelineStatus, DigestPipelineStore, DigestPipelineUnitCheckpoint,
+    DigestPlanConfiguration, DigestReduceChild, DigestReduceConfiguration, DigestReduceExecution,
+    DigestReducePlan, DigestReduceWorkUnit, DigestWorkUnit, DigestWorkUnitInput,
+    build_digest_map_request, build_digest_reduce_plan, build_digest_reduce_request,
+    digest_reduce_plan_schema, execute_digest_map_unit, execute_digest_reduce_unit,
+    finalize_digest_fragments,
 };
 pub use error::AppError;
-pub use nemo_domain::{
-    JobState, TopicSuggestionState, ReviewIteration, ReviewIterationItem, ReviewIterationState,
-    ReviewOption, short_ref_from_str, QuestionType, QuestionOption, QuestionEvidence,
-    QuestionPayload, QuestionState, QuestionVersionState, QuizQuestion, QuestionVersion,
-};
 pub use nemo_core::{AudioInputConfiguration, AudioInputDevice};
+pub use nemo_domain::{
+    JobState, QuestionEvidence, QuestionOption, QuestionPayload, QuestionState, QuestionType,
+    QuestionVersion, QuestionVersionState, QuizQuestion, ReviewIteration, ReviewIterationItem,
+    ReviewIterationState, ReviewOption, TopicSuggestionState, short_ref_from_str,
+};
 pub use nemo_quiz::{
     GradedAnswer, QuizAnswer, QuizGrade, QuizHistorySnapshot, QuizSession, QuizSessionDetails,
     QuizSessionState,
 };
 pub use service::{
-    ActiveAudioCapture, AnkiExportCard, QuizStatistics, AudioCaptureOutcome, AudioCaptureRecoveryCandidate,
+    ActiveAudioCapture, AnkiExportCard, AudioCaptureOutcome, AudioCaptureRecoveryCandidate,
     AudioCaptureRecoveryIssue, AudioCaptureRecoveryOutcome, AudioCaptureRecoveryReport,
-    AudioCaptureStarted, AudioInspectOutcome,
-    AudioNormalizationOutcome, CheckStatus, DEFAULT_TIMEZONE, DigestContextChunk,
-    DigestEvidenceCountDelta, DigestItemChange, DigestNotesAdoptionOutcome, DigestOmittedMaterial,
-    DigestExportCatalog, DigestPreparedPacket, DigestReviewDecision, DigestReviewDraft, DigestReviewItem,
+    AudioCaptureStarted, AudioInspectOutcome, AudioNormalizationOutcome, CheckStatus,
+    DEFAULT_TIMEZONE, DigestContextChunk, DigestEvidenceCountDelta, DigestExportCatalog,
+    DigestItemChange, DigestNotesAdoptionOutcome, DigestOmittedMaterial, DigestPreparedPacket,
+    DigestResumableRunSummary, DigestReviewDecision, DigestReviewDraft, DigestReviewItem,
     DigestReviewOutcome, DigestRunDiffOutcome, DigestRunOutcome, DigestRunSummary,
     DigestSourceCoverageDiff, DigestSourceCoverageSnapshot, DoctorCheck, DoctorReport,
     IngestOutcome, NemoApp, PdfExtractionOutcome, ProcessingJobDetails, QuestionDetails,
-    QuestionListEntry, TodaySummary, TranscriptionEditDraft,
-    TranscriptionOutcome, TranscriptionRevisionOutcome, TranscriptionSegmentEdit,
-    TopicSuggestionRunOutcome,
+    QuestionListEntry, QuizStatistics, TodaySummary, TopicSuggestionRunOutcome,
+    TranscriptionEditDraft, TranscriptionOutcome, TranscriptionRevisionOutcome,
+    TranscriptionSegmentEdit, MAX_FORCED_DIGEST_JOB_ATTEMPTS,
 };

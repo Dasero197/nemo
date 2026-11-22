@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     fmt::Write as FmtWrite,
     fs::{self, OpenOptions},
@@ -14,32 +15,34 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use nemo_app::{
-    BackupOptions, DigestReviewDecision, JobState, NemoApp, QuestionEvidence, QuestionOption, QuestionPayload,
-    QuestionState, QuestionType, TopicSuggestionState, TranscriptionOutcome, QuizAnswer,
-    short_ref_from_str,
+    BackupOptions, DigestReviewDecision, JobState, NemoApp, QuestionEvidence, QuestionOption,
+    QuestionPayload, QuestionState, QuestionType, QuizAnswer, TopicSuggestionState,
+    TranscriptionOutcome, short_ref_from_str, MAX_FORCED_DIGEST_JOB_ATTEMPTS,
+};
+use nemo_core::{
+    AudioEnhancementPreset, AudioNormalizationOptions, ExecutionProgress, SelectedReference,
+    TranscriptionOptions,
 };
 use nemo_domain::{MediaKind, TopicId};
-use nemo_core::{
-    AudioEnhancementPreset, AudioNormalizationOptions, ExecutionProgress,
-    SelectedReference, TranscriptionOptions,
-};
 use nemo_export::{
     DetailLevel, ElementCategory, MAX_THEME_TOML_BYTES, PdfProfile, PdfTheme, SelectionOptions,
     render_typst_source,
 };
 use nemo_llm::{
-    delete_provider_credential, store_provider_credential, DefaultsRegistry,
-    KeyringCredentialResolver, ProviderAdapter, ProviderKind, ProviderProfile, ProviderRegistry,
+    DefaultsRegistry, FallbackProvider, KeyringCredentialResolver, LlmProvider, ProviderAdapter,
+    ProviderKind, ProviderProfile, ProviderRegistry, ProviderRoute,
+    ProviderRuntimeManager,
+    delete_provider_credential, inspect_provider_credential, store_provider_credential,
 };
 use serde::{Deserialize, Serialize};
 use tracing_subscriber::EnvFilter;
 
-mod pdf_export;
 mod history;
+mod pdf_export;
 mod pretty;
 
 #[derive(Debug, Parser)]
@@ -71,21 +74,42 @@ enum Command {
     /// Initialise un nouveau vault.
     Init(InitArgs),
     /// Gestion des années académiques.
-    Year { #[command(subcommand)] command: YearCommand },
+    Year {
+        #[command(subcommand)]
+        command: YearCommand,
+    },
     /// Gestion des cours/matières.
-    Course { #[command(subcommand)] command: CourseCommand },
+    Course {
+        #[command(subcommand)]
+        command: CourseCommand,
+    },
     /// Gestion des séances (occurrences de cours).
-    Session { #[command(subcommand)] command: SessionCommand },
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
+    },
     /// Sélectionne le cours ou la séance courante.
     Use { reference: String },
     /// Affiche ou efface le contexte académique courant.
-    Context { #[command(subcommand)] command: ContextCommand },
+    Context {
+        #[command(subcommand)]
+        command: ContextCommand,
+    },
     /// Import de fichiers sources dans la bibliothèque d'un cours.
-    Ingest { #[command(subcommand)] command: IngestCommand },
+    Ingest {
+        #[command(subcommand)]
+        command: IngestCommand,
+    },
     /// Gestion des ressources et de leurs associations aux séances.
-    Doc { #[command(subcommand)] command: DocCommand },
+    Doc {
+        #[command(subcommand)]
+        command: DocCommand,
+    },
     /// Inspecte et prépare les ressources audio locales.
-    Audio { #[command(subcommand)] command: AudioCommand },
+    Audio {
+        #[command(subcommand)]
+        command: AudioCommand,
+    },
     /// Transcrit une ressource audio importée avec Whisper local.
     Transcribe(TranscribeArgs),
     /// Extrait le texte natif d'un PDF, avec OCR facultatif.
@@ -93,32 +117,59 @@ enum Command {
     /// Recherche dans les notes et contenus textuels indexés.
     Find(FindArgs),
     /// Maintenance de l'index de recherche local.
-    Index { #[command(subcommand)] command: IndexCommand },
+    Index {
+        #[command(subcommand)]
+        command: IndexCommand,
+    },
     /// Prépare et génère les digests de cours.
-    Digest { #[command(subcommand)] command: DigestCommand },
+    Digest {
+        #[command(subcommand)]
+        command: DigestCommand,
+    },
     /// Consulte, corrige, approuve ou adopte les éléments d'un digest.
     Review(ReviewArgs),
     /// Compare les runs digest immuables d'une même séance.
-    Runs { #[command(subcommand)] command: RunsCommand },
+    Runs {
+        #[command(subcommand)]
+        command: RunsCommand,
+    },
     /// Gère la taxonomie des notions et leurs associations.
-    Topics { #[command(subcommand)] command: TopicsCommand },
+    Topics {
+        #[command(subcommand)]
+        command: TopicsCommand,
+    },
     /// Gère la banque de questions et ses versions immuables.
-    Questions { #[command(subcommand)] command: QuestionsCommand },
+    Questions {
+        #[command(subcommand)]
+        command: QuestionsCommand,
+    },
     /// Démarre, reprend, consulte et exporte les quiz.
     Quiz(QuizArgs),
     /// Affiche les statistiques locales.
     Stats(StatsArgs),
     /// Revue humaine itérative.
     #[command(alias = "iterate")]
-    Iter { #[command(subcommand)] command: Option<IterCommand> },
+    Iter {
+        #[command(subcommand)]
+        command: Option<IterCommand>,
+    },
     /// Consulte et corrige les transcriptions approuvées.
-    Transcript { #[command(subcommand)] command: TranscriptCommand },
+    Transcript {
+        #[command(subcommand)]
+        command: TranscriptCommand,
+    },
     /// Affiche le catalogue PDF ou compile un document.
     Build(PdfBuildArgs),
     /// Gère les thèmes PDF Typst.
-    Pdf { #[command(subcommand)] command: PdfCommand },
+    Pdf {
+        #[command(subcommand)]
+        command: PdfCommand,
+    },
     /// Consulte et pilote les traitements enregistrés.
-    Jobs { #[command(subcommand)] command: JobsCommand },
+    Jobs {
+        #[command(subcommand)]
+        command: JobsCommand,
+    },
     /// Crée, liste et vérifie les sauvegardes.
     Backup(BackupArgs),
     /// Prévalide ou restaure un snapshot.
@@ -126,7 +177,10 @@ enum Command {
     /// Consulte et gère l'historique Git du vault.
     History(history::HistoryArgs),
     /// Configuration utilisateur et configuration du vault.
-    Config { #[command(subcommand)] command: ConfigCommand },
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
     /// Ouvre un fichier avec l'application système associée.
     Open { path: PathBuf },
     /// Diagnostique l'environnement et le vault.
@@ -483,6 +537,31 @@ enum DigestCommand {
     Prepare(DigestPrepareArgs),
     /// Génère un digest avec le fournisseur configuré et conserve un run à relire.
     Run(DigestRunArgs),
+    /// Liste les runs Map-Reduce disposant de checkpoints de reprise.
+    Runs {
+        #[command(subcommand)]
+        command: DigestRunsCommand,
+    },
+    /// Reprend un run Map-Reduce interrompu dans une nouvelle tentative immuable.
+    Resume(DigestResumeArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum DigestRunsCommand {
+    /// Liste les derniers runs Map-Reduce reprenables ou nécessitant une vérification.
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+}
+
+#[derive(Debug, Args)]
+struct DigestResumeArgs {
+    /// Référence courte ou complète du run Map-Reduce interrompu.
+    run_reference: String,
+    /// Autorise une tentative supplémentaire si le plafond du job est atteint (dans la limite absolue de Nemo).
+    #[arg(long)]
+    force: bool,
 }
 
 #[derive(Debug, Args)]
@@ -945,9 +1024,12 @@ enum ProviderConfigCommand {
         /// Délai maximal en secondes (1 à 600).
         #[arg(long, default_value_t = 120)]
         timeout_seconds: u64,
-        /// Plafond de génération (1 à 32768 tokens).
-        #[arg(long, default_value_t = 4096)]
-        max_output_tokens: u32,
+        /// Taille de contexte maximale déclarée pour ce modèle.
+        #[arg(long)]
+        max_context_tokens: Option<u32>,
+        /// Capacité maximale de sortie déclarée par le fournisseur pour ce modèle.
+        #[arg(long)]
+        max_supported_output_tokens: Option<u32>,
         /// Température (0 à 2).
         #[arg(long, default_value_t = 0.2)]
         temperature: f32,
@@ -959,8 +1041,82 @@ enum ProviderConfigCommand {
     Remove { id: String },
     /// Sélectionne le fournisseur utilisé par défaut.
     Use { id: String },
+    /// Définit les profils alternatifs dans l'ordre ; sans --fallback, efface la chaîne.
+    SetFallbacks {
+        id: String,
+        #[arg(long = "fallback", action = clap::ArgAction::Append)]
+        fallback_profiles: Vec<String>,
+    },
+    /// Modifie la limite de contexte déclarée sans remplacer les autres réglages du profil.
+    SetContextLimit {
+        id: String,
+        #[arg(long)]
+        tokens: Option<u32>,
+    },
+    /// Déclare les capacités techniques du modèle associé au profil.
+    SetModelLimits {
+        id: String,
+        #[arg(long)]
+        max_context_tokens: Option<u32>,
+        #[arg(long)]
+        max_output_capacity_tokens: Option<u32>,
+    },
+    /// Modifie les ratios de calcul one-shot/Map-Reduce propres à un profil.
+    SetDigestRatios {
+        id: String,
+        #[arg(long)]
+        context_overhead_divisor: Option<u32>,
+        #[arg(long)]
+        single_shot_input_context_divisor: Option<u32>,
+        #[arg(long)]
+        single_shot_output_capacity_divisor: Option<u32>,
+        #[arg(long)]
+        single_shot_output_compression_divisor: Option<u32>,
+        #[arg(long)]
+        map_input_context_divisor: Option<u32>,
+        #[arg(long)]
+        map_overlap_divisor: Option<u32>,
+        #[arg(long)]
+        map_output_capacity_divisor: Option<u32>,
+        #[arg(long)]
+        reduce_input_context_divisor: Option<u32>,
+        #[arg(long)]
+        reduce_output_capacity_divisor: Option<u32>,
+        #[arg(long)]
+        reduce_output_group_balance_divisor: Option<u32>,
+        #[arg(long)]
+        reduce_fan_in_divisor: Option<u32>,
+        #[arg(long)]
+        output_escalation_multiplier: Option<u32>,
+        #[arg(long)]
+        tokens_per_byte_numerator: Option<u32>,
+        #[arg(long)]
+        tokens_per_byte_denominator: Option<u32>,
+    },
+    /// Configure les limites RPM/TPM, la concurrence et le cooldown d'un profil.
+    SetRuntime {
+        id: String,
+        #[arg(long)]
+        rpm: Option<u32>,
+        #[arg(long)]
+        tpm: Option<u64>,
+        #[arg(long)]
+        concurrency: Option<u32>,
+        #[arg(long)]
+        cooldown_base_seconds: Option<u64>,
+        #[arg(long)]
+        cooldown_max_seconds: Option<u64>,
+        /// Retire la limite RPM.
+        #[arg(long)]
+        clear_rpm: bool,
+        /// Retire la limite TPM.
+        #[arg(long)]
+        clear_tpm: bool,
+    },
     /// Enregistre un identifiant dans le trousseau système via une saisie masquée.
     SetCredential { id: String },
+    /// Vérifie la disponibilité de l'identifiant sans afficher sa valeur.
+    CredentialStatus { id: String },
     /// Supprime l'identifiant d'un profil du trousseau système.
     RemoveCredential { id: String },
 }
@@ -1085,19 +1241,45 @@ enum IngestCommand {
     /// Liste les captures récupérables ; l'import nécessite une sélection explicite.
     Recover(IngestRecoverArgs),
     /// Supprime une capture récupérable encore présente en staging.
-    Discard {
-        capture_id: String,
-    },
+    Discard { capture_id: String },
 }
 
 #[derive(Debug, Args)]
 struct DocListArgs {
-    /// Limite la liste à un cours.
-    #[arg(long)]
+    /// Affiche toutes les ressources du vault, même celles qui ne sont liées à aucune séance.
+    #[arg(long, conflicts_with_all = ["course", "session"])]
+    all: bool,
+    /// Limite à un cours ; sans valeur, utilise le cours courant.
+    #[arg(long, num_args = 0..=1, default_missing_value = "")]
     course: Option<String>,
-    /// Limite la liste aux ressources d'une séance.
-    #[arg(long)]
+    /// Limite à une séance ; sans valeur, utilise la séance courante.
+    #[arg(long, num_args = 0..=1, default_missing_value = "")]
     session: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct DocListEntry {
+    id: String,
+    original_name: String,
+    course_id: String,
+    course_name: String,
+    source_kind: String,
+    media_kind: String,
+    stored_path: String,
+    sha256: String,
+    size_bytes: u64,
+    metadata: serde_json::Value,
+    created_at: String,
+    sessions: Vec<DocListSession>,
+    open_command: String,
+}
+
+#[derive(Debug, Serialize)]
+struct DocListSession {
+    id: String,
+    title: String,
+    session_date: String,
+    status: String,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1108,6 +1290,8 @@ enum DocCommand {
     List(DocListArgs),
     /// Affiche les métadonnées d'une ressource.
     Show { reference: String },
+    /// Ouvre le fichier original d'une ressource dans l'application système.
+    Open { reference: String },
     /// Lie une ressource à une ou plusieurs séances du même cours.
     Link {
         resource: String,
@@ -1123,9 +1307,7 @@ enum DocCommand {
         session: Option<String>,
     },
     /// Supprime définitivement une ressource, ses dérivées et ses liens.
-    Remove {
-        reference: String,
-    },
+    Remove { reference: String },
 }
 
 fn main() -> ExitCode {
@@ -1156,10 +1338,13 @@ fn run() -> Result<ExitCode> {
         }
         Command::Open { path } => {
             let opened_path = open_in_system_app(&path)?;
-            emit(cli.json, &serde_json::json!({
-                "status": "opened",
-                "path": opened_path.display().to_string(),
-            }))?;
+            emit(
+                cli.json,
+                &serde_json::json!({
+                    "status": "opened",
+                    "path": opened_path.display().to_string(),
+                }),
+            )?;
         }
         Command::Restore(args) => {
             let report = NemoApp::restore_backup_from_path(
@@ -1172,39 +1357,64 @@ fn run() -> Result<ExitCode> {
             } else if report.dry_run {
                 print!("{}", pretty::heading("Prévalidation de restauration réussie"));
                 print!("{}", pretty::label_value("Sauvegarde", &report.backup_id));
-                print!("{}", pretty::label_value("Destination disponible", &report.destination.display().to_string()));
-                print!("{}", pretty::label_value(
-                    "Fichiers",
-                    &format!("{} · {} octets", report.files_count, report.total_bytes),
-                ));
-                print!("{}", pretty::label_value(
-                    "Médias",
-                    if report.media_included { "inclus" } else { "exclus" },
-                ));
-                print!("{}", pretty::label_value(
-                    "SQLite",
-                    &format!(
-                        "migrations jusqu'à {} · {} document(s) FTS5 reconstruisible(s)",
-                        report.database_migration_version,
-                        report.search_documents_reindexed
-                    ),
-                ));
+                print!(
+                    "{}",
+                    pretty::label_value(
+                        "Destination disponible",
+                        &report.destination.display().to_string()
+                    )
+                );
+                print!(
+                    "{}",
+                    pretty::label_value(
+                        "Fichiers",
+                        &format!("{} · {} octets", report.files_count, report.total_bytes),
+                    )
+                );
+                print!(
+                    "{}",
+                    pretty::label_value(
+                        "Médias",
+                        if report.media_included { "inclus" } else { "exclus" },
+                    )
+                );
+                print!(
+                    "{}",
+                    pretty::label_value(
+                        "SQLite",
+                        &format!(
+                            "migrations jusqu'à {} · {} document(s) FTS5 reconstruisible(s)",
+                            report.database_migration_version, report.search_documents_reindexed
+                        ),
+                    )
+                );
                 println!("Aucun fichier n'a été restauré ; la destination n'a pas été créée.");
             } else {
                 print!("{}", pretty::heading("Restauration terminée"));
-                print!("{}", pretty::label_value("Destination", &report.destination.display().to_string()));
-                print!("{}", pretty::label_value(
-                    "Sauvegarde",
-                    &format!("{} · {} fichier(s) vérifié(s)", report.backup_id, report.files_count),
-                ));
-                print!("{}", pretty::label_value(
-                    "SQLite",
-                    &format!(
-                        "migrations jusqu'à {} · {} document(s) FTS5 reconstruits",
-                        report.database_migration_version,
-                        report.search_documents_reindexed
-                    ),
-                ));
+                print!(
+                    "{}",
+                    pretty::label_value("Destination", &report.destination.display().to_string())
+                );
+                print!(
+                    "{}",
+                    pretty::label_value(
+                        "Sauvegarde",
+                        &format!(
+                            "{} · {} fichier(s) vérifié(s)",
+                            report.backup_id, report.files_count
+                        ),
+                    )
+                );
+                print!(
+                    "{}",
+                    pretty::label_value(
+                        "SQLite",
+                        &format!(
+                            "migrations jusqu'à {} · {} document(s) FTS5 reconstruits",
+                            report.database_migration_version, report.search_documents_reindexed
+                        ),
+                    )
+                );
             }
         }
         Command::History(args) => {
@@ -1212,7 +1422,11 @@ fn run() -> Result<ExitCode> {
                 "impossible de déterminer le répertoire utilisateur ; passe --vault PATH",
             )?;
             let app = NemoApp::open(&vault_path).with_context(|| {
-                format!("ouverture du vault {}; exécute `nemo init --vault {}`", vault_path.display(), vault_path.display())
+                format!(
+                    "ouverture du vault {}; exécute `nemo init --vault {}`",
+                    vault_path.display(),
+                    vault_path.display()
+                )
             })?;
             if let Some(command) = args.command {
                 return history::run(
@@ -1224,10 +1438,14 @@ fn run() -> Result<ExitCode> {
                 );
             }
             if args.git_args.is_empty() {
-                bail!("utilise `nemo history status|log|diff|checkpoint|sync|restore` ou `nemo history -- <arguments Git>`");
+                bail!(
+                    "utilise `nemo history status|log|diff|checkpoint|sync|restore` ou `nemo history -- <arguments Git>`"
+                );
             }
             if cli.json {
-                bail!("--json n'est pas compatible avec `nemo history --` : la sortie de Git est relayée sans modification");
+                bail!(
+                    "--json n'est pas compatible avec `nemo history --` : la sortie de Git est relayée sans modification"
+                );
             }
             return run_git_history(app.vault().root(), &args.git_args);
         }
@@ -1237,7 +1455,8 @@ fn run() -> Result<ExitCode> {
             )?;
             let app = NemoApp::initialize(&path, args.timezone.as_deref())
                 .with_context(|| format!("initialisation de {}", path.display()))?;
-            let absolute_path = path.canonicalize()
+            let absolute_path = path
+                .canonicalize()
                 .with_context(|| format!("résolution du chemin du vault {}", path.display()))?;
             let defaults_path = defaults_config_path()?;
             let mut defaults = load_defaults(&defaults_path)?;
@@ -1267,11 +1486,14 @@ fn run() -> Result<ExitCode> {
             if cli.json {
                 emit(cli.json, &report)?;
             } else {
-                print!("{}", pretty::heading(&format!(
-                    "Nemo {} — doctor {}",
-                    report.version,
-                    if report.full { "--full" } else { "" }
-                )));
+                print!(
+                    "{}",
+                    pretty::heading(&format!(
+                        "Nemo {} — doctor {}",
+                        report.version,
+                        if report.full { "--full" } else { "" }
+                    ))
+                );
                 for check in &report.checks {
                     let marker = match check.status {
                         nemo_app::CheckStatus::Ok => "OK",
@@ -1345,7 +1567,8 @@ fn run() -> Result<ExitCode> {
                 },
                 Command::Session { command } => match command {
                     SessionCommand::New { course, date, title } => {
-                        let session = app.create_session_in_context(course.as_deref(), date, title)?;
+                        let session =
+                            app.create_session_in_context(course.as_deref(), date, title)?;
                         app.use_reference(&session.id.to_string())?;
                         emit(cli.json, &session)?;
                     }
@@ -1373,7 +1596,11 @@ fn run() -> Result<ExitCode> {
                     }
                 }
                 Command::Ingest { command: IngestCommand::Record(args) } => {
-                    if cli.json || cli.no_interactive || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+                    if cli.json
+                        || cli.no_interactive
+                        || !io::stdin().is_terminal()
+                        || !io::stdout().is_terminal()
+                    {
                         anyhow::bail!(
                             "`nemo ingest record` exige un terminal interactif ; --json et --no-interactive sont refusés car aucune durée bornée n'est fournie"
                         );
@@ -1386,7 +1613,9 @@ fn run() -> Result<ExitCode> {
                     let course = app.show_course(&session.course_id.short_ref())?;
                     let devices = app.list_audio_input_devices()?;
                     if devices.is_empty() {
-                        anyhow::bail!("aucun périphérique d'entrée audio détecté ; vérifie `nemo audio devices`");
+                        anyhow::bail!(
+                            "aucun périphérique d'entrée audio détecté ; vérifie `nemo audio devices`"
+                        );
                     }
                     let selected_device = match args.device.as_deref() {
                         Some(device_id) => devices.iter().find(|device| device.id.as_deref() == Some(device_id))
@@ -1420,26 +1649,45 @@ fn run() -> Result<ExitCode> {
                         },
                     };
                     if selected_device.default_config.is_none() {
-                        anyhow::bail!("configuration d'entrée indisponible pour `{}` : {}", selected_device.name, selected_device.configuration_error.as_deref().unwrap_or("raison inconnue"));
+                        anyhow::bail!(
+                            "configuration d'entrée indisponible pour `{}` : {}",
+                            selected_device.name,
+                            selected_device
+                                .configuration_error
+                                .as_deref()
+                                .unwrap_or("raison inconnue")
+                        );
                     }
                     println!("Préparation de la capture NEMO");
                     println!("  Cours       : {}", course.name);
                     println!("  Séance      : {} ({})", session.title, session.id.short_ref());
                     println!("  Périphérique: {}", selected_device.name);
                     if let Some(config) = &selected_device.default_config {
-                        println!("  Audio       : {} Hz · {} canal(aux) · {}", config.sample_rate_hz, config.channels, config.sample_format);
+                        println!(
+                            "  Audio       : {} Hz · {} canal(aux) · {}",
+                            config.sample_rate_hz, config.channels, config.sample_format
+                        );
                     } else {
-                        println!("  Configuration indisponible : {}", selected_device.configuration_error.as_deref().unwrap_or("raison inconnue"));
+                        println!(
+                            "  Configuration indisponible : {}",
+                            selected_device
+                                .configuration_error
+                                .as_deref()
+                                .unwrap_or("raison inconnue")
+                        );
                     }
                     println!("  Source      : {source_kind}");
-                    println!("Rappel : assure-toi d'avoir l'autorisation nécessaire avant d'enregistrer les participants.");
+                    println!(
+                        "Rappel : assure-toi d'avoir l'autorisation nécessaire avant d'enregistrer les participants."
+                    );
                     print!("Appuie sur Entrée pour démarrer la capture ; Ctrl+C pour annuler > ");
                     io::stdout().flush()?;
                     let mut confirmation = String::new();
                     if io::stdin().read_line(&mut confirmation)? == 0 {
                         anyhow::bail!("démarrage annulé avant l'ouverture du microphone");
                     }
-                    let selected_device_id = args.device.as_deref().or(selected_device.id.as_deref());
+                    let selected_device_id =
+                        args.device.as_deref().or(selected_device.id.as_deref());
                     let (started, mut capture) = app.begin_audio_capture(
                         &session.id.to_string(),
                         &source_kind,
@@ -1447,12 +1695,17 @@ fn run() -> Result<ExitCode> {
                     )?;
                     println!("Capture NEMO prête");
                     println!("  Cours       : {}", started.course_name);
-                    println!("  Séance      : {} ({})", started.session_title, started.session_reference);
+                    println!(
+                        "  Séance      : {} ({})",
+                        started.session_title, started.session_reference
+                    );
                     println!("  Source      : {}", started.source_kind);
                     println!("  Périphérique: {}", started.device.name);
                     println!("  Job / run   : {} / {}", started.job_reference, started.run_id);
                     println!("  Manifeste   : {}", started.manifest_path);
-                    println!("Contrôles : p + Entrée = pause ; r + Entrée = reprise ; s + Entrée = arrêt.");
+                    println!(
+                        "Contrôles : p + Entrée = pause ; r + Entrée = reprise ; s + Entrée = arrêt."
+                    );
 
                     let mut paused = false;
                     let mut active_elapsed = Duration::ZERO;
@@ -1538,7 +1791,10 @@ fn run() -> Result<ExitCode> {
                         let frames = app.audio_capture_frames_written(&capture)?;
                         let elapsed = active_elapsed
                             + active_since.map(|started| started.elapsed()).unwrap_or_default();
-                        println!("Temps actif : {} s · frames PCM écrites : {frames}", elapsed.as_secs());
+                        println!(
+                            "Temps actif : {} s · frames PCM écrites : {frames}",
+                            elapsed.as_secs()
+                        );
                     }
                     timer_stop.store(true, Ordering::Relaxed);
                     let _ = timer_thread.join();
@@ -1555,25 +1811,35 @@ fn run() -> Result<ExitCode> {
                         if cli.no_interactive || !io::stdin().is_terminal() {
                             bail!("la suppression de capture exige --yes en mode non interactif");
                         }
-                        if !prompt_yes_no(&format!("Supprimer définitivement le staging de capture `{capture_id}` ?"))? {
+                        if !prompt_yes_no(&format!(
+                            "Supprimer définitivement le staging de capture `{capture_id}` ?"
+                        ))? {
                             bail!("suppression de capture annulée");
                         }
                     }
                     let discarded = app.discard_audio_capture(&capture_id)?;
-                    emit(cli.json, &serde_json::json!({
-                        "status": if discarded { "discarded" } else { "not_found" },
-                        "capture_id": capture_id,
-                    }))?;
+                    emit(
+                        cli.json,
+                        &serde_json::json!({
+                            "status": if discarded { "discarded" } else { "not_found" },
+                            "capture_id": capture_id,
+                        }),
+                    )?;
                 }
                 Command::Ingest { command: IngestCommand::Recover(args) } => {
                     if let Some(capture_id) = args.import.as_deref() {
-                        let recoveries = app.list_audio_capture_recoveries(args.session.as_deref())?;
-                        let selected_session = recoveries.candidates.iter()
+                        let recoveries =
+                            app.list_audio_capture_recoveries(args.session.as_deref())?;
+                        let selected_session = recoveries
+                            .candidates
+                            .iter()
                             .find(|candidate| candidate.capture_id == capture_id)
                             .map(|candidate| candidate.session_id.clone());
                         if let Some(session_reference) = args.session.as_deref() {
                             if selected_session.is_none() {
-                                anyhow::bail!("la capture `{capture_id}` n'appartient pas à la séance `{session_reference}` ou n'est pas récupérable");
+                                anyhow::bail!(
+                                    "la capture `{capture_id}` n'appartient pas à la séance `{session_reference}` ou n'est pas récupérable"
+                                );
                             }
                         }
                         let outcome = app.recover_audio_capture(capture_id)?;
@@ -1591,8 +1857,14 @@ fn run() -> Result<ExitCode> {
                             emit(true, &report)?;
                         } else {
                             print_recovery_report(&report);
-                            if !cli.no_interactive && io::stdin().is_terminal() && io::stdout().is_terminal() && report.candidates.iter().any(|candidate| candidate.recoverable) {
-                                println!("Pour importer une capture, saisis son identifiant exact ; Entrée seule conserve les artefacts.");
+                            if !cli.no_interactive
+                                && io::stdin().is_terminal()
+                                && io::stdout().is_terminal()
+                                && report.candidates.iter().any(|candidate| candidate.recoverable)
+                            {
+                                println!(
+                                    "Pour importer une capture, saisis son identifiant exact ; Entrée seule conserve les artefacts."
+                                );
                                 print!("Identifiant de capture > ");
                                 io::stdout().flush()?;
                                 let mut selected = String::new();
@@ -1600,12 +1872,21 @@ fn run() -> Result<ExitCode> {
                                 let selected = selected.trim();
                                 if !selected.is_empty() {
                                     if let Some(session_reference) = args.session.as_deref() {
-                                        let scoped = app.list_audio_capture_recoveries(Some(session_reference))?;
-                                        if !scoped.candidates.iter().any(|candidate| candidate.capture_id == selected && candidate.recoverable) {
-                                            anyhow::bail!("la capture `{selected}` n'est pas récupérable dans la séance `{session_reference}`");
+                                        let scoped = app.list_audio_capture_recoveries(Some(
+                                            session_reference,
+                                        ))?;
+                                        if !scoped.candidates.iter().any(|candidate| {
+                                            candidate.capture_id == selected
+                                                && candidate.recoverable
+                                        }) {
+                                            anyhow::bail!(
+                                                "la capture `{selected}` n'est pas récupérable dans la séance `{session_reference}`"
+                                            );
                                         }
                                     }
-                                    let selected_session = report.candidates.iter()
+                                    let selected_session = report
+                                        .candidates
+                                        .iter()
                                         .find(|candidate| candidate.capture_id == selected)
                                         .map(|candidate| candidate.session_id.clone());
                                     let outcome = app.recover_audio_capture(selected)?;
@@ -1621,7 +1902,8 @@ fn run() -> Result<ExitCode> {
                 Command::Doc { command } => match command {
                     DocCommand::Add(args) => {
                         let result = run_ingest_add(&app, &args, cli.json)?;
-                        if let Some(reference) = args.session.as_deref().or(args.course.as_deref()) {
+                        if let Some(reference) = args.session.as_deref().or(args.course.as_deref())
+                        {
                             app.use_reference(reference)?;
                         }
                         emit(cli.json, &result)?;
@@ -1630,21 +1912,28 @@ fn run() -> Result<ExitCode> {
                         }
                     }
                     DocCommand::List(args) => {
-                        let context_session = if args.course.is_none() && args.session.is_none() {
-                            app.current_context().ok()
-                                .and_then(|context| context.session_id)
-                                .map(|id| id.to_string())
+                        let entries = list_doc_entries(&app, &args)?;
+                        if cli.json {
+                            emit(true, &entries)?;
                         } else {
-                            None
-                        };
-                        let session_reference = args.session.clone().or(context_session);
-                        emit(
-                            cli.json,
-                            &app.list_materials(args.course.as_deref(), session_reference.as_deref())?,
-                        )?;
+                            print_doc_list(&app, &entries);
+                        }
                     }
                     DocCommand::Show { reference } => {
                         emit(cli.json, &app.show_material(&reference)?)?
+                    }
+                    DocCommand::Open { reference } => {
+                        let material = app.show_material(&reference)?;
+                        let path = app.vault().resolve_relative(&material.stored_path)?;
+                        let opened_path = open_in_system_app(&path)?;
+                        emit(
+                            cli.json,
+                            &serde_json::json!({
+                                "status": "opened",
+                                "resource": material.id,
+                                "path": opened_path,
+                            }),
+                        )?;
                     }
                     DocCommand::Link { resource, sessions } => {
                         let sessions = if sessions.is_empty() {
@@ -1674,19 +1963,26 @@ fn run() -> Result<ExitCode> {
                     DocCommand::Remove { reference } => {
                         if !cli.yes {
                             if cli.no_interactive || !io::stdin().is_terminal() {
-                                bail!("la suppression de ressource exige --yes en mode non interactif");
+                                bail!(
+                                    "la suppression de ressource exige --yes en mode non interactif"
+                                );
                             }
-                            if !prompt_yes_no(&format!("Supprimer définitivement la ressource `{reference}` et ses dérivées ?"))? {
+                            if !prompt_yes_no(&format!(
+                                "Supprimer définitivement la ressource `{reference}` et ses dérivées ?"
+                            ))? {
                                 bail!("suppression de ressource annulée");
                             }
                         }
                         let material = app.remove_material(&reference)?;
-                        emit(cli.json, &serde_json::json!({
-                            "status": "removed",
-                            "resource": material.id,
-                            "original_name": material.original_name,
-                            "stored_path": material.stored_path,
-                        }))?;
+                        emit(
+                            cli.json,
+                            &serde_json::json!({
+                                "status": "removed",
+                                "resource": material.id,
+                                "original_name": material.original_name,
+                                "stored_path": material.stored_path,
+                            }),
+                        )?;
                     }
                 },
                 Command::Use { reference } => {
@@ -1712,31 +2008,51 @@ fn run() -> Result<ExitCode> {
                         if cli.json {
                             emit(true, &devices)?;
                         } else if devices.is_empty() {
-                            println!("{}", pretty::status_label("Aucun périphérique d'entrée audio détecté."));
+                            println!(
+                                "{}",
+                                pretty::status_label("Aucun périphérique d'entrée audio détecté.")
+                            );
                         } else {
-                            let rows = devices.iter().enumerate().map(|(index, device)| {
-                                let configuration = device.default_config.as_ref().map_or_else(
-                                    || device.configuration_error.clone().unwrap_or_else(|| "indisponible".to_owned()),
-                                    |config| format!(
-                                        "{} Hz · {} canal(aux) · {}",
-                                        config.sample_rate_hz,
-                                        config.channels,
-                                        config.sample_format
-                                    ),
-                                );
-                                vec![
-                                    (index + 1).to_string(),
-                                    device.name.clone(),
-                                    if device.is_default { "Oui" } else { "Non" }.to_owned(),
-                                    device.id.clone().unwrap_or_else(|| "indisponible".to_owned()),
-                                    configuration,
-                                ]
-                            }).collect::<Vec<_>>();
-                            print!("{}", pretty::render_table(
-                                &["#", "Périphérique", "Défaut", "ID", "Configuration"],
-                                &rows,
-                                &[],
-                            ));
+                            let rows = devices
+                                .iter()
+                                .enumerate()
+                                .map(|(index, device)| {
+                                    let configuration = device.default_config.as_ref().map_or_else(
+                                        || {
+                                            device
+                                                .configuration_error
+                                                .clone()
+                                                .unwrap_or_else(|| "indisponible".to_owned())
+                                        },
+                                        |config| {
+                                            format!(
+                                                "{} Hz · {} canal(aux) · {}",
+                                                config.sample_rate_hz,
+                                                config.channels,
+                                                config.sample_format
+                                            )
+                                        },
+                                    );
+                                    vec![
+                                        (index + 1).to_string(),
+                                        device.name.clone(),
+                                        if device.is_default { "Oui" } else { "Non" }.to_owned(),
+                                        device
+                                            .id
+                                            .clone()
+                                            .unwrap_or_else(|| "indisponible".to_owned()),
+                                        configuration,
+                                    ]
+                                })
+                                .collect::<Vec<_>>();
+                            print!(
+                                "{}",
+                                pretty::render_table(
+                                    &["#", "Périphérique", "Défaut", "ID", "Configuration"],
+                                    &rows,
+                                    &[],
+                                )
+                            );
                         }
                     }
                     AudioCommand::Inspect { reference } => {
@@ -1744,7 +2060,13 @@ fn run() -> Result<ExitCode> {
                         let stderr_is_terminal = io::stderr().is_terminal();
                         let mut tick = 0_usize;
                         let mut report = |event: ExecutionProgress| {
-                            render_progress_event(event, started_at, &mut tick, cli.json, stderr_is_terminal);
+                            render_progress_event(
+                                event,
+                                started_at,
+                                &mut tick,
+                                cli.json,
+                                stderr_is_terminal,
+                            );
                         };
                         let result = app.inspect_audio_with_progress(&reference, &mut report);
                         finish_progress_line(stderr_is_terminal, cli.json);
@@ -1753,18 +2075,27 @@ fn run() -> Result<ExitCode> {
                     AudioCommand::Play { reference, normalized } => {
                         let path = app.resolve_audio_playback_path(&reference, normalized)?;
                         let opened = open_in_system_app(&path)?;
-                        emit(cli.json, &serde_json::json!({
-                            "status": "opened",
-                            "kind": if normalized { "normalized" } else { "original" },
-                            "path": opened.display().to_string(),
-                        }))?;
+                        emit(
+                            cli.json,
+                            &serde_json::json!({
+                                "status": "opened",
+                                "kind": if normalized { "normalized" } else { "original" },
+                                "path": opened.display().to_string(),
+                            }),
+                        )?;
                     }
                     AudioCommand::Normalize { reference, enhance, open } => {
                         let started_at = Instant::now();
                         let stderr_is_terminal = io::stderr().is_terminal();
                         let mut tick = 0_usize;
                         let mut report = |event: ExecutionProgress| {
-                            render_progress_event(event, started_at, &mut tick, cli.json, stderr_is_terminal);
+                            render_progress_event(
+                                event,
+                                started_at,
+                                &mut tick,
+                                cli.json,
+                                stderr_is_terminal,
+                            );
                         };
                         let options = AudioNormalizationOptions {
                             sample_rate_hz: 16_000,
@@ -1787,32 +2118,52 @@ fn run() -> Result<ExitCode> {
                 },
                 Command::Extract(args) => {
                     let defaults = load_defaults(&defaults_config_path()?)?;
-                    let ocr = resolve_boolean_option(args.ocr, args.no_ocr, defaults.values.get("extract.ocr").map(String::as_str), false)?;
-                    let requested_languages = args.ocr_languages
+                    let ocr = resolve_boolean_option(
+                        args.ocr,
+                        args.no_ocr,
+                        defaults.values.get("extract.ocr").map(String::as_str),
+                        false,
+                    )?;
+                    let requested_languages = args
+                        .ocr_languages
                         .or_else(|| defaults.values.get("extract.ocr_languages").cloned())
                         .unwrap_or_else(|| "fra+eng".to_owned());
                     let languages = validate_ocr_languages(&requested_languages)?;
                     let result = app.extract_pdf(&args.reference, ocr, languages)?;
                     let extraction = &result.extraction;
-                    let rendered = extraction.pages.iter().map(|page| {
-                        let blocks = page.blocks.iter().map(|block| {
-                            let origin = match block.origin {
-                                nemo_docs::ExtractionOrigin::Native => "NATIF",
-                                nemo_docs::ExtractionOrigin::Ocr => "OCR",
-                            };
-                            let image = block.image_index
-                                .map(|index| format!(" · image {index}"))
-                                .unwrap_or_default();
-                            let overlap = if block.possible_overlap_with_native {
-                                " · chevauchement possible avec le natif"
-                            } else {
-                                ""
-                            };
-                            format!("[{origin}{image}{overlap}]\n{}", block.text)
-                        }).collect::<Vec<_>>().join("\n\n");
-                        let content = if page.blocks.is_empty() { &page.text } else { &blocks };
-                        format!("--- Page {} ({:?}) ---\n{}\n", page.page_number, page.extraction_method, content)
-                    }).collect::<Vec<_>>().join("\n");
+                    let rendered = extraction
+                        .pages
+                        .iter()
+                        .map(|page| {
+                            let blocks = page
+                                .blocks
+                                .iter()
+                                .map(|block| {
+                                    let origin = match block.origin {
+                                        nemo_docs::ExtractionOrigin::Native => "NATIF",
+                                        nemo_docs::ExtractionOrigin::Ocr => "OCR",
+                                    };
+                                    let image = block
+                                        .image_index
+                                        .map(|index| format!(" · image {index}"))
+                                        .unwrap_or_default();
+                                    let overlap = if block.possible_overlap_with_native {
+                                        " · chevauchement possible avec le natif"
+                                    } else {
+                                        ""
+                                    };
+                                    format!("[{origin}{image}{overlap}]\n{}", block.text)
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n\n");
+                            let content = if page.blocks.is_empty() { &page.text } else { &blocks };
+                            format!(
+                                "--- Page {} ({:?}) ---\n{}\n",
+                                page.page_number, page.extraction_method, content
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     if let Some(path) = args.output.as_deref() {
                         let bytes = if cli.json {
                             serde_json::to_vec_pretty(extraction)?
@@ -1821,21 +2172,34 @@ fn run() -> Result<ExitCode> {
                         };
                         write_new_export(path, &bytes)?;
                         if cli.json {
-                            emit(true, &serde_json::json!({
-                                "status": "exported",
-                                "path": path.display().to_string(),
-                                "pages": extraction.pages.len(),
-                                "job_reference": result.job.id.short_ref(),
-                                "run_reference": result.run.id.short_ref(),
-                                "artifact_path": result.output_path,
-                            }))?;
+                            emit(
+                                true,
+                                &serde_json::json!({
+                                    "status": "exported",
+                                    "path": path.display().to_string(),
+                                    "pages": extraction.pages.len(),
+                                    "job_reference": result.job.id.short_ref(),
+                                    "run_reference": result.run.id.short_ref(),
+                                    "artifact_path": result.output_path,
+                                }),
+                            )?;
                         } else {
                             println!("Extraction exportée : {}", path.display());
-                            println!("Pages : {} · avec natif : {} · avec OCR : {} · mixtes : {} · OCR tentées : {} · images détectées : {} · vides : {}",
-                                extraction.pages.len(), extraction.native_pages, extraction.ocr_pages,
-                                extraction.mixed_pages, extraction.ocr_attempted_pages,
-                                extraction.embedded_images_detected, extraction.empty_pages);
-                            println!("Job / run : {} / {}", result.job.id.short_ref(), result.run.id.short_ref());
+                            println!(
+                                "Pages : {} · avec natif : {} · avec OCR : {} · mixtes : {} · OCR tentées : {} · images détectées : {} · vides : {}",
+                                extraction.pages.len(),
+                                extraction.native_pages,
+                                extraction.ocr_pages,
+                                extraction.mixed_pages,
+                                extraction.ocr_attempted_pages,
+                                extraction.embedded_images_detected,
+                                extraction.empty_pages
+                            );
+                            println!(
+                                "Job / run : {} / {}",
+                                result.job.id.short_ref(),
+                                result.run.id.short_ref()
+                            );
                             println!("Artefact Nemo : {}", result.output_path);
                             if args.open {
                                 open_in_system_app(path)?;
@@ -1848,18 +2212,32 @@ fn run() -> Result<ExitCode> {
                             open_in_system_app(&artifact)?;
                         }
                     } else {
-                        println!("Pages : {} · avec natif : {} · avec OCR : {} · mixtes : {} · OCR tentées : {} · images détectées : {} · vides : {}",
-                            extraction.pages.len(), extraction.native_pages, extraction.ocr_pages,
-                            extraction.mixed_pages, extraction.ocr_attempted_pages,
-                            extraction.embedded_images_detected, extraction.empty_pages);
-                        println!("Job / run : {} / {}", result.job.id.short_ref(), result.run.id.short_ref());
+                        println!(
+                            "Pages : {} · avec natif : {} · avec OCR : {} · mixtes : {} · OCR tentées : {} · images détectées : {} · vides : {}",
+                            extraction.pages.len(),
+                            extraction.native_pages,
+                            extraction.ocr_pages,
+                            extraction.mixed_pages,
+                            extraction.ocr_attempted_pages,
+                            extraction.embedded_images_detected,
+                            extraction.empty_pages
+                        );
+                        println!(
+                            "Job / run : {} / {}",
+                            result.job.id.short_ref(),
+                            result.run.id.short_ref()
+                        );
                         println!("Artefact Nemo : {}", result.output_path);
                         if args.open {
                             let artifact = app.vault().resolve_relative(&result.output_path)?;
                             open_in_system_app(&artifact)?;
                         } else {
-                            println!("Le texte complet est conservé dans l’artefact JSON et n’est pas réaffiché dans le terminal.");
-                            println!("Utilise --output FICHIER pour exporter du texte ou --open pour l’ouvrir.");
+                            println!(
+                                "Le texte complet est conservé dans l’artefact JSON et n’est pas réaffiché dans le terminal."
+                            );
+                            println!(
+                                "Utilise --output FICHIER pour exporter du texte ou --open pour l’ouvrir."
+                            );
                         }
                     }
                 }
@@ -1890,20 +2268,21 @@ fn run() -> Result<ExitCode> {
                                     || args.theme.is_some()
                                     || args.theme_file.is_some()
                                 {
-                                    bail!("--output et les options de thème ne s'utilisent pas avec --list-elements");
+                                    bail!(
+                                        "--output et les options de thème ne s'utilisent pas avec --list-elements"
+                                    );
                                 }
                                 let catalog =
                                     app.load_digest_export_catalog(&session.id.to_string())?;
-                                let selected_categories =
-                                    match options.resolve(&catalog.catalog) {
-                                        Ok(categories) => categories,
-                                        Err(nemo_export::ExportError::EmptySelection)
-                                            if args.include.is_none() && args.exclude.is_none() =>
-                                        {
-                                            Vec::new()
-                                        }
-                                        Err(error) => return Err(error.into()),
-                                    };
+                                let selected_categories = match options.resolve(&catalog.catalog) {
+                                    Ok(categories) => categories,
+                                    Err(nemo_export::ExportError::EmptySelection)
+                                        if args.include.is_none() && args.exclude.is_none() =>
+                                    {
+                                        Vec::new()
+                                    }
+                                    Err(error) => return Err(error.into()),
+                                };
                                 let output = serde_json::json!({
                                     "status": "catalog",
                                     "format": "pdf",
@@ -1931,10 +2310,7 @@ fn run() -> Result<ExitCode> {
                                     .theme
                                     .as_deref()
                                     .map(|name| {
-                                        pdf_export::load_theme(
-                                            &pdf_themes_directory()?,
-                                            name,
-                                        )
+                                        pdf_export::load_theme(&pdf_themes_directory()?, name)
                                     })
                                     .transpose()?;
                                 let theme = match (
@@ -1945,7 +2321,9 @@ fn run() -> Result<ExitCode> {
                                     (None, Some(path)) => read_pdf_theme_file(path)?,
                                     (None, None) => PdfTheme::default(),
                                     (Some(_), Some(_)) => {
-                                        bail!("--theme et --theme-file sont mutuellement exclusifs");
+                                        bail!(
+                                            "--theme et --theme-file sont mutuellement exclusifs"
+                                        );
                                     }
                                 };
                                 let document = app.build_digest_export_document(
@@ -2002,23 +2380,25 @@ fn run() -> Result<ExitCode> {
                                 bail!("--list-elements est réservé au format pdf");
                             }
                             if args.theme.is_some() {
-                                bail!("--theme sélectionne un thème installé pour la compilation PDF ; utilisez --theme-file pour un rendu Typst seul");
+                                bail!(
+                                    "--theme sélectionne un thème installé pour la compilation PDF ; utilisez --theme-file pour un rendu Typst seul"
+                                );
                             }
                             let output_path = args
                                 .output
                                 .as_deref()
                                 .context("--output PATH est requis avec `--format typst`")?;
-                            if output_path.extension().and_then(|extension| extension.to_str()) != Some("typ") {
+                            if output_path.extension().and_then(|extension| extension.to_str())
+                                != Some("typ")
+                            {
                                 bail!("le fichier source Typst doit porter l'extension .typ");
                             }
                             let theme = match args.theme_file.as_deref() {
                                 Some(path) => read_pdf_theme_file(path)?,
                                 None => PdfTheme::default(),
                             };
-                            let document = app.build_digest_export_document(
-                                &session.id.to_string(),
-                                &options,
-                            )?;
+                            let document = app
+                                .build_digest_export_document(&session.id.to_string(), &options)?;
                             let source = render_typst_source(&document, &theme)?;
                             write_new_export(output_path, source.as_bytes())?;
                             if args.open {
@@ -2062,11 +2442,18 @@ fn run() -> Result<ExitCode> {
                         .or_else(|| defaults.values.get("transcription.model").map(PathBuf::from))
                         .or_else(|| std::env::var_os("NEMO_WHISPER_MODEL").map(PathBuf::from))
                         .context("modèle Whisper absent ; passe --model PATH ou configure `nemo config defaults set transcription.model PATH`")?;
-                    let language = args.language
+                    let language = args
+                        .language
                         .or_else(|| defaults.values.get("transcription.language").cloned())
                         .unwrap_or_else(|| "auto".to_owned());
-                    let threads = args.threads
-                        .or_else(|| defaults.values.get("transcription.threads").and_then(|value| value.parse::<usize>().ok()))
+                    let threads = args
+                        .threads
+                        .or_else(|| {
+                            defaults
+                                .values
+                                .get("transcription.threads")
+                                .and_then(|value| value.parse::<usize>().ok())
+                        })
                         .unwrap_or(4);
                     if !(1..=64).contains(&threads) {
                         anyhow::bail!("le nombre de threads doit être compris entre 1 et 64");
@@ -2085,7 +2472,13 @@ fn run() -> Result<ExitCode> {
                     let stderr_is_terminal = io::stderr().is_terminal();
                     let mut tick = 0_usize;
                     let mut report = |event: ExecutionProgress| {
-                        render_progress_event(event, started_at, &mut tick, cli.json, stderr_is_terminal);
+                        render_progress_event(
+                            event,
+                            started_at,
+                            &mut tick,
+                            cli.json,
+                            stderr_is_terminal,
+                        );
                     };
                     let result = app.transcribe_audio_with_progress(
                         &args.reference,
@@ -2105,8 +2498,14 @@ fn run() -> Result<ExitCode> {
                 Command::Digest { command: DigestCommand::Prepare(args) } => {
                     let defaults = load_defaults(&defaults_config_path()?)?;
                     let session = app.resolve_session_for_context(args.session.as_deref())?;
-                    let ocr = resolve_boolean_option(args.ocr, args.no_ocr, defaults.values.get("extract.ocr").map(String::as_str), false)?;
-                    let requested_languages = args.ocr_languages
+                    let ocr = resolve_boolean_option(
+                        args.ocr,
+                        args.no_ocr,
+                        defaults.values.get("extract.ocr").map(String::as_str),
+                        false,
+                    )?;
+                    let requested_languages = args
+                        .ocr_languages
                         .or_else(|| defaults.values.get("extract.ocr_languages").cloned())
                         .unwrap_or_else(|| "fra+eng".to_owned());
                     let languages = validate_ocr_languages(&requested_languages)?;
@@ -2120,32 +2519,56 @@ fn run() -> Result<ExitCode> {
                     if args.session.is_some() {
                         app.use_reference(&session_reference)?;
                     }
-                    let path = format!(".nemo/digests/prepared/{}/{}.json", packet.session_id, packet.packet_id);
+                    let path = format!(
+                        ".nemo/digests/prepared/{}/{}.json",
+                        packet.session_id, packet.packet_id
+                    );
+                    let plan_path = format!(
+                        ".nemo/digests/plans/{}/{}.json",
+                        packet.session_id, packet.packet_id
+                    );
                     if cli.json {
-                        emit(true, &serde_json::json!({
-                            "status": packet.status,
-                            "packet_id": packet.packet_id,
-                            "session_id": packet.session_id,
-                            "session_title": packet.session_title,
-                            "chunk_count": packet.chunks.len(),
-                            "lexicon_term_count": packet.lexicon_terms.len(),
-                            "omitted_material_count": packet.omitted_materials.len(),
-                            "omitted_materials": packet.omitted_materials,
-                            "path": path,
-                        }))?;
+                        emit(
+                            true,
+                            &serde_json::json!({
+                                "status": packet.status,
+                                "packet_id": packet.packet_id,
+                                "session_id": packet.session_id,
+                                "session_title": packet.session_title,
+                                "chunk_count": packet.chunks.len(),
+                                "lexicon_term_count": packet.lexicon_terms.len(),
+                                "omitted_material_count": packet.omitted_materials.len(),
+                                "omitted_materials": packet.omitted_materials,
+                                "path": path,
+                                "generation_plan_path": plan_path,
+                            }),
+                        )?;
                     } else {
-                        print!("{}", pretty::heading("Paquet de contexte préparé — aucun digest IA généré"));
-                        print!("{}", pretty::label_value("Séance", &format!("{} · {}", packet.session_title, packet.session_id)));
-                        print!("{}", pretty::label_value(
-                            "Contenu",
-                            &format!(
-                                "{} extrait(s) · {} terme(s) de lexique · {} ressource(s) ignorée(s)",
-                                packet.chunks.len(),
-                                packet.lexicon_terms.len(),
-                                packet.omitted_materials.len()
-                            ),
-                        ));
+                        print!(
+                            "{}",
+                            pretty::heading("Paquet de contexte préparé — aucun digest IA généré")
+                        );
+                        print!(
+                            "{}",
+                            pretty::label_value(
+                                "Séance",
+                                &format!("{} · {}", packet.session_title, packet.session_id)
+                            )
+                        );
+                        print!(
+                            "{}",
+                            pretty::label_value(
+                                "Contenu",
+                                &format!(
+                                    "{} extrait(s) · {} terme(s) de lexique · {} ressource(s) ignorée(s)",
+                                    packet.chunks.len(),
+                                    packet.lexicon_terms.len(),
+                                    packet.omitted_materials.len()
+                                ),
+                            )
+                        );
                         print!("{}", pretty::label_value("Fichier", &path));
+                        print!("{}", pretty::label_value("Plan de génération", &plan_path));
                         for omitted in packet.omitted_materials {
                             println!(
                                 "{}",
@@ -2160,17 +2583,32 @@ fn run() -> Result<ExitCode> {
                 Command::Digest { command: DigestCommand::Run(args) } => {
                     let registry = load_provider_registry(&provider_config_path()?)?;
                     let defaults = load_defaults(&defaults_config_path()?)?;
-                    let available = registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
-                    let resolved_provider = defaults.resolve(
-                        "digest.provider",
-                        args.provider.as_deref(),
-                        registry.default_provider.as_deref(),
-                        &available,
-                    ).context("impossible de choisir le fournisseur LLM")?;
-                    let mut profile = registry.get(&resolved_provider.value).cloned().with_context(|| {
-                        format!("profil fournisseur `{}` introuvable", resolved_provider.value)
-                    })?;
+                    let available = registry
+                        .providers
+                        .iter()
+                        .map(|profile| profile.id.clone())
+                        .collect::<Vec<_>>();
+                    let resolved_provider = defaults
+                        .resolve(
+                            "digest.provider",
+                            args.provider.as_deref(),
+                            registry.default_provider.as_deref(),
+                            &available,
+                        )
+                        .context("impossible de choisir le fournisseur LLM")?;
+                    let stored_profile =
+                        registry.get(&resolved_provider.value).cloned().with_context(|| {
+                            format!("profil fournisseur `{}` introuvable", resolved_provider.value)
+                        })?;
+                    let mut profile = stored_profile.clone();
                     apply_digest_profile_defaults(&mut profile, args.model.as_deref(), &defaults)?;
+                    if !stored_profile.fallback_profiles.is_empty()
+                        && profile.model != stored_profile.model
+                    {
+                        bail!(
+                            "le modèle a été remplacé pour ce run, mais la chaîne fallback est liée aux limites de contexte du modèle enregistré ; modifie le profil avec `nemo config providers add` avant d'utiliser un autre modèle"
+                        );
+                    }
                     let session = app.resolve_session_for_context(args.session.as_deref())?;
                     let session_reference = session.id.to_string();
                     if !cli.json && !cli.quiet {
@@ -2179,25 +2617,69 @@ fn run() -> Result<ExitCode> {
                             session.title, profile.id, resolved_provider.source, profile.model
                         );
                     }
-                    let adapter = ProviderAdapter::from_profile(
-                        profile.clone(),
-                        &KeyringCredentialResolver,
+                    let route_profiles = registry.fallback_chain(&profile.id).context(
+                        "impossible de résoudre la chaîne fallback du fournisseur digest",
                     )?;
+                    let provider_owner: Box<dyn LlmProvider> = if route_profiles.len() == 1 {
+                        Box::new(ProviderAdapter::from_profile(
+                            profile.clone(),
+                            &KeyringCredentialResolver,
+                        )?)
+                    } else {
+                        let mut routes = Vec::with_capacity(route_profiles.len());
+                        for route_profile in route_profiles {
+                            let mut route_profile = if route_profile.id == profile.id {
+                                profile.clone()
+                            } else {
+                                route_profile
+                            };
+                            if route_profile.id != profile.id {
+                                apply_digest_non_model_defaults(&mut route_profile, &defaults)
+                                    .context(
+                                        "application des paramètres digest au profil fallback",
+                                    )?;
+                            }
+                            match ProviderAdapter::from_profile(
+                                route_profile.clone(),
+                                &KeyringCredentialResolver,
+                            ) {
+                                Ok(adapter) => routes.push(ProviderRoute::available(
+                                    route_profile,
+                                    Box::new(adapter),
+                                )?),
+                                Err(_) => routes.push(ProviderRoute::unavailable(route_profile)?),
+                            }
+                        }
+                        Box::new(FallbackProvider::new_with_runtime_manager(
+                            routes,
+                            ProviderRuntimeManager::global(),
+                        )?)
+                    };
                     let outcome = match app.run_digest(
                         &session_reference,
                         args.packet_reference.as_deref(),
                         &profile,
-                        &adapter,
+                        provider_owner.as_ref(),
                     ) {
                         Ok(outcome) => outcome,
                         Err(error) => {
                             let detail = format!("{error:#}");
-                            if !cli.json && (detail.contains("503") || detail.contains("502") || detail.contains("504")) {
-                                eprintln!("\nLe fournisseur est temporairement indisponible. La préparation et le dernier paquet sont conservés.");
-                                eprintln!("Attends quelques instants, puis relance : nemo digest run");
+                            if !cli.json
+                                && (detail.contains("503")
+                                    || detail.contains("502")
+                                    || detail.contains("504"))
+                            {
+                                eprintln!(
+                                    "\nLe fournisseur est temporairement indisponible. La préparation et le dernier paquet sont conservés."
+                                );
+                                eprintln!(
+                                    "Attends quelques instants, puis relance : nemo digest run"
+                                );
                             } else if !cli.json && detail.contains("429") {
                                 eprintln!("\nLe quota ou le débit du fournisseur est atteint.");
-                                eprintln!("Vérifie le compte Gemini puis relance : nemo digest run");
+                                eprintln!(
+                                    "Vérifie le compte Gemini puis relance : nemo digest run"
+                                );
                             }
                             return Err(error.into());
                         }
@@ -2208,22 +2690,269 @@ fn run() -> Result<ExitCode> {
                     if cli.json {
                         emit(true, &outcome)?;
                     } else {
-                        print!("{}", pretty::heading("Digest généré et validé — revue humaine requise"));
-                        print!("{}", pretty::label_value("Séance", &format!("{} · {}", outcome.session_title, outcome.session_id)));
-                        print!("{}", pretty::label_value(
-                            "Fournisseur",
-                            &format!("{} / {} / {}", outcome.provider_profile_id, outcome.provider_kind, outcome.model),
-                        ));
-                        print!("{}", pretty::label_value(
-                            "Éléments / état",
-                            &format!("{} · {}", outcome.item_count, outcome.review_state),
-                        ));
-                        print!("{}", pretty::label_value(
-                            "Job / run",
-                            &format!("{} · {}", outcome.job_reference, outcome.run_reference),
-                        ));
+                        print!(
+                            "{}",
+                            pretty::heading("Digest généré et validé — revue humaine requise")
+                        );
+                        print!(
+                            "{}",
+                            pretty::label_value(
+                                "Séance",
+                                &format!("{} · {}", outcome.session_title, outcome.session_id)
+                            )
+                        );
+                        print!(
+                            "{}",
+                            pretty::label_value(
+                                "Fournisseur demandé",
+                                &format!(
+                                    "{} / {} / {}",
+                                    outcome.provider_profile_id,
+                                    outcome.provider_kind,
+                                    outcome.model
+                                ),
+                            )
+                        );
+                        print!(
+                            "{}",
+                            pretty::label_value(
+                                "Profils utilisés",
+                                &if outcome.provider_profiles_used.is_empty() {
+                                    "aucun".to_owned()
+                                } else {
+                                    outcome.provider_profiles_used.join(", ")
+                                },
+                            )
+                        );
+                        print!(
+                            "{}",
+                            pretty::label_value(
+                                "Éléments / état",
+                                &format!("{} · {}", outcome.item_count, outcome.review_state),
+                            )
+                        );
+                        print!(
+                            "{}",
+                            pretty::label_value(
+                                "Job / run",
+                                &format!("{} · {}", outcome.job_reference, outcome.run_reference),
+                            )
+                        );
                         print!("{}", pretty::label_value("Digest", &outcome.digest_path));
-                        print!("{}", pretty::label_value("Réponse brute", &outcome.raw_response_path));
+                        print!(
+                            "{}",
+                            pretty::label_value("Réponse brute", &outcome.raw_response_path)
+                        );
+                    }
+                }
+                Command::Digest {
+                    command: DigestCommand::Runs { command: DigestRunsCommand::List { limit } },
+                } => {
+                    let runs = app.list_resumable_digest_runs(limit)?;
+                    if cli.json {
+                        emit(true, &runs)?;
+                    } else if runs.is_empty() {
+                        println!(
+                            "Aucun run Map-Reduce avec checkpoints de reprise n'a été trouvé parmi les 100 derniers jobs."
+                        );
+                    } else {
+                        let rows = runs
+                            .iter()
+                            .map(|run| {
+                                vec![
+                                    run.run_reference.clone(),
+                                    format!("{} / {}", run.job_state, run.run_state),
+                                    format!("{} / {}", run.attempt_count, run.max_attempts),
+                                    format!("{} / {}", run.map_succeeded_count, run.map_unit_count),
+                                    run.map_checkpoint_state.clone(),
+                                    run.provider_profile_id.clone(),
+                                    if run.can_resume {
+                                        "oui".to_owned()
+                                    } else {
+                                        "non".to_owned()
+                                    },
+                                ]
+                            })
+                            .collect::<Vec<_>>();
+                        print!(
+                            "{}",
+                            pretty::render_table(
+                                &[
+                                    "Run",
+                                    "Job / tentative",
+                                    "Essais",
+                                    "Map validé",
+                                    "Checkpoint Map",
+                                    "Profil",
+                                    "Reprise"
+                                ],
+                                &rows,
+                                &[1, 2, 3, 6],
+                            )
+                        );
+                        for run in runs.iter().filter(|run| {
+                            run.failure_message.is_some() || run.map_unit_error.is_some()
+                        }) {
+                            println!("\nDiagnostic du run {} :", run.run_reference);
+                            if let Some(code) = run.failure_code.as_deref() {
+                                println!("  Code : {code}");
+                            }
+                            if let Some(message) = run.failure_message.as_deref() {
+                                println!("  Échec du traitement : {message}");
+                            }
+                            if let Some(unit_id) = run.failed_map_unit.as_deref() {
+                                println!("  Unité Map : {unit_id}");
+                            }
+                            if let Some(message) = run.map_unit_error.as_deref() {
+                                println!("  Détail Map : {message}");
+                            }
+                            println!("  Détails complets : nemo jobs show {}", run.job_reference);
+                        }
+                        for run in runs.iter().filter(|run| !run.can_resume) {
+                            if let Some(reason) = run.unavailable_reason.as_deref() {
+                                println!("{} : {}", run.run_reference, reason);
+                                if reason.starts_with("nombre maximal de tentatives atteint")
+                                    && run.max_attempts < MAX_FORCED_DIGEST_JOB_ATTEMPTS
+                                {
+                                    println!(
+                                        "  Tentative supplémentaire explicite : nemo digest resume {} --force",
+                                        run.run_reference,
+                                    );
+                                }
+                            }
+                        }
+                        println!("Reprendre : nemo digest resume <run-ref> [--force]");
+                    }
+                }
+                Command::Digest { command: DigestCommand::Resume(args) } => {
+                    let candidates = app.list_resumable_digest_runs(100)?;
+                    let matching = candidates
+                        .iter()
+                        .filter(|candidate| {
+                            candidate.run_reference.eq_ignore_ascii_case(&args.run_reference)
+                                || candidate.run_id.eq_ignore_ascii_case(&args.run_reference)
+                        })
+                        .collect::<Vec<_>>();
+                    let candidate = match matching.as_slice() {
+                        [candidate] => *candidate,
+                        [] => bail!(
+                            "run digest reprenable `{}` introuvable dans les 100 derniers jobs ; utilise `nemo digest runs list`",
+                            args.run_reference
+                        ),
+                        _ => bail!(
+                            "référence de run ambiguë `{}` ; utilise une référence plus longue",
+                            args.run_reference
+                        ),
+                    };
+                    let exhausted_attempts =
+                        candidate.unavailable_reason.as_deref().is_some_and(|reason| {
+                            reason.starts_with("nombre maximal de tentatives atteint")
+                        });
+                    if !candidate.can_resume && !(args.force && exhausted_attempts) {
+                        bail!(
+                            "le run {} n'est pas reprenable : {}",
+                            candidate.run_reference,
+                            candidate.unavailable_reason.as_deref().unwrap_or("état incompatible")
+                        );
+                    }
+                    let registry = load_provider_registry(&provider_config_path()?)?;
+                    let mut profile = registry
+                        .get(&candidate.provider_profile_id)
+                        .cloned()
+                        .with_context(|| {
+                            format!(
+                                "le profil fournisseur d'origine `{}` n'existe plus",
+                                candidate.provider_profile_id
+                            )
+                        })?;
+                    // `digest run` applique les defaults transversaux au profil avant
+                    // d'enregistrer les options du run. La reprise doit reconstruire
+                    // le même profil effectif ; capacités et ratios peuvent évoluer,
+                    // mais l'identité du modèle et de son endpoint reste vérifiée.
+                    let defaults = load_defaults(&defaults_config_path()?)?;
+                    apply_digest_profile_defaults(
+                        &mut profile,
+                        Some(candidate.model.as_str()),
+                        &defaults,
+                    )
+                    .context("restauration des paramètres digest du run source")?;
+                    let route_profiles = registry.fallback_chain(&profile.id).context(
+                        "impossible de résoudre la chaîne fallback du fournisseur d'origine",
+                    )?;
+                    let provider_owner: Box<dyn LlmProvider> = if route_profiles.len() == 1 {
+                        Box::new(ProviderAdapter::from_profile(
+                            profile.clone(),
+                            &KeyringCredentialResolver,
+                        )?)
+                    } else {
+                        let mut routes = Vec::with_capacity(route_profiles.len());
+                        for route_profile in route_profiles {
+                            let mut route_profile = if route_profile.id == profile.id {
+                                profile.clone()
+                            } else {
+                                route_profile
+                            };
+                            if route_profile.id != profile.id {
+                                apply_digest_non_model_defaults(&mut route_profile, &defaults)
+                                    .context(
+                                        "application des paramètres digest au profil fallback",
+                                    )?;
+                            }
+                            match ProviderAdapter::from_profile(
+                                route_profile.clone(),
+                                &KeyringCredentialResolver,
+                            ) {
+                                Ok(adapter) => routes.push(ProviderRoute::available(
+                                    route_profile,
+                                    Box::new(adapter),
+                                )?),
+                                Err(_) => routes.push(ProviderRoute::unavailable(route_profile)?),
+                            }
+                        }
+                        Box::new(FallbackProvider::new_with_runtime_manager(
+                            routes,
+                            ProviderRuntimeManager::global(),
+                        )?)
+                    };
+                    if !cli.json && !cli.quiet {
+                        eprintln!(
+                            "Reprise du run {} avec le profil {} / {}...",
+                            candidate.run_reference, profile.id, profile.model
+                        );
+                    }
+                    let outcome = app.resume_digest_run_with_force(
+                        &candidate.run_reference,
+                        &profile,
+                        provider_owner.as_ref(),
+                        args.force,
+                    )?;
+                    if args.force
+                        && candidate.attempt_count >= candidate.max_attempts
+                        && !cli.json
+                        && !cli.quiet
+                    {
+                        eprintln!(
+                            "Option --force appliquée : plafond porté de {} à {} tentatives (maximum absolu : {}).",
+                            candidate.max_attempts,
+                            candidate.max_attempts.saturating_add(1),
+                            MAX_FORCED_DIGEST_JOB_ATTEMPTS,
+                        );
+                    }
+                    if cli.json {
+                        emit(true, &outcome)?;
+                    } else {
+                        print!(
+                            "{}",
+                            pretty::heading("Digest repris et validé — revue humaine requise")
+                        );
+                        print!("{}", pretty::label_value("Nouveau run", &outcome.run_reference));
+                        print!("{}", pretty::label_value("Job", &outcome.job_reference));
+                        print!("{}", pretty::label_value("Profil", &outcome.provider_profile_id));
+                        print!(
+                            "{}",
+                            pretty::label_value("Éléments", &outcome.item_count.to_string())
+                        );
+                        print!("{}", pretty::label_value("Digest", &outcome.digest_path));
                     }
                 }
                 Command::Review(args) => match args.action {
@@ -2274,7 +3003,10 @@ fn run() -> Result<ExitCode> {
                             emit(true, &outcome)?;
                         } else {
                             println!("Notes approuvées adoptées.");
-                            println!("Run : {} · révision de revue : {}", outcome.run_reference, outcome.review_revision);
+                            println!(
+                                "Run : {} · révision de revue : {}",
+                                outcome.run_reference, outcome.review_revision
+                            );
                             println!("Éléments adoptés : {}", outcome.approved_items);
                             println!("Fichier : {}", outcome.path);
                             println!("SHA-256 : {}", outcome.sha256);
@@ -2290,7 +3022,9 @@ fn run() -> Result<ExitCode> {
                     }
                 }
                 Command::Topics { command } => match command {
-                    TopicsCommand::List { course } => emit(cli.json, &app.list_topics(course.as_deref())?)?,
+                    TopicsCommand::List { course } => {
+                        emit(cli.json, &app.list_topics(course.as_deref())?)?
+                    }
                     TopicsCommand::New(args) => {
                         let topic = app.create_topic(
                             &args.name,
@@ -2308,32 +3042,47 @@ fn run() -> Result<ExitCode> {
                         emit(cli.json, &app.merge_topics(&source, &target, course.as_deref())?)?;
                     }
                     TopicsCommand::Relate { source, target, kind, course } => {
-                        emit(cli.json, &app.relate_topics(&source, &target, &kind, course.as_deref())?)?;
+                        emit(
+                            cli.json,
+                            &app.relate_topics(&source, &target, &kind, course.as_deref())?,
+                        )?;
                     }
                     TopicsCommand::Relations { reference, course } => {
                         emit(cli.json, &app.list_topic_relations(&reference, course.as_deref())?)?;
                     }
                     TopicsCommand::Attach(args) => {
                         let topic = match (args.session.as_deref(), args.material.as_deref()) {
-                            (Some(session), None) => app.attach_topic_to_session(&args.topic, session)?,
-                            (None, Some(material)) => app.attach_topic_to_material(&args.topic, material)?,
+                            (Some(session), None) => {
+                                app.attach_topic_to_session(&args.topic, session)?
+                            }
+                            (None, Some(material)) => {
+                                app.attach_topic_to_material(&args.topic, material)?
+                            }
                             (None, None) => {
                                 let session = app.resolve_session_for_context(None)?;
                                 app.attach_topic_to_session(&args.topic, &session.id.to_string())?
                             }
-                            (Some(_), Some(_)) => anyhow::bail!("indique exactement une cible : --session ou --material"),
+                            (Some(_), Some(_)) => anyhow::bail!(
+                                "indique exactement une cible : --session ou --material"
+                            ),
                         };
                         emit(cli.json, &topic)?;
                     }
                     TopicsCommand::Detach(args) => {
                         let topic = match (args.session.as_deref(), args.material.as_deref()) {
-                            (Some(session), None) => app.detach_topic_from_session(&args.topic, session)?,
-                            (None, Some(material)) => app.detach_topic_from_material(&args.topic, material)?,
+                            (Some(session), None) => {
+                                app.detach_topic_from_session(&args.topic, session)?
+                            }
+                            (None, Some(material)) => {
+                                app.detach_topic_from_material(&args.topic, material)?
+                            }
                             (None, None) => {
                                 let session = app.resolve_session_for_context(None)?;
                                 app.detach_topic_from_session(&args.topic, &session.id.to_string())?
                             }
-                            (Some(_), Some(_)) => anyhow::bail!("indique exactement une cible : --session ou --material"),
+                            (Some(_), Some(_)) => anyhow::bail!(
+                                "indique exactement une cible : --session ou --material"
+                            ),
                         };
                         emit(cli.json, &topic)?;
                     }
@@ -2342,45 +3091,91 @@ fn run() -> Result<ExitCode> {
                         let session_reference = session.id.to_string();
                         let registry = load_provider_registry(&provider_config_path()?)?;
                         let defaults = load_defaults(&defaults_config_path()?)?;
-                        let available = registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
+                        let available = registry
+                            .providers
+                            .iter()
+                            .map(|profile| profile.id.clone())
+                            .collect::<Vec<_>>();
                         let resolved_provider = defaults.resolve(
                             "digest.provider",
                             provider.as_deref(),
                             registry.default_provider.as_deref(),
                             &available,
                         ).context("impossible de choisir le fournisseur LLM pour les suggestions topics")?;
-                        let mut profile = registry.get(&resolved_provider.value).cloned().with_context(|| {
-                            format!("profil fournisseur `{}` introuvable", resolved_provider.value)
-                        })?;
+                        let mut profile =
+                            registry.get(&resolved_provider.value).cloned().with_context(|| {
+                                format!(
+                                    "profil fournisseur `{}` introuvable",
+                                    resolved_provider.value
+                                )
+                            })?;
                         apply_digest_profile_defaults(&mut profile, model.as_deref(), &defaults)?;
-                        let adapter = ProviderAdapter::from_profile(profile.clone(), &KeyringCredentialResolver)?;
-                        let outcome = app.suggest_topics_for_session(&session_reference, &profile, &adapter)?;
+                        let adapter = ProviderAdapter::from_profile(
+                            profile.clone(),
+                            &KeyringCredentialResolver,
+                        )?;
+                        let outcome =
+                            app.suggest_topics_for_session(&session_reference, &profile, &adapter)?;
                         if cli.json {
                             emit(true, &outcome)?;
                         } else {
-                            print!("{}", pretty::heading("Suggestions de notions générées — revue humaine requise"));
-                            print!("{}", pretty::label_value("Séance", &format!("{} · {}", outcome.session_title, outcome.session_id)));
-                            print!("{}", pretty::label_value(
-                                "Fournisseur",
-                                &format!("{} / {} / {}", outcome.provider_profile_id, outcome.provider_kind, outcome.model),
-                            ));
-                            print!("{}", pretty::label_value(
-                                "Suggestions / run",
-                                &format!("{} · {}", outcome.suggestion_count, outcome.run_id),
-                            ));
+                            print!(
+                                "{}",
+                                pretty::heading(
+                                    "Suggestions de notions générées — revue humaine requise"
+                                )
+                            );
+                            print!(
+                                "{}",
+                                pretty::label_value(
+                                    "Séance",
+                                    &format!("{} · {}", outcome.session_title, outcome.session_id)
+                                )
+                            );
+                            print!(
+                                "{}",
+                                pretty::label_value(
+                                    "Fournisseur",
+                                    &format!(
+                                        "{} / {} / {}",
+                                        outcome.provider_profile_id,
+                                        outcome.provider_kind,
+                                        outcome.model
+                                    ),
+                                )
+                            );
+                            print!(
+                                "{}",
+                                pretty::label_value(
+                                    "Suggestions / run",
+                                    &format!("{} · {}", outcome.suggestion_count, outcome.run_id),
+                                )
+                            );
                             print!("{}", pretty::label_value("Artefact", &outcome.output_path));
-                            let rows = outcome.suggestions.iter().map(|suggestion| vec![
-                                suggestion.id.short_ref(),
-                                suggestion.suggested_label.clone().unwrap_or_else(|| "notion existante".to_owned()),
-                                format!("{:.0} %", suggestion.confidence * 100.0),
-                                "À relire".to_owned(),
-                            ]).collect::<Vec<_>>();
+                            let rows = outcome
+                                .suggestions
+                                .iter()
+                                .map(|suggestion| {
+                                    vec![
+                                        suggestion.id.short_ref(),
+                                        suggestion
+                                            .suggested_label
+                                            .clone()
+                                            .unwrap_or_else(|| "notion existante".to_owned()),
+                                        format!("{:.0} %", suggestion.confidence * 100.0),
+                                        "À relire".to_owned(),
+                                    ]
+                                })
+                                .collect::<Vec<_>>();
                             if !rows.is_empty() {
-                                print!("{}", pretty::render_table(
-                                    &["Réf.", "Notion proposée", "Confiance", "État"],
-                                    &rows,
-                                    &[3],
-                                ));
+                                print!(
+                                    "{}",
+                                    pretty::render_table(
+                                        &["Réf.", "Notion proposée", "Confiance", "État"],
+                                        &rows,
+                                        &[3],
+                                    )
+                                );
                             }
                         }
                     }
@@ -2407,7 +3202,9 @@ fn run() -> Result<ExitCode> {
                             && io::stdin().is_terminal()
                             && io::stdout().is_terminal();
                         if !interactive && args.answers.is_empty() && cli.no_interactive {
-                            bail!("`nemo quiz --no-interactive` exige au moins un --answer ; sinon lance la commande dans un terminal");
+                            bail!(
+                                "`nemo quiz --no-interactive` exige au moins un --answer ; sinon lance la commande dans un terminal"
+                            );
                         }
                         let details = app.start_quiz(
                             args.course.as_deref(),
@@ -2419,7 +3216,10 @@ fn run() -> Result<ExitCode> {
                     }
                     Some(QuizCommand::Web { lan, ttl }) => {
                         if !(1..=nemo_web::MAX_WEB_TTL_MINUTES).contains(&ttl) {
-                            bail!("--ttl doit être compris entre 1 et {} minutes", nemo_web::MAX_WEB_TTL_MINUTES);
+                            bail!(
+                                "--ttl doit être compris entre 1 et {} minutes",
+                                nemo_web::MAX_WEB_TTL_MINUTES
+                            );
                         }
                         let details = app.start_quiz(
                             args.course.as_deref(),
@@ -2441,14 +3241,20 @@ fn run() -> Result<ExitCode> {
                             && !cli.no_interactive
                             && io::stdin().is_terminal()
                             && io::stdout().is_terminal();
-                        if !interactive && args.answers.is_empty() && details.session.state == nemo_app::QuizSessionState::InProgress {
+                        if !interactive
+                            && args.answers.is_empty()
+                            && details.session.state == nemo_app::QuizSessionState::InProgress
+                        {
                             if cli.json {
                                 emit(true, &details)?;
                             } else {
-                                println!("{}", pretty::status_label(&format!(
-                                    "Session {} toujours en cours ; utilise --answer ou reprends-la dans un terminal.",
-                                    details.session.id.short_ref()
-                                )));
+                                println!(
+                                    "{}",
+                                    pretty::status_label(&format!(
+                                        "Session {} toujours en cours ; utilise --answer ou reprends-la dans un terminal.",
+                                        details.session.id.short_ref()
+                                    ))
+                                );
                             }
                         } else {
                             run_quiz_flow(&app, details, &args.answers, interactive, cli.json)?;
@@ -2460,10 +3266,13 @@ fn run() -> Result<ExitCode> {
                         if cli.json {
                             emit(true, &session)?;
                         } else {
-                            println!("{}", pretty::status_label(&format!(
-                                "Session {} abandonnée ; ses réponses ne seront pas comptées dans les statistiques.",
-                                session.id.short_ref()
-                            )));
+                            println!(
+                                "{}",
+                                pretty::status_label(&format!(
+                                    "Session {} abandonnée ; ses réponses ne seront pas comptées dans les statistiques.",
+                                    session.id.short_ref()
+                                ))
+                            );
                         }
                     }
                     Some(QuizCommand::Show { reference }) => {
@@ -2482,25 +3291,41 @@ fn run() -> Result<ExitCode> {
                         if cli.json {
                             emit(true, &sessions)?;
                         } else if sessions.is_empty() {
-                            println!("{}", pretty::status_label("Aucune session de quiz enregistrée."));
+                            println!(
+                                "{}",
+                                pretty::status_label("Aucune session de quiz enregistrée.")
+                            );
                         } else {
-                            let rows = sessions.iter().map(|session| {
-                                let summary = session.grade.as_ref().map_or_else(
-                                    || "pas encore terminée".to_owned(),
-                                    |grade| format!("{} / {} · {:.2}%", grade.correct_count, grade.total_count, grade.percentage()),
-                                );
-                                vec![
-                                    session.id.short_ref(),
-                                    session.state.as_str().to_owned(),
-                                    summary,
-                                    session.started_at.to_string(),
-                                ]
-                            }).collect::<Vec<_>>();
-                            print!("{}", pretty::render_table(
-                                &["Réf.", "État", "Résultat", "Démarrée le"],
-                                &rows,
-                                &[1],
-                            ));
+                            let rows = sessions
+                                .iter()
+                                .map(|session| {
+                                    let summary = session.grade.as_ref().map_or_else(
+                                        || "pas encore terminée".to_owned(),
+                                        |grade| {
+                                            format!(
+                                                "{} / {} · {:.2}%",
+                                                grade.correct_count,
+                                                grade.total_count,
+                                                grade.percentage()
+                                            )
+                                        },
+                                    );
+                                    vec![
+                                        session.id.short_ref(),
+                                        session.state.as_str().to_owned(),
+                                        summary,
+                                        session.started_at.to_string(),
+                                    ]
+                                })
+                                .collect::<Vec<_>>();
+                            print!(
+                                "{}",
+                                pretty::render_table(
+                                    &["Réf.", "État", "Résultat", "Démarrée le"],
+                                    &rows,
+                                    &[1],
+                                )
+                            );
                         }
                     }
                     Some(QuizCommand::ExportAnki(args)) => {
@@ -2509,21 +3334,31 @@ fn run() -> Result<ExitCode> {
                         }
                         let cards = app.anki_export_cards(args.course.as_deref(), &args.topics)?;
                         if cards.is_empty() {
-                            bail!("aucune question active approuvée ne correspond au périmètre demandé");
+                            bail!(
+                                "aucune question active approuvée ne correspond au périmètre demandé"
+                            );
                         }
                         write_anki_export(&args.output, &cards)?;
                         if cli.json {
-                            emit(true, &serde_json::json!({
-                                "status": "exported",
-                                "format": "anki_tsv",
-                                "cards": cards.len(),
-                                "path": args.output,
-                            }))?;
+                            emit(
+                                true,
+                                &serde_json::json!({
+                                    "status": "exported",
+                                    "format": "anki_tsv",
+                                    "cards": cards.len(),
+                                    "path": args.output,
+                                }),
+                            )?;
                         } else {
                             print!("{}", pretty::heading("Export Anki créé"));
                             print!("{}", pretty::label_value("Cartes", &cards.len().to_string()));
-                            print!("{}", pretty::label_value("Fichier", &args.output.display().to_string()));
-                            println!("Importe le fichier dans Anki avec le séparateur tabulation et les champs recto, verso, tags.");
+                            print!(
+                                "{}",
+                                pretty::label_value("Fichier", &args.output.display().to_string())
+                            );
+                            println!(
+                                "Importe le fichier dans Anki avec le séparateur tabulation et les champs recto, verso, tags."
+                            );
                         }
                     }
                 },
@@ -2538,21 +3373,41 @@ fn run() -> Result<ExitCode> {
                 Command::Questions { command } => match command {
                     QuestionsCommand::New(args) => {
                         let payload = read_question_payload(&args.input)?;
-                        let (question, version) = app.create_question_draft(payload, args.course.as_deref())?;
+                        let (question, version) =
+                            app.create_question_draft(payload, args.course.as_deref())?;
                         if cli.json {
-                            emit(true, &serde_json::json!({"question": question, "version": version}))?;
+                            emit(
+                                true,
+                                &serde_json::json!({"question": question, "version": version}),
+                            )?;
                         } else {
                             print!("{}", pretty::heading("Question créée"));
-                            print!("{}", pretty::label_value("Référence", &question.id.short_ref()));
-                            print!("{}", pretty::label_value(
-                                "Type / cours",
-                                &format!("{} · {}", question.question_type, question.course_id.short_ref()),
-                            ));
-                            print!("{}", pretty::label_value(
-                                &format!("Version v{}", version.version_no),
-                                &format!("{} · brouillon", version.id.short_ref()),
-                            ));
-                            println!("Elle reste en brouillon ; lance `nemo iter start questions --course {}` pour la revue.", question.course_id.short_ref());
+                            print!(
+                                "{}",
+                                pretty::label_value("Référence", &question.id.short_ref())
+                            );
+                            print!(
+                                "{}",
+                                pretty::label_value(
+                                    "Type / cours",
+                                    &format!(
+                                        "{} · {}",
+                                        question.question_type,
+                                        question.course_id.short_ref()
+                                    ),
+                                )
+                            );
+                            print!(
+                                "{}",
+                                pretty::label_value(
+                                    &format!("Version v{}", version.version_no),
+                                    &format!("{} · brouillon", version.id.short_ref()),
+                                )
+                            );
+                            println!(
+                                "Elle reste en brouillon ; lance `nemo iter start questions --course {}` pour la revue.",
+                                question.course_id.short_ref()
+                            );
                         }
                     }
                     QuestionsCommand::List(args) => {
@@ -2561,37 +3416,55 @@ fn run() -> Result<ExitCode> {
                         }
                         let state = args.state.as_deref().map(str::parse::<QuestionState>).transpose()
                             .context("état de question invalide ; valeurs : draft, active, disabled, archived")?;
-                        let questions = app.list_questions(args.course.as_deref(), state, args.limit)?;
+                        let questions =
+                            app.list_questions(args.course.as_deref(), state, args.limit)?;
                         if cli.json {
                             emit(true, &questions)?;
                         } else if questions.is_empty() {
-                            println!("{}", pretty::status_label("Aucune question dans ce cours pour ce filtre."));
+                            println!(
+                                "{}",
+                                pretty::status_label(
+                                    "Aucune question dans ce cours pour ce filtre."
+                                )
+                            );
                         } else {
-                            let rows = questions.iter().map(|entry| {
-                                vec![
-                                    entry.question.id.short_ref(),
-                                    entry.question.question_type.to_string(),
-                                    entry.question.state.to_string(),
-                                    format!(
-                                        "v{} · {}",
-                                        entry.latest_version_no.unwrap_or(0),
-                                        entry.latest_version_state.map_or_else(
-                                            || "sans version".to_owned(),
-                                            |value| value.to_string()
-                                        )
-                                    ),
-                                ]
-                            }).collect::<Vec<_>>();
-                            print!("{}", pretty::render_table(
-                                &["Réf.", "Type", "État", "Version"],
-                                &rows,
-                                &[2],
-                            ));
+                            let rows = questions
+                                .iter()
+                                .map(|entry| {
+                                    vec![
+                                        entry.question.id.short_ref(),
+                                        entry.question.question_type.to_string(),
+                                        entry.question.state.to_string(),
+                                        format!(
+                                            "v{} · {}",
+                                            entry.latest_version_no.unwrap_or(0),
+                                            entry.latest_version_state.map_or_else(
+                                                || "sans version".to_owned(),
+                                                |value| value.to_string()
+                                            )
+                                        ),
+                                    ]
+                                })
+                                .collect::<Vec<_>>();
+                            print!(
+                                "{}",
+                                pretty::render_table(
+                                    &["Réf.", "Type", "État", "Version"],
+                                    &rows,
+                                    &[2],
+                                )
+                            );
                             for entry in &questions {
-                                print!("{}", pretty::label_value(
-                                    &format!("Énoncé {}", entry.question.id.short_ref()),
-                                    entry.latest_prompt.as_deref().unwrap_or("(aucune version)"),
-                                ));
+                                print!(
+                                    "{}",
+                                    pretty::label_value(
+                                        &format!("Énoncé {}", entry.question.id.short_ref()),
+                                        entry
+                                            .latest_prompt
+                                            .as_deref()
+                                            .unwrap_or("(aucune version)"),
+                                    )
+                                );
                             }
                         }
                     }
@@ -2613,16 +3486,26 @@ fn run() -> Result<ExitCode> {
                     }
                     QuestionsCommand::Revise(args) => {
                         let payload = read_question_payload(&args.input)?;
-                        let version = app.revise_question(&args.reference, payload, args.course.as_deref())?;
+                        let version =
+                            app.revise_question(&args.reference, payload, args.course.as_deref())?;
                         if cli.json {
                             emit(true, &version)?;
                         } else {
                             print!("{}", pretty::heading("Nouvelle version créée"));
-                            print!("{}", pretty::label_value(
-                                "Version",
-                                &format!("{} · v{} · brouillon", version.id.short_ref(), version.version_no),
-                            ));
-                            println!("La version précédente est conservée ; lance `nemo iter start questions --course <course-ref>` pour revoir la dernière version.");
+                            print!(
+                                "{}",
+                                pretty::label_value(
+                                    "Version",
+                                    &format!(
+                                        "{} · v{} · brouillon",
+                                        version.id.short_ref(),
+                                        version.version_no
+                                    ),
+                                )
+                            );
+                            println!(
+                                "La version précédente est conservée ; lance `nemo iter start questions --course <course-ref>` pour revoir la dernière version."
+                            );
                         }
                     }
                     QuestionsCommand::Archive { reference, course } => {
@@ -2631,9 +3514,15 @@ fn run() -> Result<ExitCode> {
                                 bail!("l'archivage exige une confirmation interactive ou --yes");
                             }
                             if !prompt_yes_no("Archiver cette question et toutes ses versions ?")? {
-                                println!("{}", pretty::status_label("Archivage annulé ; aucune modification effectuée."));
+                                println!(
+                                    "{}",
+                                    pretty::status_label(
+                                        "Archivage annulé ; aucune modification effectuée."
+                                    )
+                                );
                             } else {
-                                let question = app.archive_question(&reference, course.as_deref())?;
+                                let question =
+                                    app.archive_question(&reference, course.as_deref())?;
                                 emit(false, &question)?;
                             }
                         } else {
@@ -2650,8 +3539,16 @@ fn run() -> Result<ExitCode> {
                         if iteration.state == nemo_app::ReviewIterationState::Suspended {
                             iteration = app.resume_review_iteration()?;
                         }
-                        if cli.json || cli.no_interactive || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-                            if cli.json { emit(true, &iteration)?; } else { print_review_iteration(&iteration); }
+                        if cli.json
+                            || cli.no_interactive
+                            || !io::stdin().is_terminal()
+                            || !io::stdout().is_terminal()
+                        {
+                            if cli.json {
+                                emit(true, &iteration)?;
+                            } else {
+                                print_review_iteration(&iteration);
+                            }
                         } else {
                             run_review_iteration_interactive(&app)?;
                         }
@@ -2659,104 +3556,212 @@ fn run() -> Result<ExitCode> {
                     Some(IterCommand::Start { kind, session, course, run }) => {
                         let iteration = match kind.as_str() {
                             "topics" => {
-                                if run.is_some() { anyhow::bail!("--run ne s'utilise qu'avec `kind=digest`"); }
-                                app.start_topic_suggestion_review_iteration(session.as_deref(), course.as_deref())?
+                                if run.is_some() {
+                                    anyhow::bail!("--run ne s'utilise qu'avec `kind=digest`");
+                                }
+                                app.start_topic_suggestion_review_iteration(
+                                    session.as_deref(),
+                                    course.as_deref(),
+                                )?
                             }
                             "questions" => {
                                 if session.is_some() || run.is_some() {
-                                    anyhow::bail!("`questions` accepte uniquement --course ; --session et --run ne sont pas pris en charge");
+                                    anyhow::bail!(
+                                        "`questions` accepte uniquement --course ; --session et --run ne sont pas pris en charge"
+                                    );
                                 }
                                 app.start_question_review_iteration(course.as_deref())?
                             }
                             "digest" => {
-                                if session.is_some() || course.is_some() { anyhow::bail!("--session et --course ne s'utilisent pas avec `kind=digest` ; utilise --run"); }
-                                let run = run.as_deref().ok_or_else(|| anyhow::anyhow!("`nemo iter start digest` exige --run <run-ref>"))?;
+                                if session.is_some() || course.is_some() {
+                                    anyhow::bail!(
+                                        "--session et --course ne s'utilisent pas avec `kind=digest` ; utilise --run"
+                                    );
+                                }
+                                let run = run.as_deref().ok_or_else(|| {
+                                    anyhow::anyhow!(
+                                        "`nemo iter start digest` exige --run <run-ref>"
+                                    )
+                                })?;
                                 app.start_digest_review_iteration(run)?
                             }
-                            _ => anyhow::bail!("adaptateur de revue inconnu `{kind}` ; disponibles : topics, questions, digest"),
+                            _ => anyhow::bail!(
+                                "adaptateur de revue inconnu `{kind}` ; disponibles : topics, questions, digest"
+                            ),
                         };
-                        if cli.json || cli.no_interactive || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-                            if cli.json { emit(true, &iteration)?; } else { print_review_iteration(&iteration); }
+                        if cli.json
+                            || cli.no_interactive
+                            || !io::stdin().is_terminal()
+                            || !io::stdout().is_terminal()
+                        {
+                            if cli.json {
+                                emit(true, &iteration)?;
+                            } else {
+                                print_review_iteration(&iteration);
+                            }
                         } else {
                             run_review_iteration_interactive(&app)?;
                         }
                     }
                     Some(IterCommand::Show) => {
-                        let iteration = app.current_review_iteration()?.ok_or_else(|| anyhow::anyhow!("aucune itération courante"))?;
-                        if cli.json { emit(true, &iteration)?; } else { print_review_iteration(&iteration); }
+                        let iteration = app
+                            .current_review_iteration()?
+                            .ok_or_else(|| anyhow::anyhow!("aucune itération courante"))?;
+                        if cli.json {
+                            emit(true, &iteration)?;
+                        } else {
+                            print_review_iteration(&iteration);
+                        }
                     }
                     Some(IterCommand::History { limit }) => {
                         let iterations = app.review_iteration_history(limit)?;
-                        if cli.json { emit(true, &iterations)?; } else { print_review_iteration_history(&iterations); }
+                        if cli.json {
+                            emit(true, &iterations)?;
+                        } else {
+                            print_review_iteration_history(&iterations);
+                        }
                     }
                     Some(IterCommand::Resume) => {
-                        let current = app.current_review_iteration()?.ok_or_else(|| anyhow::anyhow!("aucune itération courante"))?;
-                        let iteration = if current.state == nemo_app::ReviewIterationState::Suspended {
-                            app.resume_review_iteration()?
-                        } else {
-                            current
-                        };
-                        if cli.json || cli.no_interactive || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-                            if cli.json { emit(true, &iteration)?; } else { print_review_iteration(&iteration); }
+                        let current = app
+                            .current_review_iteration()?
+                            .ok_or_else(|| anyhow::anyhow!("aucune itération courante"))?;
+                        let iteration =
+                            if current.state == nemo_app::ReviewIterationState::Suspended {
+                                app.resume_review_iteration()?
+                            } else {
+                                current
+                            };
+                        if cli.json
+                            || cli.no_interactive
+                            || !io::stdin().is_terminal()
+                            || !io::stdout().is_terminal()
+                        {
+                            if cli.json {
+                                emit(true, &iteration)?;
+                            } else {
+                                print_review_iteration(&iteration);
+                            }
                         } else {
                             run_review_iteration_interactive(&app)?;
                         }
                     }
                     Some(IterCommand::Pause) => {
                         let iteration = app.suspend_review_iteration()?;
-                        if cli.json { emit(true, &iteration)?; } else { println!("Itération suspendue : {} · position {}/{}", iteration.id.short_ref(), iteration.cursor.saturating_add(1).min(iteration.items.len()), iteration.items.len()); }
+                        if cli.json {
+                            emit(true, &iteration)?;
+                        } else {
+                            println!(
+                                "Itération suspendue : {} · position {}/{}",
+                                iteration.id.short_ref(),
+                                iteration.cursor.saturating_add(1).min(iteration.items.len()),
+                                iteration.items.len()
+                            );
+                        }
                     }
                     Some(IterCommand::Choose { item, option }) => {
                         let iteration = app.choose_review_iteration_item(&item, &option, None)?;
-                        if cli.json { emit(true, &iteration)?; } else { print_review_iteration(&iteration); }
+                        if cli.json {
+                            emit(true, &iteration)?;
+                        } else {
+                            print_review_iteration(&iteration);
+                        }
                     }
                     Some(IterCommand::Respond { item, text }) => {
                         let iteration = app.respond_review_iteration_item(&item, &text)?;
-                        if cli.json { emit(true, &iteration)?; } else { print_review_iteration(&iteration); }
+                        if cli.json {
+                            emit(true, &iteration)?;
+                        } else {
+                            print_review_iteration(&iteration);
+                        }
                     }
                     Some(IterCommand::Correct { item, content, latex, explanation }) => {
-                        let iteration = app.correct_review_iteration_item(&item, content.as_deref(), latex.as_deref(), explanation.as_deref())?;
-                        if cli.json { emit(true, &iteration)?; } else { print_review_iteration(&iteration); }
+                        let iteration = app.correct_review_iteration_item(
+                            &item,
+                            content.as_deref(),
+                            latex.as_deref(),
+                            explanation.as_deref(),
+                        )?;
+                        if cli.json {
+                            emit(true, &iteration)?;
+                        } else {
+                            print_review_iteration(&iteration);
+                        }
                     }
                     Some(IterCommand::All { option }) => {
                         let iteration = app.choose_all_review_iteration_items(&option)?;
-                        if cli.json { emit(true, &iteration)?; } else { print_review_iteration(&iteration); }
+                        if cli.json {
+                            emit(true, &iteration)?;
+                        } else {
+                            print_review_iteration(&iteration);
+                        }
                     }
                     Some(IterCommand::Revise { item }) => {
                         let iteration = app.reopen_review_iteration(item.as_deref())?;
-                        if cli.json { emit(true, &iteration)?; } else { print_review_iteration(&iteration); }
+                        if cli.json {
+                            emit(true, &iteration)?;
+                        } else {
+                            print_review_iteration(&iteration);
+                        }
                     }
                     Some(IterCommand::Confirm) => {
                         if !cli.yes {
                             if cli.json || cli.no_interactive || !io::stdin().is_terminal() {
                                 anyhow::bail!("la confirmation non interactive exige --yes");
                             }
-                            if !prompt_yes_no("Appliquer définitivement toutes les décisions de ce récapitulatif ?")? {
+                            if !prompt_yes_no(
+                                "Appliquer définitivement toutes les décisions de ce récapitulatif ?",
+                            )? {
                                 println!("Confirmation annulée ; l'itération reste en attente.");
                             } else {
                                 let iteration = app.confirm_review_iteration()?;
-                                if cli.json { emit(true, &iteration)?; } else { println!("Revue confirmée : {} · {} éléments traités.", iteration.id.short_ref(), iteration.items.len()); }
+                                if cli.json {
+                                    emit(true, &iteration)?;
+                                } else {
+                                    println!(
+                                        "Revue confirmée : {} · {} éléments traités.",
+                                        iteration.id.short_ref(),
+                                        iteration.items.len()
+                                    );
+                                }
                             }
                         } else {
                             let iteration = app.confirm_review_iteration()?;
-                            if cli.json { emit(true, &iteration)?; } else { println!("Revue confirmée : {} · {} éléments traités.", iteration.id.short_ref(), iteration.items.len()); }
+                            if cli.json {
+                                emit(true, &iteration)?;
+                            } else {
+                                println!(
+                                    "Revue confirmée : {} · {} éléments traités.",
+                                    iteration.id.short_ref(),
+                                    iteration.items.len()
+                                );
+                            }
                         }
                     }
                     Some(IterCommand::Cancel) => {
                         let iteration = app.cancel_review_iteration()?;
-                        if cli.json { emit(true, &iteration)?; } else { println!("Itération annulée : {}. Aucun élément métier n'a été modifié.", iteration.id.short_ref()); }
+                        if cli.json {
+                            emit(true, &iteration)?;
+                        } else {
+                            println!(
+                                "Itération annulée : {}. Aucun élément métier n'a été modifié.",
+                                iteration.id.short_ref()
+                            );
+                        }
                     }
                 },
                 Command::Transcript { command: TranscriptCommand::Show(args) } => {
                     if args.open && args.output.is_none() {
-                        bail!("--open nécessite --output PATH pour exporter la transcription avant de l'ouvrir");
+                        bail!(
+                            "--open nécessite --output PATH pour exporter la transcription avant de l'ouvrir"
+                        );
                     }
-                    let (job_reference, run_reference) =
-                        resolve_transcript_references(&app, &args.reference, args.legacy_run_reference.as_deref())?;
-                    let draft = app.load_transcription_edit_draft(
-                        &job_reference,
-                        &run_reference,
+                    let (job_reference, run_reference) = resolve_transcript_references(
+                        &app,
+                        &args.reference,
+                        args.legacy_run_reference.as_deref(),
                     )?;
+                    let draft =
+                        app.load_transcription_edit_draft(&job_reference, &run_reference)?;
                     // --json est le mode d'automatisation global et prend priorité sur --format.
                     let format = if cli.json { TranscriptFormat::Json } else { args.format };
                     let rendered = render_transcript(&draft, format)?;
@@ -2779,7 +3784,11 @@ fn run() -> Result<ExitCode> {
                             emit(true, &output)?;
                         } else {
                             println!("Transcription exportée : {}", path.display());
-                            println!("Format : {} · segments : {}", format.as_str(), draft.segments.len());
+                            println!(
+                                "Format : {} · segments : {}",
+                                format.as_str(),
+                                draft.segments.len()
+                            );
                             if args.open {
                                 println!("Ouverte dans l'application système.");
                             }
@@ -2792,36 +3801,37 @@ fn run() -> Result<ExitCode> {
                 }
                 Command::Transcript { command: TranscriptCommand::Edit(args) } => {
                     if cli.no_interactive || !io::stdin().is_terminal() {
-                        bail!("la correction par éditeur nécessite un terminal interactif ; retire --no-interactive");
+                        bail!(
+                            "la correction par éditeur nécessite un terminal interactif ; retire --no-interactive"
+                        );
                     }
-                    let (job_reference, run_reference) =
-                        resolve_transcript_references(&app, &args.reference, args.legacy_run_reference.as_deref())?;
-                    let draft = app.load_transcription_edit_draft(
-                        &job_reference,
-                        &run_reference,
+                    let (job_reference, run_reference) = resolve_transcript_references(
+                        &app,
+                        &args.reference,
+                        args.legacy_run_reference.as_deref(),
                     )?;
+                    let draft =
+                        app.load_transcription_edit_draft(&job_reference, &run_reference)?;
                     let editor_command = if let Some(editor_path) = args.editor {
                         Some((editor_path.to_string_lossy().into_owned(), Vec::<String>::new()))
                     } else {
-                        std::env::var("VISUAL")
-                            .or_else(|_| std::env::var("EDITOR"))
-                            .ok()
-                            .map(|configured| {
+                        std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).ok().map(
+                            |configured| {
                                 let mut words = configured.split_whitespace();
                                 let program = words.next().unwrap_or_default().to_owned();
                                 let arguments = words.map(str::to_owned).collect::<Vec<_>>();
                                 (program, arguments)
-                            })
-                    }.filter(|(program, _)| !program.is_empty())
-                        .context("éditeur absent ; passe --editor PATH ou définis VISUAL/EDITOR")?;
+                            },
+                        )
+                    }
+                    .filter(|(program, _)| !program.is_empty())
+                    .context("éditeur absent ; passe --editor PATH ou définis VISUAL/EDITOR")?;
                     let nonce = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .context("horloge système invalide")?
                         .as_nanos();
-                    let temp_path = std::env::temp_dir().join(format!(
-                        "nemo-transcript-edit-{}-{nonce}.json",
-                        std::process::id(),
-                    ));
+                    let temp_path = std::env::temp_dir()
+                        .join(format!("nemo-transcript-edit-{}-{nonce}.json", std::process::id(),));
                     let edit_result = (|| -> Result<_> {
                         let mut open_options = OpenOptions::new();
                         open_options.write(true).create_new(true);
@@ -2830,9 +3840,9 @@ fn run() -> Result<ExitCode> {
                             use std::os::unix::fs::OpenOptionsExt;
                             open_options.mode(0o600);
                         }
-                        let mut file = open_options
-                            .open(&temp_path)
-                            .with_context(|| format!("création du fichier temporaire {}", temp_path.display()))?;
+                        let mut file = open_options.open(&temp_path).with_context(|| {
+                            format!("création du fichier temporaire {}", temp_path.display())
+                        })?;
                         serde_json::to_writer_pretty(&mut file, &draft.segments)?;
                         file.write_all(b"\n")?;
                         file.sync_all()?;
@@ -2841,13 +3851,16 @@ fn run() -> Result<ExitCode> {
                             .args(&editor_command.1)
                             .arg(&temp_path)
                             .status()
-                            .with_context(|| format!("lancement de l'éditeur {}", editor_command.0))?;
+                            .with_context(|| {
+                                format!("lancement de l'éditeur {}", editor_command.0)
+                            })?;
                         if !status.success() {
                             bail!("l'éditeur s'est terminé avec le statut {status}");
                         }
                         let edited: Vec<nemo_app::TranscriptionSegmentEdit> =
-                            serde_json::from_slice(&fs::read(&temp_path)?)
-                                .context("le fichier édité doit rester un tableau JSON de segments")?;
+                            serde_json::from_slice(&fs::read(&temp_path)?).context(
+                                "le fichier édité doit rester un tableau JSON de segments",
+                            )?;
                         Ok(app.save_transcription_revision(&draft, edited)?)
                     })();
                     let _remove_temp_file = fs::remove_file(&temp_path);
@@ -2870,13 +3883,18 @@ fn run() -> Result<ExitCode> {
                 Command::Backup(args) => match args.command {
                     Some(BackupCommand::List) => {
                         if args.exclude_media || args.verify {
-                            bail!("--exclude-media et --verify ne s'appliquent qu'à `nemo backup` sans sous-commande");
+                            bail!(
+                                "--exclude-media et --verify ne s'appliquent qu'à `nemo backup` sans sous-commande"
+                            );
                         }
                         let backups = app.list_backups()?;
                         if cli.json {
                             emit(true, &backups)?;
                         } else if backups.is_empty() {
-                            println!("{}", pretty::status_label("Aucune sauvegarde dans ce vault."));
+                            println!(
+                                "{}",
+                                pretty::status_label("Aucune sauvegarde dans ce vault.")
+                            );
                         } else {
                             print!("{}", pretty::heading("Sauvegardes locales"));
                             println!("Le contenu n'est pas intégralement vérifié par cette liste.");
@@ -2888,13 +3906,16 @@ fn run() -> Result<ExitCode> {
                                     nemo_app::BackupManifestStatus::Invalid => "Invalide",
                                     nemo_app::BackupManifestStatus::Unsafe => "Dangereux",
                                 };
-                                let created_at = backup.created_at
+                                let created_at = backup
+                                    .created_at
                                     .map(|value| value.to_rfc3339())
                                     .unwrap_or_else(|| "date inconnue".to_owned());
-                                let files = backup.files_count
+                                let files = backup
+                                    .files_count
                                     .map(|value| value.to_string())
                                     .unwrap_or_else(|| "?".to_owned());
-                                let bytes = backup.total_bytes
+                                let bytes = backup
+                                    .total_bytes
                                     .map(|value| value.to_string())
                                     .unwrap_or_else(|| "?".to_owned());
                                 let media = match backup.media_included {
@@ -2914,20 +3935,34 @@ fn run() -> Result<ExitCode> {
                                     issues.push(format!("{} : {issue}", backup.backup_id));
                                 }
                             }
-                            print!("{}", pretty::render_table(
-                                &["Réf.", "Créée le", "Fichiers", "Octets", "Médias", "Manifest"],
-                                &rows,
-                                &[5],
-                            ));
+                            print!(
+                                "{}",
+                                pretty::render_table(
+                                    &[
+                                        "Réf.",
+                                        "Créée le",
+                                        "Fichiers",
+                                        "Octets",
+                                        "Médias",
+                                        "Manifest"
+                                    ],
+                                    &rows,
+                                    &[5],
+                                )
+                            );
                             for issue in issues {
                                 println!("  Détail : {issue}");
                             }
-                            println!("\nPour contrôler les empreintes : nemo backup verify <BACKUP_REF>");
+                            println!(
+                                "\nPour contrôler les empreintes : nemo backup verify <BACKUP_REF>"
+                            );
                         }
                     }
                     Some(BackupCommand::Verify { reference }) => {
                         if args.exclude_media || args.verify {
-                            bail!("--exclude-media et --verify ne s'appliquent qu'à `nemo backup` sans sous-commande");
+                            bail!(
+                                "--exclude-media et --verify ne s'appliquent qu'à `nemo backup` sans sous-commande"
+                            );
                         }
                         let verification = app.verify_backup_reference(&reference)?;
                         if cli.json {
@@ -2935,48 +3970,80 @@ fn run() -> Result<ExitCode> {
                         } else {
                             print!("{}", pretty::heading("Intégrité de la sauvegarde vérifiée"));
                             print!("{}", pretty::label_value("Référence", &verification.backup_id));
-                            print!("{}", pretty::label_value(
-                                "Fichiers contrôlés",
-                                &format!("{} · {} octets", verification.files_checked, verification.total_bytes),
-                            ));
+                            print!(
+                                "{}",
+                                pretty::label_value(
+                                    "Fichiers contrôlés",
+                                    &format!(
+                                        "{} · {} octets",
+                                        verification.files_checked, verification.total_bytes
+                                    ),
+                                )
+                            );
                             print!("{}", pretty::label_value("Base SQLite", "présente"));
                         }
                     }
                     None => {
-                        let summary = app.create_backup(BackupOptions {
-                            exclude_media: args.exclude_media,
-                        })?;
+                        let summary =
+                            app.create_backup(BackupOptions { exclude_media: args.exclude_media })?;
                         let verification = if args.verify {
                             Some(app.verify_backup(&summary.path)?)
                         } else {
                             None
                         };
                         if cli.json {
-                            emit(true, &serde_json::json!({
-                                "backup": summary,
-                                "verification": verification,
-                            }))?;
+                            emit(
+                                true,
+                                &serde_json::json!({
+                                    "backup": summary,
+                                    "verification": verification,
+                                }),
+                            )?;
                         } else {
                             print!("{}", pretty::heading("Sauvegarde créée"));
-                            print!("{}", pretty::label_value("Fichier", &summary.path.display().to_string()));
+                            print!(
+                                "{}",
+                                pretty::label_value("Fichier", &summary.path.display().to_string())
+                            );
                             print!("{}", pretty::label_value("Identifiant", &summary.backup_id));
-                            print!("{}", pretty::label_value(
-                                "Fichiers",
-                                &format!("{} · {} octets", summary.files_count, summary.total_bytes),
-                            ));
+                            print!(
+                                "{}",
+                                pretty::label_value(
+                                    "Fichiers",
+                                    &format!(
+                                        "{} · {} octets",
+                                        summary.files_count, summary.total_bytes
+                                    ),
+                                )
+                            );
                             if summary.media_included {
-                                print!("{}", pretty::label_value("Médias", "inclus (comportement par défaut)"));
+                                print!(
+                                    "{}",
+                                    pretty::label_value(
+                                        "Médias",
+                                        "inclus (comportement par défaut)"
+                                    )
+                                );
                             } else {
-                                print!("{}", pretty::label_value(
-                                    "Médias exclus",
-                                    &format!("{} fichier(s)", summary.excluded_media_count),
-                                ));
+                                print!(
+                                    "{}",
+                                    pretty::label_value(
+                                        "Médias exclus",
+                                        &format!("{} fichier(s)", summary.excluded_media_count),
+                                    )
+                                );
                             }
                             if let Some(verification) = verification {
-                                print!("{}", pretty::label_value(
-                                    "Vérification",
-                                    &format!("OK · {} fichier(s) contrôlé(s)", verification.files_checked),
-                                ));
+                                print!(
+                                    "{}",
+                                    pretty::label_value(
+                                        "Vérification",
+                                        &format!(
+                                            "OK · {} fichier(s) contrôlé(s)",
+                                            verification.files_checked
+                                        ),
+                                    )
+                                );
                             }
                         }
                     }
@@ -2985,55 +4052,80 @@ fn run() -> Result<ExitCode> {
                 Command::Context { command: ContextCommand::Show } => {
                     let today = app.today()?;
                     if cli.json {
-                        emit(true, &serde_json::json!({
-                            "context": today.current_context,
-                            "active_year": today.active_year,
-                            "course": today.current_course,
-                            "session": today.current_session,
-                        }))?;
+                        emit(
+                            true,
+                            &serde_json::json!({
+                                "context": today.current_context,
+                                "active_year": today.active_year,
+                                "course": today.current_course,
+                                "session": today.current_session,
+                            }),
+                        )?;
                     } else {
                         print!("{}", pretty::heading("Contexte courant"));
-                        print!("{}", pretty::label_value(
-                            "Année",
-                            &format!(
-                                "{}{}",
-                                today.active_year.as_deref().unwrap_or("—"),
-                                today.current_context.academic_year_id
-                                    .map(|id| format!(" ({})", id.short_ref()))
-                                    .unwrap_or_default()
-                            ),
-                        ));
-                        print!("{}", pretty::label_value(
-                            "Cours",
-                            &format!(
-                                "{}{}",
-                                today.current_course.as_deref().unwrap_or("—"),
-                                today.current_context.course_id
-                                    .map(|id| format!(" ({})", id.short_ref()))
-                                    .unwrap_or_default()
-                            ),
-                        ));
-                        print!("{}", pretty::label_value(
-                            "Séance",
-                            &format!(
-                                "{}{}",
-                                today.current_session.as_deref().unwrap_or("—"),
-                                today.current_context.session_id
-                                    .map(|id| format!(" ({})", id.short_ref()))
-                                    .unwrap_or_default()
-                            ),
-                        ));
-                        println!("Ce contexte sert à résoudre les prochaines commandes sans référence explicite.");
-                        println!("Utilise `nemo use <ref>` pour le changer ou `nemo context clear` pour l'effacer (l'historique récent est conservé).");
+                        print!(
+                            "{}",
+                            pretty::label_value(
+                                "Année",
+                                &format!(
+                                    "{}{}",
+                                    today.active_year.as_deref().unwrap_or("—"),
+                                    today
+                                        .current_context
+                                        .academic_year_id
+                                        .map(|id| format!(" ({})", id.short_ref()))
+                                        .unwrap_or_default()
+                                ),
+                            )
+                        );
+                        print!(
+                            "{}",
+                            pretty::label_value(
+                                "Cours",
+                                &format!(
+                                    "{}{}",
+                                    today.current_course.as_deref().unwrap_or("—"),
+                                    today
+                                        .current_context
+                                        .course_id
+                                        .map(|id| format!(" ({})", id.short_ref()))
+                                        .unwrap_or_default()
+                                ),
+                            )
+                        );
+                        print!(
+                            "{}",
+                            pretty::label_value(
+                                "Séance",
+                                &format!(
+                                    "{}{}",
+                                    today.current_session.as_deref().unwrap_or("—"),
+                                    today
+                                        .current_context
+                                        .session_id
+                                        .map(|id| format!(" ({})", id.short_ref()))
+                                        .unwrap_or_default()
+                                ),
+                            )
+                        );
+                        println!(
+                            "Ce contexte sert à résoudre les prochaines commandes sans référence explicite."
+                        );
+                        println!(
+                            "Utilise `nemo use <ref>` pour le changer ou `nemo context clear` pour l'effacer (l'historique récent est conservé)."
+                        );
                     }
                 }
                 Command::Context { command: ContextCommand::Clear } => {
                     app.clear_current_context()?;
-                    emit(cli.json, &serde_json::json!({
-                        "status": "cleared",
-                        "history_preserved": true,
-                        "context": app.current_context()?,
-                    }))?;
+                    emit(
+                        cli.json,
+                        &serde_json::json!({
+                            "status": "cleared",
+                            "history_preserved": true,
+                            "context": app.current_context()?,
+                        }),
+                    )?;
                 }
                 Command::Status(args) => {
                     let today = app.today()?;
@@ -3089,18 +4181,34 @@ fn run_quiz_flow(
     json: bool,
 ) -> Result<()> {
     if details.session.state == nemo_app::QuizSessionState::Completed {
-        if json { emit(true, &details)?; } else { print_quiz_session(&details); }
+        if json {
+            emit(true, &details)?;
+        } else {
+            print_quiz_session(&details);
+        }
         return Ok(());
     }
     if details.session.state == nemo_app::QuizSessionState::Abandoned {
-        bail!("la session {} est abandonnée et ne peut pas être reprise", details.session.id.short_ref());
+        bail!(
+            "la session {} est abandonnée et ne peut pas être reprise",
+            details.session.id.short_ref()
+        );
     }
 
-    let unanswered_count = details.plan.ordered_questions.iter()
-        .filter(|planned| !details.answers.iter().any(|answer| answer.question_id == planned.question_id))
+    let unanswered_count = details
+        .plan
+        .ordered_questions
+        .iter()
+        .filter(|planned| {
+            !details.answers.iter().any(|answer| answer.question_id == planned.question_id)
+        })
         .count();
     if scripted_answers.len() > unanswered_count {
-        bail!("{} réponses fournies pour seulement {} question(s) sans réponse", scripted_answers.len(), unanswered_count);
+        bail!(
+            "{} réponses fournies pour seulement {} question(s) sans réponse",
+            scripted_answers.len(),
+            unanswered_count
+        );
     }
     let mut script_index = 0_usize;
     for (index, planned) in details.plan.ordered_questions.iter().enumerate() {
@@ -3112,8 +4220,13 @@ fn run_quiz_flow(
             break;
         }
         if !json {
-            println!("\nQuestion {} / {} · {} · v{}", index + 1, details.plan.question_count(),
-                planned.payload.question_type, planned.version_no);
+            println!(
+                "\nQuestion {} / {} · {} · v{}",
+                index + 1,
+                details.plan.question_count(),
+                planned.payload.question_type,
+                planned.version_no
+            );
             println!("{}", planned.payload.prompt);
             for option in &planned.payload.options {
                 println!("  {}. {}", option.key, option.text);
@@ -3139,7 +4252,14 @@ fn run_quiz_flow(
         };
         let graded = app.answer_quiz(details.session.id, &answer)?;
         if !json {
-            println!("{}", if graded.is_correct { "✓ Bonne réponse" } else { "✗ Réponse incorrecte ou passée" });
+            println!(
+                "{}",
+                if graded.is_correct {
+                    "✓ Bonne réponse"
+                } else {
+                    "✗ Réponse incorrecte ou passée"
+                }
+            );
             println!("{}", graded.explanation);
         }
         if scripted.is_some() {
@@ -3159,7 +4279,11 @@ fn run_quiz_flow(
         emit(true, &details)?;
     } else {
         let remaining = details.plan.question_count().saturating_sub(details.answers.len());
-        println!("\nSession {} enregistrée ; {} question(s) restante(s).", details.session.id.short_ref(), remaining);
+        println!(
+            "\nSession {} enregistrée ; {} question(s) restante(s).",
+            details.session.id.short_ref(),
+            remaining
+        );
         println!("Reprise : nemo quiz resume {}", details.session.id.short_ref());
     }
     Ok(())
@@ -3170,7 +4294,8 @@ fn parse_quiz_answer(value: &str) -> Vec<String> {
     if value.is_empty() || value.eq_ignore_ascii_case("pass") || value == "-" {
         return Vec::new();
     }
-    value.split(',')
+    value
+        .split(',')
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .map(str::to_ascii_lowercase)
@@ -3178,27 +4303,44 @@ fn parse_quiz_answer(value: &str) -> Vec<String> {
 }
 
 fn print_quiz_session(details: &nemo_app::QuizSessionDetails) {
-    print!("{}", pretty::heading(&format!(
-        "Quiz {} · {}",
-        details.session.id.short_ref(),
-        details.session.state.as_str()
-    )));
+    print!(
+        "{}",
+        pretty::heading(&format!(
+            "Quiz {} · {}",
+            details.session.id.short_ref(),
+            details.session.state.as_str()
+        ))
+    );
     print!("{}", pretty::label_value("Cours", &details.session.course_id.short_ref()));
-    print!("{}", pretty::label_value(
-        "Réponses",
-        &format!("{}/{}", details.answers.len(), details.plan.question_count()),
-    ));
+    print!(
+        "{}",
+        pretty::label_value(
+            "Réponses",
+            &format!("{}/{}", details.answers.len(), details.plan.question_count()),
+        )
+    );
     if let Some(grade) = &details.session.grade {
-        print!("{}", pretty::label_value(
-            "Résultat",
-            &format!("{}/{} · {:.2}% · durée {} ms",
-                grade.correct_count, grade.total_count, grade.percentage(), grade.elapsed_total_ms),
-        ));
+        print!(
+            "{}",
+            pretty::label_value(
+                "Résultat",
+                &format!(
+                    "{}/{} · {:.2}% · durée {} ms",
+                    grade.correct_count,
+                    grade.total_count,
+                    grade.percentage(),
+                    grade.elapsed_total_ms
+                ),
+            )
+        );
         for answer in &grade.answers {
             let result = if answer.is_correct { "Correct" } else { "Incorrect" };
             println!("{} {}", pretty::status_label(result), answer.prompt);
             if !answer.is_correct {
-                print!("{}", pretty::label_value("  Attendu", &answer.correct_option_ids.join(", ")));
+                print!(
+                    "{}",
+                    pretty::label_value("  Attendu", &answer.correct_option_ids.join(", "))
+                );
             }
         }
     } else if details.session.state == nemo_app::QuizSessionState::InProgress {
@@ -3215,15 +4357,24 @@ fn print_quiz_session(details: &nemo_app::QuizSessionDetails) {
 fn print_quiz_statistics(statistics: &nemo_app::QuizStatistics, include_sessions: bool) {
     print!("{}", pretty::heading(&format!("Statistiques — {}", statistics.course_name)));
     let total_attempts = statistics.history.questions.iter().map(|item| item.attempts).sum::<u32>();
-    let total_correct = statistics.history.questions.iter().map(|item| item.correct_answers).sum::<u32>();
+    let total_correct =
+        statistics.history.questions.iter().map(|item| item.correct_answers).sum::<u32>();
     if total_attempts == 0 {
-        println!("{}", pretty::status_label("Aucune tentative terminée n'est encore comptabilisée."));
+        println!(
+            "{}",
+            pretty::status_label("Aucune tentative terminée n'est encore comptabilisée.")
+        );
     } else {
-        print!("{}", pretty::label_value(
-            "Réponses correctes",
-            &format!("{total_correct}/{total_attempts} · {:.2}%",
-                f64::from(total_correct) * 100.0 / f64::from(total_attempts)),
-        ));
+        print!(
+            "{}",
+            pretty::label_value(
+                "Réponses correctes",
+                &format!(
+                    "{total_correct}/{total_attempts} · {:.2}%",
+                    f64::from(total_correct) * 100.0 / f64::from(total_attempts)
+                ),
+            )
+        );
     }
     println!("\nPar notion");
     if statistics.history.topics.is_empty() {
@@ -3231,57 +4382,105 @@ fn print_quiz_statistics(statistics: &nemo_app::QuizStatistics, include_sessions
     }
     let mut topic_performances = statistics.history.topics.iter().collect::<Vec<_>>();
     topic_performances.sort_by_key(|item| item.accuracy_basis_points().unwrap_or(u16::MAX));
-    let topic_rows = topic_performances.iter().map(|performance| {
-        let name = statistics.topics.iter()
-            .find(|topic| topic.id == performance.topic_id)
-            .map_or_else(|| performance.topic_id.short_ref(), |topic| topic.name.clone());
-        let accuracy = performance.accuracy_basis_points().map_or_else(|| "—".to_owned(), |value| format!("{:.2}%", f64::from(value) / 100.0));
-        vec![
-            name,
-            format!("{}/{}", performance.correct_answers, performance.attempts),
-            accuracy,
-        ]
-    }).collect::<Vec<_>>();
+    let topic_rows = topic_performances
+        .iter()
+        .map(|performance| {
+            let name = statistics
+                .topics
+                .iter()
+                .find(|topic| topic.id == performance.topic_id)
+                .map_or_else(|| performance.topic_id.short_ref(), |topic| topic.name.clone());
+            let accuracy = performance.accuracy_basis_points().map_or_else(
+                || "—".to_owned(),
+                |value| format!("{:.2}%", f64::from(value) / 100.0),
+            );
+            vec![
+                name,
+                format!("{}/{}", performance.correct_answers, performance.attempts),
+                accuracy,
+            ]
+        })
+        .collect::<Vec<_>>();
     if !topic_rows.is_empty() {
-        print!("{}", pretty::render_table(&["Notion", "Bonnes / tentatives", "Exactitude"], &topic_rows, &[]));
+        print!(
+            "{}",
+            pretty::render_table(
+                &["Notion", "Bonnes / tentatives", "Exactitude"],
+                &topic_rows,
+                &[]
+            )
+        );
     }
 
     println!("\nPar question (versions distinctes)");
     let mut question_performances = statistics.history.questions.iter().collect::<Vec<_>>();
     question_performances.sort_by_key(|item| item.accuracy_basis_points().unwrap_or(u16::MAX));
-    let question_rows = question_performances.iter().map(|question| {
-        let accuracy = question.accuracy_basis_points().map_or_else(|| "—".to_owned(), |value| format!("{:.2}%", f64::from(value) / 100.0));
-        vec![
-            format!("{} · v{}", question.question_id.short_ref(), question.version_id.short_ref()),
-            format!("{}/{}", question.correct_answers, question.attempts),
-            accuracy,
-        ]
-    }).collect::<Vec<_>>();
+    let question_rows = question_performances
+        .iter()
+        .map(|question| {
+            let accuracy = question.accuracy_basis_points().map_or_else(
+                || "—".to_owned(),
+                |value| format!("{:.2}%", f64::from(value) / 100.0),
+            );
+            vec![
+                format!(
+                    "{} · v{}",
+                    question.question_id.short_ref(),
+                    question.version_id.short_ref()
+                ),
+                format!("{}/{}", question.correct_answers, question.attempts),
+                accuracy,
+            ]
+        })
+        .collect::<Vec<_>>();
     if question_rows.is_empty() {
         println!("  Aucune question comptabilisée.");
     } else {
-        print!("{}", pretty::render_table(&["Question", "Bonnes / tentatives", "Exactitude"], &question_rows, &[]));
+        print!(
+            "{}",
+            pretty::render_table(
+                &["Question", "Bonnes / tentatives", "Exactitude"],
+                &question_rows,
+                &[]
+            )
+        );
     }
     if include_sessions {
         println!("\nSessions");
-        let session_rows = statistics.sessions.iter().map(|session| {
-            let score = session.grade.as_ref().map_or_else(|| "—".to_owned(), |grade| format!("{}/{} ({:.2}%)", grade.correct_count, grade.total_count, grade.percentage()));
-            vec![session.id.short_ref(), session.state.as_str().to_owned(), score]
-        }).collect::<Vec<_>>();
+        let session_rows = statistics
+            .sessions
+            .iter()
+            .map(|session| {
+                let score = session.grade.as_ref().map_or_else(
+                    || "—".to_owned(),
+                    |grade| {
+                        format!(
+                            "{}/{} ({:.2}%)",
+                            grade.correct_count,
+                            grade.total_count,
+                            grade.percentage()
+                        )
+                    },
+                );
+                vec![session.id.short_ref(), session.state.as_str().to_owned(), score]
+            })
+            .collect::<Vec<_>>();
         if session_rows.is_empty() {
             println!("  Aucune session.");
         } else {
-            print!("{}", pretty::render_table(&["Session", "État", "Résultat"], &session_rows, &[1]));
+            print!(
+                "{}",
+                pretty::render_table(&["Session", "État", "Résultat"], &session_rows, &[1])
+            );
         }
     }
 }
 
 fn write_anki_export(path: &Path, cards: &[nemo_app::AnkiExportCard]) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .with_context(|| format!("création du fichier Anki sans écrasement {}", path.display()))?;
+    let mut file =
+        OpenOptions::new().write(true).create_new(true).open(path).with_context(|| {
+            format!("création du fichier Anki sans écrasement {}", path.display())
+        })?;
     for card in cards {
         let front = anki_tsv_field(&card.front);
         let back = anki_tsv_field(&card.back);
@@ -3293,20 +4492,24 @@ fn write_anki_export(path: &Path, cards: &[nemo_app::AnkiExportCard]) -> Result<
 }
 
 fn anki_tsv_field(value: &str) -> String {
-    value.replace('&', "&amp;")
+    value
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('\t', " ")
         .replace("\r\n", "<br>")
-        .replace('\r', "").replace('\n', "<br>")
+        .replace('\r', "")
+        .replace('\n', "<br>")
 }
 
 fn validate_ingest_source(value: &str) -> Result<String> {
     let source = value.trim().to_ascii_lowercase();
     match source.as_str() {
-        "professor_lecture" | "professor_material" | "exercise" | "lab_report" | "personal_note"
-        | "external_reference" | "other" => Ok(source),
-        _ => bail!("source invalide `{value}` ; valeurs : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other"),
+        "professor_lecture" | "professor_material" | "exercise" | "lab_report"
+        | "personal_note" | "external_reference" | "other" => Ok(source),
+        _ => bail!(
+            "source invalide `{value}` ; valeurs : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other"
+        ),
     }
 }
 
@@ -3324,13 +4527,12 @@ fn run_ingest_add(
         };
         let uploaded = nemo_web::receive_file_over_lan(json_output, transport)?;
         let original_name = uploaded.original_name().to_owned();
-        return match app
-            .ingest_add(
-                uploaded.path(),
-                &source,
-                args.course.as_deref(),
-                args.session.as_deref(),
-            ) {
+        return match app.ingest_add(
+            uploaded.path(),
+            &source,
+            args.course.as_deref(),
+            args.session.as_deref(),
+        ) {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
                 let retained_path = uploaded.retain();
@@ -3342,10 +4544,7 @@ fn run_ingest_add(
         };
     }
 
-    let path = args
-        .path
-        .as_deref()
-        .context("indique un chemin local ou utilise --upload")?;
+    let path = args.path.as_deref().context("indique un chemin local ou utilise --upload")?;
     app.ingest_add(path, &source, args.course.as_deref(), args.session.as_deref())
         .map_err(Into::into)
 }
@@ -3375,45 +4574,63 @@ fn print_recovery_report(report: &nemo_app::AudioCaptureRecoveryReport) {
     for candidate in &report.candidates {
         println!();
         print!("{}", pretty::heading(&format!("Capture {}", candidate.capture_id)));
-        print!("{}", pretty::label_value(
-            "Manifeste / artefact",
-            &format!("{} · {}", candidate.manifest_state, candidate.artifact_kind),
-        ));
-        print!("{}", pretty::label_value(
-            "Séance",
-            &format!("{} · {}", candidate.session_title, candidate.session_id),
-        ));
-        print!("{}", pretty::label_value(
-            "Démarrée / périphérique",
-            &format!("{} · {}", candidate.started_at, candidate.device_name),
-        ));
-        print!("{}", pretty::label_value(
-            "Audio récupérable",
-            &format!(
-                "{} Hz · {} canal(aux) · {} frames · {} ms",
-                candidate.sample_rate_hz,
-                candidate.channels,
-                candidate.frames_recoverable,
-                candidate.duration_ms
-            ),
-        ));
-        print!("{}", pretty::label_value(
-            "Taille / job",
-            &format!(
-                "{} octets · {} ({})",
-                candidate.size_bytes,
-                candidate.job_reference,
-                candidate.job_state.as_deref().unwrap_or("introuvable")
-            ),
-        ));
-        print!("{}", pretty::label_value(
-            "Import",
-            if candidate.recoverable {
-                "possible après confirmation explicite"
-            } else {
-                "indisponible"
-            },
-        ));
+        print!(
+            "{}",
+            pretty::label_value(
+                "Manifeste / artefact",
+                &format!("{} · {}", candidate.manifest_state, candidate.artifact_kind),
+            )
+        );
+        print!(
+            "{}",
+            pretty::label_value(
+                "Séance",
+                &format!("{} · {}", candidate.session_title, candidate.session_id),
+            )
+        );
+        print!(
+            "{}",
+            pretty::label_value(
+                "Démarrée / périphérique",
+                &format!("{} · {}", candidate.started_at, candidate.device_name),
+            )
+        );
+        print!(
+            "{}",
+            pretty::label_value(
+                "Audio récupérable",
+                &format!(
+                    "{} Hz · {} canal(aux) · {} frames · {} ms",
+                    candidate.sample_rate_hz,
+                    candidate.channels,
+                    candidate.frames_recoverable,
+                    candidate.duration_ms
+                ),
+            )
+        );
+        print!(
+            "{}",
+            pretty::label_value(
+                "Taille / job",
+                &format!(
+                    "{} octets · {} ({})",
+                    candidate.size_bytes,
+                    candidate.job_reference,
+                    candidate.job_state.as_deref().unwrap_or("introuvable")
+                ),
+            )
+        );
+        print!(
+            "{}",
+            pretty::label_value(
+                "Import",
+                if candidate.recoverable {
+                    "possible après confirmation explicite"
+                } else {
+                    "indisponible"
+                },
+            )
+        );
         if let Some(warning) = &candidate.warning {
             print!("{}", pretty::label_value("Attention", warning));
         }
@@ -3429,14 +4646,20 @@ fn print_recovery_report(report: &nemo_app::AudioCaptureRecoveryReport) {
 fn print_recovery_outcome(outcome: &nemo_app::AudioCaptureRecoveryOutcome) {
     print!("{}", pretty::heading("Capture récupérée et importée"));
     print!("{}", pretty::label_value("Capture", &outcome.capture_id));
-    print!("{}", pretty::label_value(
-        "Origine",
-        if outcome.recovered_from_partial { "partial" } else { "ready" },
-    ));
-    print!("{}", pretty::label_value(
-        "Frames / durée",
-        &format!("{} · {} ms", outcome.frames_recovered, outcome.duration_ms),
-    ));
+    print!(
+        "{}",
+        pretty::label_value(
+            "Origine",
+            if outcome.recovered_from_partial { "partial" } else { "ready" },
+        )
+    );
+    print!(
+        "{}",
+        pretty::label_value(
+            "Frames / durée",
+            &format!("{} · {} ms", outcome.frames_recovered, outcome.duration_ms),
+        )
+    );
     print!("{}", pretty::label_value("Ressource", &outcome.ingest.material.id.short_ref()));
     print!("{}", pretty::label_value("Stockage", &outcome.ingest.material.stored_path));
 }
@@ -3472,7 +4695,9 @@ fn render_progress_event(
                 let filled = ((percent as usize * 24) / 100).min(24);
                 let bar = format!("{}{}", "━".repeat(filled), "─".repeat(24 - filled));
                 let eta = if percent > 0 {
-                    let remaining_ms = elapsed_ms.saturating_mul(100u128.saturating_sub(percent as u128)) / percent as u128;
+                    let remaining_ms = elapsed_ms
+                        .saturating_mul(100u128.saturating_sub(percent as u128))
+                        / percent as u128;
                     let remaining_seconds = (remaining_ms / 1000) as u64;
                     format!(" · reste ~{:02}:{:02}", remaining_seconds / 60, remaining_seconds % 60)
                 } else {
@@ -3516,12 +4741,7 @@ fn render_transcript(
         TranscriptFormat::Text => {
             writeln!(&mut output, "TRANSCRIPTION NEMO")?;
             writeln!(&mut output, "Ressource : {}", draft.material_id)?;
-            writeln!(
-                &mut output,
-                "Job / run : {} / {}",
-                draft.job_reference,
-                draft.run_reference,
-            )?;
+            writeln!(&mut output, "Job / run : {} / {}", draft.job_reference, draft.run_reference,)?;
             writeln!(
                 &mut output,
                 "Langue : {}\n",
@@ -3611,8 +4831,12 @@ fn write_new_export(path: &Path, contents: &[u8]) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(path)
-        .with_context(|| format!("création du fichier d'export {} (un fichier existant ne sera pas écrasé)", path.display()))?;
+    let mut file = options.open(path).with_context(|| {
+        format!(
+            "création du fichier d'export {} (un fichier existant ne sera pas écrasé)",
+            path.display()
+        )
+    })?;
     if let Err(error) = file.write_all(contents).and_then(|()| file.sync_all()) {
         drop(file);
         let _remove_incomplete_export = fs::remove_file(path);
@@ -3627,18 +4851,22 @@ fn print_review_iteration_history(iterations: &[nemo_app::ReviewIteration]) {
         return;
     }
     print!("{}", pretty::heading("Historique des revues"));
-    let rows = iterations.iter().map(|iteration| vec![
-        iteration.id.short_ref(),
-        iteration.kind.to_string(),
-        iteration.state.to_string(),
-        format!("{}/{}", iteration.decided_count(), iteration.items.len()),
-        iteration.title.clone(),
-    ]).collect::<Vec<_>>();
-    print!("{}", pretty::render_table(
-        &["Réf.", "Type", "État", "Décisions", "Titre"],
-        &rows,
-        &[2],
-    ));
+    let rows = iterations
+        .iter()
+        .map(|iteration| {
+            vec![
+                iteration.id.short_ref(),
+                iteration.kind.to_string(),
+                iteration.state.to_string(),
+                format!("{}/{}", iteration.decided_count(), iteration.items.len()),
+                iteration.title.clone(),
+            ]
+        })
+        .collect::<Vec<_>>();
+    print!(
+        "{}",
+        pretty::render_table(&["Réf.", "Type", "État", "Décisions", "Titre"], &rows, &[2],)
+    );
     for iteration in iterations {
         if iteration.items.iter().any(|item| item.selected_option.is_some()) {
             println!("\nDécisions — {}", iteration.id.short_ref());
@@ -3650,16 +4878,21 @@ fn print_review_iteration_history(iterations: &[nemo_app::ReviewIteration]) {
                     if let Some(text) = payload.get("text").and_then(serde_json::Value::as_str) {
                         print!(" · Avis : {text}");
                     }
-                    if let Some(reason) = payload.get("reason").and_then(serde_json::Value::as_str) {
+                    if let Some(reason) = payload.get("reason").and_then(serde_json::Value::as_str)
+                    {
                         print!(" · Motif : {reason}");
                     }
-                    if let Some(content) = payload.get("content").and_then(serde_json::Value::as_str) {
+                    if let Some(content) =
+                        payload.get("content").and_then(serde_json::Value::as_str)
+                    {
                         print!(" · Correction : {content}");
                     }
                     if let Some(latex) = payload.get("latex").and_then(serde_json::Value::as_str) {
                         print!(" · LaTeX : {latex}");
                     }
-                    if let Some(explanation) = payload.get("explanation").and_then(serde_json::Value::as_str) {
+                    if let Some(explanation) =
+                        payload.get("explanation").and_then(serde_json::Value::as_str)
+                    {
                         print!(" · Explication : {explanation}");
                     }
                 }
@@ -3670,7 +4903,9 @@ fn print_review_iteration_history(iterations: &[nemo_app::ReviewIteration]) {
 }
 
 fn print_review_item_details(details: &serde_json::Value) {
-    let Some(object) = details.as_object() else { return; };
+    let Some(object) = details.as_object() else {
+        return;
+    };
     for (key, label) in [
         ("question_type", "Type de question"),
         ("prompt", "Question"),
@@ -3692,19 +4927,26 @@ fn print_review_item_details(details: &serde_json::Value) {
     if let Some(options) = object.get("options").and_then(serde_json::Value::as_array) {
         println!("  Choix proposés :");
         for option in options {
-            let Some(option) = option.as_object() else { continue; };
-            let key = option.get("key").and_then(serde_json::Value::as_str).unwrap_or("?");
-            let text = option.get("text").and_then(serde_json::Value::as_str).unwrap_or("(texte absent)");
-            let correctness = if option.get("is_correct").and_then(serde_json::Value::as_bool).unwrap_or(false) {
-                " · bonne réponse"
-            } else {
-                ""
+            let Some(option) = option.as_object() else {
+                continue;
             };
+            let key = option.get("key").and_then(serde_json::Value::as_str).unwrap_or("?");
+            let text =
+                option.get("text").and_then(serde_json::Value::as_str).unwrap_or("(texte absent)");
+            let correctness =
+                if option.get("is_correct").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+                    " · bonne réponse"
+                } else {
+                    ""
+                };
             println!("    [{key}] {text}{correctness}");
         }
     }
-    if let Some(correct_option_ids) = object.get("correct_option_ids").and_then(serde_json::Value::as_array) {
-        let values = correct_option_ids.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>();
+    if let Some(correct_option_ids) =
+        object.get("correct_option_ids").and_then(serde_json::Value::as_array)
+    {
+        let values =
+            correct_option_ids.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>();
         if !values.is_empty() {
             println!("  Clé attendue : {}", values.join(", "));
         }
@@ -3716,17 +4958,32 @@ fn print_review_item_details(details: &serde_json::Value) {
         let reference = short_ref_from_str(topic_id).unwrap_or_else(|| topic_id.to_owned());
         println!("  Notion canonique cible : {reference}");
     }
-    if let Some(topic_ids) = object.get("topic_ids").and_then(serde_json::Value::as_array).filter(|values| !values.is_empty()) {
-        let references = topic_ids.iter().filter_map(serde_json::Value::as_str)
+    if let Some(topic_ids) = object
+        .get("topic_ids")
+        .and_then(serde_json::Value::as_array)
+        .filter(|values| !values.is_empty())
+    {
+        let references = topic_ids
+            .iter()
+            .filter_map(serde_json::Value::as_str)
             .map(|value| short_ref_from_str(value).unwrap_or_else(|| value.to_owned()))
-            .collect::<Vec<_>>().join(", ");
+            .collect::<Vec<_>>()
+            .join(", ");
         println!("  Notions liées : {references}");
     }
-    if let Some(evidence_items) = object.get("evidence").and_then(serde_json::Value::as_array).filter(|values| !values.is_empty()) {
+    if let Some(evidence_items) = object
+        .get("evidence")
+        .and_then(serde_json::Value::as_array)
+        .filter(|values| !values.is_empty())
+    {
         println!("  Preuves :");
         for (index, evidence) in evidence_items.iter().enumerate() {
-            let Some(evidence) = evidence.as_object() else { continue; };
-            let resource = evidence.get("resource_id").or_else(|| evidence.get("material_id"))
+            let Some(evidence) = evidence.as_object() else {
+                continue;
+            };
+            let resource = evidence
+                .get("resource_id")
+                .or_else(|| evidence.get("material_id"))
                 .and_then(serde_json::Value::as_str)
                 .map(|value| short_ref_from_str(value).unwrap_or_else(|| value.to_owned()))
                 .unwrap_or_else(|| "ressource inconnue".to_owned());
@@ -3734,21 +4991,42 @@ fn print_review_item_details(details: &serde_json::Value) {
             if let Some(page) = evidence.get("page_number").and_then(serde_json::Value::as_u64) {
                 location.push(format!("page {page}"));
             }
-            if let Some(pages) = evidence.get("page_numbers").and_then(serde_json::Value::as_array) {
-                let values = pages.iter().filter_map(serde_json::Value::as_u64).map(|page| page.to_string()).collect::<Vec<_>>();
-                if !values.is_empty() { location.push(format!("pages {}", values.join(", "))); }
+            if let Some(pages) = evidence.get("page_numbers").and_then(serde_json::Value::as_array)
+            {
+                let values = pages
+                    .iter()
+                    .filter_map(serde_json::Value::as_u64)
+                    .map(|page| page.to_string())
+                    .collect::<Vec<_>>();
+                if !values.is_empty() {
+                    location.push(format!("pages {}", values.join(", ")));
+                }
             }
             if let (Some(start), Some(end)) = (
                 evidence.get("start_ms").and_then(serde_json::Value::as_u64),
                 evidence.get("end_ms").and_then(serde_json::Value::as_u64),
             ) {
-                location.push(format!("{}–{}", format_transcript_timestamp(start, ','), format_transcript_timestamp(end, ',')));
+                location.push(format!(
+                    "{}–{}",
+                    format_transcript_timestamp(start, ','),
+                    format_transcript_timestamp(end, ',')
+                ));
             }
-            let location = if location.is_empty() { String::new() } else { format!(" · {}", location.join(" · ")) };
+            let location = if location.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", location.join(" · "))
+            };
             println!("    {}. {}{}", index + 1, resource, location);
-            if let Some(quote) = evidence.get("quote_or_excerpt").and_then(serde_json::Value::as_str) {
+            if let Some(quote) =
+                evidence.get("quote_or_excerpt").and_then(serde_json::Value::as_str)
+            {
                 let excerpt = quote.chars().take(500).collect::<String>();
-                println!("       «{}{}»", excerpt, if quote.chars().count() > 500 { "…" } else { "" });
+                println!(
+                    "       «{}{}»",
+                    excerpt,
+                    if quote.chars().count() > 500 { "…" } else { "" }
+                );
             }
         }
     }
@@ -3756,24 +5034,42 @@ fn print_review_item_details(details: &serde_json::Value) {
 
 fn print_review_iteration(iteration: &nemo_app::ReviewIteration) {
     print!("{}", pretty::heading(&iteration.title));
-    print!("{}", pretty::label_value(
-        "Itération",
-        &format!("{} · type {} · état {}", iteration.id.short_ref(), iteration.kind, iteration.state),
-    ));
-    print!("{}", pretty::label_value(
-        "Progression",
-        &format!("{}/{} choix · {} restant(s)",
-            iteration.decided_count(), iteration.items.len(), iteration.pending_count()),
-    ));
+    print!(
+        "{}",
+        pretty::label_value(
+            "Itération",
+            &format!(
+                "{} · type {} · état {}",
+                iteration.id.short_ref(),
+                iteration.kind,
+                iteration.state
+            ),
+        )
+    );
+    print!(
+        "{}",
+        pretty::label_value(
+            "Progression",
+            &format!(
+                "{}/{} choix · {} restant(s)",
+                iteration.decided_count(),
+                iteration.items.len(),
+                iteration.pending_count()
+            ),
+        )
+    );
     if iteration.state == nemo_app::ReviewIterationState::AwaitingConfirmation {
         println!();
         print!("{}", pretty::heading("Récapitulatif des décisions"));
         for (index, item) in iteration.items.iter().enumerate() {
             let choice = item.selected_option.as_deref().unwrap_or("sans choix");
-            print!("{}", pretty::label_value(
-                &format!("{}. {} → {}", index + 1, item.title, choice),
-                &item.summary,
-            ));
+            print!(
+                "{}",
+                pretty::label_value(
+                    &format!("{}. {} → {}", index + 1, item.title, choice),
+                    &item.summary,
+                )
+            );
             if let Some(payload) = item.selection_payload.as_ref() {
                 if let Some(text) = payload.get("text").and_then(serde_json::Value::as_str) {
                     print!("{}", pretty::label_value("Avis", text));
@@ -3787,42 +5083,63 @@ fn print_review_iteration(iteration: &nemo_app::ReviewIteration) {
                 if let Some(latex) = payload.get("latex").and_then(serde_json::Value::as_str) {
                     print!("{}", pretty::label_value("LaTeX", latex));
                 }
-                if let Some(explanation) = payload.get("explanation").and_then(serde_json::Value::as_str) {
+                if let Some(explanation) =
+                    payload.get("explanation").and_then(serde_json::Value::as_str)
+                {
                     print!("{}", pretty::label_value("Explication", explanation));
                 }
             }
         }
         println!();
-        print!("{}", pretty::label_value(
-            "Actions",
-            "`nemo iter confirm --yes` · `nemo iter revise` · `nemo iter all <option>` · `nemo iter pause` · `nemo iter history`",
-        ));
+        print!(
+            "{}",
+            pretty::label_value(
+                "Actions",
+                "`nemo iter confirm --yes` · `nemo iter revise` · `nemo iter all <option>` · `nemo iter pause` · `nemo iter history`",
+            )
+        );
         return;
     }
     if let Some(item) = iteration.current_item() {
         println!();
-        print!("{}", pretty::heading(&format!(
-            "Élément {}/{} — {}",
-            iteration.cursor + 1,
-            iteration.items.len(),
-            item.title
-        )));
+        print!(
+            "{}",
+            pretty::heading(&format!(
+                "Élément {}/{} — {}",
+                iteration.cursor + 1,
+                iteration.items.len(),
+                item.title
+            ))
+        );
         println!("{}", item.summary);
         print_review_item_details(&item.details);
         if let Some(selected) = item.selected_option.as_deref() {
-            print!("{}", pretty::label_value("Dernier choix", &format!("{selected} (Entrée pour le conserver)")));
+            print!(
+                "{}",
+                pretty::label_value(
+                    "Dernier choix",
+                    &format!("{selected} (Entrée pour le conserver)")
+                )
+            );
         }
         for option in &item.options {
-            println!("  [{}] {}{} — {}", option.key, option.label,
+            println!(
+                "  [{}] {}{} — {}",
+                option.key,
+                option.label,
                 if option.recommended { " · recommandé" } else { "" },
-                option.description.as_deref().unwrap_or(""));
+                option.description.as_deref().unwrap_or("")
+            );
         }
     }
     println!();
-    print!("{}", pretty::label_value(
-        "Commandes",
-        "`nemo iter resume` · `nemo iter pause` · `nemo iter show`",
-    ));
+    print!(
+        "{}",
+        pretty::label_value(
+            "Commandes",
+            "`nemo iter resume` · `nemo iter pause` · `nemo iter show`",
+        )
+    );
 }
 
 fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
@@ -3837,26 +5154,50 @@ fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
             }
             nemo_app::ReviewIterationState::AwaitingConfirmation => {
                 print_review_iteration(&iteration);
-                println!("\nTout est correct ? [o] confirmer · [r] revoir les choix · [t] appliquer une action groupée · [s] suspendre · [x] annuler");
+                println!(
+                    "\nTout est correct ? [o] confirmer · [r] revoir les choix · [t] appliquer une action groupée · [s] suspendre · [x] annuler"
+                );
                 let answer = prompt_line("Récapitulatif > ")?.to_ascii_lowercase();
                 match answer.as_str() {
                     "o" | "oui" => {
                         if prompt_yes_no("Appliquer définitivement toutes les décisions ?")? {
                             let completed = app.confirm_review_iteration()?;
-                            println!("Revue confirmée : {} éléments traités.", completed.items.len());
+                            println!(
+                                "Revue confirmée : {} éléments traités.",
+                                completed.items.len()
+                            );
                             return Ok(());
                         }
                     }
-                    "r" | "revoir" => { let _iteration = app.reopen_review_iteration(None)?; }
+                    "r" | "revoir" => {
+                        let _iteration = app.reopen_review_iteration(None)?;
+                    }
                     "t" | "tout" => {
-                        let bulk_key = if iteration.items.iter().all(|item| item.options.iter().any(|option| option.key == "accept")) { "accept" }
-                            else if iteration.items.iter().all(|item| item.options.iter().any(|option| option.key == "approve")) { "approve" }
-                            else { anyhow::bail!("aucune action positive commune ; utilisez `nemo iter all <option>`"); };
+                        let bulk_key = if iteration
+                            .items
+                            .iter()
+                            .all(|item| item.options.iter().any(|option| option.key == "accept"))
+                        {
+                            "accept"
+                        } else if iteration
+                            .items
+                            .iter()
+                            .all(|item| item.options.iter().any(|option| option.key == "approve"))
+                        {
+                            "approve"
+                        } else {
+                            anyhow::bail!(
+                                "aucune action positive commune ; utilisez `nemo iter all <option>`"
+                            );
+                        };
                         let _iteration = app.choose_all_review_iteration_items(bulk_key)?;
                     }
                     "s" | "suspendre" | "q" => {
                         let paused = app.suspend_review_iteration()?;
-                        println!("Itération suspendue : {}. Reprise avec `nemo iter resume`.", paused.id.short_ref());
+                        println!(
+                            "Itération suspendue : {}. Reprise avec `nemo iter resume`.",
+                            paused.id.short_ref()
+                        );
                         return Ok(());
                     }
                     "x" | "annuler" => {
@@ -3872,78 +5213,147 @@ fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                     anyhow::bail!("itération incohérente : curseur sans élément courant");
                 };
                 println!("\n{}", iteration.title);
-                println!("Élément {}/{} — {}", iteration.cursor + 1, iteration.items.len(), item.title);
+                println!(
+                    "Élément {}/{} — {}",
+                    iteration.cursor + 1,
+                    iteration.items.len(),
+                    item.title
+                );
                 println!("{}", item.summary);
                 print_review_item_details(&item.details);
                 if let Some(selected) = item.selected_option.as_deref() {
-                    println!("Dernier choix : {selected} · Entrée conserve le choix et la réponse.");
+                    println!(
+                        "Dernier choix : {selected} · Entrée conserve le choix et la réponse."
+                    );
                 }
                 if let Some(payload) = item.selection_payload.as_ref() {
-                    if let Some(text) = payload.get("text").and_then(serde_json::Value::as_str) { println!("Dernier avis : {text}"); }
-                    if let Some(reason) = payload.get("reason").and_then(serde_json::Value::as_str) { println!("Dernier motif : {reason}"); }
-                    if let Some(content) = payload.get("content").and_then(serde_json::Value::as_str) { println!("Dernier contenu corrigé : {content}"); }
-                    if let Some(latex) = payload.get("latex").and_then(serde_json::Value::as_str) { println!("Dernier LaTeX corrigé : {latex}"); }
-                    if let Some(explanation) = payload.get("explanation").and_then(serde_json::Value::as_str) { println!("Dernière explication corrigée : {explanation}"); }
+                    if let Some(text) = payload.get("text").and_then(serde_json::Value::as_str) {
+                        println!("Dernier avis : {text}");
+                    }
+                    if let Some(reason) = payload.get("reason").and_then(serde_json::Value::as_str)
+                    {
+                        println!("Dernier motif : {reason}");
+                    }
+                    if let Some(content) =
+                        payload.get("content").and_then(serde_json::Value::as_str)
+                    {
+                        println!("Dernier contenu corrigé : {content}");
+                    }
+                    if let Some(latex) = payload.get("latex").and_then(serde_json::Value::as_str) {
+                        println!("Dernier LaTeX corrigé : {latex}");
+                    }
+                    if let Some(explanation) =
+                        payload.get("explanation").and_then(serde_json::Value::as_str)
+                    {
+                        println!("Dernière explication corrigée : {explanation}");
+                    }
                 }
                 for option in &item.options {
-                    println!("  [{}] {}{} — {}", option.key, option.label,
+                    println!(
+                        "  [{}] {}{} — {}",
+                        option.key,
+                        option.label,
                         if option.recommended { " · recommandé" } else { "" },
-                        option.description.as_deref().unwrap_or(""));
+                        option.description.as_deref().unwrap_or("")
+                    );
                 }
                 let answer = prompt_line("Choix (clé, Entrée = conserver, p = suspendre) > ")?;
-                if answer.eq_ignore_ascii_case("p") || answer.eq_ignore_ascii_case("pause") || answer.eq_ignore_ascii_case("q") {
+                if answer.eq_ignore_ascii_case("p")
+                    || answer.eq_ignore_ascii_case("pause")
+                    || answer.eq_ignore_ascii_case("q")
+                {
                     let paused = app.suspend_review_iteration()?;
-                    println!("Itération suspendue : {}. Reprise avec `nemo iter resume`.", paused.id.short_ref());
+                    println!(
+                        "Itération suspendue : {}. Reprise avec `nemo iter resume`.",
+                        paused.id.short_ref()
+                    );
                     return Ok(());
                 }
                 let reuse_previous = answer.is_empty();
                 let selected = if reuse_previous {
-                    item.selected_option.clone().ok_or_else(|| anyhow::anyhow!("aucun choix précédent ; sélectionnez une option"))?
+                    item.selected_option.clone().ok_or_else(|| {
+                        anyhow::anyhow!("aucun choix précédent ; sélectionnez une option")
+                    })?
                 } else {
                     let normalized = answer.to_ascii_lowercase();
-                    let matches = item.options.iter()
-                        .filter(|option| option.key == normalized || option.key.starts_with(&normalized))
+                    let matches = item
+                        .options
+                        .iter()
+                        .filter(|option| {
+                            option.key == normalized || option.key.starts_with(&normalized)
+                        })
                         .map(|option| option.key.as_str())
                         .collect::<Vec<_>>();
                     match matches.as_slice() {
                         [only] => (*only).to_owned(),
                         [] => anyhow::bail!("option inconnue `{answer}`"),
-                        _ => anyhow::bail!("préfixe ambigu `{answer}` ; choisissez une clé complète : {}", matches.join(", ")),
+                        _ => anyhow::bail!(
+                            "préfixe ambigu `{answer}` ; choisissez une clé complète : {}",
+                            matches.join(", ")
+                        ),
                     }
                 };
                 let payload = if reuse_previous {
                     item.selection_payload.clone()
-                } else { match selected.as_str() {
-                    "respond" => {
-                        let response = prompt_line("Votre avis / réponse > ")?;
-                        if response.trim().is_empty() { anyhow::bail!("la réponse ne peut pas être vide"); }
-                        Some(serde_json::json!({"text": response}))
+                } else {
+                    match selected.as_str() {
+                        "respond" => {
+                            let response = prompt_line("Votre avis / réponse > ")?;
+                            if response.trim().is_empty() {
+                                anyhow::bail!("la réponse ne peut pas être vide");
+                            }
+                            Some(serde_json::json!({"text": response}))
+                        }
+                        "correct" => {
+                            let content = prompt_line("Contenu corrigé (vide pour conserver) > ")?;
+                            let latex = prompt_line("LaTeX corrigé (vide pour conserver) > ")?;
+                            let explanation =
+                                prompt_line("Explication corrigée (vide pour conserver) > ")?;
+                            let mut fields = serde_json::Map::new();
+                            if !content.trim().is_empty() {
+                                fields.insert(
+                                    "content".to_owned(),
+                                    serde_json::Value::String(content),
+                                );
+                            }
+                            if !latex.trim().is_empty() {
+                                fields.insert("latex".to_owned(), serde_json::Value::String(latex));
+                            }
+                            if !explanation.trim().is_empty() {
+                                fields.insert(
+                                    "explanation".to_owned(),
+                                    serde_json::Value::String(explanation),
+                                );
+                            }
+                            if fields.is_empty() {
+                                anyhow::bail!(
+                                    "aucun champ corrigé ; le choix n'a pas été enregistré"
+                                );
+                            }
+                            Some(serde_json::Value::Object(fields))
+                        }
+                        "reject" if iteration.kind == "digest_items" => {
+                            let reason = prompt_line("Motif du rejet > ")?;
+                            if reason.trim().is_empty() {
+                                anyhow::bail!("le motif de rejet ne peut pas être vide");
+                            }
+                            Some(serde_json::json!({"reason": reason}))
+                        }
+                        "reject" if iteration.kind == "question_versions" => {
+                            let reason = prompt_line("Motif du rejet (facultatif) > ")?;
+                            if reason.trim().is_empty() {
+                                None
+                            } else {
+                                Some(serde_json::json!({"reason": reason}))
+                            }
+                        }
+                        _ => None,
                     }
-                    "correct" => {
-                        let content = prompt_line("Contenu corrigé (vide pour conserver) > ")?;
-                        let latex = prompt_line("LaTeX corrigé (vide pour conserver) > ")?;
-                        let explanation = prompt_line("Explication corrigée (vide pour conserver) > ")?;
-                        let mut fields = serde_json::Map::new();
-                        if !content.trim().is_empty() { fields.insert("content".to_owned(), serde_json::Value::String(content)); }
-                        if !latex.trim().is_empty() { fields.insert("latex".to_owned(), serde_json::Value::String(latex)); }
-                        if !explanation.trim().is_empty() { fields.insert("explanation".to_owned(), serde_json::Value::String(explanation)); }
-                        if fields.is_empty() { anyhow::bail!("aucun champ corrigé ; le choix n'a pas été enregistré"); }
-                        Some(serde_json::Value::Object(fields))
-                    }
-                    "reject" if iteration.kind == "digest_items" => {
-                        let reason = prompt_line("Motif du rejet > ")?;
-                        if reason.trim().is_empty() { anyhow::bail!("le motif de rejet ne peut pas être vide"); }
-                        Some(serde_json::json!({"reason": reason}))
-                    }
-                    "reject" if iteration.kind == "question_versions" => {
-                        let reason = prompt_line("Motif du rejet (facultatif) > ")?;
-                        if reason.trim().is_empty() { None } else { Some(serde_json::json!({"reason": reason})) }
-                    }
-                    _ => None,
-                }};
+                };
                 app.choose_review_iteration_item(&item.item_ref, &selected, payload)?;
             }
-            nemo_app::ReviewIterationState::Completed | nemo_app::ReviewIterationState::Cancelled => {
+            nemo_app::ReviewIterationState::Completed
+            | nemo_app::ReviewIterationState::Cancelled => {
                 println!("Cette itération est déjà terminée.");
                 return Ok(());
             }
@@ -3959,12 +5369,18 @@ fn prompt_line(prompt: &str) -> Result<String> {
     prompt_line_from(&mut input, &mut output, prompt)
 }
 
-fn prompt_line_from<R: BufRead, W: Write>(input: &mut R, output: &mut W, prompt: &str) -> Result<String> {
+fn prompt_line_from<R: BufRead, W: Write>(
+    input: &mut R,
+    output: &mut W,
+    prompt: &str,
+) -> Result<String> {
     write!(output, "{prompt}")?;
     output.flush()?;
     let mut answer = String::new();
     if input.read_line(&mut answer)? == 0 {
-        bail!("saisie interrompue ; la configuration n'est pas finalisée et pourra être reprise avec `nemo setup`");
+        bail!(
+            "saisie interrompue ; la configuration n'est pas finalisée et pourra être reprise avec `nemo setup`"
+        );
     }
     Ok(answer.trim().to_owned())
 }
@@ -3977,9 +5393,14 @@ fn prompt_yes_no(prompt: &str) -> Result<bool> {
     prompt_yes_no_from(&mut input, &mut output, prompt)
 }
 
-fn prompt_yes_no_from<R: BufRead, W: Write>(input: &mut R, output: &mut W, prompt: &str) -> Result<bool> {
+fn prompt_yes_no_from<R: BufRead, W: Write>(
+    input: &mut R,
+    output: &mut W,
+    prompt: &str,
+) -> Result<bool> {
     loop {
-        let answer = prompt_line_from(input, output, &format!("{prompt} [o/N] "))?.to_ascii_lowercase();
+        let answer =
+            prompt_line_from(input, output, &format!("{prompt} [o/N] "))?.to_ascii_lowercase();
         match answer.as_str() {
             "o" | "oui" | "y" | "yes" => return Ok(true),
             "" | "n" | "non" | "no" => return Ok(false),
@@ -3988,7 +5409,6 @@ fn prompt_yes_no_from<R: BufRead, W: Write>(input: &mut R, output: &mut W, promp
     }
 }
 
-
 fn print_pdf_export_catalog(
     catalog: &nemo_app::DigestExportCatalog,
     profile: PdfProfile,
@@ -3996,38 +5416,55 @@ fn print_pdf_export_catalog(
     selected_categories: &[ElementCategory],
 ) {
     print!("{}", pretty::heading(&format!("Catalogue PDF — {}", catalog.session_title)));
-    print!("{}", pretty::label_value(
-        "Run / révision",
-        &format!("{} · {}", catalog.run_reference, catalog.review_revision),
-    ));
-    print!("{}", pretty::label_value(
-        "Éléments",
-        &format!(
-            "{} approuvés · {} en attente · {} rejetés · {} non pris en charge",
-            catalog.catalog.approved_item_count,
-            catalog.catalog.pending_item_count,
-            catalog.catalog.rejected_item_count,
-            catalog.catalog.unsupported_item_count
-        ),
-    ));
+    print!(
+        "{}",
+        pretty::label_value(
+            "Run / révision",
+            &format!("{} · {}", catalog.run_reference, catalog.review_revision),
+        )
+    );
+    print!(
+        "{}",
+        pretty::label_value(
+            "Éléments",
+            &format!(
+                "{} approuvés · {} en attente · {} rejetés · {} non pris en charge",
+                catalog.catalog.approved_item_count,
+                catalog.catalog.pending_item_count,
+                catalog.catalog.rejected_item_count,
+                catalog.catalog.unsupported_item_count
+            ),
+        )
+    );
     if catalog.catalog.entries.is_empty() {
         println!("Aucune catégorie approuvée pour le moment.");
     } else {
-        let rows = catalog.catalog.entries.iter().map(|entry| vec![
-            entry.label.clone(),
-            entry.category.as_str().to_owned(),
-            entry.approved_count.to_string(),
-        ]).collect::<Vec<_>>();
+        let rows = catalog
+            .catalog
+            .entries
+            .iter()
+            .map(|entry| {
+                vec![
+                    entry.label.clone(),
+                    entry.category.as_str().to_owned(),
+                    entry.approved_count.to_string(),
+                ]
+            })
+            .collect::<Vec<_>>();
         print!("{}", pretty::render_table(&["Catégorie", "Identifiant", "Approuvés"], &rows, &[]));
     }
-    print!("{}", pretty::label_value(
-        "Sélection",
-        &format!("profil {} · détail {}", profile.as_str(), detail_level),
-    ));
+    print!(
+        "{}",
+        pretty::label_value(
+            "Sélection",
+            &format!("profil {} · détail {}", profile.as_str(), detail_level),
+        )
+    );
     if selected_categories.is_empty() {
         println!("  Aucune catégorie du profil n'est disponible dans ce digest.");
     } else {
-        let rows = selected_categories.iter()
+        let rows = selected_categories
+            .iter()
             .map(|category| vec![category.as_str().to_owned()])
             .collect::<Vec<_>>();
         print!("{}", pretty::render_table(&["Catégorie sélectionnée"], &rows, &[]));
@@ -4035,22 +5472,24 @@ fn print_pdf_export_catalog(
 }
 
 fn print_digest_review(review: &nemo_app::DigestReviewDraft) {
-    print!("{}", pretty::heading(&format!(
-        "Digest {} — {}",
-        review.run_reference,
-        review.session_title
-    )));
+    print!(
+        "{}",
+        pretty::heading(&format!("Digest {} — {}", review.run_reference, review.session_title))
+    );
     print!("{}", pretty::label_value("Séance", &review.session_id));
-    print!("{}", pretty::label_value(
-        "Révision",
-        &format!(
-            "{} · {} approuvés · {} rejetés · {} en attente",
-            review.review_revision,
-            review.approved_count,
-            review.rejected_count,
-            review.pending_count,
-        ),
-    ));
+    print!(
+        "{}",
+        pretty::label_value(
+            "Révision",
+            &format!(
+                "{} · {} approuvés · {} rejetés · {} en attente",
+                review.review_revision,
+                review.approved_count,
+                review.rejected_count,
+                review.pending_count,
+            ),
+        )
+    );
     print!("{}", pretty::label_value("Artefact", &review.digest_path));
     for (index, entry) in review.items.iter().enumerate() {
         let label = match entry.review_state.as_str() {
@@ -4060,29 +5499,36 @@ fn print_digest_review(review: &nemo_app::DigestReviewDraft) {
             _ => "À RELIRE",
         };
         println!();
-        print!("{}", pretty::heading(&format!(
-            "{}. {:?} · {}",
-            index + 1,
-            entry.item.kind,
-            entry.item.id,
-        )));
+        print!(
+            "{}",
+            pretty::heading(&format!("{}. {:?} · {}", index + 1, entry.item.kind, entry.item.id,))
+        );
         println!("État : {}", pretty::status_label(label));
         println!("{}", entry.item.content);
         if let Some(importance) = entry.item.importance {
-            println!("Importance : {}", match importance {
-                nemo_llm::DigestImportance::Essential => "essentielle",
-                nemo_llm::DigestImportance::Important => "importante",
-                nemo_llm::DigestImportance::Supplementary => "complémentaire",
-            });
+            println!(
+                "Importance : {}",
+                match importance {
+                    nemo_llm::DigestImportance::Essential => "essentielle",
+                    nemo_llm::DigestImportance::Important => "importante",
+                    nemo_llm::DigestImportance::Supplementary => "complémentaire",
+                }
+            );
         }
         if !entry.item.purposes.is_empty() {
-            let purposes = entry.item.purposes.iter().map(|purpose| match purpose {
-                nemo_llm::DigestPurpose::Memorize => "mémoriser",
-                nemo_llm::DigestPurpose::Understand => "comprendre",
-                nemo_llm::DigestPurpose::Apply => "appliquer",
-                nemo_llm::DigestPurpose::Revise => "réviser",
-                nemo_llm::DigestPurpose::PrepareExam => "préparer une évaluation",
-            }).collect::<Vec<_>>().join(", ");
+            let purposes = entry
+                .item
+                .purposes
+                .iter()
+                .map(|purpose| match purpose {
+                    nemo_llm::DigestPurpose::Memorize => "mémoriser",
+                    nemo_llm::DigestPurpose::Understand => "comprendre",
+                    nemo_llm::DigestPurpose::Apply => "appliquer",
+                    nemo_llm::DigestPurpose::Revise => "réviser",
+                    nemo_llm::DigestPurpose::PrepareExam => "préparer une évaluation",
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             println!("Finalités : {purposes}");
         }
         if let Some(presentation) = entry.item.presentation.as_ref() {
@@ -4106,7 +5552,8 @@ fn print_digest_review(review: &nemo_app::DigestReviewDraft) {
             println!("Motif : {reason}");
         }
         for evidence in &entry.item.evidence {
-            let source = short_ref_from_str(&evidence.resource_id).unwrap_or_else(|| evidence.resource_id.clone());
+            let source = short_ref_from_str(&evidence.resource_id)
+                .unwrap_or_else(|| evidence.resource_id.clone());
             let location = if let Some(page) = evidence.page_number {
                 format!("page {page}")
             } else if let (Some(start), Some(end)) = (evidence.start_ms, evidence.end_ms) {
@@ -4120,7 +5567,10 @@ fn print_digest_review(review: &nemo_app::DigestReviewDraft) {
             }
         }
     }
-    println!("\nActions : nemo review {} approve <item-id> | reject <item-id> [--reason TEXT] | edit <item-id> [--content TEXT] [--latex TEX] [--explanation TEXT] | adopt", review.run_reference);
+    println!(
+        "\nActions : nemo review {} approve <item-id> | reject <item-id> [--reason TEXT] | edit <item-id> [--content TEXT] [--latex TEX] [--explanation TEXT] | adopt",
+        review.run_reference
+    );
 }
 
 fn resolve_transcript_references(
@@ -4131,8 +5581,7 @@ fn resolve_transcript_references(
     if let Some(run_reference) = legacy_run_reference {
         Ok((reference.to_owned(), run_reference.to_owned()))
     } else {
-        app.resolve_transcription_for_material(reference)
-            .map_err(Into::into)
+        app.resolve_transcription_for_material(reference).map_err(Into::into)
     }
 }
 
@@ -4140,24 +5589,39 @@ fn print_transcription_summary(outcome: &TranscriptionOutcome) {
     let language = outcome.transcription.detected_language.as_deref().unwrap_or("inconnue");
     print!("{}", pretty::heading("Transcription terminée"));
     print!("{}", pretty::label_value("Ressource", &outcome.material_id.short_ref()));
-    print!("{}", pretty::label_value(
-        "Job",
-        &format!("{} · {}", outcome.job.id.short_ref(), outcome.job.state),
-    ));
-    print!("{}", pretty::label_value(
-        "Run",
-        &format!("{} · {}", outcome.run.id.short_ref(), outcome.run.state),
-    ));
+    print!(
+        "{}",
+        pretty::label_value(
+            "Job",
+            &format!("{} · {}", outcome.job.id.short_ref(), outcome.job.state),
+        )
+    );
+    print!(
+        "{}",
+        pretty::label_value(
+            "Run",
+            &format!("{} · {}", outcome.run.id.short_ref(), outcome.run.state),
+        )
+    );
     print!("{}", pretty::label_value("Langue détectée", language));
-    print!("{}", pretty::label_value("Segments", &outcome.transcription.segments.len().to_string()));
+    print!(
+        "{}",
+        pretty::label_value("Segments", &outcome.transcription.segments.len().to_string())
+    );
     print!("{}", pretty::label_value("Durée audio", &format!("{} ms", outcome.audio_duration_ms)));
     print!("{}", pretty::label_value("Transcript", &outcome.transcript_path));
     print!("{}", pretty::label_value("JSON Whisper brut", &outcome.raw_output_path));
-    println!("Écouter : nemo audio play {} | dérivée : nemo audio play {} --normalized", outcome.material_id.short_ref(), outcome.material_id.short_ref());
+    println!(
+        "Écouter : nemo audio play {} | dérivée : nemo audio play {} --normalized",
+        outcome.material_id.short_ref(),
+        outcome.material_id.short_ref()
+    );
     print!("{}", pretty::heading("Validation humaine"));
     println!("La transcription est produite mais n'est pas encore approuvée.");
     println!("Prochaine commande : nemo transcript edit {}", outcome.material_id.short_ref());
-    println!("Après correction, l'action approuve la révision et la rend utilisable par les digests.");
+    println!(
+        "Après correction, l'action approuve la révision et la rend utilisable par les digests."
+    );
 }
 
 fn print_transcription_next_actions(app: &NemoApp, material_id: &nemo_domain::MaterialId) {
@@ -4178,7 +5642,9 @@ fn print_transcription_next_actions(app: &NemoApp, material_id: &nemo_domain::Ma
                     }
                 }
             }
-            println!("\nAprès validation, préparer le digest : nemo digest prepare {session_reference}");
+            println!(
+                "\nAprès validation, préparer le digest : nemo digest prepare {session_reference}"
+            );
         }
     }
 }
@@ -4192,6 +5658,183 @@ fn emit<T: Serialize>(json: bool, value: &T) -> Result<()> {
         print!("{}", pretty::render_value(&value));
     }
     Ok(())
+}
+
+fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<DocListEntry>> {
+    let context = app.current_context()?;
+    let current_session = context.session_id.map(|id| id.to_string());
+    let current_course = match context.course_id {
+        Some(id) => Some(id.to_string()),
+        None => context
+            .session_id
+            .map(|id| {
+                app.show_session(&id.to_string()).map(|session| session.course_id.to_string())
+            })
+            .transpose()?,
+    };
+    let course_reference = match args.course.as_deref() {
+        Some(reference) if !reference.trim().is_empty() => Some(reference),
+        Some(_) => Some(current_course.as_deref().with_context(
+            || "aucun cours courant ; utilise `nemo use <cours>` ou passe `--course <réf>`",
+        )?),
+        None => None,
+    };
+    let session_reference = match args.session.as_deref() {
+        Some(reference) if !reference.trim().is_empty() => Some(reference),
+        Some(_) => Some(current_session.as_deref().with_context(
+            || "aucune séance courante ; utilise `nemo use <séance>` ou passe `--session <réf>`",
+        )?),
+        None => None,
+    };
+    let materials = if args.all {
+        app.list_materials(None, None)?
+    } else if args.course.is_some() || args.session.is_some() {
+        app.list_materials(course_reference, session_reference)?
+    } else {
+        match (current_session.as_deref(), current_course.as_deref()) {
+            (Some(session), _) => app.list_materials(None, Some(session))?,
+            (None, Some(course)) => app.list_materials(Some(course), None)?,
+            (None, None) => {
+                bail!(
+                    "aucun cours ni séance courant ; utilise `nemo use <cours|séance>` ou `nemo doc list --all`"
+                )
+            }
+        }
+    };
+    let material_ids =
+        materials.iter().map(|material| material.id.to_string()).collect::<BTreeSet<_>>();
+    let course_ids =
+        materials.iter().map(|material| material.course_id.to_string()).collect::<BTreeSet<_>>();
+    let mut course_names = BTreeMap::new();
+    let mut sessions_by_material = BTreeMap::<String, Vec<DocListSession>>::new();
+
+    for course_id in course_ids {
+        let course = app.show_course(&course_id)?;
+        course_names.insert(course_id.clone(), course.name);
+
+        for session in app.list_sessions(Some(&course_id))? {
+            let session_id = session.id.to_string();
+            for linked_material in app.list_materials(None, Some(&session_id))? {
+                let material_id = linked_material.id.to_string();
+                if material_ids.contains(&material_id) {
+                    sessions_by_material.entry(material_id).or_default().push(DocListSession {
+                        id: session_id.clone(),
+                        title: session.title.clone(),
+                        session_date: session.session_date.to_string(),
+                        status: session.status.as_str().to_owned(),
+                    });
+                }
+            }
+        }
+    }
+
+    materials
+        .into_iter()
+        .map(|material| {
+            let id = material.id.to_string();
+            let course_id = material.course_id.to_string();
+            let course_name = course_names
+                .get(&course_id)
+                .cloned()
+                .with_context(|| format!("nom absent pour le cours {course_id}"))?;
+            let mut sessions = sessions_by_material.remove(&id).unwrap_or_default();
+            sessions.sort_by(|left, right| {
+                (&left.session_date, &left.title, &left.id).cmp(&(
+                    &right.session_date,
+                    &right.title,
+                    &right.id,
+                ))
+            });
+            let reference = material.id.short_ref();
+            Ok(DocListEntry {
+                id,
+                original_name: material.original_name,
+                course_id,
+                course_name,
+                source_kind: material.source_kind.as_str().to_owned(),
+                media_kind: material.media_kind.as_str().to_owned(),
+                stored_path: material.stored_path,
+                sha256: material.sha256,
+                size_bytes: material.size_bytes,
+                metadata: material.metadata,
+                created_at: material.created_at.to_rfc3339(),
+                sessions,
+                open_command: format!("nemo doc open {reference}"),
+            })
+        })
+        .collect()
+}
+
+fn print_doc_list(app: &NemoApp, entries: &[DocListEntry]) {
+    if entries.is_empty() {
+        println!("Aucun document.");
+        return;
+    }
+
+    let rows = entries
+        .iter()
+        .map(|entry| {
+            let sessions = if entry.sessions.is_empty() {
+                "Non lié".to_owned()
+            } else {
+                entry
+                    .sessions
+                    .iter()
+                    .map(|session| format!("{} · {}", session.title, session.session_date))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            vec![
+                short_ref_from_str(&entry.id).unwrap_or_else(|| entry.id.clone()),
+                entry.original_name.clone(),
+                entry.media_kind.clone(),
+                entry.source_kind.clone(),
+                format!("{} o", entry.size_bytes),
+                entry.course_name.clone(),
+                sessions,
+            ]
+        })
+        .collect::<Vec<_>>();
+    print!(
+        "{}",
+        pretty::render_table(
+            &["Réf.", "Document", "Format", "Provenance", "Taille", "Cours", "Séances associées"],
+            &rows,
+            &[],
+        )
+    );
+
+    for entry in entries {
+        let reference = short_ref_from_str(&entry.id).unwrap_or_else(|| entry.id.clone());
+        println!("\n{reference} · {}", entry.original_name);
+        println!(
+            "  Cours : {} ({}) · ajouté le {}",
+            entry.course_name,
+            short_ref_from_str(&entry.course_id).unwrap_or_else(|| entry.course_id.clone()),
+            entry.created_at
+        );
+        println!(
+            "  Type : {} · provenance : {} · taille : {} octets",
+            entry.media_kind, entry.source_kind, entry.size_bytes
+        );
+        println!("  SHA-256 : {}", entry.sha256);
+        println!("  Fichier : {}", app.vault().root().join(&entry.stored_path).display());
+        println!("  Ouvrir : {}", entry.open_command);
+        if entry.sessions.is_empty() {
+            println!("  Séances : aucune (document non lié)");
+        } else {
+            println!("  Séances :");
+            for session in &entry.sessions {
+                println!(
+                    "    {} · {} · {} ({})",
+                    session.title,
+                    session.session_date,
+                    session.status,
+                    short_ref_from_str(&session.id).unwrap_or_else(|| session.id.clone())
+                );
+            }
+        }
+    }
 }
 
 fn print_ingest_next_actions(app: &NemoApp, material: &nemo_domain::Material) {
@@ -4243,7 +5886,10 @@ fn validate_open_target(path: &Path) -> Result<PathBuf> {
     let metadata = fs::symlink_metadata(path)
         .with_context(|| format!("lecture de la cible à ouvrir {}", path.display()))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        bail!("la cible doit être un fichier régulier et non un lien symbolique : {}", path.display());
+        bail!(
+            "la cible doit être un fichier régulier et non un lien symbolique : {}",
+            path.display()
+        );
     }
     fs::canonicalize(path)
         .with_context(|| format!("résolution de la cible à ouvrir {}", path.display()))
@@ -4263,10 +5909,8 @@ fn open_in_system_app(path: &Path) -> Result<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        let status = ProcessCommand::new("open")
-            .arg(&path)
-            .status()
-            .context("impossible de lancer open")?;
+        let status =
+            ProcessCommand::new("open").arg(&path).status().context("impossible de lancer open")?;
         if !status.success() {
             bail!("l'application système a refusé l'ouverture de {}", path.display());
         }
@@ -4309,38 +5953,47 @@ fn add_short_references(value: &mut serde_json::Value) {
 
 fn print_digest_run_diff(diff: &nemo_app::DigestRunDiffOutcome) {
     print!("{}", pretty::heading(&format!("Comparaison des digests — {}", diff.session_title)));
-    print!("{}", pretty::label_value(
-        "Base",
-        &format!(
-            "{} · {} · {} · {} / {}",
-            diff.previous_run.run_reference,
-            diff.previous_run.created_at,
-            diff.previous_run.provider_profile_id,
-            diff.previous_run.provider_kind,
-            diff.previous_run.model,
-        ),
-    ));
-    print!("{}", pretty::label_value(
-        "Cible",
-        &format!(
-            "{} · {} · {} · {} / {}",
-            diff.current_run.run_reference,
-            diff.current_run.created_at,
-            diff.current_run.provider_profile_id,
-            diff.current_run.provider_kind,
-            diff.current_run.model,
-        ),
-    ));
-    print!("{}", pretty::label_value(
-        "Éléments",
-        &format!(
-            "+{} ajoutés · -{} supprimés · ~{} modifiés · ={} inchangés",
-            diff.added_items.len(),
-            diff.removed_items.len(),
-            diff.changed_items.len(),
-            diff.unchanged_items,
-        ),
-    ));
+    print!(
+        "{}",
+        pretty::label_value(
+            "Base",
+            &format!(
+                "{} · {} · {} · {} / {}",
+                diff.previous_run.run_reference,
+                diff.previous_run.created_at,
+                diff.previous_run.provider_profile_id,
+                diff.previous_run.provider_kind,
+                diff.previous_run.model,
+            ),
+        )
+    );
+    print!(
+        "{}",
+        pretty::label_value(
+            "Cible",
+            &format!(
+                "{} · {} · {} · {} / {}",
+                diff.current_run.run_reference,
+                diff.current_run.created_at,
+                diff.current_run.provider_profile_id,
+                diff.current_run.provider_kind,
+                diff.current_run.model,
+            ),
+        )
+    );
+    print!(
+        "{}",
+        pretty::label_value(
+            "Éléments",
+            &format!(
+                "+{} ajoutés · -{} supprimés · ~{} modifiés · ={} inchangés",
+                diff.added_items.len(),
+                diff.removed_items.len(),
+                diff.changed_items.len(),
+                diff.unchanged_items,
+            ),
+        )
+    );
     for item in &diff.added_items {
         println!();
         print!("{}", pretty::heading(&format!("Ajout · {:?} · {}", item.kind, item.id)));
@@ -4362,43 +6015,77 @@ fn print_digest_run_diff(diff: &nemo_app::DigestRunDiffOutcome) {
     }
 
     let coverage = &diff.source_coverage;
-    let before_percent = coverage.before.coverage_percent
+    let before_percent = coverage
+        .before
+        .coverage_percent
         .map(|value| format!("{value}%"))
         .unwrap_or_else(|| "n/a".to_owned());
-    let after_percent = coverage.after.coverage_percent
+    let after_percent = coverage
+        .after
+        .coverage_percent
         .map(|value| format!("{value}%"))
         .unwrap_or_else(|| "n/a".to_owned());
     println!();
     print!("{}", pretty::heading("Couverture des sources"));
-    print!("{}", pretty::label_value(
-        "Base",
-        &format!(
-            "{}/{} sources citées ({before_percent}) · {} preuves",
-            coverage.before.cited_source_ids.len(),
-            coverage.before.available_source_ids.len(),
-            coverage.before.evidence_reference_count,
-        ),
-    ));
-    print!("{}", pretty::label_value(
-        "Cible",
-        &format!(
-            "{}/{} sources citées ({after_percent}) · {} preuves",
-            coverage.after.cited_source_ids.len(),
-            coverage.after.available_source_ids.len(),
-            coverage.after.evidence_reference_count,
-        ),
-    ));
+    print!(
+        "{}",
+        pretty::label_value(
+            "Base",
+            &format!(
+                "{}/{} sources citées ({before_percent}) · {} preuves",
+                coverage.before.cited_source_ids.len(),
+                coverage.before.available_source_ids.len(),
+                coverage.before.evidence_reference_count,
+            ),
+        )
+    );
+    print!(
+        "{}",
+        pretty::label_value(
+            "Cible",
+            &format!(
+                "{}/{} sources citées ({after_percent}) · {} preuves",
+                coverage.after.cited_source_ids.len(),
+                coverage.after.available_source_ids.len(),
+                coverage.after.evidence_reference_count,
+            ),
+        )
+    );
     if !coverage.newly_cited_source_ids.is_empty() {
-        print!("{}", pretty::label_value("Nouvelles sources citées", &coverage.newly_cited_source_ids.join(", ")));
+        print!(
+            "{}",
+            pretty::label_value(
+                "Nouvelles sources citées",
+                &coverage.newly_cited_source_ids.join(", ")
+            )
+        );
     }
     if !coverage.no_longer_cited_source_ids.is_empty() {
-        print!("{}", pretty::label_value("Sources qui ne sont plus citées", &coverage.no_longer_cited_source_ids.join(", ")));
+        print!(
+            "{}",
+            pretty::label_value(
+                "Sources qui ne sont plus citées",
+                &coverage.no_longer_cited_source_ids.join(", ")
+            )
+        );
     }
     if !coverage.before.uncited_source_ids.is_empty() {
-        print!("{}", pretty::label_value("Non citées dans la base", &coverage.before.uncited_source_ids.join(", ")));
+        print!(
+            "{}",
+            pretty::label_value(
+                "Non citées dans la base",
+                &coverage.before.uncited_source_ids.join(", ")
+            )
+        );
     }
     if !coverage.after.uncited_source_ids.is_empty() {
-        print!("{}", pretty::label_value("Non citées dans la cible", &coverage.after.uncited_source_ids.join(", ")));
+        print!(
+            "{}",
+            pretty::label_value(
+                "Non citées dans la cible",
+                &coverage.after.uncited_source_ids.join(", ")
+            )
+        );
     }
 }
 
@@ -4421,19 +6108,24 @@ fn defaults_config_path() -> Result<PathBuf> {
 fn load_defaults(path: &Path) -> Result<DefaultsRegistry> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(DefaultsRegistry::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(DefaultsRegistry::default());
+        }
         Err(error) => return Err(error).with_context(|| format!("lecture de {}", path.display())),
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        bail!("les defaults doivent être un fichier régulier, pas un lien symbolique : {}", path.display());
+        bail!(
+            "les defaults doivent être un fichier régulier, pas un lien symbolique : {}",
+            path.display()
+        );
     }
     if metadata.len() > MAX_PROVIDER_CONFIG_BYTES {
         bail!("le fichier defaults dépasse {MAX_PROVIDER_CONFIG_BYTES} octets");
     }
     let raw = fs::read_to_string(path)
         .with_context(|| format!("lecture UTF-8 des defaults {}", path.display()))?;
-    let defaults: DefaultsRegistry = toml::from_str(&raw)
-        .with_context(|| format!("analyse des defaults {}", path.display()))?;
+    let defaults: DefaultsRegistry =
+        toml::from_str(&raw).with_context(|| format!("analyse des defaults {}", path.display()))?;
     defaults.validate().context("validation des defaults")?;
     Ok(defaults)
 }
@@ -4446,12 +6138,16 @@ fn save_defaults(path: &Path, defaults: &DefaultsRegistry) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
-            .with_context(|| format!("protection du répertoire de configuration {}", parent.display()))?;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).with_context(|| {
+            format!("protection du répertoire de configuration {}", parent.display())
+        })?;
     }
     if let Ok(metadata) = fs::symlink_metadata(path) {
         if metadata.file_type().is_symlink() || !metadata.is_file() {
-            bail!("refus d'écraser des defaults non réguliers ou un lien symbolique : {}", path.display());
+            bail!(
+                "refus d'écraser des defaults non réguliers ou un lien symbolique : {}",
+                path.display()
+            );
         }
     }
     let serialized = toml::to_string_pretty(defaults).context("sérialisation des defaults")?;
@@ -4468,8 +6164,9 @@ fn save_defaults(path: &Path, defaults: &DefaultsRegistry) -> Result<()> {
         options.mode(0o600);
     }
     let result = (|| -> Result<()> {
-        let mut file = options.open(&temporary)
-            .with_context(|| format!("création des defaults temporaires {}", temporary.display()))?;
+        let mut file = options.open(&temporary).with_context(|| {
+            format!("création des defaults temporaires {}", temporary.display())
+        })?;
         file.write_all(serialized.as_bytes())?;
         file.sync_all()?;
         fs::rename(&temporary, path)
@@ -4490,17 +6187,42 @@ fn apply_digest_profile_defaults(
     explicit_model: Option<&str>,
     defaults: &DefaultsRegistry,
 ) -> Result<()> {
-    if let Some(model) = explicit_model.or_else(|| defaults.values.get("digest.model").map(String::as_str)) {
-        profile.model = model.to_owned();
+    // Le modèle et ses capacités forment une seule identité de profil. Un
+    // override de modèle sans capacités déclarées dans ce même profil ferait
+    // calculer les budgets sur le mauvais modèle : on le refuse donc explicitement.
+    if let Some(model) = explicit_model {
+        if model != profile.model {
+            bail!(
+                "le modèle `{model}` diffère du modèle `{}` enregistré dans le profil `{}` ; crée ou mets à jour un profil provider dédié avec ses propres capacités et ratios, puis sélectionne-le avec `--provider`",
+                profile.model,
+                profile.id,
+            );
+        }
     }
+    if let Some(model) = defaults.values.get("digest.model") {
+        if model != &profile.model {
+            bail!(
+                "digest.model est obsolète : le modèle doit être défini dans le profil provider `{}` avec ses propres capacités ; supprime ce default avec `nemo config defaults reset digest.model`",
+                profile.id,
+            );
+        }
+    }
+    apply_digest_non_model_defaults(profile, defaults)
+}
+
+/// Applique les defaults transversaux à chaque route de fallback, sans jamais
+/// remplacer le modèle propre à cette route par le modèle du profil principal.
+fn apply_digest_non_model_defaults(
+    profile: &mut ProviderProfile,
+    defaults: &DefaultsRegistry,
+) -> Result<()> {
     if let Some(value) = defaults.values.get("digest.temperature") {
-        profile.temperature = value.parse::<f32>().context("digest.temperature invalide dans les defaults")?;
-    }
-    if let Some(value) = defaults.values.get("digest.max_output_tokens") {
-        profile.max_output_tokens = value.parse::<u32>().context("digest.max_output_tokens invalide dans les defaults")?;
+        profile.temperature =
+            value.parse::<f32>().context("digest.temperature invalide dans les defaults")?;
     }
     if let Some(value) = defaults.values.get("digest.timeout_seconds") {
-        profile.timeout_seconds = value.parse::<u64>().context("digest.timeout_seconds invalide dans les defaults")?;
+        profile.timeout_seconds =
+            value.parse::<u64>().context("digest.timeout_seconds invalide dans les defaults")?;
     }
     profile.validate().context("profil fournisseur invalide après application des defaults")?;
     Ok(())
@@ -4516,41 +6238,49 @@ fn validate_default_value(key: &str, value: &str, registry: &ProviderRegistry) -
         }
         "digest.provider" => {
             if registry.get(value).is_none() {
-                bail!("profil fournisseur `{value}` introuvable ; consulte `nemo config providers list`");
+                bail!(
+                    "profil fournisseur `{value}` introuvable ; consulte `nemo config providers list`"
+                );
             }
         }
-        "digest.model" | "transcription.model" => {
+        "digest.model" => {
+            bail!("digest.model est obsolète : renseigne le modèle directement dans `nemo config providers add` ; chaque modèle doit partager son profil avec ses propres capacités et ratios");
+        }
+        "transcription.model" => {
             if value.trim().is_empty() || value.chars().any(char::is_control) {
                 bail!("la référence de modèle est invalide");
             }
         }
         "digest.temperature" => {
-            let temperature = value.parse::<f32>().context("digest.temperature doit être un nombre")?;
+            let temperature =
+                value.parse::<f32>().context("digest.temperature doit être un nombre")?;
             if !temperature.is_finite() || !(0.0..=2.0).contains(&temperature) {
                 bail!("digest.temperature doit être comprise entre 0 et 2");
             }
         }
         "digest.max_output_tokens" => {
-            let tokens = value.parse::<u32>().context("digest.max_output_tokens doit être un entier")?;
-            if !(1..=32_768).contains(&tokens) {
-                bail!("digest.max_output_tokens doit être compris entre 1 et 32768");
-            }
+            bail!("digest.max_output_tokens est obsolète : configure les capacités et ratios avec `nemo config providers set-model-limits` et `set-digest-ratios`");
         }
         "digest.timeout_seconds" => {
-            let seconds = value.parse::<u64>().context("digest.timeout_seconds doit être un entier")?;
+            let seconds =
+                value.parse::<u64>().context("digest.timeout_seconds doit être un entier")?;
             if !(1..=600).contains(&seconds) {
                 bail!("digest.timeout_seconds doit être compris entre 1 et 600");
             }
         }
         "transcription.language" => {
             let normalized = value.trim();
-            if normalized != "auto" && (normalized.len() < 2 || normalized.len() > 16
-                || !normalized.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')) {
+            if normalized != "auto"
+                && (normalized.len() < 2
+                    || normalized.len() > 16
+                    || !normalized.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+            {
                 bail!("langue invalide ; utilise auto, fr, en, pt ou un code de langue court");
             }
         }
         "transcription.threads" => {
-            let threads = value.parse::<usize>().context("transcription.threads doit être un entier")?;
+            let threads =
+                value.parse::<usize>().context("transcription.threads doit être un entier")?;
             if !(1..=64).contains(&threads) {
                 bail!("transcription.threads doit être compris entre 1 et 64");
             }
@@ -4577,7 +6307,12 @@ fn validate_ocr_languages(value: &str) -> Result<&'static str> {
     }
 }
 
-fn resolve_boolean_option(explicit_yes: bool, explicit_no: bool, configured: Option<&str>, fallback: bool) -> Result<bool> {
+fn resolve_boolean_option(
+    explicit_yes: bool,
+    explicit_no: bool,
+    configured: Option<&str>,
+    fallback: bool,
+) -> Result<bool> {
     if explicit_yes && explicit_no {
         bail!("--ocr et --no-ocr sont mutuellement exclusifs");
     }
@@ -4602,13 +6337,23 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
     let mut defaults = load_defaults(&defaults_path)?;
     match command {
         DefaultsCommand::Show => {
-            let available = registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
+            let available =
+                registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
             let effective_provider = if available.is_empty() {
                 serde_json::json!({"value": null, "source": "none", "detail": "aucun fournisseur configuré"})
             } else {
-                match defaults.resolve("digest.provider", None, registry.default_provider.as_deref(), &available) {
-                    Ok(resolved) => serde_json::json!({"value": resolved.value, "source": resolved.source}),
-                    Err(error) => serde_json::json!({"value": null, "source": "ambiguous_or_missing", "detail": error.to_string()}),
+                match defaults.resolve(
+                    "digest.provider",
+                    None,
+                    registry.default_provider.as_deref(),
+                    &available,
+                ) {
+                    Ok(resolved) => {
+                        serde_json::json!({"value": resolved.value, "source": resolved.source})
+                    }
+                    Err(error) => {
+                        serde_json::json!({"value": null, "source": "ambiguous_or_missing", "detail": error.to_string()})
+                    }
                 }
             };
             let result = serde_json::json!({
@@ -4617,9 +6362,9 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
                 "effective": {
                     "vault.path": defaults.values.get("vault.path").cloned().unwrap_or_else(|| "non configuré".to_owned()),
                     "digest.provider": effective_provider.clone(),
-                    "digest.model": defaults.values.get("digest.model").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.model.clone()).unwrap_or_else(|| "modèle du profil fournisseur".to_owned())),
+                    "digest.model": "obsolète (ignoré) — modèle stocké dans le profil fournisseur",
                     "digest.temperature": defaults.values.get("digest.temperature").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.temperature.to_string()).unwrap_or_else(|| "0.2 (profil)".to_owned())),
-                    "digest.max_output_tokens": defaults.values.get("digest.max_output_tokens").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.max_output_tokens.to_string()).unwrap_or_else(|| "4096 (profil)".to_owned())),
+                    "digest.max_output_tokens": "obsolète (ignoré) — budgets calculés depuis le profil fournisseur",
                     "digest.timeout_seconds": defaults.values.get("digest.timeout_seconds").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.timeout_seconds.to_string()).unwrap_or_else(|| "120 (profil)".to_owned())),
                     "transcription.model": defaults.values.get("transcription.model").cloned().or_else(|| std::env::var("NEMO_WHISPER_MODEL").ok()).unwrap_or_else(|| "non configuré".to_owned()),
                     "transcription.language": defaults.values.get("transcription.language").cloned().unwrap_or_else(|| "auto".to_owned()),
@@ -4640,29 +6385,46 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
                     }
                 }
                 match effective_provider.get("value").and_then(serde_json::Value::as_str) {
-                    Some(value) => println!("Fournisseur digest effectif : {value} ({})", effective_provider["source"].as_str().unwrap_or("unknown")),
-                    None => println!("Fournisseur digest effectif : non résolu — {}", effective_provider["detail"].as_str().unwrap_or("configure un default")),
+                    Some(value) => println!(
+                        "Fournisseur digest effectif : {value} ({})",
+                        effective_provider["source"].as_str().unwrap_or("unknown")
+                    ),
+                    None => println!(
+                        "Fournisseur digest effectif : non résolu — {}",
+                        effective_provider["detail"].as_str().unwrap_or("configure un default")
+                    ),
                 }
-                println!("Vault effectif : {}", result["effective"]["vault.path"].as_str().unwrap_or("non configuré"));
-                println!("Digest : modèle {} · température {} · max tokens {} · timeout {} s",
+                println!(
+                    "Vault effectif : {}",
+                    result["effective"]["vault.path"].as_str().unwrap_or("non configuré")
+                );
+                println!(
+                    "Digest : modèle {} · température {} · budgets issus du profil provider · timeout {} s",
                     result["effective"]["digest.model"].as_str().unwrap_or("—"),
                     result["effective"]["digest.temperature"].as_str().unwrap_or("—"),
-                    result["effective"]["digest.max_output_tokens"].as_str().unwrap_or("—"),
-                    result["effective"]["digest.timeout_seconds"].as_str().unwrap_or("—"));
-                println!("Transcription : modèle {} · {} threads · langue {}",
+                    result["effective"]["digest.timeout_seconds"].as_str().unwrap_or("—")
+                );
+                println!(
+                    "Transcription : modèle {} · {} threads · langue {}",
                     result["effective"]["transcription.model"].as_str().unwrap_or("—"),
                     result["effective"]["transcription.threads"].as_str().unwrap_or("4"),
-                    result["effective"]["transcription.language"].as_str().unwrap_or("auto"));
-                println!("OCR : {} · langues : {}",
+                    result["effective"]["transcription.language"].as_str().unwrap_or("auto")
+                );
+                println!(
+                    "OCR : {} · langues : {}",
                     result["effective"]["extract.ocr"].as_str().unwrap_or("false"),
-                    result["effective"]["extract.ocr_languages"].as_str().unwrap_or("fra+eng"));
+                    result["effective"]["extract.ocr_languages"].as_str().unwrap_or("fra+eng")
+                );
             }
         }
         DefaultsCommand::Set { key, value } => {
             validate_default_value(&key, &value, &registry)?;
             defaults.set(&key, &value)?;
             save_defaults(&defaults_path, &defaults)?;
-            emit(json, &serde_json::json!({"status":"saved", "key":key, "value":value, "config":defaults_path.display().to_string()}))?;
+            emit(
+                json,
+                &serde_json::json!({"status":"saved", "key":key, "value":value, "config":defaults_path.display().to_string()}),
+            )?;
         }
         DefaultsCommand::Reset { key } => {
             let reset_provider = key.as_deref().is_none_or(|value| value == "digest.provider");
@@ -4673,7 +6435,10 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
                 save_provider_registry(&providers_path, &registry)?;
             }
             save_defaults(&defaults_path, &defaults)?;
-            emit(json, &serde_json::json!({"status":"reset", "key":key, "remaining":defaults.values}))?;
+            emit(
+                json,
+                &serde_json::json!({"status":"reset", "key":key, "remaining":defaults.values}),
+            )?;
         }
     }
     Ok(())
@@ -4682,11 +6447,16 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
 fn load_provider_registry(path: &Path) -> Result<ProviderRegistry> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ProviderRegistry::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(ProviderRegistry::default());
+        }
         Err(error) => return Err(error).with_context(|| format!("lecture de {}", path.display())),
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        bail!("le registre fournisseur doit être un fichier régulier, pas un lien symbolique : {}", path.display());
+        bail!(
+            "le registre fournisseur doit être un fichier régulier, pas un lien symbolique : {}",
+            path.display()
+        );
     }
     if metadata.len() > MAX_PROVIDER_CONFIG_BYTES {
         bail!("le registre fournisseur dépasse {MAX_PROVIDER_CONFIG_BYTES} octets");
@@ -4707,15 +6477,20 @@ fn save_provider_registry(path: &Path, registry: &ProviderRegistry) -> Result<()
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
-            .with_context(|| format!("protection du répertoire de configuration {}", parent.display()))?;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).with_context(|| {
+            format!("protection du répertoire de configuration {}", parent.display())
+        })?;
     }
     if let Ok(metadata) = fs::symlink_metadata(path) {
         if metadata.file_type().is_symlink() || !metadata.is_file() {
-            bail!("refus d'écraser un registre non régulier ou un lien symbolique : {}", path.display());
+            bail!(
+                "refus d'écraser un registre non régulier ou un lien symbolique : {}",
+                path.display()
+            );
         }
     }
-    let serialized = toml::to_string_pretty(registry).context("sérialisation du registre fournisseur")?;
+    let serialized =
+        toml::to_string_pretty(registry).context("sérialisation du registre fournisseur")?;
     if serialized.len() as u64 > MAX_PROVIDER_CONFIG_BYTES {
         bail!("le registre fournisseur dépasse {MAX_PROVIDER_CONFIG_BYTES} octets");
     }
@@ -4729,7 +6504,8 @@ fn save_provider_registry(path: &Path, registry: &ProviderRegistry) -> Result<()
         options.mode(0o600);
     }
     let result = (|| -> Result<()> {
-        let mut file = options.open(&temporary)
+        let mut file = options
+            .open(&temporary)
             .with_context(|| format!("création du registre temporaire {}", temporary.display()))?;
         file.write_all(serialized.as_bytes())?;
         file.sync_all()?;
@@ -4756,33 +6532,135 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
             if json {
                 emit(true, &registry)?;
             } else if registry.providers.is_empty() {
-                println!("Aucun fournisseur configuré. Utilise `nemo config providers add --help`.");
+                println!(
+                    "Aucun fournisseur configuré. Utilise `nemo config providers add --help`."
+                );
             } else {
-                let marked_default = defaults.values.get("digest.provider")
+                let marked_default = defaults
+                    .values
+                    .get("digest.provider")
                     .or(registry.default_provider.as_ref())
                     .map(String::as_str)
-                    .or_else(|| registry.providers.first().filter(|_| registry.providers.len() == 1).map(|profile| profile.id.as_str()));
+                    .or_else(|| {
+                        registry
+                            .providers
+                            .first()
+                            .filter(|_| registry.providers.len() == 1)
+                            .map(|profile| profile.id.as_str())
+                    });
                 for profile in &registry.providers {
-                    let marker = if marked_default == Some(profile.id.as_str()) { " [défaut digest]" } else { "" };
-                    println!("{}{} — {} — modèle {}", profile.id, marker, profile.kind.as_str(), profile.model);
+                    let marker = if marked_default == Some(profile.id.as_str()) {
+                        " [défaut digest]"
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "{}{} — {} — modèle {}",
+                        profile.id,
+                        marker,
+                        profile.kind.as_str(),
+                        profile.model
+                    );
                     println!("  Endpoint : {}", profile.effective_base_url());
+                    println!(
+                        "  Contexte : {}",
+                        profile.max_context_tokens.map_or_else(
+                            || "non déclaré".to_owned(),
+                            |value| format!("{value} tokens")
+                        )
+                    );
+                    println!(
+                        "  Sortie maximale modèle : {}",
+                        profile.max_supported_output_tokens.map_or_else(
+                            || "non déclarée".to_owned(),
+                            |value| format!("{value} tokens")
+                        )
+                    );
+                    match profile.digest_token_budgets() {
+                        Ok(budgets) => println!(
+                            "  Digest calculé : one-shot {}/{} · Map {}/{} · Reduce {}/{} · fan-in {}",
+                            budgets.single_shot_input_tokens,
+                            budgets.single_shot_output_tokens,
+                            budgets.map_input_tokens,
+                            budgets.map_output_tokens,
+                            budgets.reduce_input_tokens,
+                            budgets.reduce_output_tokens,
+                            budgets.reduce_max_children
+                        ),
+                        Err(error) => println!("  Digest : capacités manquantes ou ratios invalides ({error})"),
+                    }
+                    println!("  Ratios Digest : {:?}", profile.digest_budget_ratios);
+                    println!(
+                        "  Runtime : RPM {} · TPM {} · concurrence {} · cooldown {}–{} s",
+                        profile
+                            .runtime
+                            .max_requests_per_minute
+                            .map_or_else(|| "illimité".to_owned(), |value| value.to_string()),
+                        profile
+                            .runtime
+                            .max_tokens_per_minute
+                            .map_or_else(|| "illimité".to_owned(), |value| value.to_string()),
+                        profile.runtime.max_concurrent_requests,
+                        profile.runtime.cooldown_base_seconds,
+                        profile.runtime.cooldown_max_seconds
+                    );
+                    if !profile.fallback_profiles.is_empty() {
+                        println!("  Fallback : {}", profile.fallback_profiles.join(" → "));
+                    }
                     match profile.credential_env.as_deref() {
-                        Some(variable) => println!("  Identifiant : trousseau système, puis variable {variable}"),
+                        Some(variable) => {
+                            println!("  Identifiant : trousseau système, puis variable {variable}")
+                        }
                         None => println!("  Identifiant : trousseau système"),
                     }
                 }
             }
         }
         ProviderConfigCommand::Add {
-            id, kind, model, base_url, api_key_env, timeout_seconds,
-            max_output_tokens, temperature, default,
+            id,
+            kind,
+            model,
+            base_url,
+            api_key_env,
+            timeout_seconds,
+            max_context_tokens,
+            max_supported_output_tokens,
+            temperature,
+            default,
         } => {
             let kind = ProviderKind::from_str(&kind).context("type de fournisseur invalide")?;
+            let existing = registry.get(&id).cloned();
+            let configured_endpoint = base_url
+                .as_deref()
+                .unwrap_or_else(|| kind.default_base_url())
+                .trim_end_matches('/');
             let mut profile = ProviderProfile::new(id, kind, model);
+            if let Some(existing) = existing {
+                // Une mise à jour des champs exposés par `add` ne doit pas effacer
+                // les réglages de fallback/retry, qui ont leurs propres commandes.
+                // En revanche, les capacités sont invalidées dès que le modèle,
+                // le protocole ou l'endpoint change : elles ne sont pas transférables.
+                let same_model_target = existing.kind == kind
+                    && existing.model == profile.model
+                    && existing.effective_base_url() == configured_endpoint;
+                profile.retry_policy = existing.retry_policy;
+                profile.fallback_profiles = existing.fallback_profiles;
+                if same_model_target {
+                    profile.max_context_tokens = existing.max_context_tokens;
+                    profile.max_supported_output_tokens = existing.max_supported_output_tokens;
+                }
+                profile.digest_budget_ratios = existing.digest_budget_ratios;
+                profile.runtime = existing.runtime;
+            }
             profile.base_url = base_url;
             profile.credential_env = api_key_env;
             profile.timeout_seconds = timeout_seconds;
-            profile.max_output_tokens = max_output_tokens;
+            // Les anciennes limites absolues sont ignorées : le Digest calcule
+            // ses budgets depuis les capacités et ratios du profil.
+            profile.legacy_max_output_tokens = None;
+            profile.max_context_tokens = max_context_tokens.or(profile.max_context_tokens);
+            profile.max_supported_output_tokens = max_supported_output_tokens
+                .or(profile.max_supported_output_tokens);
             profile.temperature = temperature;
             let profile_id = profile.id.clone();
             registry.upsert(profile)?;
@@ -4794,40 +6672,307 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
             if default {
                 save_defaults(&defaults_path, &defaults)?;
             }
-            emit(json, &serde_json::json!({
-                "status": "saved",
-                "config": path.display().to_string(),
-                "registry": registry,
-                "defaults": defaults.values,
-            }))?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status": "saved",
+                    "config": path.display().to_string(),
+                    "registry": registry,
+                    "defaults": defaults.values,
+                }),
+            )?;
         }
         ProviderConfigCommand::Remove { id } => {
             registry.remove(&id)?;
             defaults.remove_value("digest.provider", &id);
             save_provider_registry(&path, &registry)?;
             save_defaults(&defaults_path, &defaults)?;
-            emit(json, &serde_json::json!({"status":"removed", "id":id, "registry":registry, "defaults":defaults.values}))?;
+            emit(
+                json,
+                &serde_json::json!({"status":"removed", "id":id, "registry":registry, "defaults":defaults.values}),
+            )?;
         }
         ProviderConfigCommand::Use { id } => {
             registry.set_default(&id)?;
             defaults.set("digest.provider", &id)?;
             save_provider_registry(&path, &registry)?;
             save_defaults(&defaults_path, &defaults)?;
-            emit(json, &serde_json::json!({"status":"selected", "default_provider":id, "registry":registry, "defaults":defaults.values}))?;
+            emit(
+                json,
+                &serde_json::json!({"status":"selected", "default_provider":id, "registry":registry, "defaults":defaults.values}),
+            )?;
+        }
+        ProviderConfigCommand::SetFallbacks { id, fallback_profiles } => {
+            let profile = registry
+                .providers
+                .iter_mut()
+                .find(|profile| profile.id == id)
+                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+            profile.fallback_profiles = fallback_profiles;
+            registry.validate().context("validation de la chaîne fallback")?;
+            save_provider_registry(&path, &registry)?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status": "fallbacks_saved",
+                    "profile": id,
+                    "fallback_profiles": registry.get(&id).map(|profile| profile.fallback_profiles.clone()).unwrap_or_default(),
+                    "registry": registry,
+                }),
+            )?;
+        }
+        ProviderConfigCommand::SetContextLimit { id, tokens } => {
+            let profile = registry
+                .providers
+                .iter_mut()
+                .find(|profile| profile.id == id)
+                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+            profile.max_context_tokens = tokens;
+            registry
+                .validate()
+                .context("validation de la limite de contexte et des chaînes fallback")?;
+            save_provider_registry(&path, &registry)?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status": "context_limit_saved",
+                    "profile": id,
+                    "max_context_tokens": tokens,
+                    "registry": registry,
+                }),
+            )?;
+        }
+        ProviderConfigCommand::SetModelLimits {
+            id,
+            max_context_tokens,
+            max_output_capacity_tokens,
+        } => {
+            if max_context_tokens.is_none() && max_output_capacity_tokens.is_none() {
+                bail!("indique au moins une capacité à modifier");
+            }
+            let profile = registry
+                .providers
+                .iter_mut()
+                .find(|profile| profile.id == id)
+                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+            if let Some(context) = max_context_tokens {
+                profile.max_context_tokens = Some(context);
+            }
+            if let Some(output) = max_output_capacity_tokens {
+                profile.max_supported_output_tokens = Some(output);
+            }
+            // Supprime le plafond absolu historique lors de la migration du profil.
+            profile.legacy_max_output_tokens = None;
+            profile.validate().context("validation des capacités du modèle")?;
+            registry.validate().context("validation du registre fournisseurs")?;
+            save_provider_registry(&path, &registry)?;
+            let updated = registry.get(&id).context("profil mis à jour introuvable")?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status": "model_limits_saved",
+                    "profile": id,
+                    "max_context_tokens": updated.max_context_tokens,
+                    "max_supported_output_tokens": updated.max_supported_output_tokens,
+                    "digest_token_budgets": updated.digest_token_budgets().ok(),
+                    "registry": registry,
+                }),
+            )?;
+        }
+        ProviderConfigCommand::SetDigestRatios {
+            id,
+            context_overhead_divisor,
+            single_shot_input_context_divisor,
+            single_shot_output_capacity_divisor,
+            single_shot_output_compression_divisor,
+            map_input_context_divisor,
+            map_overlap_divisor,
+            map_output_capacity_divisor,
+            reduce_input_context_divisor,
+            reduce_output_capacity_divisor,
+            reduce_output_group_balance_divisor,
+            reduce_fan_in_divisor,
+            output_escalation_multiplier,
+            tokens_per_byte_numerator,
+            tokens_per_byte_denominator,
+        } => {
+            let changes = [
+                context_overhead_divisor,
+                single_shot_input_context_divisor,
+                single_shot_output_capacity_divisor,
+                single_shot_output_compression_divisor,
+                map_input_context_divisor,
+                map_overlap_divisor,
+                map_output_capacity_divisor,
+                reduce_input_context_divisor,
+                reduce_output_capacity_divisor,
+                reduce_output_group_balance_divisor,
+                reduce_fan_in_divisor,
+                output_escalation_multiplier,
+                tokens_per_byte_numerator,
+                tokens_per_byte_denominator,
+            ];
+            if changes.into_iter().all(|value| value.is_none()) {
+                bail!("indique au moins un ratio Digest à modifier");
+            }
+            let profile = registry
+                .providers
+                .iter_mut()
+                .find(|profile| profile.id == id)
+                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+            let ratios = &mut profile.digest_budget_ratios;
+            if let Some(value) = context_overhead_divisor { ratios.context_overhead_divisor = value; }
+            if let Some(value) = single_shot_input_context_divisor { ratios.single_shot_input_context_divisor = value; }
+            if let Some(value) = single_shot_output_capacity_divisor { ratios.single_shot_output_capacity_divisor = value; }
+            if let Some(value) = single_shot_output_compression_divisor { ratios.single_shot_output_compression_divisor = value; }
+            if let Some(value) = map_input_context_divisor { ratios.map_input_context_divisor = value; }
+            if let Some(value) = map_overlap_divisor { ratios.map_overlap_divisor = value; }
+            if let Some(value) = map_output_capacity_divisor { ratios.map_output_capacity_divisor = value; }
+            if let Some(value) = reduce_input_context_divisor { ratios.reduce_input_context_divisor = value; }
+            if let Some(value) = reduce_output_capacity_divisor { ratios.reduce_output_capacity_divisor = value; }
+            if let Some(value) = reduce_output_group_balance_divisor { ratios.reduce_output_group_balance_divisor = value; }
+            if let Some(value) = reduce_fan_in_divisor { ratios.reduce_fan_in_divisor = value; }
+            if let Some(value) = output_escalation_multiplier { ratios.output_escalation_multiplier = value; }
+            if let Some(value) = tokens_per_byte_numerator { ratios.tokens_per_byte_numerator = value; }
+            if let Some(value) = tokens_per_byte_denominator { ratios.tokens_per_byte_denominator = value; }
+            ratios.validate().context("validation des ratios Digest")?;
+            registry.validate().context("validation du registre fournisseurs")?;
+            save_provider_registry(&path, &registry)?;
+            let updated = registry.get(&id).context("profil mis à jour introuvable")?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status": "digest_ratios_saved",
+                    "profile": id,
+                    "digest_budget_ratios": updated.digest_budget_ratios,
+                    "digest_token_budgets": updated.digest_token_budgets().ok(),
+                    "registry": registry,
+                }),
+            )?;
+        }
+        ProviderConfigCommand::SetRuntime {
+            id,
+            rpm,
+            tpm,
+            concurrency,
+            cooldown_base_seconds,
+            cooldown_max_seconds,
+            clear_rpm,
+            clear_tpm,
+        } => {
+            if rpm.is_none()
+                && tpm.is_none()
+                && concurrency.is_none()
+                && cooldown_base_seconds.is_none()
+                && cooldown_max_seconds.is_none()
+                && !clear_rpm
+                && !clear_tpm
+            {
+                bail!("indique au moins une limite runtime à modifier");
+            }
+            if (clear_rpm && rpm.is_some()) || (clear_tpm && tpm.is_some()) {
+                bail!("une limite ne peut pas être définie et effacée dans la même commande");
+            }
+            let profile = registry
+                .providers
+                .iter_mut()
+                .find(|profile| profile.id == id)
+                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+            let mut runtime = profile.runtime.clone();
+            if clear_rpm {
+                runtime.max_requests_per_minute = None;
+            }
+            if clear_tpm {
+                runtime.max_tokens_per_minute = None;
+            }
+            if let Some(value) = rpm {
+                runtime.max_requests_per_minute = Some(value);
+            }
+            if let Some(value) = tpm {
+                runtime.max_tokens_per_minute = Some(value);
+            }
+            if let Some(value) = concurrency {
+                runtime.max_concurrent_requests = value;
+            }
+            if let Some(value) = cooldown_base_seconds {
+                runtime.cooldown_base_seconds = value;
+            }
+            if let Some(value) = cooldown_max_seconds {
+                runtime.cooldown_max_seconds = value;
+            }
+            runtime.validate().context("validation des limites runtime")?;
+            profile.runtime = runtime.clone();
+            registry.validate().context("validation du registre fournisseurs")?;
+            save_provider_registry(&path, &registry)?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status": "runtime_saved",
+                    "profile": id,
+                    "runtime": runtime,
+                    "registry": registry,
+                }),
+            )?;
         }
         ProviderConfigCommand::SetCredential { id } => {
             if registry.get(&id).is_none() {
-                bail!("profil fournisseur `{id}` introuvable ; ajoute-le avec `nemo config providers add`");
+                bail!(
+                    "profil fournisseur `{id}` introuvable ; ajoute-le avec `nemo config providers add`"
+                );
             }
             prompt_and_store_provider_credential(&id)?;
-            emit(json, &serde_json::json!({"status":"credential_saved", "profile":id, "storage":"system_keyring"}))?;
+            emit(
+                json,
+                &serde_json::json!({"status":"credential_saved", "profile":id, "storage":"system_keyring"}),
+            )?;
+        }
+        ProviderConfigCommand::CredentialStatus { id } => {
+            let profile = registry
+                .get(&id)
+                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+            let inspection = inspect_provider_credential(profile);
+            if json {
+                emit(true, &inspection)?;
+            } else {
+                println!("Profil : {id}");
+                match inspection.keyring {
+                    nemo_llm::CredentialKeyringStatus::Present => {
+                        println!("Trousseau : entrée trouvée et relue")
+                    }
+                    nemo_llm::CredentialKeyringStatus::Missing => {
+                        println!("Trousseau : backend accessible, aucune entrée pour ce profil")
+                    }
+                    nemo_llm::CredentialKeyringStatus::Unavailable => {
+                        println!("Trousseau : indisponible")
+                    }
+                }
+                match inspection.source {
+                    nemo_llm::CredentialSource::SystemKeyring => {
+                        println!("Source effective : trousseau système")
+                    }
+                    nemo_llm::CredentialSource::Environment => println!(
+                        "Source effective : variable d'environnement {}",
+                        inspection.environment_variable.as_deref().unwrap_or("(non précisée)")
+                    ),
+                    nemo_llm::CredentialSource::None => {
+                        println!("Source effective : aucun identifiant disponible")
+                    }
+                }
+                if let Some(error) = inspection.keyring_error.as_deref() {
+                    println!("Diagnostic Secret Service : {error}");
+                }
+                println!("Valeur du secret : jamais affichée");
+            }
         }
         ProviderConfigCommand::RemoveCredential { id } => {
             let removed = delete_provider_credential(&id)?;
-            emit(json, &serde_json::json!({
-                "status": if removed { "credential_removed" } else { "credential_not_found" },
-                "profile": id,
-            }))?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status": if removed { "credential_removed" } else { "credential_not_found" },
+                    "profile": id,
+                }),
+            )?;
         }
     }
     Ok(())
@@ -4887,10 +7032,14 @@ fn run_setup_with_config_directory(
     let has_config = vault_config_file_exists(&vault_path)?;
     if interactive {
         println!("Bienvenue dans la configuration de Nemo.");
-        println!("Le vault est nécessaire. Un fournisseur IA est facultatif : seuls les digests nécessitent un modèle configuré.");
+        println!(
+            "Le vault est nécessaire. Un fournisseur IA est facultatif : seuls les digests nécessitent un modèle configuré."
+        );
     }
     if has_config && args.timezone.is_some() {
-        bail!("le fuseau d'un vault existant est conservé ; `setup --timezone` ne modifie que les nouveaux vaults");
+        bail!(
+            "le fuseau d'un vault existant est conservé ; `setup --timezone` ne modifie que les nouveaux vaults"
+        );
     }
     let timezone = if has_config {
         None
@@ -4899,14 +7048,21 @@ fn run_setup_with_config_directory(
         Some(timezone.trim().to_owned())
     } else if interactive {
         println!("\nÉtape 1/3 — Fuseau horaire");
-        println!("Le fuseau sert à afficher les dates et à déterminer le jour local. Il reste propre à ce vault.");
+        println!(
+            "Le fuseau sert à afficher les dates et à déterminer le jour local. Il reste propre à ce vault."
+        );
         Some(prompt_timezone(nemo_app::DEFAULT_TIMEZONE)?)
     } else {
         Some(nemo_app::DEFAULT_TIMEZONE.to_owned())
     };
 
-    let allow_non_empty_directory = if !has_config && interactive && directory_has_entries(&vault_path)? {
-        println!("\nLe dossier existe déjà et contient des fichiers, mais ce n'est pas encore un vault Nemo.");
+    let allow_non_empty_directory = if !has_config
+        && interactive
+        && directory_has_entries(&vault_path)?
+    {
+        println!(
+            "\nLe dossier existe déjà et contient des fichiers, mais ce n'est pas encore un vault Nemo."
+        );
         prompt_yes_no("Ajouter la structure Nemo sans supprimer les fichiers existants ?")?
     } else {
         false
@@ -4916,7 +7072,8 @@ fn run_setup_with_config_directory(
         timezone.as_deref().unwrap_or(nemo_app::DEFAULT_TIMEZONE),
         allow_non_empty_directory,
     )?;
-    let absolute_vault_path = vault_path.canonicalize()
+    let absolute_vault_path = vault_path
+        .canonicalize()
         .with_context(|| format!("résolution du chemin du vault {}", vault_path.display()))?;
     let defaults_path = config_directory.join("defaults.toml");
     let mut defaults = load_defaults(&defaults_path)?;
@@ -4934,7 +7091,11 @@ fn run_setup_with_config_directory(
         for profile in &registry.providers {
             let marker = if registry.default_provider.as_deref() == Some(profile.id.as_str())
                 || defaults.values.get("digest.provider").is_some_and(|value| value == &profile.id)
-            { " [défaut]" } else { "" };
+            {
+                " [défaut]"
+            } else {
+                ""
+            };
             println!("  {} — {} — {}{}", profile.id, profile.kind.as_str(), profile.model, marker);
         }
     }
@@ -4943,11 +7104,20 @@ fn run_setup_with_config_directory(
         let parsed = ProviderKind::from_str(kind).context("type de fournisseur invalide")?;
         let id = args.provider_id.clone().unwrap_or_else(|| format!("{}-main", parsed.as_str()));
         let model = args.model.clone().context("--model est requis avec --provider")?;
-        let credential_env = args.api_key_env.clone().or_else(|| default_credential_env(parsed).map(str::to_owned));
-        Some(SetupProviderOptions { id, kind: parsed, model, base_url: args.base_url.clone(), credential_env })
+        let credential_env =
+            args.api_key_env.clone().or_else(|| default_credential_env(parsed).map(str::to_owned));
+        Some(SetupProviderOptions {
+            id,
+            kind: parsed,
+            model,
+            base_url: args.base_url.clone(),
+            credential_env,
+        })
     } else if interactive && !args.skip_provider {
         println!("\nÉtape 2/3 — Fournisseur IA (facultatif)");
-        println!("La gestion du vault, l'import, la recherche, la transcription locale et les quiz déterministes fonctionnent sans API IA. Un fournisseur est nécessaire pour générer des digests.");
+        println!(
+            "La gestion du vault, l'import, la recherche, la transcription locale et les quiz déterministes fonctionnent sans API IA. Un fournisseur est nécessaire pour générer des digests."
+        );
         if prompt_yes_no("Configurer un fournisseur IA maintenant ?")? {
             Some(prompt_provider_profile()?)
         } else {
@@ -4967,7 +7137,8 @@ fn run_setup_with_config_directory(
                     "Définir `{}` comme fournisseur par défaut des digests ?",
                     options.id
                 ))?);
-        let profile = configure_setup_provider(&mut registry, &mut defaults, options, make_default)?;
+        let profile =
+            configure_setup_provider(&mut registry, &mut defaults, options, make_default)?;
         save_provider_registry(&providers_path, &registry)?;
         if make_default {
             save_defaults(&defaults_path, &defaults)?;
@@ -4986,50 +7157,78 @@ fn run_setup_with_config_directory(
 
     let doctor = app.doctor(false);
     if doctor.has_errors() {
-        bail!("la configuration du vault a été créée, mais `doctor` a détecté une erreur bloquante ; exécute `nemo doctor` pour le détail");
+        bail!(
+            "la configuration du vault a été créée, mais `doctor` a détecté une erreur bloquante ; exécute `nemo doctor` pour le détail"
+        );
     }
 
-    let environment_credential_available = configured_profile.as_ref()
+    let environment_credential_available = configured_profile
+        .as_ref()
         .and_then(|profile| profile.credential_env.as_deref())
         .map(credential_env_available);
     if json {
-        emit(true, &serde_json::json!({
-            "status": "configured",
-            "vault": app.vault().root().display().to_string(),
-            "timezone": app.config().timezone,
-            "database": app.vault().database_path().display().to_string(),
-            "provider": configured_profile,
-            "environment_credential_available": environment_credential_available,
-            "credential_stored_in_keyring": credential_stored_in_keyring,
-            "default_provider": registry.default_provider,
-            "doctor": doctor,
-        }))?;
+        emit(
+            true,
+            &serde_json::json!({
+                "status": "configured",
+                "vault": app.vault().root().display().to_string(),
+                "timezone": app.config().timezone,
+                "database": app.vault().database_path().display().to_string(),
+                "provider": configured_profile,
+                "environment_credential_available": environment_credential_available,
+                "credential_stored_in_keyring": credential_stored_in_keyring,
+                "default_provider": registry.default_provider,
+                "doctor": doctor,
+            }),
+        )?;
     } else {
         println!("\nÉtape 3/3 — Vérification");
         println!("Vault : {}", app.vault().root().display());
         println!("Fuseau : {}", app.config().timezone);
         println!("Base SQLite : {}", app.vault().database_path().display());
         if let Some(profile) = configured_profile {
-            println!("Fournisseur : {} · {} · modèle {}", profile.id, profile.kind.as_str(), profile.model);
+            println!(
+                "Fournisseur : {} · {} · modèle {}",
+                profile.id,
+                profile.kind.as_str(),
+                profile.model
+            );
             if credential_stored_in_keyring {
-                println!("Clé API : identifiant enregistré dans le trousseau système (valeur masquée)");
+                println!(
+                    "Clé API : identifiant enregistré dans le trousseau système (valeur masquée)"
+                );
             } else if profile.kind.requires_api_credential() || profile.credential_env.is_some() {
                 if let Some(variable) = profile.credential_env.as_deref() {
                     if std::env::var_os(variable).is_some_and(|value| !value.is_empty()) {
-                        println!("Clé API : trousseau système prioritaire ; variable {variable} disponible en repli (valeur masquée)");
+                        println!(
+                            "Clé API : trousseau système prioritaire ; variable {variable} disponible en repli (valeur masquée)"
+                        );
                     } else {
-                        println!("Clé API : trousseau système à configurer avec `nemo config providers set-credential {}` ou variable {variable} en repli.", profile.id);
+                        println!(
+                            "Clé API : trousseau système à configurer avec `nemo config providers set-credential {}` ou variable {variable} en repli.",
+                            profile.id
+                        );
                     }
                 } else {
-                    println!("Clé API : trousseau système à configurer avec `nemo config providers set-credential {}` (ou ajoute une variable avec --api-key-env).", profile.id);
+                    println!(
+                        "Clé API : trousseau système à configurer avec `nemo config providers set-credential {}` (ou ajoute une variable avec --api-key-env).",
+                        profile.id
+                    );
                 }
             } else {
-                println!("Clé API : facultative pour ce type de profil ; si configurée, le trousseau système est prioritaire.");
+                println!(
+                    "Clé API : facultative pour ce type de profil ; si configurée, le trousseau système est prioritaire."
+                );
             }
         } else if registry.providers.is_empty() {
-            println!("Fournisseur IA : non configuré (facultatif ; les fonctions locales restent disponibles).");
+            println!(
+                "Fournisseur IA : non configuré (facultatif ; les fonctions locales restent disponibles)."
+            );
         } else {
-            println!("Fournisseur IA : {} profil(s) déjà configuré(s), configuration conservée.", registry.providers.len());
+            println!(
+                "Fournisseur IA : {} profil(s) déjà configuré(s), configuration conservée.",
+                registry.providers.len()
+            );
         }
         for check in &doctor.checks {
             let marker = match check.status {
@@ -5041,13 +7240,17 @@ fn run_setup_with_config_directory(
             println!("[{marker}] {}: {}", check.name, check.detail);
         }
         println!("\nConfiguration terminée. Lance `nemo doctor` pour relancer le diagnostic.");
-        println!("Aide : `nemo --help` · fournisseurs : `nemo config providers list` · configuration : `nemo config show`");
+        println!(
+            "Aide : `nemo --help` · fournisseurs : `nemo config providers list` · configuration : `nemo config show`"
+        );
     }
     Ok(())
 }
 
 fn validate_setup_timezone(value: &str) -> Result<()> {
-    value.trim().parse::<chrono_tz::Tz>()
+    value
+        .trim()
+        .parse::<chrono_tz::Tz>()
         .map(|_| ())
         .with_context(|| format!("fuseau horaire IANA inconnu : `{}`", value.trim()))
 }
@@ -5060,12 +7263,19 @@ fn prompt_timezone(default: &str) -> Result<String> {
     prompt_timezone_from(&mut input, &mut output, default)
 }
 
-fn prompt_timezone_from<R: BufRead, W: Write>(input: &mut R, output: &mut W, default: &str) -> Result<String> {
+fn prompt_timezone_from<R: BufRead, W: Write>(
+    input: &mut R,
+    output: &mut W,
+    default: &str,
+) -> Result<String> {
     loop {
         let value = prompt_line_default_from(input, output, "Fuseau IANA", default)?;
         match validate_setup_timezone(&value) {
             Ok(()) => return Ok(value.trim().to_owned()),
-            Err(error) => writeln!(output, "{error:#}. Réessaie avec un fuseau IANA, par exemple Africa/Porto-Novo.")?,
+            Err(error) => writeln!(
+                output,
+                "{error:#}. Réessaie avec un fuseau IANA, par exemple Africa/Porto-Novo."
+            )?,
         }
     }
 }
@@ -5075,7 +7285,8 @@ fn credential_env_available(name: &str) -> bool {
 }
 
 fn provider_kind_from_setup_choice(value: &str) -> Option<ProviderKind> {
-    SETUP_PROVIDER_CHOICES.iter()
+    SETUP_PROVIDER_CHOICES
+        .iter()
         .find(|(number, _, _)| *number == value.trim())
         .map(|(_, _, kind)| *kind)
 }
@@ -5090,7 +7301,9 @@ fn vault_config_file_exists(path: &Path) -> Result<bool> {
         }
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error).with_context(|| format!("inspection du vault {}", path.display())),
+        Err(error) => {
+            return Err(error).with_context(|| format!("inspection du vault {}", path.display()));
+        }
     }
     let config = path.join("nemo-vault.toml");
     match fs::symlink_metadata(&config) {
@@ -5111,18 +7324,30 @@ fn directory_has_entries(path: &Path) -> Result<bool> {
     }
 }
 
-fn ensure_setup_vault(path: &Path, timezone: &str, allow_non_empty_directory: bool) -> Result<NemoApp> {
+fn ensure_setup_vault(
+    path: &Path,
+    timezone: &str,
+    allow_non_empty_directory: bool,
+) -> Result<NemoApp> {
     if path.join(".nemo-restore-in-progress").exists() {
-        bail!("ce dossier contient un marqueur de restauration incomplète et ne peut pas être configuré : {}", path.display());
+        bail!(
+            "ce dossier contient un marqueur de restauration incomplète et ne peut pas être configuré : {}",
+            path.display()
+        );
     }
     if vault_config_file_exists(path)? {
-        return NemoApp::open(path).with_context(|| format!("ouverture du vault existant {}", path.display()));
+        return NemoApp::open(path)
+            .with_context(|| format!("ouverture du vault existant {}", path.display()));
     }
     if directory_has_entries(path)? && !allow_non_empty_directory {
-        bail!("le dossier {} existe et n'est pas vide, mais ne contient pas de vault Nemo ; confirme son initialisation interactive ou choisis un nouveau chemin", path.display());
+        bail!(
+            "le dossier {} existe et n'est pas vide, mais ne contient pas de vault Nemo ; confirme son initialisation interactive ou choisis un nouveau chemin",
+            path.display()
+        );
     }
     validate_setup_timezone(timezone)?;
-    NemoApp::initialize(path, Some(timezone)).with_context(|| format!("initialisation du vault {}", path.display()))
+    NemoApp::initialize(path, Some(timezone))
+        .with_context(|| format!("initialisation du vault {}", path.display()))
 }
 
 fn default_credential_env(kind: ProviderKind) -> Option<&'static str> {
@@ -5142,7 +7367,10 @@ fn prompt_provider_profile() -> Result<SetupProviderOptions> {
     prompt_provider_profile_from(&mut input, &mut output)
 }
 
-fn prompt_provider_profile_from<R: BufRead, W: Write>(input: &mut R, output: &mut W) -> Result<SetupProviderOptions> {
+fn prompt_provider_profile_from<R: BufRead, W: Write>(
+    input: &mut R,
+    output: &mut W,
+) -> Result<SetupProviderOptions> {
     writeln!(output, "Choisis le fournisseur :")?;
     for (number, label, _) in SETUP_PROVIDER_CHOICES {
         writeln!(output, "  {number}. {label}")?;
@@ -5156,9 +7384,17 @@ fn prompt_provider_profile_from<R: BufRead, W: Write>(input: &mut R, output: &mu
     };
     let default_id = format!("{}-main", kind.as_str());
     let id = prompt_line_default_from(input, output, "Identifiant local du profil", &default_id)?;
-    let model = prompt_required_line_from(input, output, "Nom exact du modèle (voir la documentation du fournisseur)")?;
+    let model = prompt_required_line_from(
+        input,
+        output,
+        "Nom exact du modèle (voir la documentation du fournisseur)",
+    )?;
     let default_base = kind.default_base_url();
-    let base = prompt_line_from(input, output, &format!("URL personnalisée (Entrée = {default_base}) > "))?;
+    let base = prompt_line_from(
+        input,
+        output,
+        &format!("URL personnalisée (Entrée = {default_base}) > "),
+    )?;
     let base_url = (!base.is_empty()).then_some(base);
     let credential_default = default_credential_env(kind).unwrap_or("");
     let credential_prompt = if credential_default.is_empty() {
@@ -5166,7 +7402,8 @@ fn prompt_provider_profile_from<R: BufRead, W: Write>(input: &mut R, output: &mu
     } else {
         "Nom de variable d'environnement contenant la clé API (pas la clé elle-même)"
     };
-    let credential = prompt_line_default_from(input, output, credential_prompt, credential_default)?;
+    let credential =
+        prompt_line_default_from(input, output, credential_prompt, credential_default)?;
     let credential_env = (!credential.is_empty()).then_some(credential);
     Ok(SetupProviderOptions { id, kind, model, base_url, credential_env })
 }
@@ -5176,7 +7413,12 @@ fn prompt_line_default(prompt: &str, default: &str) -> Result<String> {
     Ok(if answer.is_empty() { default.to_owned() } else { answer })
 }
 
-fn prompt_line_default_from<R: BufRead, W: Write>(input: &mut R, output: &mut W, prompt: &str, default: &str) -> Result<String> {
+fn prompt_line_default_from<R: BufRead, W: Write>(
+    input: &mut R,
+    output: &mut W,
+    prompt: &str,
+    default: &str,
+) -> Result<String> {
     let answer = prompt_line_from(input, output, &format!("{prompt} [{default}] > "))?;
     Ok(if answer.is_empty() { default.to_owned() } else { answer })
 }
@@ -5191,7 +7433,11 @@ fn prompt_required_line(prompt: &str) -> Result<String> {
     }
 }
 
-fn prompt_required_line_from<R: BufRead, W: Write>(input: &mut R, output: &mut W, prompt: &str) -> Result<String> {
+fn prompt_required_line_from<R: BufRead, W: Write>(
+    input: &mut R,
+    output: &mut W,
+    prompt: &str,
+) -> Result<String> {
     loop {
         let answer = prompt_line_from(input, output, &format!("{prompt} > "))?;
         if !answer.trim().is_empty() {
@@ -5210,11 +7456,17 @@ fn configure_setup_provider(
     let mut profile = ProviderProfile::new(options.id, options.kind, options.model);
     profile.base_url = options.base_url;
     profile.credential_env = options.credential_env;
-    profile.validate().context("profil fournisseur invalide ; aucune configuration n'a été écrite")?;
+    profile
+        .validate()
+        .context("profil fournisseur invalide ; aucune configuration n'a été écrite")?;
     registry.upsert(profile.clone()).context("impossible d'ajouter le profil fournisseur")?;
     if make_default {
-        registry.set_default(&profile.id).context("impossible de sélectionner le fournisseur par défaut")?;
-        defaults.set("digest.provider", &profile.id).context("impossible de définir le fournisseur par défaut des digests")?;
+        registry
+            .set_default(&profile.id)
+            .context("impossible de sélectionner le fournisseur par défaut")?;
+        defaults
+            .set("digest.provider", &profile.id)
+            .context("impossible de définir le fournisseur par défaut des digests")?;
     }
     Ok(profile)
 }
@@ -5334,7 +7586,10 @@ fn read_pdf_theme_file(path: &Path) -> Result<PdfTheme> {
     let metadata = fs::symlink_metadata(path)
         .with_context(|| format!("lecture des métadonnées du thème PDF {}", path.display()))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        bail!("le thème PDF doit être un fichier régulier, pas un lien symbolique : {}", path.display());
+        bail!(
+            "le thème PDF doit être un fichier régulier, pas un lien symbolique : {}",
+            path.display()
+        );
     }
     if metadata.len() > MAX_THEME_TOML_BYTES as u64 {
         bail!("le thème PDF dépasse la limite de {MAX_THEME_TOML_BYTES} octets");
@@ -5347,28 +7602,41 @@ fn read_pdf_theme_file(path: &Path) -> Result<PdfTheme> {
 
 /// Lit un payload JSON de question sans suivre les liens symboliques et avec une taille bornée.
 fn read_question_payload(path: &Path) -> Result<QuestionPayload> {
-    let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("lecture des métadonnées du fichier question {}", path.display()))?;
+    let metadata = fs::symlink_metadata(path).with_context(|| {
+        format!("lecture des métadonnées du fichier question {}", path.display())
+    })?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        bail!("le fichier question doit être un fichier régulier, pas un lien symbolique : {}", path.display());
+        bail!(
+            "le fichier question doit être un fichier régulier, pas un lien symbolique : {}",
+            path.display()
+        );
     }
     if metadata.len() > MAX_QUESTION_INPUT_BYTES {
         bail!("le fichier question dépasse la limite de {MAX_QUESTION_INPUT_BYTES} octets");
     }
     let bytes = fs::read(path)
         .with_context(|| format!("lecture du fichier question {}", path.display()))?;
-    let actual_size = u64::try_from(bytes.len()).context("taille du fichier question hors limites")?;
+    let actual_size =
+        u64::try_from(bytes.len()).context("taille du fichier question hors limites")?;
     if actual_size > MAX_QUESTION_INPUT_BYTES {
         bail!("le fichier question dépasse la limite de {MAX_QUESTION_INPUT_BYTES} octets");
     }
-    let input: QuestionInputFile = serde_json::from_slice(&bytes)
-        .with_context(|| format!("le fichier question {} doit respecter le contrat JSON", path.display()))?;
+    let input: QuestionInputFile = serde_json::from_slice(&bytes).with_context(|| {
+        format!("le fichier question {} doit respecter le contrat JSON", path.display())
+    })?;
     input.into_payload()
 }
 
 fn print_question_details(details: &nemo_app::QuestionDetails) {
     let question = &details.question;
-    print!("{}", pretty::heading(&format!("Question {} — {}", question.id.short_ref(), question.question_type)));
+    print!(
+        "{}",
+        pretty::heading(&format!(
+            "Question {} — {}",
+            question.id.short_ref(),
+            question.question_type
+        ))
+    );
     print!("{}", pretty::label_value("Cours", &question.course_id.short_ref()));
     print!("{}", pretty::label_value("État", &question.state.to_string()));
     if let Some(active_id) = question.active_version_id {
@@ -5386,11 +7654,14 @@ fn print_question_versions(versions: &[nemo_app::QuestionVersion]) {
     }
     for version in versions {
         println!();
-        print!("{}", pretty::heading(&format!(
-            "Version v{} — {}",
-            version.version_no,
-            version.id.short_ref(),
-        )));
+        print!(
+            "{}",
+            pretty::heading(&format!(
+                "Version v{} — {}",
+                version.version_no,
+                version.id.short_ref(),
+            ))
+        );
         print!("{}", pretty::label_value("État", &version.state.to_string()));
         print!("{}", pretty::label_value("Créée le", &version.created_at.to_string()));
         if let Some(approved_at) = version.approved_at.as_ref() {
@@ -5402,10 +7673,19 @@ fn print_question_versions(versions: &[nemo_app::QuestionVersion]) {
             println!("  {}. {} {}", option.key, option.text, marker);
         }
         print!("{}", pretty::label_value("Explication", &version.payload.explanation));
-        print!("{}", pretty::label_value(
-            "Notions",
-            &version.payload.topic_ids.iter().map(|id| id.short_ref()).collect::<Vec<_>>().join(", "),
-        ));
+        print!(
+            "{}",
+            pretty::label_value(
+                "Notions",
+                &version
+                    .payload
+                    .topic_ids
+                    .iter()
+                    .map(|id| id.short_ref())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
+        );
         println!("{}", pretty::heading("Preuves"));
         for proof in &version.payload.evidence {
             let location = match (proof.page_number, proof.start_ms, proof.end_ms) {
@@ -5430,7 +7710,10 @@ fn read_lexicon_file(path: &Path) -> Result<Vec<String>> {
     let metadata = fs::symlink_metadata(path)
         .with_context(|| format!("lecture des métadonnées du lexique {}", path.display()))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        bail!("le lexique doit être un fichier régulier, pas un lien symbolique : {}", path.display());
+        bail!(
+            "le lexique doit être un fichier régulier, pas un lien symbolique : {}",
+            path.display()
+        );
     }
     if metadata.len() > MAX_LEXICON_FILE_BYTES {
         bail!("le lexique dépasse la limite de {MAX_LEXICON_FILE_BYTES} octets");
@@ -5472,26 +7755,37 @@ fn parse_lexicon_contents(content: &str) -> Result<Vec<String>> {
     Ok(terms)
 }
 
-
 #[cfg(test)]
 mod tests {
     use clap::Parser;
-    use std::ffi::OsString;
     use nemo_app::{QuestionEvidence, QuestionOption, QuestionType};
     use nemo_domain::{MaterialId, TopicId};
     use nemo_llm::ProviderRegistry;
+    use std::ffi::OsString;
 
     use super::{Cli, PdfTheme, ProviderKind, ProviderProfile};
 
     #[test]
-    fn setup_command_parses_interactive_and_explicit_provider_options() -> Result<(), Box<dyn std::error::Error>> {
+    fn setup_command_parses_interactive_and_explicit_provider_options()
+    -> Result<(), Box<dyn std::error::Error>> {
         let interactive = Cli::try_parse_from(["nemo", "setup"])?;
         assert!(matches!(interactive.command, super::Command::Setup(_)));
 
         let configured = Cli::try_parse_from([
-            "nemo", "--no-interactive", "--vault", "/tmp/nemo-vault", "setup",
-            "--timezone", "Africa/Porto-Novo", "--provider", "openai", "--model", "model-x",
-            "--api-key-env", "OPENAI_API_KEY", "--default-provider",
+            "nemo",
+            "--no-interactive",
+            "--vault",
+            "/tmp/nemo-vault",
+            "setup",
+            "--timezone",
+            "Africa/Porto-Novo",
+            "--provider",
+            "openai",
+            "--model",
+            "model-x",
+            "--api-key-env",
+            "OPENAI_API_KEY",
+            "--default-provider",
         ])?;
         let super::Command::Setup(args) = configured.command else {
             return Err("commande setup attendue".into());
@@ -5501,7 +7795,18 @@ mod tests {
         assert_eq!(args.api_key_env.as_deref(), Some("OPENAI_API_KEY"));
         assert!(args.default_provider);
         assert!(Cli::try_parse_from(["nemo", "setup", "--provider", "openai"]).is_err());
-        assert!(Cli::try_parse_from(["nemo", "setup", "--skip-provider", "--provider", "openai", "--model", "x"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "nemo",
+                "setup",
+                "--skip-provider",
+                "--provider",
+                "openai",
+                "--model",
+                "x"
+            ])
+            .is_err()
+        );
         Ok(())
     }
 
@@ -5521,10 +7826,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let file_path = directory.path().join("report.txt");
         std::fs::write(&file_path, "rapport")?;
-        assert_eq!(
-            super::validate_open_target(&file_path)?,
-            std::fs::canonicalize(&file_path)?
-        );
+        assert_eq!(super::validate_open_target(&file_path)?, std::fs::canonicalize(&file_path)?);
         assert!(super::validate_open_target(directory.path()).is_err());
 
         #[cfg(unix)]
@@ -5538,7 +7840,8 @@ mod tests {
     }
 
     #[test]
-    fn history_passthrough_requires_separator_and_preserves_git_arguments() -> Result<(), Box<dyn std::error::Error>> {
+    fn history_passthrough_requires_separator_and_preserves_git_arguments()
+    -> Result<(), Box<dyn std::error::Error>> {
         let parsed = Cli::try_parse_from([
             "nemo",
             "history",
@@ -5570,7 +7873,8 @@ mod tests {
     }
 
     #[test]
-    fn history_high_level_commands_parse_with_expected_options() -> Result<(), Box<dyn std::error::Error>> {
+    fn history_high_level_commands_parse_with_expected_options()
+    -> Result<(), Box<dyn std::error::Error>> {
         let log = Cli::try_parse_from(["nemo", "history", "log", "--limit", "25"])?;
         assert!(matches!(
             log.command,
@@ -5609,7 +7913,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn history_passthrough_uses_vault_root_and_relays_git_exit_code() -> Result<(), Box<dyn std::error::Error>> {
+    fn history_passthrough_uses_vault_root_and_relays_git_exit_code()
+    -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::PermissionsExt;
 
         let directory = tempfile::tempdir()?;
@@ -5667,7 +7972,8 @@ mod tests {
     }
 
     #[test]
-    fn non_interactive_setup_creates_a_vault_without_requiring_an_ai_provider() -> Result<(), Box<dyn std::error::Error>> {
+    fn non_interactive_setup_creates_a_vault_without_requiring_an_ai_provider()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let vault_path = directory.path().join("vault");
         let config_directory = directory.path().join("config");
@@ -5685,7 +7991,8 @@ mod tests {
     }
 
     #[test]
-    fn non_interactive_setup_configures_local_provider_and_is_safe_to_rerun() -> Result<(), Box<dyn std::error::Error>> {
+    fn non_interactive_setup_configures_local_provider_and_is_safe_to_rerun()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let vault_path = directory.path().join("vault");
         let config_directory = directory.path().join("config");
@@ -5706,7 +8013,10 @@ mod tests {
         let defaults = super::load_defaults(&config_directory.join("defaults.toml"))?;
         assert_eq!(registry.providers.len(), 1);
         assert_eq!(registry.default_provider.as_deref(), Some("ollama-local"));
-        assert_eq!(defaults.values.get("digest.provider").map(String::as_str), Some("ollama-local"));
+        assert_eq!(
+            defaults.values.get("digest.provider").map(String::as_str),
+            Some("ollama-local")
+        );
 
         let mut rerun_args = empty_setup_args();
         rerun_args.skip_provider = true;
@@ -5724,7 +8034,8 @@ mod tests {
     }
 
     #[test]
-    fn setup_vault_creation_is_idempotent_and_preserves_existing_vaults() -> Result<(), Box<dyn std::error::Error>> {
+    fn setup_vault_creation_is_idempotent_and_preserves_existing_vaults()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let vault_path = directory.path().join("vault");
         let first = super::ensure_setup_vault(&vault_path, "Africa/Porto-Novo", false)?;
@@ -5738,7 +8049,8 @@ mod tests {
     }
 
     #[test]
-    fn setup_refuses_non_empty_non_vault_directories_without_confirmation() -> Result<(), Box<dyn std::error::Error>> {
+    fn setup_refuses_non_empty_non_vault_directories_without_confirmation()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let vault_path = directory.path().join("existing");
         std::fs::create_dir(&vault_path)?;
@@ -5753,10 +8065,15 @@ mod tests {
     }
 
     #[test]
-    fn setup_provider_configuration_preserves_existing_profiles_and_never_stores_secret_values() -> Result<(), Box<dyn std::error::Error>> {
+    fn setup_provider_configuration_preserves_existing_profiles_and_never_stores_secret_values()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut registry = ProviderRegistry::default();
         let mut defaults = nemo_llm::DefaultsRegistry::default();
-        let existing = ProviderProfile::new("ollama-local".to_owned(), ProviderKind::Ollama, "qwen-local".to_owned());
+        let existing = ProviderProfile::new(
+            "ollama-local".to_owned(),
+            ProviderKind::Ollama,
+            "qwen-local".to_owned(),
+        );
         registry.upsert(existing)?;
         registry.set_default("ollama-local")?;
         defaults.set("digest.provider", "ollama-local")?;
@@ -5775,7 +8092,10 @@ mod tests {
         )?;
         assert_eq!(registry.providers.len(), 2);
         assert_eq!(registry.default_provider.as_deref(), Some("ollama-local"));
-        assert_eq!(defaults.values.get("digest.provider").map(String::as_str), Some("ollama-local"));
+        assert_eq!(
+            defaults.values.get("digest.provider").map(String::as_str),
+            Some("ollama-local")
+        );
         assert_eq!(profile.credential_env.as_deref(), Some("OPENAI_API_KEY"));
         let serialized = toml::to_string(&registry)?;
         assert!(!serialized.contains("sk-secret"));
@@ -5784,7 +8104,8 @@ mod tests {
     }
 
     #[test]
-    fn setup_can_select_a_new_provider_as_default_for_the_digest() -> Result<(), Box<dyn std::error::Error>> {
+    fn setup_can_select_a_new_provider_as_default_for_the_digest()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut registry = ProviderRegistry::default();
         let mut defaults = nemo_llm::DefaultsRegistry::default();
         super::configure_setup_provider(
@@ -5805,23 +8126,27 @@ mod tests {
     }
 
     #[test]
-    fn setup_provider_configuration_rejects_invalid_profile_without_mutating_registries() -> Result<(), Box<dyn std::error::Error>> {
+    fn setup_provider_configuration_rejects_invalid_profile_without_mutating_registries()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut registry = ProviderRegistry::default();
         let mut defaults = nemo_llm::DefaultsRegistry::default();
         let before_registry = registry.clone();
         let before_defaults = defaults.clone();
-        assert!(super::configure_setup_provider(
-            &mut registry,
-            &mut defaults,
-            super::SetupProviderOptions {
-                id: "invalid id".to_owned(),
-                kind: ProviderKind::Gemini,
-                model: "model-x".to_owned(),
-                base_url: None,
-                credential_env: Some("INVALID-NAME".to_owned()),
-            },
-            true,
-        ).is_err());
+        assert!(
+            super::configure_setup_provider(
+                &mut registry,
+                &mut defaults,
+                super::SetupProviderOptions {
+                    id: "invalid id".to_owned(),
+                    kind: ProviderKind::Gemini,
+                    model: "model-x".to_owned(),
+                    base_url: None,
+                    credential_env: Some("INVALID-NAME".to_owned()),
+                },
+                true,
+            )
+            .is_err()
+        );
         assert_eq!(registry, before_registry);
         assert_eq!(defaults, before_defaults);
         Ok(())
@@ -5836,7 +8161,8 @@ mod tests {
     }
 
     #[test]
-    fn setup_interactive_provider_wizard_reprompts_and_uses_safe_defaults() -> Result<(), Box<dyn std::error::Error>> {
+    fn setup_interactive_provider_wizard_reprompts_and_uses_safe_defaults()
+    -> Result<(), Box<dyn std::error::Error>> {
         let scripted = "7\n5\n\n\nqwen-local\n\n\n";
         let mut input = std::io::Cursor::new(scripted.as_bytes());
         let mut output = Vec::new();
@@ -5853,7 +8179,8 @@ mod tests {
     }
 
     #[test]
-    fn setup_interactive_gemini_prompt_distinguishes_environment_name_from_api_key() -> Result<(), Box<dyn std::error::Error>> {
+    fn setup_interactive_gemini_prompt_distinguishes_environment_name_from_api_key()
+    -> Result<(), Box<dyn std::error::Error>> {
         let scripted = "2\n\ngemini-flash-latest\n\n\n";
         let mut input = std::io::Cursor::new(scripted.as_bytes());
         let mut output = Vec::new();
@@ -5868,14 +8195,13 @@ mod tests {
     }
 
     #[test]
-    fn setup_interactive_prompts_validate_timezone_and_retry_yes_no() -> Result<(), Box<dyn std::error::Error>> {
-        let mut timezone_input = std::io::Cursor::new("Mars/Olympus\nAfrica/Porto-Novo\n".as_bytes());
+    fn setup_interactive_prompts_validate_timezone_and_retry_yes_no()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut timezone_input =
+            std::io::Cursor::new("Mars/Olympus\nAfrica/Porto-Novo\n".as_bytes());
         let mut timezone_output = Vec::new();
-        let timezone = super::prompt_timezone_from(
-            &mut timezone_input,
-            &mut timezone_output,
-            "UTC",
-        )?;
+        let timezone =
+            super::prompt_timezone_from(&mut timezone_input, &mut timezone_output, "UTC")?;
         assert_eq!(timezone, "Africa/Porto-Novo");
         assert!(String::from_utf8(timezone_output)?.contains("fuseau horaire IANA inconnu"));
 
@@ -5917,7 +8243,10 @@ mod tests {
 
     #[test]
     fn setup_default_credential_environment_names_match_provider_families() {
-        assert_eq!(super::default_credential_env(ProviderKind::Anthropic), Some("ANTHROPIC_API_KEY"));
+        assert_eq!(
+            super::default_credential_env(ProviderKind::Anthropic),
+            Some("ANTHROPIC_API_KEY")
+        );
         assert_eq!(super::default_credential_env(ProviderKind::Gemini), Some("GEMINI_API_KEY"));
         assert_eq!(super::default_credential_env(ProviderKind::OpenAi), Some("OPENAI_API_KEY"));
         assert_eq!(super::default_credential_env(ProviderKind::Ollama), None);
@@ -5959,10 +8288,25 @@ mod tests {
     }
 
     #[test]
-    fn quiz_and_stats_commands_parse_the_phase_five_contract() -> Result<(), Box<dyn std::error::Error>> {
+    fn quiz_and_stats_commands_parse_the_phase_five_contract()
+    -> Result<(), Box<dyn std::error::Error>> {
         let start = Cli::try_parse_from([
-            "nemo", "quiz", "--course", "course-ref", "--topic", "regularisation",
-            "--mode", "deterministic", "--count", "2", "--repeat-after-days", "7", "--answer", "a", "--answer", "b,c",
+            "nemo",
+            "quiz",
+            "--course",
+            "course-ref",
+            "--topic",
+            "regularisation",
+            "--mode",
+            "deterministic",
+            "--count",
+            "2",
+            "--repeat-after-days",
+            "7",
+            "--answer",
+            "a",
+            "--answer",
+            "b,c",
         ])?;
         let super::Command::Quiz(args) = start.command else {
             return Err("commande quiz attendue".into());
@@ -5975,30 +8319,59 @@ mod tests {
         assert_eq!(args.repeat_after_days, 7);
         assert_eq!(args.answers, vec!["a", "b,c"]);
 
-        let resume = Cli::try_parse_from(["nemo", "quiz", "resume", "01a1b163fd385b85", "--answer", "a"])?;
-        assert!(matches!(resume.command, super::Command::Quiz(super::QuizArgs {
-            action: Some(super::QuizCommand::Resume { .. }), ..
-        })));
+        let resume =
+            Cli::try_parse_from(["nemo", "quiz", "resume", "01a1b163fd385b85", "--answer", "a"])?;
+        assert!(matches!(
+            resume.command,
+            super::Command::Quiz(super::QuizArgs {
+                action: Some(super::QuizCommand::Resume { .. }),
+                ..
+            })
+        ));
 
         let abandon = Cli::try_parse_from(["nemo", "quiz", "abandon", "session-ref"])?;
-        assert!(matches!(abandon.command, super::Command::Quiz(super::QuizArgs {
-            action: Some(super::QuizCommand::Abandon { .. }), ..
-        })));
+        assert!(matches!(
+            abandon.command,
+            super::Command::Quiz(super::QuizArgs {
+                action: Some(super::QuizCommand::Abandon { .. }),
+                ..
+            })
+        ));
 
         let export = Cli::try_parse_from([
-            "nemo", "quiz", "export-anki", "--course", "course-ref", "--output", "/tmp/cards.tsv",
+            "nemo",
+            "quiz",
+            "export-anki",
+            "--course",
+            "course-ref",
+            "--output",
+            "/tmp/cards.tsv",
         ])?;
-        assert!(matches!(export.command, super::Command::Quiz(super::QuizArgs {
-            action: Some(super::QuizCommand::ExportAnki(_)), ..
-        })));
+        assert!(matches!(
+            export.command,
+            super::Command::Quiz(super::QuizArgs {
+                action: Some(super::QuizCommand::ExportAnki(_)),
+                ..
+            })
+        ));
 
         let web = Cli::try_parse_from(["nemo", "quiz", "web", "--lan", "--ttl", "45"])?;
-        assert!(matches!(web.command, super::Command::Quiz(super::QuizArgs {
-            action: Some(super::QuizCommand::Web { lan: true, ttl: 45 }), ..
-        })));
+        assert!(matches!(
+            web.command,
+            super::Command::Quiz(super::QuizArgs {
+                action: Some(super::QuizCommand::Web { lan: true, ttl: 45 }),
+                ..
+            })
+        ));
 
         let stats = Cli::try_parse_from([
-            "nemo", "stats", "--course", "course-ref", "--topic", "regularisation", "--sessions",
+            "nemo",
+            "stats",
+            "--course",
+            "course-ref",
+            "--topic",
+            "regularisation",
+            "--sessions",
         ])?;
         let super::Command::Stats(args) = stats.command else {
             return Err("commande stats attendue".into());
@@ -6009,7 +8382,8 @@ mod tests {
     }
 
     #[test]
-    fn scripted_quiz_cli_flow_completes_and_persists_a_session() -> Result<(), Box<dyn std::error::Error>> {
+    fn scripted_quiz_cli_flow_completes_and_persists_a_session()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;
         let year = app.create_year("2026-2027", None, None, None)?;
@@ -6017,13 +8391,16 @@ mod tests {
         let course = app.create_course("Apprentissage automatique", None)?;
         app.use_reference(&course.id.short_ref())?;
         let topic = app.create_topic(
-            "Régularisation", Some(&course.id.short_ref()), None, Vec::new(), None,
+            "Régularisation",
+            Some(&course.id.short_ref()),
+            None,
+            Vec::new(),
+            None,
         )?;
         let source_path = directory.path().join("support.txt");
         std::fs::write(&source_path, "La régularisation L2 pénalise les coefficients élevés.")?;
-        let material = app.ingest_add(
-            &source_path, "professor_material", Some(&course.id.short_ref()), None,
-        )?;
+        let material =
+            app.ingest_add(&source_path, "professor_material", Some(&course.id.short_ref()), None)?;
         let payload = nemo_app::QuestionPayload::new(
             QuestionType::SingleChoice,
             "Quel est l'effet de la régularisation L2 ?",
@@ -6034,17 +8411,21 @@ mod tests {
             "La pénalité L2 limite l'amplitude des coefficients.",
             vec![topic.id],
             vec![QuestionEvidence::new(
-                material.material.id, None, Some(0), Some(1_000), Some("pénalise les coefficients élevés".to_owned()),
+                material.material.id,
+                None,
+                Some(0),
+                Some(1_000),
+                Some("pénalise les coefficients élevés".to_owned()),
             )?],
         )?;
-        let (question, version) = app.create_question_draft(payload, Some(&course.id.short_ref()))?;
+        let (question, version) =
+            app.create_question_draft(payload, Some(&course.id.short_ref()))?;
         app.start_question_review_iteration(Some(&course.id.short_ref()))?;
         app.choose_review_iteration_item(&version.id.to_string(), "approve", None)?;
         app.confirm_review_iteration()?;
 
-        let details = app.start_quiz(
-            Some(&course.id.short_ref()), &["regularisation".to_owned()], 1, 0,
-        )?;
+        let details =
+            app.start_quiz(Some(&course.id.short_ref()), &["regularisation".to_owned()], 1, 0)?;
         let session_id = details.session.id;
         super::run_quiz_flow(&app, details, &["A".to_owned()], false, false)?;
 
@@ -6084,7 +8465,8 @@ mod tests {
     }
 
     #[test]
-    fn configured_boolean_defaults_respect_explicit_cli_overrides() -> Result<(), Box<dyn std::error::Error>> {
+    fn configured_boolean_defaults_respect_explicit_cli_overrides()
+    -> Result<(), Box<dyn std::error::Error>> {
         assert!(super::resolve_boolean_option(false, false, Some("true"), false)?);
         assert!(!super::resolve_boolean_option(false, false, Some("false"), true)?);
         assert!(!super::resolve_boolean_option(false, true, Some("true"), false)?);
@@ -6098,93 +8480,302 @@ mod tests {
         let registry = ProviderRegistry::default();
         assert!(super::validate_default_value("extract.ocr", "true", &registry).is_ok());
         assert!(super::validate_default_value("extract.ocr", "yes", &registry).is_err());
-        assert!(super::validate_default_value("extract.ocr_languages", "fra+eng", &registry).is_ok());
+        assert!(
+            super::validate_default_value("extract.ocr_languages", "fra+eng", &registry).is_ok()
+        );
         assert!(super::validate_default_value("transcription.threads", "64", &registry).is_ok());
         assert!(super::validate_default_value("transcription.threads", "65", &registry).is_err());
         assert!(super::validate_default_value("digest.temperature", "0.7", &registry).is_ok());
         assert!(super::validate_default_value("digest.temperature", "2.1", &registry).is_err());
-        assert!(super::validate_default_value("digest.max_output_tokens", "8192", &registry).is_ok());
+        assert!(super::validate_default_value("digest.max_output_tokens", "8192", &registry).is_err());
         assert!(super::validate_default_value("digest.max_output_tokens", "0", &registry).is_err());
         assert!(super::validate_default_value("digest.timeout_seconds", "240", &registry).is_ok());
         assert!(super::validate_default_value("digest.timeout_seconds", "601", &registry).is_err());
     }
 
     #[test]
-    fn digest_profile_uses_explicit_model_then_generation_defaults() -> Result<(), Box<dyn std::error::Error>> {
+    fn digest_profile_keeps_model_bound_to_its_provider_capabilities()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut profile = ProviderProfile::new(
             "claude-main".to_owned(),
             ProviderKind::Anthropic,
             "profile-model".to_owned(),
         );
         let mut defaults = nemo_llm::DefaultsRegistry::default();
-        defaults.set("digest.model", "configured-model")?;
         defaults.set("digest.temperature", "0.6")?;
         defaults.set("digest.max_output_tokens", "8192")?;
         defaults.set("digest.timeout_seconds", "240")?;
 
         super::apply_digest_profile_defaults(&mut profile, None, &defaults)?;
-        assert_eq!(profile.model, "configured-model");
+        assert_eq!(profile.model, "profile-model");
         assert!((profile.temperature - 0.6).abs() < f32::EPSILON);
-        assert_eq!(profile.max_output_tokens, 8192);
+        assert_eq!(profile.legacy_max_output_tokens, None);
         assert_eq!(profile.timeout_seconds, 240);
 
-        super::apply_digest_profile_defaults(&mut profile, Some("explicit-model"), &defaults)?;
-        assert_eq!(profile.model, "explicit-model");
+        assert!(super::apply_digest_profile_defaults(
+            &mut profile,
+            Some("explicit-model"),
+            &defaults
+        ).is_err());
+        assert!(super::validate_default_value("digest.model", "configured-model", &ProviderRegistry::default()).is_err());
+
+        let mut fallback = ProviderProfile::new(
+            "fallback-profile".to_owned(),
+            ProviderKind::Gemini,
+            "fallback-model".to_owned(),
+        );
+        super::apply_digest_non_model_defaults(&mut fallback, &defaults)?;
+        assert_eq!(
+            fallback.model, "fallback-model",
+            "les defaults ne doivent pas remplacer le modèle de fallback"
+        );
+        assert_eq!(
+            fallback.legacy_max_output_tokens, None,
+            "le legacy max_output_tokens ne doit plus piloter le budget Digest"
+        );
+        assert_eq!(fallback.timeout_seconds, 240);
         Ok(())
     }
 
     #[test]
-    fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn std::error::Error>> {
+    fn provider_configuration_commands_parse_without_a_vault()
+    -> Result<(), Box<dyn std::error::Error>> {
         let add = Cli::try_parse_from([
-            "nemo", "config", "providers", "add", "claude-main",
-            "--kind", "anthropic", "--model", "claude-sonnet-latest",
-            "--api-key-env", "ANTHROPIC_API_KEY", "--default",
+            "nemo",
+            "config",
+            "providers",
+            "add",
+            "claude-main",
+            "--kind",
+            "anthropic",
+            "--model",
+            "claude-sonnet-latest",
+            "--api-key-env",
+            "ANTHROPIC_API_KEY",
+            "--max-context-tokens",
+            "200000",
+            "--default",
         ])?;
-        assert!(matches!(add.command, super::Command::Config {
-            command: super::ConfigCommand::Providers {
-                command: super::ProviderConfigCommand::Add { .. }
+        assert!(matches!(
+            add.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Providers {
+                    command: super::ProviderConfigCommand::Add { .. }
+                }
             }
-        }));
+        ));
+
+        let fallbacks = Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "set-fallbacks",
+            "claude-main",
+            "--fallback",
+            "gemini-backup",
+            "--fallback",
+            "local-ollama",
+        ])?;
+        assert!(matches!(
+            fallbacks.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Providers {
+                    command: super::ProviderConfigCommand::SetFallbacks { .. }
+                }
+            }
+        ));
+
+        let context_limit = Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "set-context-limit",
+            "gemini-backup",
+            "--tokens",
+            "128000",
+        ])?;
+        assert!(matches!(
+            context_limit.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Providers {
+                    command: super::ProviderConfigCommand::SetContextLimit { .. }
+                }
+            }
+        ));
+
+        let model_limits = Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "set-model-limits",
+            "gemini-main",
+            "--max-context-tokens",
+            "1048576",
+            "--max-output-capacity-tokens",
+            "65536",
+        ])?;
+        assert!(matches!(
+            model_limits.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Providers {
+                    command: super::ProviderConfigCommand::SetModelLimits { .. }
+                }
+            }
+        ));
+
+        let digest_ratios = Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "set-digest-ratios",
+            "gemini-main",
+            "--map-input-context-divisor",
+            "32",
+            "--reduce-input-context-divisor",
+            "8",
+            "--reduce-output-capacity-divisor",
+            "4",
+            "--single-shot-output-compression-divisor",
+            "4",
+            "--reduce-fan-in-divisor",
+            "2",
+        ])?;
+        assert!(matches!(
+            digest_ratios.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Providers {
+                    command: super::ProviderConfigCommand::SetDigestRatios { .. }
+                }
+            }
+        ));
+
+        let runtime = Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "set-runtime",
+            "openai-main",
+            "--rpm",
+            "60",
+            "--tpm",
+            "90000",
+            "--concurrency",
+            "2",
+            "--cooldown-base-seconds",
+            "30",
+            "--cooldown-max-seconds",
+            "300",
+        ])?;
+        assert!(matches!(
+            runtime.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Providers {
+                    command: super::ProviderConfigCommand::SetRuntime { .. }
+                }
+            }
+        ));
+
+        let clear_runtime = Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "set-runtime",
+            "openai-main",
+            "--clear-rpm",
+            "--clear-tpm",
+        ])?;
+        assert!(matches!(
+            clear_runtime.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Providers {
+                    command: super::ProviderConfigCommand::SetRuntime {
+                        clear_rpm: true,
+                        clear_tpm: true,
+                        ..
+                    }
+                }
+            }
+        ));
 
         let list = Cli::try_parse_from(["nemo", "config", "providers", "list"])?;
-        assert!(matches!(list.command, super::Command::Config {
-            command: super::ConfigCommand::Providers {
-                command: super::ProviderConfigCommand::List
+        assert!(matches!(
+            list.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Providers {
+                    command: super::ProviderConfigCommand::List
+                }
             }
-        }));
+        ));
 
         let selected = Cli::try_parse_from(["nemo", "config", "providers", "use", "ollama-local"])?;
-        assert!(matches!(selected.command, super::Command::Config {
-            command: super::ConfigCommand::Providers {
-                command: super::ProviderConfigCommand::Use { .. }
+        assert!(matches!(
+            selected.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Providers {
+                    command: super::ProviderConfigCommand::Use { .. }
+                }
             }
-        }));
+        ));
 
-        let set_credential = Cli::try_parse_from([
-            "nemo", "config", "providers", "set-credential", "claude-main",
-        ])?;
-        assert!(matches!(set_credential.command, super::Command::Config {
-            command: super::ConfigCommand::Providers {
-                command: super::ProviderConfigCommand::SetCredential { .. }
+        let set_credential =
+            Cli::try_parse_from(["nemo", "config", "providers", "set-credential", "claude-main"])?;
+        assert!(matches!(
+            set_credential.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Providers {
+                    command: super::ProviderConfigCommand::SetCredential { .. }
+                }
             }
-        }));
+        ));
+
+        let credential_status = Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "credential-status",
+            "claude-main",
+        ])?;
+        assert!(matches!(
+            credential_status.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Providers {
+                    command: super::ProviderConfigCommand::CredentialStatus { .. }
+                }
+            }
+        ));
 
         let remove_credential = Cli::try_parse_from([
-            "nemo", "config", "providers", "remove-credential", "claude-main",
+            "nemo",
+            "config",
+            "providers",
+            "remove-credential",
+            "claude-main",
         ])?;
-        assert!(matches!(remove_credential.command, super::Command::Config {
-            command: super::ConfigCommand::Providers {
-                command: super::ProviderConfigCommand::RemoveCredential { .. }
+        assert!(matches!(
+            remove_credential.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Providers {
+                    command: super::ProviderConfigCommand::RemoveCredential { .. }
+                }
             }
-        }));
-        assert!(Cli::try_parse_from([
-            "nemo", "config", "providers", "set-credential", "claude-main", "plain-text-secret",
-        ]).is_err());
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "nemo",
+                "config",
+                "providers",
+                "set-credential",
+                "claude-main",
+                "plain-text-secret",
+            ])
+            .is_err()
+        );
         Ok(())
     }
 
     #[test]
-    fn lexicon_parser_trims_empty_lines_and_deduplicates_case_insensitively() -> Result<(), Box<dyn std::error::Error>> {
+    fn lexicon_parser_trims_empty_lines_and_deduplicates_case_insensitively()
+    -> Result<(), Box<dyn std::error::Error>> {
         let terms = super::parse_lexicon_contents("\n  QoS  \nVoIP\nqos\nMikroTik\n")?;
         assert_eq!(terms, vec!["QoS", "VoIP", "MikroTik"]);
         Ok(())
@@ -6200,101 +8791,171 @@ mod tests {
     }
 
     #[test]
-    fn ingest_record_and_recover_parse_explicit_contract_options() -> Result<(), Box<dyn std::error::Error>> {
+    fn ingest_record_and_recover_parse_explicit_contract_options()
+    -> Result<(), Box<dyn std::error::Error>> {
         let local_import = Cli::try_parse_from([
-            "nemo", "ingest", "add", "/tmp/support.pdf",
-            "--source", "professor_material",
+            "nemo",
+            "ingest",
+            "add",
+            "/tmp/support.pdf",
+            "--source",
+            "professor_material",
         ])?;
-        assert!(matches!(local_import.command, super::Command::Ingest {
-            command: super::IngestCommand::Add(super::IngestAddArgs {
-                path: Some(_), upload: false, ..
-            })
-        }));
+        assert!(matches!(
+            local_import.command,
+            super::Command::Ingest {
+                command: super::IngestCommand::Add(super::IngestAddArgs {
+                    path: Some(_),
+                    upload: false,
+                    ..
+                })
+            }
+        ));
 
         let remote_report = Cli::try_parse_from([
-            "nemo", "ingest", "add", "--upload",
-            "--source", "lab_report", "--session", "session-ref",
+            "nemo",
+            "ingest",
+            "add",
+            "--upload",
+            "--source",
+            "lab_report",
+            "--session",
+            "session-ref",
         ])?;
         match remote_report.command {
             super::Command::Ingest {
-                command: super::IngestCommand::Add(super::IngestAddArgs {
-                    path: None,
-                    upload: true,
-                    source,
-                    ..
-                }),
+                command:
+                    super::IngestCommand::Add(super::IngestAddArgs {
+                        path: None,
+                        upload: true,
+                        source,
+                        ..
+                    }),
             } => assert_eq!(source, "lab_report"),
             _ => panic!("remote report import did not parse to the expected command"),
         }
-        assert!(Cli::try_parse_from([
-            "nemo", "ingest", "add", "--source", "exercise",
-        ]).is_err());
-        assert!(Cli::try_parse_from([
-            "nemo", "ingest", "add", "/tmp/tp.pdf", "--upload", "--source", "exercise",
-        ]).is_err());
+        assert!(Cli::try_parse_from(["nemo", "ingest", "add", "--source", "exercise",]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "nemo",
+                "ingest",
+                "add",
+                "/tmp/tp.pdf",
+                "--upload",
+                "--source",
+                "exercise",
+            ])
+            .is_err()
+        );
 
-        let remote_doc = Cli::try_parse_from([
-            "nemo", "doc", "add", "--upload", "--source", "exercise",
-        ])?;
-        assert!(matches!(remote_doc.command, super::Command::Doc {
-            command: super::DocCommand::Add(super::IngestAddArgs {
-                path: None, upload: true, ..
-            })
-        }));
+        let remote_doc =
+            Cli::try_parse_from(["nemo", "doc", "add", "--upload", "--source", "exercise"])?;
+        assert!(matches!(
+            remote_doc.command,
+            super::Command::Doc {
+                command: super::DocCommand::Add(super::IngestAddArgs {
+                    path: None,
+                    upload: true,
+                    ..
+                })
+            }
+        ));
 
         let tunnel_report = Cli::try_parse_from([
-            "nemo", "ingest", "add", "--upload", "--upload-tunnel",
-            "--source", "lab_report",
+            "nemo",
+            "ingest",
+            "add",
+            "--upload",
+            "--upload-tunnel",
+            "--source",
+            "lab_report",
         ])?;
-        assert!(matches!(tunnel_report.command, super::Command::Ingest {
-            command: super::IngestCommand::Add(super::IngestAddArgs {
-                upload: true, upload_tunnel: true, path: None, ..
-            })
-        }));
+        assert!(matches!(
+            tunnel_report.command,
+            super::Command::Ingest {
+                command: super::IngestCommand::Add(super::IngestAddArgs {
+                    upload: true,
+                    upload_tunnel: true,
+                    path: None,
+                    ..
+                })
+            }
+        ));
 
         let record = Cli::try_parse_from([
-            "nemo", "ingest", "record", "--session", "01a1b163fd385b85",
-            "--source", "professor_lecture", "--device", "alsa:default",
+            "nemo",
+            "ingest",
+            "record",
+            "--session",
+            "01a1b163fd385b85",
+            "--source",
+            "professor_lecture",
+            "--device",
+            "alsa:default",
         ])?;
-        assert!(matches!(record.command, super::Command::Ingest {
-            command: super::IngestCommand::Record(super::IngestRecordArgs { source: Some(_), .. })
-        }));
-        let record_without_source = Cli::try_parse_from([
-            "nemo", "ingest", "record", "--session", "01a1b163fd385b85",
-        ])?;
-        assert!(matches!(record_without_source.command, super::Command::Ingest {
-            command: super::IngestCommand::Record(super::IngestRecordArgs { source: None, .. })
-        }));
-        let record_from_context = Cli::try_parse_from([
-            "nemo", "ingest", "record",
-        ])?;
-        assert!(matches!(record_from_context.command, super::Command::Ingest {
-            command: super::IngestCommand::Record(super::IngestRecordArgs { session: None, .. })
-        }));
+        assert!(matches!(
+            record.command,
+            super::Command::Ingest {
+                command: super::IngestCommand::Record(super::IngestRecordArgs {
+                    source: Some(_),
+                    ..
+                })
+            }
+        ));
+        let record_without_source =
+            Cli::try_parse_from(["nemo", "ingest", "record", "--session", "01a1b163fd385b85"])?;
+        assert!(matches!(
+            record_without_source.command,
+            super::Command::Ingest {
+                command: super::IngestCommand::Record(super::IngestRecordArgs { source: None, .. })
+            }
+        ));
+        let record_from_context = Cli::try_parse_from(["nemo", "ingest", "record"])?;
+        assert!(matches!(
+            record_from_context.command,
+            super::Command::Ingest {
+                command: super::IngestCommand::Record(super::IngestRecordArgs {
+                    session: None,
+                    ..
+                })
+            }
+        ));
 
-        let recover = Cli::try_parse_from([
-            "nemo", "ingest", "recover", "--session", "01a1b163fd385b85",
-        ])?;
-        assert!(matches!(recover.command, super::Command::Ingest {
-            command: super::IngestCommand::Recover(super::IngestRecoverArgs { import: None, .. })
-        }));
+        let recover =
+            Cli::try_parse_from(["nemo", "ingest", "recover", "--session", "01a1b163fd385b85"])?;
+        assert!(matches!(
+            recover.command,
+            super::Command::Ingest {
+                command: super::IngestCommand::Recover(super::IngestRecoverArgs {
+                    import: None,
+                    ..
+                })
+            }
+        ));
 
         let import = Cli::try_parse_from([
-            "nemo", "--json", "ingest", "recover", "--import", "capture-uuid",
+            "nemo",
+            "--json",
+            "ingest",
+            "recover",
+            "--import",
+            "capture-uuid",
         ])?;
         assert!(import.json);
-        assert!(matches!(import.command, super::Command::Ingest {
-            command: super::IngestCommand::Recover(super::IngestRecoverArgs { import: Some(_), .. })
-        }));
-        let discard = Cli::try_parse_from([
-            "nemo", "ingest", "discard", "01a1b163fd385b85",
-        ])?;
+        assert!(matches!(
+            import.command,
+            super::Command::Ingest {
+                command: super::IngestCommand::Recover(super::IngestRecoverArgs {
+                    import: Some(_),
+                    ..
+                })
+            }
+        ));
+        let discard = Cli::try_parse_from(["nemo", "ingest", "discard", "01a1b163fd385b85"])?;
         assert!(matches!(discard.command, super::Command::Ingest {
             command: super::IngestCommand::Discard { capture_id }
         } if capture_id == "01a1b163fd385b85"));
-        let remove = Cli::try_parse_from([
-            "nemo", "--yes", "doc", "remove", "01a1b163fd385b85",
-        ])?;
+        let remove = Cli::try_parse_from(["nemo", "--yes", "doc", "remove", "01a1b163fd385b85"])?;
         assert!(remove.yes);
         assert!(matches!(remove.command, super::Command::Doc {
             command: super::DocCommand::Remove { reference }
@@ -6318,10 +8979,21 @@ mod tests {
     #[test]
     fn digest_prepare_parses_session_and_ocr_options() -> Result<(), Box<dyn std::error::Error>> {
         let parsed = Cli::try_parse_from([
-            "nemo", "digest", "prepare", "session-ref", "--ocr", "--ocr-languages", "fra+eng",
-            "--exclude", "material-one", "--exclude", "material-two",
+            "nemo",
+            "digest",
+            "prepare",
+            "session-ref",
+            "--ocr",
+            "--ocr-languages",
+            "fra+eng",
+            "--exclude",
+            "material-one",
+            "--exclude",
+            "material-two",
         ])?;
-        let super::Command::Digest { command: super::DigestCommand::Prepare(args) } = parsed.command else {
+        let super::Command::Digest { command: super::DigestCommand::Prepare(args) } =
+            parsed.command
+        else {
             return Err("commande digest prepare attendue".into());
         };
         assert_eq!(args.session.as_deref(), Some("session-ref"));
@@ -6334,10 +9006,19 @@ mod tests {
     #[test]
     fn digest_run_parses_provider_and_packet_selection() -> Result<(), Box<dyn std::error::Error>> {
         let parsed = Cli::try_parse_from([
-            "nemo", "digest", "run", "session-ref", "--provider", "claude",
-            "--model", "claude-latest", "--packet", "packet-ref",
+            "nemo",
+            "digest",
+            "run",
+            "session-ref",
+            "--provider",
+            "claude",
+            "--model",
+            "claude-latest",
+            "--packet",
+            "packet-ref",
         ])?;
-        let super::Command::Digest { command: super::DigestCommand::Run(args) } = parsed.command else {
+        let super::Command::Digest { command: super::DigestCommand::Run(args) } = parsed.command
+        else {
             return Err("commande digest run attendue".into());
         };
         assert_eq!(args.session.as_deref(), Some("session-ref"));
@@ -6348,10 +9029,39 @@ mod tests {
     }
 
     #[test]
+    fn digest_runs_list_and_resume_parse() -> Result<(), Box<dyn std::error::Error>> {
+        let list = Cli::try_parse_from(["nemo", "digest", "runs", "list", "--limit", "12"])?;
+        assert!(matches!(
+            list.command,
+            super::Command::Digest {
+                command: super::DigestCommand::Runs {
+                    command: super::DigestRunsCommand::List { limit: 12 }
+                }
+            }
+        ));
+        let resume = Cli::try_parse_from(["nemo", "digest", "resume", "01a1b163fd385b86"])?;
+        assert!(matches!(resume.command, super::Command::Digest {
+            command: super::DigestCommand::Resume(super::DigestResumeArgs { run_reference, force: false })
+        } if run_reference == "01a1b163fd385b86"));
+        let forced =
+            Cli::try_parse_from(["nemo", "digest", "resume", "01a1b163fd385b86", "--force"])?;
+        assert!(matches!(forced.command, super::Command::Digest {
+            command: super::DigestCommand::Resume(super::DigestResumeArgs { run_reference, force: true })
+        } if run_reference == "01a1b163fd385b86"));
+        Ok(())
+    }
+
+    #[test]
     fn extract_parses_ocr_languages_and_output() -> Result<(), Box<dyn std::error::Error>> {
         let parsed = Cli::try_parse_from([
-            "nemo", "extract", "pdf-ref", "--ocr", "--ocr-languages", "fra+eng",
-            "--output", "/tmp/extraction.txt",
+            "nemo",
+            "extract",
+            "pdf-ref",
+            "--ocr",
+            "--ocr-languages",
+            "fra+eng",
+            "--output",
+            "/tmp/extraction.txt",
         ])?;
         let super::Command::Extract(args) = parsed.command else {
             return Err("commande extract attendue".into());
@@ -6363,7 +9073,8 @@ mod tests {
     }
 
     #[test]
-    fn pdf_build_parses_profile_filters_and_detail_level() -> Result<(), Box<dyn std::error::Error>> {
+    fn pdf_build_parses_profile_filters_and_detail_level() -> Result<(), Box<dyn std::error::Error>>
+    {
         let parsed = Cli::try_parse_from([
             "nemo",
             "build",
@@ -6395,8 +9106,14 @@ mod tests {
     #[test]
     fn pdf_build_parses_explicit_open_option() -> Result<(), Box<dyn std::error::Error>> {
         let parsed = Cli::try_parse_from([
-            "nemo", "build", "session-ref", "--format", "pdf",
-            "--output", "support.pdf", "--open",
+            "nemo",
+            "build",
+            "session-ref",
+            "--format",
+            "pdf",
+            "--output",
+            "support.pdf",
+            "--open",
         ])?;
         let super::Command::Build(args) = parsed.command else {
             return Err("commande build attendue".into());
@@ -6454,18 +9171,14 @@ mod tests {
         assert!(matches!(
             list.command,
             super::Command::Pdf {
-                command: super::PdfCommand::Theme {
-                    command: super::PdfThemeCommand::List
-                }
+                command: super::PdfCommand::Theme { command: super::PdfThemeCommand::List }
             }
         ));
         let init = Cli::try_parse_from(["nemo", "pdf", "theme", "init", "academic"])?;
         assert!(matches!(
             init.command,
             super::Command::Pdf {
-                command: super::PdfCommand::Theme {
-                    command: super::PdfThemeCommand::Init { .. }
-                }
+                command: super::PdfCommand::Theme { command: super::PdfThemeCommand::Init { .. } }
             }
         ));
         Ok(())
@@ -6485,71 +9198,153 @@ mod tests {
     }
 
     #[test]
-    fn digest_commands_allow_the_current_context_to_supply_the_session() -> Result<(), Box<dyn std::error::Error>> {
+    fn digest_commands_allow_the_current_context_to_supply_the_session()
+    -> Result<(), Box<dyn std::error::Error>> {
         let prepare = Cli::try_parse_from(["nemo", "digest", "prepare"])?;
-        assert!(matches!(prepare.command, super::Command::Digest {
-            command: super::DigestCommand::Prepare(super::DigestPrepareArgs { session: None, .. })
-        }));
+        assert!(matches!(
+            prepare.command,
+            super::Command::Digest {
+                command: super::DigestCommand::Prepare(super::DigestPrepareArgs {
+                    session: None,
+                    ..
+                })
+            }
+        ));
         let run = Cli::try_parse_from(["nemo", "digest", "run", "--provider", "local"])?;
-        assert!(matches!(run.command, super::Command::Digest {
-            command: super::DigestCommand::Run(super::DigestRunArgs { session: None, .. })
-        }));
+        assert!(matches!(
+            run.command,
+            super::Command::Digest {
+                command: super::DigestCommand::Run(super::DigestRunArgs { session: None, .. })
+            }
+        ));
         Ok(())
     }
 
     #[test]
     fn defaults_and_context_commands_parse_separately() -> Result<(), Box<dyn std::error::Error>> {
-        let set = Cli::try_parse_from(["nemo", "config", "defaults", "set", "digest.provider", "gemini-main"])?;
-        assert!(matches!(set.command, super::Command::Config {
-            command: super::ConfigCommand::Defaults { command: super::DefaultsCommand::Set { .. } }
-        }));
+        let set = Cli::try_parse_from([
+            "nemo",
+            "config",
+            "defaults",
+            "set",
+            "digest.provider",
+            "gemini-main",
+        ])?;
+        assert!(matches!(
+            set.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Defaults {
+                    command: super::DefaultsCommand::Set { .. }
+                }
+            }
+        ));
         let clear_defaults = Cli::try_parse_from(["nemo", "config", "defaults", "reset"])?;
-        assert!(matches!(clear_defaults.command, super::Command::Config {
-            command: super::ConfigCommand::Defaults { command: super::DefaultsCommand::Reset { key: None } }
-        }));
+        assert!(matches!(
+            clear_defaults.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Defaults {
+                    command: super::DefaultsCommand::Reset { key: None }
+                }
+            }
+        ));
         let show_context = Cli::try_parse_from(["nemo", "context", "show"])?;
-        assert!(matches!(show_context.command, super::Command::Context {
-            command: super::ContextCommand::Show
-        }));
+        assert!(matches!(
+            show_context.command,
+            super::Command::Context { command: super::ContextCommand::Show }
+        ));
         let clear_context = Cli::try_parse_from(["nemo", "context", "clear"])?;
-        assert!(matches!(clear_context.command, super::Command::Context {
-            command: super::ContextCommand::Clear
-        }));
+        assert!(matches!(
+            clear_context.command,
+            super::Command::Context { command: super::ContextCommand::Clear }
+        ));
         Ok(())
     }
 
     #[test]
-    fn review_commands_parse_show_approve_reject_edit_and_adopt() -> Result<(), Box<dyn std::error::Error>> {
+    fn review_commands_parse_show_approve_reject_edit_and_adopt()
+    -> Result<(), Box<dyn std::error::Error>> {
         let show = Cli::try_parse_from(["nemo", "review", "01a1b163fd385b85"])?;
         let super::Command::Review(args) = show.command else {
             return Err("commande review attendue".into());
         };
         assert!(args.action.is_none());
 
-        let approve = Cli::try_parse_from(["nemo", "review", "run-ref", "approve", "definition-1"])?;
-        assert!(matches!(approve.command, super::Command::Review(super::ReviewArgs {
-            action: Some(super::ReviewAction::Approve { .. }), ..
-        })));
+        let approve =
+            Cli::try_parse_from(["nemo", "review", "run-ref", "approve", "definition-1"])?;
+        assert!(matches!(
+            approve.command,
+            super::Command::Review(super::ReviewArgs {
+                action: Some(super::ReviewAction::Approve { .. }),
+                ..
+            })
+        ));
 
-        let reject = Cli::try_parse_from(["nemo", "review", "run-ref", "reject", "definition-1", "--reason", "non conforme"])?;
-        let super::Command::Review(super::ReviewArgs { action: Some(super::ReviewAction::Reject { reason, .. }), .. }) = reject.command else {
+        let reject = Cli::try_parse_from([
+            "nemo",
+            "review",
+            "run-ref",
+            "reject",
+            "definition-1",
+            "--reason",
+            "non conforme",
+        ])?;
+        let super::Command::Review(super::ReviewArgs {
+            action: Some(super::ReviewAction::Reject { reason, .. }),
+            ..
+        }) = reject.command
+        else {
             return Err("commande review reject attendue".into());
         };
         assert_eq!(reason.as_deref(), Some("non conforme"));
 
-        let edit = Cli::try_parse_from(["nemo", "review", "run-ref", "edit", "definition-1", "--content", "Texte corrigé"])?;
-        assert!(matches!(edit.command, super::Command::Review(super::ReviewArgs {
-            action: Some(super::ReviewAction::Edit { .. }), ..
-        })));
-        let formula_edit = Cli::try_parse_from(["nemo", "review", "run-ref", "edit", "formula-1", "--latex", r"\beta_0 + \beta_1 x", "--explanation", "Explication corrigée"])?;
-        assert!(matches!(formula_edit.command, super::Command::Review(super::ReviewArgs {
-            action: Some(super::ReviewAction::Edit { content: None, latex: Some(_), explanation: Some(_), .. }), ..
-        })));
+        let edit = Cli::try_parse_from([
+            "nemo",
+            "review",
+            "run-ref",
+            "edit",
+            "definition-1",
+            "--content",
+            "Texte corrigé",
+        ])?;
+        assert!(matches!(
+            edit.command,
+            super::Command::Review(super::ReviewArgs {
+                action: Some(super::ReviewAction::Edit { .. }),
+                ..
+            })
+        ));
+        let formula_edit = Cli::try_parse_from([
+            "nemo",
+            "review",
+            "run-ref",
+            "edit",
+            "formula-1",
+            "--latex",
+            r"\beta_0 + \beta_1 x",
+            "--explanation",
+            "Explication corrigée",
+        ])?;
+        assert!(matches!(
+            formula_edit.command,
+            super::Command::Review(super::ReviewArgs {
+                action: Some(super::ReviewAction::Edit {
+                    content: None,
+                    latex: Some(_),
+                    explanation: Some(_),
+                    ..
+                }),
+                ..
+            })
+        ));
 
         let adopt = Cli::try_parse_from(["nemo", "review", "run-ref", "adopt"])?;
-        assert!(matches!(adopt.command, super::Command::Review(super::ReviewArgs {
-            action: Some(super::ReviewAction::Adopt), ..
-        })));
+        assert!(matches!(
+            adopt.command,
+            super::Command::Review(super::ReviewArgs {
+                action: Some(super::ReviewAction::Adopt),
+                ..
+            })
+        ));
         Ok(())
     }
 
@@ -6566,45 +9361,100 @@ mod tests {
     }
 
     #[test]
-    fn iterative_review_commands_parse_resume_pause_and_bulk_choice() -> Result<(), Box<dyn std::error::Error>> {
-        let start = super::Cli::try_parse_from(["nemo", "iter", "start", "topics", "--session", "session-ref"])?;
-        assert!(matches!(start.command, super::Command::Iter { command: Some(super::IterCommand::Start { .. }) }));
+    fn iterative_review_commands_parse_resume_pause_and_bulk_choice()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let start = super::Cli::try_parse_from([
+            "nemo",
+            "iter",
+            "start",
+            "topics",
+            "--session",
+            "session-ref",
+        ])?;
+        assert!(matches!(
+            start.command,
+            super::Command::Iter { command: Some(super::IterCommand::Start { .. }) }
+        ));
         let pause = super::Cli::try_parse_from(["nemo", "iter", "pause"])?;
-        assert!(matches!(pause.command, super::Command::Iter { command: Some(super::IterCommand::Pause) }));
+        assert!(matches!(
+            pause.command,
+            super::Command::Iter { command: Some(super::IterCommand::Pause) }
+        ));
         let all = super::Cli::try_parse_from(["nemo", "iter", "all", "accept"])?;
-        assert!(matches!(all.command, super::Command::Iter { command: Some(super::IterCommand::All { option }) } if option == "accept"));
-        let digest = super::Cli::try_parse_from(["nemo", "iter", "start", "digest", "--run", "run-1"])?;
-        assert!(matches!(digest.command, super::Command::Iter { command: Some(super::IterCommand::Start { kind, run: Some(run), .. }) } if kind == "digest" && run == "run-1"));
-        let questions = super::Cli::try_parse_from(["nemo", "iter", "start", "questions", "--course", "ml"])?;
-        assert!(matches!(questions.command, super::Command::Iter { command: Some(super::IterCommand::Start { kind, course: Some(course), session: None, run: None }) } if kind == "questions" && course == "ml"));
-        let response = super::Cli::try_parse_from(["nemo", "iter", "respond", "item-1", "Explication utile"])?;
-        assert!(matches!(response.command, super::Command::Iter { command: Some(super::IterCommand::Respond { item, text }) } if item == "item-1" && text == "Explication utile"));
+        assert!(
+            matches!(all.command, super::Command::Iter { command: Some(super::IterCommand::All { option }) } if option == "accept")
+        );
+        let digest =
+            super::Cli::try_parse_from(["nemo", "iter", "start", "digest", "--run", "run-1"])?;
+        assert!(
+            matches!(digest.command, super::Command::Iter { command: Some(super::IterCommand::Start { kind, run: Some(run), .. }) } if kind == "digest" && run == "run-1")
+        );
+        let questions =
+            super::Cli::try_parse_from(["nemo", "iter", "start", "questions", "--course", "ml"])?;
+        assert!(
+            matches!(questions.command, super::Command::Iter { command: Some(super::IterCommand::Start { kind, course: Some(course), session: None, run: None }) } if kind == "questions" && course == "ml")
+        );
+        let response =
+            super::Cli::try_parse_from(["nemo", "iter", "respond", "item-1", "Explication utile"])?;
+        assert!(
+            matches!(response.command, super::Command::Iter { command: Some(super::IterCommand::Respond { item, text }) } if item == "item-1" && text == "Explication utile")
+        );
         let history = super::Cli::try_parse_from(["nemo", "iter", "history", "--limit", "15"])?;
-        assert!(matches!(history.command, super::Command::Iter { command: Some(super::IterCommand::History { limit: 15 }) }));
+        assert!(matches!(
+            history.command,
+            super::Command::Iter { command: Some(super::IterCommand::History { limit: 15 }) }
+        ));
         Ok(())
     }
 
     #[test]
-    fn question_commands_parse_crud_and_version_workflow() -> Result<(), Box<dyn std::error::Error>> {
-        let new = Cli::try_parse_from(["nemo", "questions", "new", "--input", "question.json", "--course", "ml"])?;
+    fn question_commands_parse_crud_and_version_workflow() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let new = Cli::try_parse_from([
+            "nemo",
+            "questions",
+            "new",
+            "--input",
+            "question.json",
+            "--course",
+            "ml",
+        ])?;
         assert!(matches!(new.command, super::Command::Questions {
             command: super::QuestionsCommand::New(super::QuestionCreateArgs { course: Some(course), .. })
         } if course == "ml"));
 
-        let list = Cli::try_parse_from(["nemo", "questions", "list", "--state", "active", "--limit", "25"])?;
+        let list = Cli::try_parse_from([
+            "nemo",
+            "questions",
+            "list",
+            "--state",
+            "active",
+            "--limit",
+            "25",
+        ])?;
         assert!(matches!(list.command, super::Command::Questions {
             command: super::QuestionsCommand::List(super::QuestionListArgs { state: Some(state), limit: 25, .. })
         } if state == "active"));
 
         let show = Cli::try_parse_from(["nemo", "questions", "show", "question-ref"])?;
-        assert!(matches!(show.command, super::Command::Questions { command: super::QuestionsCommand::Show { reference, .. } } if reference == "question-ref"));
+        assert!(
+            matches!(show.command, super::Command::Questions { command: super::QuestionsCommand::Show { reference, .. } } if reference == "question-ref")
+        );
 
-        let revise = Cli::try_parse_from(["nemo", "questions", "revise", "question-ref", "--input", "revised.json"])?;
+        let revise = Cli::try_parse_from([
+            "nemo",
+            "questions",
+            "revise",
+            "question-ref",
+            "--input",
+            "revised.json",
+        ])?;
         assert!(matches!(revise.command, super::Command::Questions {
             command: super::QuestionsCommand::Revise(super::QuestionReviseArgs { reference, .. })
         } if reference == "question-ref"));
 
-        let archive = Cli::try_parse_from(["nemo", "questions", "archive", "question-ref", "--yes"])?;
+        let archive =
+            Cli::try_parse_from(["nemo", "questions", "archive", "question-ref", "--yes"])?;
         assert!(matches!(archive.command, super::Command::Questions {
             command: super::QuestionsCommand::Archive { reference, .. }
         } if reference == "question-ref"));
@@ -6612,7 +9462,8 @@ mod tests {
     }
 
     #[test]
-    fn question_input_reader_validates_json_and_refuses_symlinks() -> Result<(), Box<dyn std::error::Error>> {
+    fn question_input_reader_validates_json_and_refuses_symlinks()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("question.json");
         let input = serde_json::json!({
@@ -6648,7 +9499,8 @@ mod tests {
     }
 
     #[test]
-    fn question_input_file_builds_derived_correct_option_ids() -> Result<(), Box<dyn std::error::Error>> {
+    fn question_input_file_builds_derived_correct_option_ids()
+    -> Result<(), Box<dyn std::error::Error>> {
         let input = super::QuestionInputFile {
             question_type: QuestionType::SingleChoice,
             prompt: "Quelle option est correcte ?".to_owned(),
@@ -6658,9 +9510,7 @@ mod tests {
             ],
             explanation: "La première option est correcte.".to_owned(),
             topic_ids: vec![TopicId::new()],
-            evidence: vec![QuestionEvidence::new(
-                MaterialId::new(), Some(1), None, None, None,
-            )?],
+            evidence: vec![QuestionEvidence::new(MaterialId::new(), Some(1), None, None, None)?],
         };
         let payload = input.into_payload()?;
         assert_eq!(payload.correct_option_ids, vec!["a"]);
@@ -6669,12 +9519,24 @@ mod tests {
     }
 
     #[test]
-    fn topic_commands_parse_taxonomy_and_target_contracts() -> Result<(), Box<dyn std::error::Error>> {
+    fn topic_commands_parse_taxonomy_and_target_contracts() -> Result<(), Box<dyn std::error::Error>>
+    {
         let new = Cli::try_parse_from([
-            "nemo", "topics", "new", "Régularisation", "--course", "ml",
-            "--alias", "penalty", "--alias", "regularization", "--description", "Contrôle de complexité",
+            "nemo",
+            "topics",
+            "new",
+            "Régularisation",
+            "--course",
+            "ml",
+            "--alias",
+            "penalty",
+            "--alias",
+            "regularization",
+            "--description",
+            "Contrôle de complexité",
         ])?;
-        let super::Command::Topics { command: super::TopicsCommand::New(args) } = new.command else {
+        let super::Command::Topics { command: super::TopicsCommand::New(args) } = new.command
+        else {
             return Err("topics new attendu".into());
         };
         assert_eq!(args.name, "Régularisation");
@@ -6682,51 +9544,134 @@ mod tests {
         assert_eq!(args.aliases, vec!["penalty", "regularization"]);
 
         let relate = Cli::try_parse_from([
-            "nemo", "topics", "relate", "regularisation", "validation", "--kind", "related_to",
+            "nemo",
+            "topics",
+            "relate",
+            "regularisation",
+            "validation",
+            "--kind",
+            "related_to",
         ])?;
         let kind = match relate.command {
-            super::Command::Topics {
-                command: super::TopicsCommand::Relate { kind, .. }
-            } => kind,
+            super::Command::Topics { command: super::TopicsCommand::Relate { kind, .. } } => kind,
             _ => return Err("topics relate attendu".into()),
         };
         assert_eq!(kind, "related_to");
 
-        let attach = Cli::try_parse_from(["nemo", "topics", "attach", "regularisation", "--session", "session-ref"])?;
-        assert!(matches!(attach.command, super::Command::Topics {
-            command: super::TopicsCommand::Attach(super::TopicTargetArgs { session: Some(_), material: None, .. })
-        }));
-        let detach = Cli::try_parse_from(["nemo", "topics", "detach", "regularisation", "--material", "material-ref"])?;
-        assert!(matches!(detach.command, super::Command::Topics {
-            command: super::TopicsCommand::Detach(super::TopicTargetArgs { session: None, material: Some(_), .. })
-        }));
-        let attach_from_context = Cli::try_parse_from(["nemo", "topics", "attach", "regularisation"])?;
-        assert!(matches!(attach_from_context.command, super::Command::Topics {
-            command: super::TopicsCommand::Attach(super::TopicTargetArgs { session: None, material: None, .. })
-        }));
-        assert!(Cli::try_parse_from(["nemo", "topics", "attach", "regularisation", "--session", "s", "--material", "m"]).is_err());
-        let suggest = Cli::try_parse_from(["nemo", "topics", "suggest", "session-ref", "--provider", "local", "--model", "gemma4:e2b"])?;
-        assert!(matches!(suggest.command, super::Command::Topics { command: super::TopicsCommand::Suggest { .. } }));
+        let attach = Cli::try_parse_from([
+            "nemo",
+            "topics",
+            "attach",
+            "regularisation",
+            "--session",
+            "session-ref",
+        ])?;
+        assert!(matches!(
+            attach.command,
+            super::Command::Topics {
+                command: super::TopicsCommand::Attach(super::TopicTargetArgs {
+                    session: Some(_),
+                    material: None,
+                    ..
+                })
+            }
+        ));
+        let detach = Cli::try_parse_from([
+            "nemo",
+            "topics",
+            "detach",
+            "regularisation",
+            "--material",
+            "material-ref",
+        ])?;
+        assert!(matches!(
+            detach.command,
+            super::Command::Topics {
+                command: super::TopicsCommand::Detach(super::TopicTargetArgs {
+                    session: None,
+                    material: Some(_),
+                    ..
+                })
+            }
+        ));
+        let attach_from_context =
+            Cli::try_parse_from(["nemo", "topics", "attach", "regularisation"])?;
+        assert!(matches!(
+            attach_from_context.command,
+            super::Command::Topics {
+                command: super::TopicsCommand::Attach(super::TopicTargetArgs {
+                    session: None,
+                    material: None,
+                    ..
+                })
+            }
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "nemo",
+                "topics",
+                "attach",
+                "regularisation",
+                "--session",
+                "s",
+                "--material",
+                "m"
+            ])
+            .is_err()
+        );
+        let suggest = Cli::try_parse_from([
+            "nemo",
+            "topics",
+            "suggest",
+            "session-ref",
+            "--provider",
+            "local",
+            "--model",
+            "gemma4:e2b",
+        ])?;
+        assert!(matches!(
+            suggest.command,
+            super::Command::Topics { command: super::TopicsCommand::Suggest { .. } }
+        ));
         let suggest_from_context = Cli::try_parse_from(["nemo", "topics", "suggest"])?;
-        assert!(matches!(suggest_from_context.command, super::Command::Topics {
-            command: super::TopicsCommand::Suggest { session: None, .. }
-        }));
+        assert!(matches!(
+            suggest_from_context.command,
+            super::Command::Topics { command: super::TopicsCommand::Suggest { session: None, .. } }
+        ));
         let list = Cli::try_parse_from(["nemo", "topics", "suggestions", "--state", "pending"])?;
-        assert!(matches!(list.command, super::Command::Topics { command: super::TopicsCommand::Suggestions { .. } }));
-        assert!(matches!(Cli::try_parse_from(["nemo", "topics", "accept", "suggestion-ref"])?.command,
-            super::Command::Topics { command: super::TopicsCommand::Accept { .. } }));
-        assert!(matches!(Cli::try_parse_from(["nemo", "topics", "reject", "suggestion-ref"])?.command,
-            super::Command::Topics { command: super::TopicsCommand::Reject { .. } }));
+        assert!(matches!(
+            list.command,
+            super::Command::Topics { command: super::TopicsCommand::Suggestions { .. } }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["nemo", "topics", "accept", "suggestion-ref"])?.command,
+            super::Command::Topics { command: super::TopicsCommand::Accept { .. } }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["nemo", "topics", "reject", "suggestion-ref"])?.command,
+            super::Command::Topics { command: super::TopicsCommand::Reject { .. } }
+        ));
         Ok(())
     }
 
     #[test]
-    fn transcript_show_parses_format_and_output_options() -> Result<(), Box<dyn std::error::Error>> {
+    fn transcript_show_parses_format_and_output_options() -> Result<(), Box<dyn std::error::Error>>
+    {
         let parsed = Cli::try_parse_from([
-            "nemo", "transcript", "show", "job-ref", "run-ref",
-            "--format", "srt", "--output", "/tmp/course.srt", "--open",
+            "nemo",
+            "transcript",
+            "show",
+            "job-ref",
+            "run-ref",
+            "--format",
+            "srt",
+            "--output",
+            "/tmp/course.srt",
+            "--open",
         ])?;
-        let super::Command::Transcript { command: super::TranscriptCommand::Show(args) } = parsed.command else {
+        let super::Command::Transcript { command: super::TranscriptCommand::Show(args) } =
+            parsed.command
+        else {
             return Err("commande transcript show attendue".into());
         };
         assert!(matches!(args.format, super::TranscriptFormat::Srt));
@@ -6777,10 +9722,9 @@ mod tests {
     }
 
     #[test]
-    fn transcript_export_refuses_to_overwrite_an_existing_file() -> Result<(), Box<dyn std::error::Error>> {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos();
+    fn transcript_export_refuses_to_overwrite_an_existing_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
         let directory = std::env::temp_dir().join(format!("nemo-transcript-export-test-{nonce}"));
         std::fs::create_dir(&directory)?;
         let path = directory.join("transcript.txt");
@@ -6793,7 +9737,8 @@ mod tests {
     }
 
     #[test]
-    fn restore_command_requires_source_destination_and_parses_dry_run() -> Result<(), Box<dyn std::error::Error>> {
+    fn restore_command_requires_source_destination_and_parses_dry_run()
+    -> Result<(), Box<dyn std::error::Error>> {
         let dry_run = Cli::try_parse_from([
             "nemo",
             "restore",
@@ -6871,43 +9816,53 @@ mod tests {
             "--limit",
             "10",
         ])?;
-        assert!(matches!(list.command, super::Command::Jobs { command: super::JobsCommand::List(_) }));
+        assert!(matches!(
+            list.command,
+            super::Command::Jobs { command: super::JobsCommand::List(_) }
+        ));
 
-        let retry = Cli::try_parse_from([
-            "nemo",
-            "jobs",
-            "retry",
-            "01a1b163fd385b85",
-        ])?;
-        assert!(matches!(retry.command, super::Command::Jobs { command: super::JobsCommand::Retry { .. } }));
+        let retry = Cli::try_parse_from(["nemo", "jobs", "retry", "01a1b163fd385b85"])?;
+        assert!(matches!(
+            retry.command,
+            super::Command::Jobs { command: super::JobsCommand::Retry { .. } }
+        ));
 
         let devices = Cli::try_parse_from(["nemo", "audio", "devices"])?;
         assert!(matches!(
             devices.command,
-            super::Command::Audio {
-                command: super::AudioCommand::Devices
-            }
+            super::Command::Audio { command: super::AudioCommand::Devices }
         ));
 
         let json_devices = Cli::try_parse_from(["nemo", "--json", "audio", "devices"])?;
         assert!(json_devices.json);
         assert!(matches!(
             json_devices.command,
-            super::Command::Audio {
-                command: super::AudioCommand::Devices
-            }
+            super::Command::Audio { command: super::AudioCommand::Devices }
         ));
 
         let inspect = Cli::try_parse_from(["nemo", "audio", "inspect", "01a1b163fd385b85"])?;
-        assert!(matches!(inspect.command, super::Command::Audio { command: super::AudioCommand::Inspect { .. } }));
+        assert!(matches!(
+            inspect.command,
+            super::Command::Audio { command: super::AudioCommand::Inspect { .. } }
+        ));
 
         let normalize = Cli::try_parse_from(["nemo", "audio", "normalize", "01a1b163fd385b85"])?;
-        assert!(matches!(normalize.command, super::Command::Audio { command: super::AudioCommand::Normalize { .. } }));
+        assert!(matches!(
+            normalize.command,
+            super::Command::Audio { command: super::AudioCommand::Normalize { .. } }
+        ));
 
         let play_original = Cli::try_parse_from(["nemo", "audio", "play", "01a1b163fd385b85"])?;
-        assert!(matches!(play_original.command, super::Command::Audio { command: super::AudioCommand::Play { normalized: false, .. } }));
-        let play_normalized = Cli::try_parse_from(["nemo", "audio", "play", "01a1b163fd385b85", "--normalized"])?;
-        assert!(matches!(play_normalized.command, super::Command::Audio { command: super::AudioCommand::Play { normalized: true, .. } }));
+        assert!(matches!(
+            play_original.command,
+            super::Command::Audio { command: super::AudioCommand::Play { normalized: false, .. } }
+        ));
+        let play_normalized =
+            Cli::try_parse_from(["nemo", "audio", "play", "01a1b163fd385b85", "--normalized"])?;
+        assert!(matches!(
+            play_normalized.command,
+            super::Command::Audio { command: super::AudioCommand::Play { normalized: true, .. } }
+        ));
 
         let transcribe = Cli::try_parse_from([
             "nemo",
@@ -6939,7 +9894,9 @@ mod tests {
             "--editor",
             "/usr/bin/nano",
         ])?;
-        let super::Command::Transcript { command: super::TranscriptCommand::Edit(args) } = edit.command else {
+        let super::Command::Transcript { command: super::TranscriptCommand::Edit(args) } =
+            edit.command
+        else {
             return Err("commande transcript edit attendue".into());
         };
         assert_eq!(args.reference, "01a1b163fd385b85");
@@ -6953,7 +9910,9 @@ mod tests {
             "--editor",
             "/usr/bin/nano",
         ])?;
-        let super::Command::Transcript { command: super::TranscriptCommand::Edit(args) } = by_material.command else {
+        let super::Command::Transcript { command: super::TranscriptCommand::Edit(args) } =
+            by_material.command
+        else {
             return Err("commande transcript edit par ressource attendue".into());
         };
         assert_eq!(args.reference, "01a1b163fd385b85");

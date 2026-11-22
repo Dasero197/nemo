@@ -32,9 +32,10 @@ clap = { version = "4.5.53", features = ["derive", "env"] }
 directories = "6.0.0"
 fs2 = "0.4.3"
 hex = "0.4.3"
-keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "crypto-rust", "linux-native-sync-persistent", "windows-native"] }
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "crypto-rust", "sync-secret-service", "windows-native"] }
 rusqlite = { version = "0.37.0", features = ["bundled", "backup"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "rustls"] }
+rand = "0.8.8"
 rpassword = "7.4.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"

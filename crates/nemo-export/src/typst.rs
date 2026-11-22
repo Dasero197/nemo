@@ -191,10 +191,7 @@ fn typst_value(value: &serde_json::Value) -> Result<String, ExportError> {
         serde_json::Value::Number(value) => Ok(value.to_string()),
         serde_json::Value::String(value) => Ok(typst_string(value)),
         serde_json::Value::Array(values) => {
-            let values = values
-                .iter()
-                .map(typst_value)
-                .collect::<Result<Vec<_>, _>>()?;
+            let values = values.iter().map(typst_value).collect::<Result<Vec<_>, _>>()?;
             if values.is_empty() {
                 Ok("()".to_owned())
             } else {
@@ -212,13 +209,7 @@ fn typst_value(value: &serde_json::Value) -> Result<String, ExportError> {
             }
             let fields = values
                 .iter()
-                .map(|(key, value)| {
-                    Ok(format!(
-                        "{}: {}",
-                        typst_string(key),
-                        typst_value(value)?
-                    ))
-                })
+                .map(|(key, value)| Ok(format!("{}: {}", typst_string(key), typst_value(value)?)))
                 .collect::<Result<Vec<_>, ExportError>>()?;
             Ok(format!("({})", fields.join(", ")))
         }
@@ -238,9 +229,7 @@ fn typst_length(value: &str) -> Result<String, ExportError> {
         .map_err(|_| ExportError::InvalidTheme("longueur Typst invalide".to_owned()))?;
     let unit = &value[unit_start..];
     if !number.is_finite() || !matches!(unit, "pt" | "mm" | "cm" | "in") {
-        return Err(ExportError::InvalidTheme(
-            "longueur Typst invalide".to_owned(),
-        ));
+        return Err(ExportError::InvalidTheme("longueur Typst invalide".to_owned()));
     }
     Ok(format!("{number}{unit}"))
 }
@@ -377,11 +366,7 @@ fn validate_document(document: &ApprovedDigestDocument) -> Result<(), ExportErro
     }
 
     let mut selected = HashSet::with_capacity(document.selected_categories.len());
-    if document
-        .selected_categories
-        .iter()
-        .any(|category| !selected.insert(*category))
-    {
+    if document.selected_categories.iter().any(|category| !selected.insert(*category)) {
         return Err(ExportError::InvalidDocument(
             "la sélection contient une catégorie dupliquée".to_owned(),
         ));
@@ -622,10 +607,7 @@ mod tests {
                 digest_schema_version: 2,
                 review_revision: 4,
             },
-            &[ReviewedDigestItem {
-                item,
-                review_state: ReviewState::Approved,
-            }],
+            &[ReviewedDigestItem { item, review_state: ReviewState::Approved }],
             &SelectionOptions {
                 profile: PdfProfile::Understanding,
                 include: Some(vec![ElementCategory::Definition]),
@@ -642,7 +624,9 @@ mod tests {
         let source = render_typst_source(&document(hostile_content), &PdfTheme::default())
             .expect("source Typst");
         assert!(source.contains(r##"#text("#include \"/etc/passwd\"\n#let injected = true")"##));
-        assert!(source.contains("Sources : resource-1 · p. 3 · 00:01.250–00:03.500 · «extrait source»"));
+        assert!(
+            source.contains("Sources : resource-1 · p. 3 · 00:01.250–00:03.500 · «extrait source»")
+        );
         assert!(!source.contains("\n#include \"/etc/passwd\""));
         assert!(source.contains("révision de revue 4"));
     }
@@ -653,8 +637,7 @@ mod tests {
         document.sections[0].items[0].evidence[0].resource_title =
             Some("Cours de mathématiques.pdf".to_owned());
 
-        let source =
-            render_typst_source(&document, &PdfTheme::default()).expect("source Typst");
+        let source = render_typst_source(&document, &PdfTheme::default()).expect("source Typst");
         assert!(source.contains("Sources : Cours de mathématiques.pdf (resource-1)"));
 
         let modules = render_typst_template_modules(&document, &PdfTheme::default())
@@ -675,8 +658,8 @@ mod tests {
                 spacing: "10pt".to_owned(),
             },
         );
-        let source = render_typst_source(&document("Contenu fidèle."), &theme)
-            .expect("source Typst");
+        let source =
+            render_typst_source(&document("Contenu fidèle."), &theme).expect("source Typst");
         assert!(source.contains("#set page(width: 297mm, height: 210mm"));
         assert!(source.contains("#columns(2, gutter: 10pt)"));
         assert!(source.contains("#raw(\"Contenu fidèle.\", block: true)"));
@@ -693,10 +676,7 @@ mod tests {
         let mut theme = PdfTheme::default();
         theme.elements.insert(
             ElementCategory::Formula,
-            crate::ElementTheme {
-                layout: ElementLayout::Card,
-                ..crate::ElementTheme::default()
-            },
+            crate::ElementTheme { layout: ElementLayout::Card, ..crate::ElementTheme::default() },
         );
         let source = render_typst_source(&document, &theme).expect("source Typst");
         assert!(source.contains(r#"#raw("\\int_a^b f(x)\\,dx", block: true)"#));
@@ -710,9 +690,7 @@ mod tests {
         assert!(modules.document_data.contains("#let doc ="));
         assert!(modules.document_data.contains("canonical_content"));
         assert!(modules.document_data.contains("resource_id"));
-        assert!(modules
-            .document_data
-            .contains(r#""Définition littérale : #let injected = true""#));
+        assert!(modules.document_data.contains(r#""Définition littérale : #let injected = true""#));
         assert!(modules.theme_data.contains("#let theme ="));
         assert!(modules.theme_data.contains(r#""margins":"#));
         assert!(modules.theme_data.contains(r#""elements": (:)"#));
