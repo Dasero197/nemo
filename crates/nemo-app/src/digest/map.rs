@@ -15,8 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::service::{DigestContextChunk, DigestPreparedPacket};
 
-use super::DigestWorkUnit;
-
+use super::{DigestDetailLevel, DigestWorkUnit};
 
 /// Requête, réponse fournisseur et fragment validé d'une unité Map.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +32,7 @@ pub struct DigestMapExecution {
 #[derive(Debug, Serialize)]
 struct MapPromptPayload<'a> {
     session_title: &'a str,
+    detail_level: DigestDetailLevel,
     lexicon_terms: &'a [String],
     work_unit: MapPromptWorkUnit<'a>,
     input_chunks: Vec<MapPromptChunk>,
@@ -100,26 +100,44 @@ pub fn build_digest_map_request(
     work_unit: &DigestWorkUnit,
     provider_profile: &ProviderProfile,
 ) -> Result<StructuredRequest, LlmError> {
+    build_digest_map_request_with_detail_level(
+        packet,
+        work_unit,
+        provider_profile,
+        DigestDetailLevel::Detailed,
+    )
+}
+
+pub(crate) fn build_digest_map_request_with_detail_level(
+    packet: &DigestPreparedPacket,
+    work_unit: &DigestWorkUnit,
+    provider_profile: &ProviderProfile,
+    detail_level: DigestDetailLevel,
+) -> Result<StructuredRequest, LlmError> {
     let budgets = provider_profile
         .digest_token_budgets()
         .map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
-    build_digest_map_request_with_output_budget(
+    build_digest_map_request_with_output_budget_and_detail_level(
         packet,
         work_unit,
         provider_profile,
         budgets.map_output_tokens,
+        detail_level,
     )
 }
 
-pub(crate) fn build_digest_map_request_with_output_budget(
+pub(crate) fn build_digest_map_request_with_output_budget_and_detail_level(
     packet: &DigestPreparedPacket,
     work_unit: &DigestWorkUnit,
     provider_profile: &ProviderProfile,
     max_output_tokens: u32,
+    detail_level: DigestDetailLevel,
 ) -> Result<StructuredRequest, LlmError> {
     provider_profile.validate().map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
     let output_capacity = provider_profile.max_supported_output_tokens.ok_or_else(|| {
-        LlmError::InvalidRequest("max_supported_output_tokens absent du profil fournisseur".to_owned())
+        LlmError::InvalidRequest(
+            "max_supported_output_tokens absent du profil fournisseur".to_owned(),
+        )
     })?;
     if max_output_tokens == 0 || max_output_tokens > output_capacity {
         return Err(LlmError::InvalidRequest(format!(
@@ -206,6 +224,7 @@ pub(crate) fn build_digest_map_request_with_output_budget(
 
     let payload = MapPromptPayload {
         session_title: &packet.session_title,
+        detail_level,
         lexicon_terms: &packet.lexicon_terms,
         work_unit: MapPromptWorkUnit {
             work_unit_id: &work_unit.work_unit_id,
@@ -226,7 +245,7 @@ pub(crate) fn build_digest_map_request_with_output_budget(
     let request = StructuredRequest {
         model: provider_profile.model.clone(),
         prompt_version: DIGEST_FRAGMENT_PROMPT_VERSION.to_owned(),
-        system_prompt: include_str!("../../../../prompts/digest-map-fragment-v1.md").to_owned(),
+        system_prompt: include_str!("../../../../prompts/digest-map-fragment-v2.md").to_owned(),
         user_prompt,
         response_schema: digest_fragment_schema()?,
         temperature: provider_profile.temperature,
@@ -290,6 +309,7 @@ pub(crate) struct DigestMapExecutionOptions<'a> {
     pub attempt: u32,
     pub recorded_at: &'a str,
     pub max_output_tokens: u32,
+    pub detail_level: DigestDetailLevel,
 }
 
 pub(crate) fn execute_digest_map_unit_with_output_budget(
@@ -306,7 +326,12 @@ pub(crate) fn execute_digest_map_unit_with_output_budget(
         work_unit,
         provider_profile,
         provider,
-        DigestMapExecutionOptions { attempt, recorded_at, max_output_tokens },
+        DigestMapExecutionOptions {
+            attempt,
+            recorded_at,
+            max_output_tokens,
+            detail_level: DigestDetailLevel::Detailed,
+        },
         |_, _| Ok(()),
     )
 }
@@ -325,7 +350,8 @@ pub(crate) fn execute_digest_map_unit_with_output_budget_and_capture<F>(
 where
     F: FnOnce(&StructuredRequest, &StructuredResponse) -> Result<(), String>,
 {
-    let DigestMapExecutionOptions { attempt, recorded_at, max_output_tokens } = options;
+    let DigestMapExecutionOptions { attempt, recorded_at, max_output_tokens, detail_level } =
+        options;
     provider_profile.validate().map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
     if provider.id() != provider_profile.kind.as_str() {
         return Err(LlmError::InvalidRequest(
@@ -338,11 +364,12 @@ where
         ));
     }
 
-    let request = build_digest_map_request_with_output_budget(
+    let request = build_digest_map_request_with_output_budget_and_detail_level(
         packet,
         work_unit,
         provider_profile,
         max_output_tokens,
+        detail_level,
     )?;
     let (safe, accounting, budgets) =
         BudgetEngine::safe_structured_request(provider_profile, &request)
@@ -594,11 +621,13 @@ pub(super) fn validate_map_fragment_evidence_against_request(
     request: &StructuredRequest,
     fragment: &DigestFragment,
 ) -> Result<(), LlmError> {
-    let payload: PersistedMapPromptPayload = serde_json::from_str(&request.user_prompt)
-        .map_err(|error| LlmError::InvalidResponse(format!(
-            "contexte Map persisté illisible pour `{}` : {error}",
-            work_unit.work_unit_id
-        )))?;
+    let payload: PersistedMapPromptPayload =
+        serde_json::from_str(&request.user_prompt).map_err(|error| {
+            LlmError::InvalidResponse(format!(
+                "contexte Map persisté illisible pour `{}` : {error}",
+                work_unit.work_unit_id
+            ))
+        })?;
     let expected_chunk_ids = work_unit.input_chunk_ids();
     if payload.session_title != packet.session_title
         || payload.lexicon_terms != packet.lexicon_terms
@@ -623,14 +652,9 @@ pub(super) fn validate_map_fragment_evidence_against_request(
         .iter()
         .map(|chunk| (chunk.chunk_id.as_str(), chunk))
         .collect::<HashMap<_, _>>();
-    let persisted_chunk_ids = payload
-        .input_chunks
-        .iter()
-        .map(|chunk| chunk.chunk_id.as_str())
-        .collect::<Vec<_>>();
-    if persisted_chunk_ids
-        != expected_chunk_ids.iter().map(String::as_str).collect::<Vec<_>>()
-    {
+    let persisted_chunk_ids =
+        payload.input_chunks.iter().map(|chunk| chunk.chunk_id.as_str()).collect::<Vec<_>>();
+    if persisted_chunk_ids != expected_chunk_ids.iter().map(String::as_str).collect::<Vec<_>>() {
         return Err(LlmError::InvalidResponse(format!(
             "ordre ou couverture des chunks du contexte Map persisté invalide pour `{}`",
             work_unit.work_unit_id
@@ -706,12 +730,12 @@ pub(super) fn validate_map_fragment_evidence_against_request(
                         item.id, evidence.chunk_id
                     ))
                 })?;
-            let source_chunk = packet_chunks
-                .get(evidence.chunk_id.as_str())
-                .ok_or_else(|| LlmError::InvalidResponse(format!(
+            let source_chunk = packet_chunks.get(evidence.chunk_id.as_str()).ok_or_else(|| {
+                LlmError::InvalidResponse(format!(
                     "la preuve de `{}` référence un chunk absent du paquet : `{}`",
                     item.id, evidence.chunk_id
-                )))?;
+                ))
+            })?;
             let mut selected_ranges = Vec::new();
             if let Some(ranges) = ranges_by_chunk.get(evidence.chunk_id.as_str()) {
                 for (start, end) in ranges {
@@ -733,9 +757,7 @@ pub(super) fn validate_map_fragment_evidence_against_request(
                         || quote.chars().any(|character| {
                             character.is_control() && !matches!(character, '\n' | '\r' | '\t')
                         });
-                    if invalid_quote
-                        || !selected_ranges.iter().any(|range| range.contains(quote))
-                    {
+                    if invalid_quote || !selected_ranges.iter().any(|range| range.contains(quote)) {
                         return Err(LlmError::InvalidResponse(format!(
                             "l'extrait de preuve de `{}` n'est pas une citation exacte des segments transmis dans la requête Map persistée pour le chunk `{}`",
                             item.id, evidence.chunk_id
@@ -768,9 +790,11 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::{
-        build_digest_map_request, execute_digest_map_unit,
-        validate_map_fragment_evidence, validate_map_fragment_evidence_against_request,
+        build_digest_map_request, build_digest_map_request_with_detail_level,
+        execute_digest_map_unit, validate_map_fragment_evidence,
+        validate_map_fragment_evidence_against_request,
     };
+    use crate::digest::DigestDetailLevel;
     use crate::service::{DigestContextChunk, DigestPreparedPacket};
     use crate::{DigestWorkUnit, DigestWorkUnitInput};
     use nemo_llm::{
@@ -941,13 +965,15 @@ mod tests {
         fragment.items[0].evidence[0].quote_or_excerpt = Some("Début.".to_owned());
 
         assert!(validate_map_fragment_evidence(&source_packet, &work_unit, &fragment).is_err());
-        assert!(validate_map_fragment_evidence_against_request(
-            &source_packet,
-            &work_unit,
-            &request,
-            &fragment,
-        )
-        .is_ok());
+        assert!(
+            validate_map_fragment_evidence_against_request(
+                &source_packet,
+                &work_unit,
+                &request,
+                &fragment,
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -977,10 +1003,8 @@ mod tests {
     #[test]
     fn map_request_uses_the_budget_derived_from_profile_capacity_and_ratios() {
         let configured_profile = profile();
-        let expected = configured_profile
-            .digest_token_budgets()
-            .expect("budgets du profil")
-            .map_output_tokens;
+        let expected =
+            configured_profile.digest_token_budgets().expect("budgets du profil").map_output_tokens;
         let request =
             build_digest_map_request(&packet(), &unit(), &configured_profile).expect("requête Map");
         assert_eq!(request.max_output_tokens, expected);
@@ -990,7 +1014,7 @@ mod tests {
     fn map_request_contains_only_selected_ranges_and_preserves_chunk_provenance() {
         let request =
             build_digest_map_request(&packet(), &unit(), &profile()).expect("requête Map");
-        assert_eq!(request.prompt_version, "digest-map-fragment-v1");
+        assert_eq!(request.prompt_version, "digest-map-fragment-v2");
         assert!(request.system_prompt.contains("expected_input_chunk_ids"));
         let payload: serde_json::Value =
             serde_json::from_str(&request.user_prompt).expect("payload JSON");
@@ -1002,6 +1026,21 @@ mod tests {
         assert_eq!(segments[1]["text"], ".");
         assert!(!request.user_prompt.contains("Début."));
         assert!(!request.user_prompt.contains("Fin."));
+    }
+
+    #[test]
+    fn map_request_carries_the_configured_detail_level() {
+        let request = build_digest_map_request_with_detail_level(
+            &packet(),
+            &unit(),
+            &profile(),
+            DigestDetailLevel::Concise,
+        )
+        .expect("requête Map");
+        let payload: serde_json::Value =
+            serde_json::from_str(&request.user_prompt).expect("payload JSON");
+        assert_eq!(payload["detail_level"], "concise");
+        assert!(request.system_prompt.contains("detail_level"));
     }
 
     #[test]
@@ -1339,8 +1378,9 @@ mod tests {
         source_packet.chunks[0].page_number = Some(4);
         let mut output: serde_json::Value =
             serde_json::from_str(&fragment_json()).expect("JSON fixture");
-        output["items"][0]["evidence"][0]["quote_or_excerpt"] =
-            serde_json::Value::String("extrait qui ne figure pas dans les plages transmises".to_owned());
+        output["items"][0]["evidence"][0]["quote_or_excerpt"] = serde_json::Value::String(
+            "extrait qui ne figure pas dans les plages transmises".to_owned(),
+        );
         let provider = StaticFragmentProvider { output: output.to_string(), structured_json: true };
         let execution = execute_digest_map_unit(
             &source_packet,

@@ -1308,6 +1308,7 @@ impl DefaultsRegistry {
         "vault.path",
         "digest.provider",
         "digest.model",
+        "digest.detail_level",
         "digest.temperature",
         "digest.max_output_tokens",
         "digest.timeout_seconds",
@@ -1366,6 +1367,13 @@ impl DefaultsRegistry {
                             "digest.temperature doit être comprise entre 0 et 2".to_owned(),
                         ));
                     }
+                }
+                "digest.detail_level"
+                    if !matches!(value.as_str(), "concise" | "standard" | "detailed") =>
+                {
+                    return Err(ProviderConfigError::Invalid(
+                        "digest.detail_level doit valoir concise, standard ou detailed".to_owned(),
+                    ));
                 }
                 "digest.max_output_tokens" => {
                     let tokens = value.parse::<u32>().map_err(|_| {
@@ -2240,6 +2248,7 @@ mod tests {
     #[test]
     fn question_and_quiz_defaults_validate_supported_ranges() -> Result<(), ProviderConfigError> {
         let mut defaults = DefaultsRegistry::default();
+        defaults.set("digest.detail_level", "detailed")?;
         defaults.set("question_generation.max_questions", "50")?;
         defaults.set("quiz.count", "5")?;
         defaults.set("quiz.repeat_after_days", "0")?;
@@ -2247,6 +2256,7 @@ mod tests {
         assert!(defaults.set("question_generation.max_questions", "501").is_err());
         assert!(defaults.set("quiz.count", "101").is_err());
         assert!(defaults.set("quiz.repeat_after_days", "-1").is_err());
+        assert!(defaults.set("digest.detail_level", "maximum").is_err());
         assert_eq!(
             defaults.values.get("question_generation.max_questions").map(String::as_str),
             Some("50")

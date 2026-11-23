@@ -15,15 +15,15 @@ use std::{
 
 use nemo_llm::{
     DIGEST_FRAGMENT_PROMPT_VERSION, DigestFragment, DigestFragmentArtifact, StructuredRequest,
-    StructuredResponse,
+    StructuredResponse, supports_digest_fragment_prompt_version,
 };
 use nemo_vault::Vault;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as Sha2Digest, Sha256};
 
 use super::{
-    map::validate_map_fragment_evidence_against_request, DigestGenerationPlan, DigestMapExecution,
-    DigestWorkUnit,
+    DigestGenerationPlan, DigestMapExecution, DigestWorkUnit,
+    map::validate_map_fragment_evidence_against_request,
 };
 use crate::service::DigestPreparedPacket;
 
@@ -572,10 +572,15 @@ impl DigestPipelineStore {
             .map_err(|error| format!("réponse Map invalide : {error}"))?;
         let unit = self.work_unit(work_unit_id)?;
         validate_map_fragment_evidence_against_request(packet, unit, &request, &artifact.fragment)
-            .map_err(|error| format!("preuves du fragment Map `{work_unit_id}` invalides : {error}"))?;
+            .map_err(|error| {
+                format!("preuves du fragment Map `{work_unit_id}` invalides : {error}")
+            })?;
         let mismatches = [
             ("prompt_version/request", request.prompt_version == metadata.prompt_version),
-            ("prompt_version/current", request.prompt_version == DIGEST_FRAGMENT_PROMPT_VERSION),
+            (
+                "prompt_version/supported",
+                supports_digest_fragment_prompt_version(&request.prompt_version),
+            ),
             ("usage/response", response.usage == metadata.usage),
         ]
         .into_iter()
@@ -1276,7 +1281,7 @@ mod tests {
             processing_metadata: DigestFragmentProcessingMetadata {
                 provider_id: "openai-compatible".to_owned(),
                 model: "model-test".to_owned(),
-                prompt_version: "digest-map-fragment-v1".to_owned(),
+                prompt_version: "digest-map-fragment-v2".to_owned(),
                 attempt,
                 recorded_at: "2026-11-20T08:00:00+01:00".to_owned(),
                 usage: None,
@@ -1468,13 +1473,16 @@ mod tests {
         store
             .begin_map_attempt(&unit.work_unit_id, "2026-11-20T08:01:00+01:00")
             .expect("début tentative");
-        assert!(store
-            .record_map_success(
-                &unit.work_unit_id,
-                &execution(&unit, 2),
-                "2026-11-20T08:01:30+01:00",
-            )
-            .is_err(), "une nouvelle écriture doit garder une tentative strictement liée au checkpoint");
+        assert!(
+            store
+                .record_map_success(
+                    &unit.work_unit_id,
+                    &execution(&unit, 2),
+                    "2026-11-20T08:01:30+01:00",
+                )
+                .is_err(),
+            "une nouvelle écriture doit garder une tentative strictement liée au checkpoint"
+        );
         store
             .record_map_success(
                 &unit.work_unit_id,
@@ -1487,9 +1495,7 @@ mod tests {
             .attempt_directory(&unit.work_unit_id, 1)
             .expect("dossier de tentative")
             .join("result.json");
-        let result_absolute = vault
-            .resolve_relative(&result_relative)
-            .expect("chemin du résultat");
+        let result_absolute = vault.resolve_relative(&result_relative).expect("chemin du résultat");
         let mut artifact: DigestFragmentArtifact =
             serde_json::from_slice(&fs::read(&result_absolute).expect("résultat Map"))
                 .expect("artefact Map");
@@ -1508,15 +1514,12 @@ mod tests {
         store.persist_manifest().expect("mise à jour manifeste de test");
 
         drop(store);
-        let reopened = DigestPipelineStore::open(&vault, &run)
-            .expect("réouverture du checkpoint historique");
-        let loaded = reopened
-            .load_map_result(&unit.work_unit_id)
-            .expect("artefact historique réutilisable");
+        let reopened =
+            DigestPipelineStore::open(&vault, &run).expect("réouverture du checkpoint historique");
+        let loaded =
+            reopened.load_map_result(&unit.work_unit_id).expect("artefact historique réutilisable");
         assert_eq!(loaded.processing_metadata.attempt, 2);
-        assert!(reopened
-            .load_map_execution_metadata(&unit.work_unit_id, &packet())
-            .is_ok());
+        assert!(reopened.load_map_execution_metadata(&unit.work_unit_id, &packet()).is_ok());
     }
 
     #[test]
@@ -1605,11 +1608,7 @@ mod tests {
             .expect("première tentative");
         let first_execution = execution(&unit, first_attempt);
         store
-            .record_map_success(
-                &unit.work_unit_id,
-                &first_execution,
-                "2026-11-20T08:02:00+01:00",
-            )
+            .record_map_success(&unit.work_unit_id, &first_execution, "2026-11-20T08:02:00+01:00")
             .expect("checkpoint réussi");
 
         let old_result = store
@@ -1640,12 +1639,9 @@ mod tests {
             .expect("nouvelle tentative");
         assert_eq!(second_attempt, 2);
         drop(store);
-        let reopened = DigestPipelineStore::open(&vault, &run)
-            .expect("réouverture après invalidation");
-        assert_eq!(
-            reopened.map_attempt(&unit.work_unit_id).expect("tentative reprise"),
-            2
-        );
+        let reopened =
+            DigestPipelineStore::open(&vault, &run).expect("réouverture après invalidation");
+        assert_eq!(reopened.map_attempt(&unit.work_unit_id).expect("tentative reprise"), 2);
     }
 
     #[test]

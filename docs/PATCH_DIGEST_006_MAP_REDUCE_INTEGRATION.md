@@ -18,7 +18,7 @@ fournisseur actif.
 - Estimation inférieure ou égale au budget : `single_shot`.
 - Estimation supérieure au budget : `map_reduce`.
 
-Le `single_shot` continue d'utiliser le prompt `digest-v2` et le même parseur
+Le `single_shot` utilise le prompt `digest-v3` et le même parseur
 local. Le paquet préparé, les preuves et le workflow de revue restent inchangés.
 
 ## Exécution Map-Reduce

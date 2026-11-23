@@ -8,21 +8,28 @@
 use std::collections::{HashMap, HashSet};
 
 use nemo_llm::{
-    BudgetEngine, DIGEST_FRAGMENT_ARTIFACT_SCHEMA_VERSION, DigestDraft, DigestEvidence, DigestEvidenceSource,
-    DigestFragment, DigestFragmentArtifact, DigestFragmentProcessingMetadata, DigestItem,
-    DigestReviewState, LlmError, LlmProvider, ProviderProfile, StructuredRequest,
+    BudgetEngine, DIGEST_FRAGMENT_ARTIFACT_SCHEMA_VERSION, DigestDraft, DigestEvidence,
+    DigestEvidenceSource, DigestFragment, DigestFragmentArtifact, DigestFragmentProcessingMetadata,
+    DigestItem, DigestReviewState, LlmError, LlmProvider, ProviderProfile, StructuredRequest,
     StructuredResponse, digest_fragment_schema,
 };
 use serde::{Deserialize, Serialize};
 
+use super::DigestDetailLevel;
 use crate::service::DigestPreparedPacket;
 
 pub const DIGEST_REDUCE_PLAN_SCHEMA_VERSION: u32 = 1;
-pub const DIGEST_REDUCE_PROMPT_VERSION: &str = "digest-reduce-fragment-v1";
+pub const DIGEST_REDUCE_LEGACY_PROMPT_VERSION: &str = "digest-reduce-fragment-v1";
+pub const DIGEST_REDUCE_PROMPT_VERSION: &str = "digest-reduce-fragment-v2";
 pub const DIGEST_REDUCE_TOKEN_ESTIMATOR: &str = "utf8_bytes_div_3_v1";
 const MAX_REDUCE_FRAGMENTS: usize = 100_000;
 const MAX_REDUCE_INPUT_CHUNKS: usize = 4_096;
 const MAX_REDUCE_ITEMS: usize = 500;
+
+#[must_use]
+pub(crate) fn supports_digest_reduce_prompt_version(version: &str) -> bool {
+    matches!(version, DIGEST_REDUCE_LEGACY_PROMPT_VERSION | DIGEST_REDUCE_PROMPT_VERSION)
+}
 
 /// Paramètres déterministes d'une passe Reduce.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +110,7 @@ pub struct DigestReduceExecution {
 #[derive(Debug, Serialize)]
 struct ReducePromptPayload<'a> {
     session_title: &'a str,
+    detail_level: DigestDetailLevel,
     reduce_unit: ReducePromptUnit<'a>,
     fragments: Vec<ReducePromptFragment<'a>>,
 }
@@ -155,7 +163,8 @@ pub fn build_digest_reduce_plan(
         }
         let serialized = serde_json::to_vec(artifact)
             .map_err(|error| format!("estimation du fragment impossible : {error}"))?;
-        let estimated_tokens = estimate_reduce_tokens(serialized.len(), &configuration.token_estimator)?;
+        let estimated_tokens =
+            estimate_reduce_tokens(serialized.len(), &configuration.token_estimator)?;
         if estimated_tokens > u64::from(configuration.target_input_tokens) {
             return Err(format!(
                 "le fragment `{}` dépasse à lui seul le budget Reduce ({estimated_tokens} tokens estimés)",
@@ -254,28 +263,48 @@ pub fn build_digest_reduce_request(
     children: &[DigestFragmentArtifact],
     provider_profile: &ProviderProfile,
 ) -> Result<StructuredRequest, LlmError> {
+    build_digest_reduce_request_with_detail_level(
+        session_title,
+        unit,
+        children,
+        provider_profile,
+        DigestDetailLevel::Detailed,
+    )
+}
+
+pub(crate) fn build_digest_reduce_request_with_detail_level(
+    session_title: &str,
+    unit: &DigestReduceWorkUnit,
+    children: &[DigestFragmentArtifact],
+    provider_profile: &ProviderProfile,
+    detail_level: DigestDetailLevel,
+) -> Result<StructuredRequest, LlmError> {
     let budgets = provider_profile
         .digest_token_budgets()
         .map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
-    build_digest_reduce_request_with_output_budget(
+    build_digest_reduce_request_with_output_budget_and_detail_level(
         session_title,
         unit,
         children,
         provider_profile,
         budgets.reduce_output_tokens,
+        detail_level,
     )
 }
 
-pub(crate) fn build_digest_reduce_request_with_output_budget(
+pub(crate) fn build_digest_reduce_request_with_output_budget_and_detail_level(
     session_title: &str,
     unit: &DigestReduceWorkUnit,
     children: &[DigestFragmentArtifact],
     provider_profile: &ProviderProfile,
     max_output_tokens: u32,
+    detail_level: DigestDetailLevel,
 ) -> Result<StructuredRequest, LlmError> {
     provider_profile.validate().map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
     let output_capacity = provider_profile.max_supported_output_tokens.ok_or_else(|| {
-        LlmError::InvalidRequest("max_supported_output_tokens absent du profil fournisseur".to_owned())
+        LlmError::InvalidRequest(
+            "max_supported_output_tokens absent du profil fournisseur".to_owned(),
+        )
     })?;
     if max_output_tokens == 0 || max_output_tokens > output_capacity {
         return Err(LlmError::InvalidRequest(format!(
@@ -301,6 +330,7 @@ pub(crate) fn build_digest_reduce_request_with_output_budget(
         .collect();
     let payload = ReducePromptPayload {
         session_title,
+        detail_level,
         reduce_unit: ReducePromptUnit {
             work_unit_id: &unit.work_unit_id,
             fragment_id: unit.fragment_id(),
@@ -316,7 +346,7 @@ pub(crate) fn build_digest_reduce_request_with_output_budget(
     let request = StructuredRequest {
         model: provider_profile.model.clone(),
         prompt_version: DIGEST_REDUCE_PROMPT_VERSION.to_owned(),
-        system_prompt: include_str!("../../../../prompts/digest-reduce-fragment-v1.md").to_owned(),
+        system_prompt: include_str!("../../../../prompts/digest-reduce-fragment-v2.md").to_owned(),
         user_prompt,
         response_schema: digest_fragment_schema()?,
         temperature: provider_profile.temperature,
@@ -332,6 +362,7 @@ pub(crate) struct DigestReduceExecutionOptions<'a> {
     pub attempt: u32,
     pub recorded_at: &'a str,
     pub max_output_tokens: u32,
+    pub detail_level: DigestDetailLevel,
 }
 
 /// Exécute et valide une consolidation Reduce.
@@ -357,6 +388,7 @@ pub fn execute_digest_reduce_unit(
             attempt,
             recorded_at,
             max_output_tokens: budgets.reduce_output_tokens,
+            detail_level: DigestDetailLevel::Detailed,
         },
     )
 }
@@ -394,7 +426,8 @@ pub(crate) fn execute_digest_reduce_unit_with_output_budget_and_capture<F>(
 where
     F: FnOnce(&StructuredRequest, &StructuredResponse) -> Result<(), String>,
 {
-    let DigestReduceExecutionOptions { attempt, recorded_at, max_output_tokens } = options;
+    let DigestReduceExecutionOptions { attempt, recorded_at, max_output_tokens, detail_level } =
+        options;
     if provider.id() != provider_profile.kind.as_str() {
         return Err(LlmError::InvalidRequest(
             "l'adaptateur ne correspond pas au type du profil fournisseur".to_owned(),
@@ -405,12 +438,13 @@ where
             "le fournisseur ne prend pas en charge les sorties JSON structurées".to_owned(),
         ));
     }
-    let request = build_digest_reduce_request_with_output_budget(
+    let request = build_digest_reduce_request_with_output_budget_and_detail_level(
         session_title,
         unit,
         children,
         provider_profile,
         max_output_tokens,
+        detail_level,
     )?;
     let (safe, accounting, budgets) =
         BudgetEngine::safe_structured_request(provider_profile, &request)
@@ -718,8 +752,10 @@ mod tests {
 
     use super::{
         DigestReduceConfiguration, build_digest_reduce_plan, build_digest_reduce_request,
-        digest_reduce_plan_schema, execute_digest_reduce_unit, finalize_digest_fragments,
+        build_digest_reduce_request_with_detail_level, digest_reduce_plan_schema,
+        execute_digest_reduce_unit, finalize_digest_fragments,
     };
+    use crate::digest::DigestDetailLevel;
     use crate::service::{DigestContextChunk, DigestPreparedPacket};
     use nemo_llm::{
         DigestEvidenceSource, DigestFragment, DigestFragmentArtifact, DigestFragmentEvidence,
@@ -808,7 +844,7 @@ mod tests {
             processing_metadata: DigestFragmentProcessingMetadata {
                 provider_id: "openai-compatible".to_owned(),
                 model: "test-model".to_owned(),
-                prompt_version: "digest-map-fragment-v1".to_owned(),
+                prompt_version: "digest-map-fragment-v2".to_owned(),
                 attempt: 1,
                 recorded_at: "2026-11-20T08:00:00Z".to_owned(),
                 usage: None,
@@ -1026,11 +1062,40 @@ mod tests {
             &profile(),
         )
         .expect("requête Reduce");
-        assert_eq!(request.prompt_version, "digest-reduce-fragment-v1");
+        assert_eq!(request.prompt_version, "digest-reduce-fragment-v2");
         assert!(request.user_prompt.contains("fragment-map-1"));
         assert!(request.user_prompt.contains("fragment-map-2"));
         assert!(request.user_prompt.contains("chunk-a"));
         assert!(request.user_prompt.contains("chunk-b"));
+    }
+
+    #[test]
+    fn reduce_request_carries_the_configured_detail_level() {
+        let children = vec![
+            artifact("fragment-map-1", "map-1", "chunk-a", "Une définition documentée."),
+            artifact("fragment-map-2", "map-2", "chunk-b", "Un exemple documenté."),
+        ];
+        let plan = build_digest_reduce_plan(
+            &children,
+            1,
+            DigestReduceConfiguration {
+                target_input_tokens: 100_000,
+                ..DigestReduceConfiguration::default()
+            },
+        )
+        .expect("plan Reduce");
+        let request = build_digest_reduce_request_with_detail_level(
+            "Séance de consolidation",
+            &plan.units[0],
+            &children,
+            &profile(),
+            DigestDetailLevel::Standard,
+        )
+        .expect("requête Reduce");
+        let payload: serde_json::Value =
+            serde_json::from_str(&request.user_prompt).expect("payload JSON");
+        assert_eq!(payload["detail_level"], "standard");
+        assert!(request.system_prompt.contains("detail_level"));
     }
 
     #[test]
@@ -1071,7 +1136,7 @@ mod tests {
         assert_eq!(execution.artifact.fragment.items.len(), 1);
         assert_eq!(
             execution.artifact.processing_metadata.prompt_version,
-            "digest-reduce-fragment-v1"
+            "digest-reduce-fragment-v2"
         );
     }
 
@@ -1079,7 +1144,12 @@ mod tests {
     fn reduce_execution_explains_incomplete_json_as_likely_output_truncation() {
         let children = vec![
             artifact("fragment-map-1", "map-1", "chunk-a", "Un extrait exact de définition."),
-            artifact("fragment-map-2", "map-2", "chunk-b", "Le même concept est développé dans le cours."),
+            artifact(
+                "fragment-map-2",
+                "map-2",
+                "chunk-b",
+                "Le même concept est développé dans le cours.",
+            ),
         ];
         let plan = build_digest_reduce_plan(
             &children,

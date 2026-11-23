@@ -1052,6 +1052,7 @@ Options:
       --vault <VAULT>              Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json                       Produit une sortie JSON destinée aux scripts
       --model <MODEL>              Remplace le modèle du profil pour ce run uniquement
+      --detail-level <DETAIL_LEVEL> Niveau de détail : concise, standard ou detailed ; défaut global Nemo [possible values: concise, standard, detailed]
       --packet <PACKET_REFERENCE>  Référence complète ou courte du paquet préparé ; défaut : dernier paquet préparé
       --quiet                      Réduit les messages non essentiels
       --no-interactive             Interdit les questions interactives ; les paramètres requis doivent être fournis

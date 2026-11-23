@@ -20,9 +20,10 @@ use anyhow::{Context, Result, bail};
 use chrono::{NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use nemo_app::{
-    BackupOptions, DigestReviewDecision, JobState, MAX_FORCED_DIGEST_JOB_ATTEMPTS, NemoApp,
-    QuestionEvidence, QuestionOption, QuestionPayload, QuestionState, QuestionType, QuizAnswer,
-    TopicSuggestionState, TranscriptionOutcome, short_ref_from_str,
+    BackupOptions, DigestDetailLevel, DigestReviewDecision, JobState,
+    MAX_FORCED_DIGEST_JOB_ATTEMPTS, NemoApp, QuestionEvidence, QuestionOption, QuestionPayload,
+    QuestionState, QuestionType, QuizAnswer, TopicSuggestionState, TranscriptionOutcome,
+    short_ref_from_str,
 };
 use nemo_core::{
     AudioEnhancementPreset, AudioNormalizationOptions, ExecutionProgress, SelectedReference,
@@ -636,6 +637,9 @@ struct DigestRunArgs {
     /// Remplace le modèle du profil pour ce run uniquement.
     #[arg(long)]
     model: Option<String>,
+    /// Niveau de détail : concise, standard ou detailed ; défaut global Nemo.
+    #[arg(long, value_parser = ["concise", "standard", "detailed"])]
+    detail_level: Option<String>,
     /// Référence complète ou courte du paquet préparé ; défaut : dernier paquet préparé.
     #[arg(long = "packet")]
     packet_reference: Option<String>,
@@ -2702,6 +2706,8 @@ fn run() -> Result<ExitCode> {
                 Command::Digest { command: DigestCommand::Run(args) } => {
                     let registry = load_provider_registry(&provider_config_path()?)?;
                     let defaults = load_defaults(&defaults_config_path()?)?;
+                    let detail_level =
+                        resolve_digest_detail_level(args.detail_level.as_deref(), &defaults)?;
                     let available = registry
                         .providers
                         .iter()
@@ -2773,11 +2779,12 @@ fn run() -> Result<ExitCode> {
                         "Digest — {} · profil {} · modèle {}",
                         session.title, profile.id, profile.model
                     )));
-                    let generation = app.run_digest_with_progress(
+                    let generation = app.run_digest_with_detail_level_and_progress(
                         &session_reference,
                         args.packet_reference.as_deref(),
                         &profile,
                         provider_owner.as_ref(),
+                        detail_level,
                         &mut |event| progress.report(event),
                     );
                     progress.finish()?;
@@ -3075,6 +3082,7 @@ fn run() -> Result<ExitCode> {
                     // le même profil effectif ; capacités et ratios peuvent évoluer,
                     // mais l'identité du modèle et de son endpoint reste vérifiée.
                     let defaults = load_defaults(&defaults_config_path()?)?;
+                    let detail_level = resolve_digest_detail_level(None, &defaults)?;
                     apply_digest_profile_defaults(
                         &mut profile,
                         Some(candidate.model.as_str()),
@@ -3124,11 +3132,12 @@ fn run() -> Result<ExitCode> {
                         "Reprise de {} avec {} / {}",
                         candidate.run_reference, profile.id, profile.model
                     )));
-                    let resumed = app.resume_digest_run_with_force_and_progress(
+                    let resumed = app.resume_digest_run_with_force_and_detail_level_and_progress(
                         &candidate.run_reference,
                         &profile,
                         provider_owner.as_ref(),
                         args.force,
+                        detail_level,
                         &mut |event| progress.report(event),
                     );
                     progress.finish()?;
@@ -6579,6 +6588,18 @@ fn effective_default_value(defaults: &DefaultsRegistry, key: &str) -> Result<Str
         .with_context(|| format!("aucune valeur par défaut Nemo livrée pour `{key}`"))
 }
 
+fn resolve_digest_detail_level(
+    explicit: Option<&str>,
+    defaults: &DefaultsRegistry,
+) -> Result<DigestDetailLevel> {
+    let value = match explicit {
+        Some(value) => value.to_owned(),
+        None => effective_default_value(defaults, "digest.detail_level")?,
+    };
+    DigestDetailLevel::parse(&value)
+        .with_context(|| format!("niveau de détail digest invalide : `{value}`"))
+}
+
 fn resolve_quiz_settings(args: &QuizArgs, defaults: &DefaultsRegistry) -> Result<(usize, u32)> {
     let count = match args.count {
         Some(count) => count,
@@ -6806,6 +6827,7 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
     let mut defaults = load_defaults(&defaults_path)?;
     match command {
         DefaultsCommand::Show => {
+            let digest_detail_level = effective_default_value(&defaults, "digest.detail_level")?;
             let question_generation_max_questions =
                 effective_default_value(&defaults, "question_generation.max_questions")?;
             let quiz_count = effective_default_value(&defaults, "quiz.count")?;
@@ -6837,6 +6859,7 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
                     "vault.path": defaults.values.get("vault.path").cloned().unwrap_or_else(|| "non configuré".to_owned()),
                     "digest.provider": effective_provider.clone(),
                     "digest.model": "obsolète (ignoré) — modèle stocké dans le profil fournisseur",
+                    "digest.detail_level": digest_detail_level,
                     "digest.temperature": defaults.values.get("digest.temperature").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.temperature.to_string()).unwrap_or_else(|| "0.2 (profil)".to_owned())),
                     "digest.max_output_tokens": "obsolète (ignoré) — budgets calculés depuis le profil fournisseur",
                     "digest.timeout_seconds": defaults.values.get("digest.timeout_seconds").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.timeout_seconds.to_string()).unwrap_or_else(|| "120 (profil)".to_owned())),
@@ -6880,6 +6903,10 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
                     result["effective"]["digest.model"].as_str().unwrap_or("—"),
                     result["effective"]["digest.temperature"].as_str().unwrap_or("—"),
                     result["effective"]["digest.timeout_seconds"].as_str().unwrap_or("—")
+                );
+                println!(
+                    "Digest : détail {}",
+                    result["effective"]["digest.detail_level"].as_str().unwrap_or("detailed")
                 );
                 println!(
                     "Enrichissement : au plus {} questions candidates par génération",
@@ -10091,6 +10118,8 @@ mod tests {
             "claude",
             "--model",
             "claude-latest",
+            "--detail-level",
+            "concise",
             "--packet",
             "packet-ref",
         ])?;
@@ -10101,7 +10130,18 @@ mod tests {
         assert_eq!(args.session.as_deref(), Some("session-ref"));
         assert_eq!(args.provider.as_deref(), Some("claude"));
         assert_eq!(args.model.as_deref(), Some("claude-latest"));
+        assert_eq!(args.detail_level.as_deref(), Some("concise"));
         assert_eq!(args.packet_reference.as_deref(), Some("packet-ref"));
+        let mut defaults = nemo_llm::DefaultsRegistry::default();
+        defaults.set("digest.detail_level", "concise")?;
+        assert_eq!(
+            super::resolve_digest_detail_level(None, &defaults)?,
+            nemo_app::DigestDetailLevel::Concise
+        );
+        assert_eq!(
+            super::resolve_digest_detail_level(Some("standard"), &defaults)?,
+            nemo_app::DigestDetailLevel::Standard
+        );
         Ok(())
     }
 

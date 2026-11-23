@@ -572,7 +572,10 @@ impl DigestReduceLevelStore {
             .map_err(|error| format!("réponse Reduce invalide : {error}"))?;
         let mismatches = [
             ("prompt_version/request", request.prompt_version == metadata.prompt_version),
-            ("prompt_version/current", request.prompt_version == DIGEST_REDUCE_PROMPT_VERSION),
+            (
+                "prompt_version/supported",
+                super::reduce::supports_digest_reduce_prompt_version(&request.prompt_version),
+            ),
             ("usage/response", response.usage == metadata.usage),
             ("attempt", metadata.attempt == checkpoint.attempt),
         ]
@@ -1095,7 +1098,7 @@ mod tests {
             processing_metadata: DigestFragmentProcessingMetadata {
                 provider_id: "openai-compatible".to_owned(),
                 model: "test-model".to_owned(),
-                prompt_version: "digest-map-fragment-v1".to_owned(),
+                prompt_version: "digest-map-fragment-v2".to_owned(),
                 attempt: 1,
                 recorded_at: "2026-11-20T08:00:00Z".to_owned(),
                 usage: None,
@@ -1130,7 +1133,7 @@ mod tests {
         let output_text = serde_json::to_string(&fragment).expect("fragment JSON");
         let request = StructuredRequest {
             model: "test-model".to_owned(),
-            prompt_version: "digest-reduce-fragment-v1".to_owned(),
+            prompt_version: "digest-reduce-fragment-v2".to_owned(),
             system_prompt: "Instructions de test".to_owned(),
             user_prompt: "Fragments de test".to_owned(),
             response_schema: serde_json::json!({"type":"object"}),
@@ -1153,7 +1156,7 @@ mod tests {
             processing_metadata: DigestFragmentProcessingMetadata {
                 provider_id: "openai-compatible".to_owned(),
                 model: "test-model".to_owned(),
-                prompt_version: "digest-reduce-fragment-v1".to_owned(),
+                prompt_version: "digest-reduce-fragment-v2".to_owned(),
                 attempt,
                 recorded_at: "2026-11-20T08:01:00Z".to_owned(),
                 usage: None,

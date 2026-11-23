@@ -27,10 +27,11 @@ pub use adaptive::{
     account_structured_request, estimate_utf8, percentile_stats,
 };
 pub use digest_fragment::{
-    DIGEST_FRAGMENT_ARTIFACT_SCHEMA_VERSION, DIGEST_FRAGMENT_PROMPT_VERSION,
-    DIGEST_FRAGMENT_SCHEMA_VERSION, DigestFragment, DigestFragmentArtifact, DigestFragmentEvidence,
-    DigestFragmentItem, DigestFragmentProcessingMetadata, digest_fragment_artifact_schema,
-    digest_fragment_schema,
+    DIGEST_FRAGMENT_ARTIFACT_SCHEMA_VERSION, DIGEST_FRAGMENT_LEGACY_PROMPT_VERSION,
+    DIGEST_FRAGMENT_PROMPT_VERSION, DIGEST_FRAGMENT_SCHEMA_VERSION, DigestFragment,
+    DigestFragmentArtifact, DigestFragmentEvidence, DigestFragmentItem,
+    DigestFragmentProcessingMetadata, digest_fragment_artifact_schema, digest_fragment_schema,
+    supports_digest_fragment_prompt_version,
 };
 pub use fallback::{FallbackProvider, ProviderRoute};
 pub use providers::{
@@ -71,7 +72,7 @@ pub const QUESTION_DRAFT_GENERATION_SCHEMA_VERSION: u32 = 1;
 /// Version immuable du prompt de génération des questions.
 pub const QUESTION_DRAFT_GENERATION_PROMPT_VERSION: &str = "question-drafts-v1";
 /// Version immuable du prompt système livré avec ce crate.
-pub const DIGEST_PROMPT_VERSION: &str = "digest-v2";
+pub const DIGEST_PROMPT_VERSION: &str = "digest-v3";
 const MAX_MODEL_ID_CHARS: usize = 256;
 const MAX_DIGEST_ITEMS: usize = 500;
 const MAX_ITEM_ID_CHARS: usize = 128;
@@ -107,7 +108,7 @@ pub fn topic_suggestion_schema() -> Result<Value, LlmError> {
 /// Prompt système versionné embarqué dans le binaire.
 #[must_use]
 pub const fn digest_system_prompt() -> &'static str {
-    include_str!("../../../prompts/digest-v2.md")
+    include_str!("../../../prompts/digest-v3.md")
 }
 
 /// Prompt système versionné pour les propositions de topics.

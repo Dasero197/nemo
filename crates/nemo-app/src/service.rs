@@ -59,10 +59,11 @@ use crate::digest::split_semantic_text_by_chars;
 use crate::{
     AppError,
     digest::{
-        DIGEST_MAP_REDUCE_ORCHESTRATOR_VERSION, DigestGenerationMode, DigestMapReduceInput,
-        DigestPipelineStore, DigestPlanConfiguration, DigestReduceConfiguration,
-        build_digest_generation_plan_for_safe_requests, estimate_work_unit_tokens_for_profile,
-        execute_digest_map_reduce, is_digest_output_truncation, select_digest_generation_mode,
+        DIGEST_MAP_REDUCE_ORCHESTRATOR_VERSION, DigestDetailLevel, DigestGenerationMode,
+        DigestMapReduceInput, DigestPipelineStore, DigestPlanConfiguration,
+        DigestReduceConfiguration, build_digest_generation_plan_for_safe_requests,
+        estimate_work_unit_tokens_for_profile, execute_digest_map_reduce,
+        is_digest_output_truncation, select_digest_generation_mode,
         validate_existing_digest_reduce_checkpoints,
     },
 };
@@ -1617,18 +1618,14 @@ impl NemoApp {
 
         let accepted_topics = self
             .repository
-            .list_topic_suggestions(
-                Some(location.course.id),
-                Some(TopicSuggestionState::Accepted),
-            )?
+            .list_topic_suggestions(Some(location.course.id), Some(TopicSuggestionState::Accepted))?
             .into_iter()
             .filter(|suggestion| suggestion.target_session_id == location.session.id)
             .filter_map(|suggestion| suggestion.suggested_topic_id)
             .map(|topic_id| {
                 self.repository.get_topic(topic_id)?.ok_or_else(|| {
                     CoreError::NotFound {
-                        entity: "topic accepté",
-                        reference: topic_id.to_string(),
+                        entity: "topic accepté", reference: topic_id.to_string()
                     }
                     .into()
                 })
@@ -6481,11 +6478,31 @@ impl NemoApp {
         provider: &dyn LlmProvider,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<DigestRunOutcome, AppError> {
+        self.run_digest_with_detail_level_and_progress(
+            session_reference,
+            packet_reference,
+            provider_profile,
+            provider,
+            DigestDetailLevel::Detailed,
+            progress,
+        )
+    }
+
+    pub fn run_digest_with_detail_level_and_progress(
+        &self,
+        session_reference: &str,
+        packet_reference: Option<&str>,
+        provider_profile: &ProviderProfile,
+        provider: &dyn LlmProvider,
+        detail_level: DigestDetailLevel,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<DigestRunOutcome, AppError> {
         self.run_digest_internal(
             session_reference,
             packet_reference,
             provider_profile,
             provider,
+            detail_level,
             None,
             progress,
         )
@@ -6497,6 +6514,7 @@ impl NemoApp {
         packet_reference: Option<&str>,
         provider_profile: &ProviderProfile,
         provider: &dyn LlmProvider,
+        detail_level: DigestDetailLevel,
         resume_context: Option<DigestResumeContext>,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<DigestRunOutcome, AppError> {
@@ -6516,6 +6534,12 @@ impl NemoApp {
             )
             .into());
         }
+        let detail_level = resume_context
+            .as_ref()
+            .and_then(|resume| resume.expected_options.get("digest_detail_level"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(DigestDetailLevel::parse)
+            .unwrap_or(detail_level);
 
         // Les routeurs multi-profils gèrent quotas/retry/cooldown par route.
         // Un profil isolé reçoit le même gestionnaire runtime partagé du processus.
@@ -6586,7 +6610,8 @@ impl NemoApp {
         .map_err(|error| {
             CoreError::Conflict(format!("planification du digest impossible : {error}"))
         })?;
-        let single_shot_user_prompt = build_digest_user_prompt(&packet)?;
+        let single_shot_user_prompt =
+            build_digest_user_prompt_with_detail_level(&packet, detail_level)?;
         let single_shot_system_prompt = digest_system_prompt().to_owned();
         let single_shot_response_schema = digest_schema()?;
         // Estime l'ensemble du contexte transmis : consignes système, message
@@ -6731,6 +6756,7 @@ impl NemoApp {
             "packet_id": packet.packet_id,
             "packet_sha256": packet_sha256,
             "generation_mode": generation_mode.as_str(),
+            "digest_detail_level": detail_level.as_str(),
             "estimated_planned_tokens": generation_plan.estimated_planned_tokens,
             "input_budget_tokens": input_budget_tokens,
             "map_input_budget_tokens": budgets.map_input_tokens,
@@ -6738,6 +6764,16 @@ impl NemoApp {
             "map_work_unit_count": generation_plan.work_units.len(),
             "source_ids": evidence_sources.iter().map(|source| source.resource_id.clone()).collect::<Vec<_>>(),
         });
+        let mut options_for_comparison = run_options.clone();
+        if resume_context
+            .as_ref()
+            .is_some_and(|resume| resume.expected_options.get("digest_detail_level").is_none())
+        {
+            options_for_comparison
+                .as_object_mut()
+                .ok_or_else(|| CoreError::Persistence("options digest invalides".to_owned()))?
+                .remove("digest_detail_level");
+        }
         if let Some(signature) = provider.routing_signature() {
             if let Some(options) = run_options.as_object_mut() {
                 options.insert(
@@ -6748,7 +6784,7 @@ impl NemoApp {
         }
         if let Some(resume) = resume_context.as_ref() {
             let expected_schema_version = format!("digest-v{DIGEST_SCHEMA_VERSION}");
-            if !digest_run_options_match(&run_options, &resume.expected_options) {
+            if !digest_run_options_match(&options_for_comparison, &resume.expected_options) {
                 return Err(CoreError::Conflict(
                     "la configuration du fournisseur ou du plan diffère du run interrompu ; restaure le profil d'origine avant de reprendre".to_owned(),
                 ).into());
@@ -7118,6 +7154,7 @@ impl NemoApp {
                             provider,
                             budgets,
                             reduce_configuration: reduce_configuration.clone(),
+                            detail_level,
                             progress,
                         })
                         .map_err(|error| {
@@ -7802,6 +7839,25 @@ impl NemoApp {
         force: bool,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<DigestRunOutcome, AppError> {
+        self.resume_digest_run_with_force_and_detail_level_and_progress(
+            run_reference,
+            provider_profile,
+            provider,
+            force,
+            DigestDetailLevel::Detailed,
+            progress,
+        )
+    }
+
+    pub fn resume_digest_run_with_force_and_detail_level_and_progress(
+        &self,
+        run_reference: &str,
+        provider_profile: &ProviderProfile,
+        provider: &dyn LlmProvider,
+        force: bool,
+        detail_level: DigestDetailLevel,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<DigestRunOutcome, AppError> {
         progress(ExecutionProgress::activity("Inspection des checkpoints du run"));
         let query = run_reference.trim();
         if query.is_empty() {
@@ -7957,6 +8013,7 @@ impl NemoApp {
             Some(packet_id.as_str()),
             provider_profile,
             provider,
+            detail_level,
             Some(resume_context),
             progress,
         )
@@ -11014,10 +11071,20 @@ const DIGEST_USER_PROMPT_SUFFIX: &str = "\nFIN_CONTEXTE_JSON";
 /// Construit le prompt complet. La sélection one-shot/Map-Reduce est faite
 /// ensuite avec l'estimateur et les budgets du profil provider.
 fn build_digest_user_prompt(packet: &DigestPreparedPacket) -> Result<String, AppError> {
-    let context_json =
-        serde_json::to_string_pretty(&digest_user_prompt_context(packet)).map_err(|error| {
-            CoreError::Persistence(format!("sérialisation du contexte digest : {error}"))
-        })?;
+    build_digest_user_prompt_with_detail_level(packet, DigestDetailLevel::Detailed)
+}
+
+fn build_digest_user_prompt_with_detail_level(
+    packet: &DigestPreparedPacket,
+    detail_level: DigestDetailLevel,
+) -> Result<String, AppError> {
+    let mut context = digest_user_prompt_context(packet);
+    context["generation_preferences"] = serde_json::json!({
+        "detail_level": detail_level.as_str(),
+    });
+    let context_json = serde_json::to_string_pretty(&context).map_err(|error| {
+        CoreError::Persistence(format!("sérialisation du contexte digest : {error}"))
+    })?;
     Ok(format!("{DIGEST_USER_PROMPT_PREFIX}{context_json}{DIGEST_USER_PROMPT_SUFFIX}"))
 }
 
@@ -13504,7 +13571,7 @@ mod digest_context_tests {
                     LlmError::InvalidRequest(format!("prompt de test invalide : {error}"))
                 })?;
             let output = match request.prompt_version.as_str() {
-                "digest-map-fragment-v1" => {
+                "digest-map-fragment-v2" => {
                     let work_unit = &payload["work_unit"];
                     let chunks = payload["input_chunks"].as_array().ok_or_else(|| {
                         LlmError::InvalidRequest("chunks Map absents du prompt de test".to_owned())
@@ -13550,7 +13617,7 @@ mod digest_context_tests {
                     })
                     .to_string()
                 }
-                "digest-reduce-fragment-v1" => {
+                "digest-reduce-fragment-v2" => {
                     let reduce_unit = &payload["reduce_unit"];
                     let fragments = payload["fragments"].as_array().ok_or_else(|| {
                         LlmError::InvalidRequest(
@@ -13664,7 +13731,7 @@ mod digest_context_tests {
                     LlmError::InvalidRequest(format!("prompt de test invalide : {error}"))
                 })?;
             let output = match request.prompt_version.as_str() {
-                "digest-map-fragment-v1" => {
+                "digest-map-fragment-v2" => {
                     let work_unit = &payload["work_unit"];
                     let work_unit_id = work_unit["work_unit_id"].as_str().ok_or_else(|| {
                         LlmError::InvalidRequest(
@@ -13759,7 +13826,7 @@ mod digest_context_tests {
                     })
                     .to_string()
                 }
-                "digest-reduce-fragment-v1" => {
+                "digest-reduce-fragment-v2" => {
                     let reduce_unit = &payload["reduce_unit"];
                     let work_unit_id = reduce_unit["work_unit_id"].as_str().ok_or_else(|| {
                         LlmError::InvalidRequest(
@@ -13825,7 +13892,7 @@ mod digest_context_tests {
             &self,
             request: &StructuredRequest,
         ) -> Result<StructuredResponse, LlmError> {
-            if request.prompt_version == "digest-reduce-fragment-v1"
+            if request.prompt_version == "digest-reduce-fragment-v2"
                 && !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
                 self.inner
@@ -13962,8 +14029,8 @@ mod digest_context_tests {
             .prompt_versions
             .lock()
             .map_err(|_| "compteur de prompts de reprise empoisonné")?;
-        assert!(!resumed_prompts.iter().any(|version| version == "digest-map-fragment-v1"));
-        assert!(resumed_prompts.iter().any(|version| version == "digest-reduce-fragment-v1"));
+        assert!(!resumed_prompts.iter().any(|version| version == "digest-map-fragment-v2"));
+        assert!(resumed_prompts.iter().any(|version| version == "digest-reduce-fragment-v2"));
         drop(resumed_prompts);
 
         let request_index: serde_json::Value = serde_json::from_slice(&std::fs::read(
@@ -14612,7 +14679,7 @@ mod digest_context_tests {
 
         let prompt_versions =
             provider.prompt_versions.lock().map_err(|_| "compteur de prompts empoisonné")?;
-        assert!(prompt_versions.iter().any(|version| version == "digest-map-fragment-v1"));
+        assert!(prompt_versions.iter().any(|version| version == "digest-map-fragment-v2"));
         assert!(!prompt_versions.iter().any(|version| version == DIGEST_PROMPT_VERSION));
         Ok(())
     }
@@ -14723,8 +14790,8 @@ mod digest_context_tests {
 
         let prompt_versions =
             provider.prompt_versions.lock().map_err(|_| "compteur de prompts empoisonné")?;
-        assert!(prompt_versions.iter().any(|version| version == "digest-map-fragment-v1"));
-        assert!(prompt_versions.iter().any(|version| version == "digest-reduce-fragment-v1"));
+        assert!(prompt_versions.iter().any(|version| version == "digest-map-fragment-v2"));
+        assert!(prompt_versions.iter().any(|version| version == "digest-reduce-fragment-v2"));
         Ok(())
     }
 

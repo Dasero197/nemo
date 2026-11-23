@@ -14,7 +14,13 @@ use crate::{
 
 pub const DIGEST_FRAGMENT_SCHEMA_VERSION: u32 = 1;
 pub const DIGEST_FRAGMENT_ARTIFACT_SCHEMA_VERSION: u32 = 1;
-pub const DIGEST_FRAGMENT_PROMPT_VERSION: &str = "digest-map-fragment-v1";
+pub const DIGEST_FRAGMENT_LEGACY_PROMPT_VERSION: &str = "digest-map-fragment-v1";
+pub const DIGEST_FRAGMENT_PROMPT_VERSION: &str = "digest-map-fragment-v2";
+
+#[must_use]
+pub fn supports_digest_fragment_prompt_version(version: &str) -> bool {
+    matches!(version, DIGEST_FRAGMENT_LEGACY_PROMPT_VERSION | DIGEST_FRAGMENT_PROMPT_VERSION)
+}
 
 const MAX_DIGEST_FRAGMENT_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DIGEST_FRAGMENT_ITEMS: usize = 500;

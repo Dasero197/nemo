@@ -11,6 +11,7 @@ Commandes :
 ```bash
 nemo config defaults show
 nemo config defaults set digest.provider claude-main
+nemo config defaults set digest.detail_level detailed
 nemo config defaults set digest.temperature 0.2
 nemo config defaults set digest.timeout_seconds 120
 nemo config defaults set question_generation.max_questions 50
@@ -30,6 +31,7 @@ Clés actuellement appliquées :
 | Clé | Effet |
 |---|---|
 | `digest.provider` | Référence d'un profil de `nemo config providers` |
+| `digest.detail_level` | Détail pédagogique des nouveaux digests (`concise`, `standard`, `detailed`; défaut livré : `detailed`) |
 | `digest.temperature` | Température LLM pour les digests (0 à 2, sinon profil fournisseur) |
 | `digest.timeout_seconds` | Timeout HTTP du digest (1 à 600 secondes, sinon profil fournisseur) |
 | `question_generation.max_questions` | Plafond de questions candidates par `nemo questions generate` (1 à 500 ; défaut livré : `50`) |
@@ -44,7 +46,7 @@ Clés actuellement appliquées :
 Les valeurs livrées sont embarquées dans Nemo (`config/defaults.json`) et sont
 utilisées même lorsqu'aucun `defaults.toml` utilisateur n'existe. Une valeur
 enregistrée avec `nemo config defaults set` les remplace; une option de commande
-comme `--count` ou `--max-questions` a priorité sur le default utilisateur.
+comme `--detail-level`, `--count` ou `--max-questions` a priorité sur le default utilisateur.
 `nemo config defaults show` affiche les valeurs effectives.
 
 Les anciennes clés `digest.model` et `digest.max_output_tokens` sont conservées

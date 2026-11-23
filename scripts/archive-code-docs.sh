@@ -31,7 +31,7 @@ while IFS= read -r -d '' path; do
         README*|CHANGELOG*|CONTRIBUTING*|CODE_OF_CONDUCT*|SECURITY*|LICENSE*)
             files+=("$path")
             ;;
-        crates/*|scripts/*|schemas/*|prompts/*)
+        crates/*|scripts/*|schemas/*|prompts/*|config/*|docs/*)
             case "$path" in
                 *.rs|*.sh|*.js|*.ts|*.tsx|*.jsx|*.html|*.css|*.scss|*.sql|*.py|\
                 *.toml|*.json|*.yaml|*.yml|*.md|*.mdx|*.rst|*.adoc|*.txt)
