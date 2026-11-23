@@ -126,7 +126,7 @@ fn render_object(fields: &serde_json::Map<String, Value>, color: bool) -> String
     for (key, value) in fields {
         flatten_value(&human_label(key), value, &mut rows);
     }
-    render_wrapped_table(&["Champ", "Valeur"], &rows, &[1], color)
+    render_wrapped_table_with_color(&["Champ", "Valeur"], &rows, &[1], color)
 }
 
 fn flatten_value(path: &str, value: &Value, rows: &mut Vec<Vec<String>>) {
@@ -145,7 +145,15 @@ fn flatten_value(path: &str, value: &Value, rows: &mut Vec<Vec<String>>) {
     }
 }
 
-fn render_wrapped_table(
+pub fn render_wrapped_table(
+    headers: &[&str],
+    rows: &[Vec<String>],
+    status_columns: &[usize],
+) -> String {
+    render_wrapped_table_with_color(headers, rows, status_columns, color_enabled())
+}
+
+fn render_wrapped_table_with_color(
     headers: &[&str],
     rows: &[Vec<String>],
     status_columns: &[usize],

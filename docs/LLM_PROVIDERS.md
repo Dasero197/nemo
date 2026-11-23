@@ -139,6 +139,8 @@ nemo config providers set-request-accounting <profile-id> \
 nemo config providers list
 ```
 
+En mode humain, `providers list` présente les capacités, les budgets sûrs et les budgets Digest calculés (entrée/sortie), puis les informations de tokenizer, quotas runtime et fallbacks en tableaux. Les valeurs RPM/TPM indiquent uniquement les limites locales configurées dans Nemo ; « non configuré » ne signifie pas que le fournisseur n'impose aucun quota. `providers inspect <id>` affiche le même résumé pour le profil demandé, suivi de sa configuration détaillée. Les deux commandes conservent leur structure destinée aux scripts avec `--json`.
+
 Les paramètres absents d'une commande restent inchangés. `set-model-limits` invalide uniquement les budgets dérivés qui sont recalculés depuis le contrat du profil ; il ne remplace pas les ratios non concernés. Les profils fallback doivent déclarer leurs propres capacités et sont comparés à la route principale après application de leurs marges d'utilisation.
 
 Voir [le détail de la phase 034](./PATCH_034_PROVIDER_MODEL_CONTRACT.md).

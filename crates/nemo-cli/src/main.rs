@@ -6826,6 +6826,287 @@ fn save_provider_registry(path: &Path, registry: &ProviderRegistry) -> Result<()
     result
 }
 
+fn format_provider_tokens(tokens: Option<u64>, fallback: &str) -> String {
+    let Some(tokens) = tokens else {
+        return fallback.to_owned();
+    };
+    let digits = tokens.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().rev().enumerate() {
+        if index > 0 && index % 3 == 0 {
+            grouped.push(' ');
+        }
+        grouped.push(digit);
+    }
+    grouped.chars().rev().collect()
+}
+
+fn format_provider_token_pair(input: Option<u32>, output: Option<u32>) -> String {
+    format!(
+        "{} / {}",
+        format_provider_tokens(input.map(u64::from), "—"),
+        format_provider_tokens(output.map(u64::from), "—")
+    )
+}
+
+fn render_provider_summary_tables(
+    profiles: &[ProviderProfile],
+    default_provider: Option<&str>,
+) -> String {
+    let capacity_rows = profiles
+        .iter()
+        .map(|profile| {
+            vec![
+                profile.id.clone(),
+                if default_provider.is_some_and(|id| id.eq_ignore_ascii_case(&profile.id)) {
+                    "Oui".to_owned()
+                } else {
+                    "—".to_owned()
+                },
+                profile.kind.as_str().to_owned(),
+                profile.model.clone(),
+                format_provider_tokens(profile.max_context_tokens.map(u64::from), "non déclaré"),
+                format_provider_tokens(
+                    profile.max_input_tokens.map(u64::from),
+                    if profile.max_context_tokens.is_some() {
+                        "comme contexte"
+                    } else {
+                        "non déclaré"
+                    },
+                ),
+                format_provider_tokens(
+                    profile.max_supported_output_tokens.map(u64::from),
+                    "non déclaré",
+                ),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let safety_rows = profiles
+        .iter()
+        .map(|profile| {
+            let usable = BudgetEngine::usable(profile);
+            vec![
+                profile.id.clone(),
+                format!("{:?}", profile.model_contract.context_accounting),
+                format!(
+                    "{} % / {} %",
+                    profile.model_contract.context_utilization_percent,
+                    profile.model_contract.output_utilization_percent
+                ),
+                match &usable {
+                    Ok(budgets) => format_provider_token_pair(
+                        Some(budgets.safe_input_tokens),
+                        Some(budgets.safe_output_tokens),
+                    ),
+                    Err(error) => format!("Erreur: {error}"),
+                },
+                format!(
+                    "{} / {}",
+                    format_provider_tokens(
+                        Some(u64::from(profile.model_contract.context_safety_reserve_tokens)),
+                        "0"
+                    ),
+                    format_provider_tokens(
+                        Some(u64::from(profile.model_contract.output_safety_reserve_tokens)),
+                        "0"
+                    )
+                ),
+                format!("{} %", profile.model_contract.max_estimation_error_percent),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let digest_rows = profiles
+        .iter()
+        .map(|profile| {
+            let budgets = profile.digest_token_budgets();
+            vec![
+                profile.id.clone(),
+                match &budgets {
+                    Ok(budgets) => format_provider_token_pair(
+                        Some(budgets.single_shot_input_tokens),
+                        Some(budgets.single_shot_output_tokens),
+                    ),
+                    Err(error) => format!("Erreur: {error}"),
+                },
+                match &budgets {
+                    Ok(budgets) => format_provider_token_pair(
+                        Some(budgets.map_input_tokens),
+                        Some(budgets.map_output_tokens),
+                    ),
+                    Err(error) => format!("Erreur: {error}"),
+                },
+                match &budgets {
+                    Ok(budgets) => format_provider_token_pair(
+                        Some(budgets.reduce_input_tokens),
+                        Some(budgets.reduce_output_tokens),
+                    ),
+                    Err(_) => "—".to_owned(),
+                },
+                match &budgets {
+                    Ok(budgets) => {
+                        format_provider_tokens(Some(u64::from(budgets.map_output_retry_cap)), "—")
+                    }
+                    Err(_) => "—".to_owned(),
+                },
+                match &budgets {
+                    Ok(budgets) => {
+                        if budgets.reduce_max_children == u32::MAX {
+                            "illimité".to_owned()
+                        } else {
+                            budgets.reduce_max_children.to_string()
+                        }
+                    }
+                    Err(_) => "—".to_owned(),
+                },
+            ]
+        })
+        .collect::<Vec<_>>();
+    let tokenizer_rows = profiles
+        .iter()
+        .map(|profile| {
+            let tokenizer = &profile.model_contract.tokenizer;
+            vec![
+                profile.id.clone(),
+                format!(
+                    "{:?} / {:?} ±{} %",
+                    tokenizer.backend, tokenizer.counting_scope, tokenizer.uncertainty_percent
+                ),
+                format!(
+                    "{} / {}",
+                    tokenizer.encoding.as_deref().unwrap_or("—"),
+                    tokenizer.revision.as_deref().unwrap_or("—")
+                ),
+                tokenizer.sha256.as_deref().unwrap_or("—").to_owned(),
+                if tokenizer.allow_estimator_fallback {
+                    "Oui".to_owned()
+                } else {
+                    "Non".to_owned()
+                },
+                format!(
+                    "{} fixe + {} / message + {} / outil",
+                    format_provider_tokens(
+                        Some(u64::from(
+                            profile.model_contract.request_accounting.fixed_overhead_tokens,
+                        )),
+                        "0",
+                    ),
+                    format_provider_tokens(
+                        Some(u64::from(
+                            profile.model_contract.request_accounting.per_message_overhead_tokens,
+                        )),
+                        "0"
+                    ),
+                    format_provider_tokens(
+                        Some(u64::from(
+                            profile.model_contract.request_accounting.per_tool_overhead_tokens,
+                        )),
+                        "0"
+                    )
+                ),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let endpoint_rows = profiles
+        .iter()
+        .map(|profile| {
+            vec![
+                profile.id.clone(),
+                profile.effective_base_url().to_owned(),
+                profile.credential_env.as_deref().map_or_else(
+                    || "Trousseau système".to_owned(),
+                    |variable| format!("Trousseau système, puis {variable}"),
+                ),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let runtime_rows = profiles
+        .iter()
+        .map(|profile| {
+            vec![
+                profile.id.clone(),
+                profile
+                    .runtime
+                    .max_requests_per_minute
+                    .map_or_else(|| "non configuré".to_owned(), |value| value.to_string()),
+                profile.runtime.max_tokens_per_minute.map_or_else(
+                    || "non configuré".to_owned(),
+                    |value| format_provider_tokens(Some(value), "non configuré"),
+                ),
+                profile.runtime.max_concurrent_requests.to_string(),
+                format!(
+                    "{}–{} s",
+                    profile.runtime.cooldown_base_seconds, profile.runtime.cooldown_max_seconds
+                ),
+                if profile.fallback_profiles.is_empty() {
+                    "—".to_owned()
+                } else {
+                    profile.fallback_profiles.join(" → ")
+                },
+            ]
+        })
+        .collect::<Vec<_>>();
+
+    let mut output = String::new();
+    output.push_str(&pretty::heading("Capacités des profils"));
+    output.push_str(&pretty::render_table(
+        &["Profil", "Défaut", "Fournisseur", "Modèle", "Contexte", "Entrée max", "Sortie max"],
+        &capacity_rows,
+        &[],
+    ));
+    output.push_str(&pretty::heading("Budgets sûrs et utilisation"));
+    output.push_str(&pretty::render_table(
+        &[
+            "Profil",
+            "Comptabilisation",
+            "Util. contexte / sortie",
+            "Entrée / sortie sûres",
+            "Réserves entrée / sortie",
+            "Incertitude max",
+        ],
+        &safety_rows,
+        &[],
+    ));
+    output.push_str(&pretty::heading("Budgets Digest calculés (entrée / sortie)"));
+    output.push_str(&pretty::render_table(
+        &["Profil", "One-Shot", "Map", "Reduce", "Retry sortie Map", "Fan-in Reduce"],
+        &digest_rows,
+        &[],
+    ));
+    output.push_str(&pretty::heading("Tokenizer et comptabilisation de requête"));
+    output.push_str(&pretty::render_table(
+        &[
+            "Profil",
+            "Backend / portée / incertitude",
+            "Encodage / révision",
+            "SHA-256 vocabulaire",
+            "Fallback estimateur",
+            "Overhead requête",
+        ],
+        &tokenizer_rows,
+        &[],
+    ));
+    output.push_str(&pretty::heading("Endpoint et identifiants"));
+    output.push_str(&pretty::render_wrapped_table(
+        &["Profil", "Endpoint", "Source d'identifiant"],
+        &endpoint_rows,
+        &[],
+    ));
+    output.push_str(&pretty::heading("Quotas runtime et reprises"));
+    output.push_str(&pretty::render_table(
+        &[
+            "Profil",
+            "RPM local",
+            "TPM local",
+            "Concurrence",
+            "Cooldown local",
+            "Fallbacks",
+        ],
+        &runtime_rows,
+        &[],
+    ));
+    output
+}
+
 fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()> {
     let path = provider_config_path()?;
     let defaults_path = defaults_config_path()?;
@@ -6833,18 +7114,35 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
     let mut defaults = load_defaults(&defaults_path)?;
     match command {
         ProviderConfigCommand::Inspect { provider } => {
-            let profile = registry.providers.iter()
+            let profile = registry
+                .providers
+                .iter()
                 .find(|profile| profile.id.eq_ignore_ascii_case(&provider))
                 .ok_or_else(|| anyhow::anyhow!("profil fournisseur `{provider}` introuvable"))?;
             profile.validate().context("contrat fournisseur invalide")?;
-            let budgets = BudgetEngine::usable(profile)
-                .map_err(|error| anyhow::anyhow!(error))?;
+            let budgets = BudgetEngine::usable(profile).map_err(|error| anyhow::anyhow!(error))?;
             let report = serde_json::json!({
                 "provider_profile": profile,
                 "usable_budgets": budgets,
                 "model_contract": profile.model_contract,
             });
-            if json { emit(true, &report)?; } else { println!("{}", serde_json::to_string_pretty(&report)?); }
+            if json {
+                emit(true, &report)?;
+            } else {
+                print!(
+                    "{}",
+                    render_provider_summary_tables(
+                        std::slice::from_ref(profile),
+                        Some(&profile.id)
+                    )
+                );
+                print!("{}", pretty::heading("Configuration détaillée"));
+                let details = serde_json::json!({
+                    "provider_profile": profile,
+                    "usable_budgets": budgets,
+                });
+                print!("{}", pretty::render_value(&details));
+            }
         }
         ProviderConfigCommand::List => {
             if json {
@@ -6866,100 +7164,10 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
                             .filter(|_| registry.providers.len() == 1)
                             .map(|profile| profile.id.as_str())
                     });
-                for profile in &registry.providers {
-                    let marker = if marked_default == Some(profile.id.as_str()) {
-                        " [défaut digest]"
-                    } else {
-                        ""
-                    };
-                    println!(
-                        "{}{} — {} — modèle {}",
-                        profile.id,
-                        marker,
-                        profile.kind.as_str(),
-                        profile.model
-                    );
-                    println!("  Endpoint : {}", profile.effective_base_url());
-                    println!(
-                        "  Contexte : {}",
-                        profile.max_context_tokens.map_or_else(
-                            || "non déclaré".to_owned(),
-                            |value| format!("{value} tokens")
-                        )
-                    );
-                    println!(
-                        "  Entrée maximale modèle : {}",
-                        profile.max_input_tokens.map_or_else(
-                            || "identique au contexte".to_owned(),
-                            |value| format!("{value} tokens")
-                        )
-                    );
-                    println!(
-                        "  Sortie maximale modèle : {}",
-                        profile.max_supported_output_tokens.map_or_else(
-                            || "non déclarée".to_owned(),
-                            |value| format!("{value} tokens")
-                        )
-                    );
-                    println!(
-                        "  Fenêtre : {:?} · utilisation contexte {} % · sortie {} % · incertitude {} %",
-                        profile.model_contract.context_accounting,
-                        profile.model_contract.context_utilization_percent,
-                        profile.model_contract.output_utilization_percent,
-                        profile.model_contract.max_estimation_error_percent
-                    );
-                    println!(
-                        "  Tokenizer : {:?} · portée {:?} · fallback estimateur {} · incertitude {} %",
-                        profile.model_contract.tokenizer.backend,
-                        profile.model_contract.tokenizer.counting_scope,
-                        profile.model_contract.tokenizer.allow_estimator_fallback,
-                        profile.model_contract.tokenizer.uncertainty_percent
-                    );
-                    println!(
-                        "  Overhead requête : fixe {} · message {} · outil {} · multimodal {:?}",
-                        profile.model_contract.request_accounting.fixed_overhead_tokens,
-                        profile.model_contract.request_accounting.per_message_overhead_tokens,
-                        profile.model_contract.request_accounting.per_tool_overhead_tokens,
-                        profile.model_contract.request_accounting.multimodal_accounting
-                    );
-                    match profile.digest_token_budgets() {
-                        Ok(budgets) => println!(
-                            "  Digest calculé : one-shot {}/{} · Map {}/{} · Reduce {}/{} · fan-in {}",
-                            budgets.single_shot_input_tokens,
-                            budgets.single_shot_output_tokens,
-                            budgets.map_input_tokens,
-                            budgets.map_output_tokens,
-                            budgets.reduce_input_tokens,
-                            budgets.reduce_output_tokens,
-                            budgets.reduce_max_children
-                        ),
-                        Err(error) => println!("  Digest : capacités manquantes ou ratios invalides ({error})"),
-                    }
-                    println!("  Ratios Digest : {:?}", profile.digest_budget_ratios);
-                    println!(
-                        "  Runtime : RPM {} · TPM {} · concurrence {} · cooldown {}–{} s",
-                        profile
-                            .runtime
-                            .max_requests_per_minute
-                            .map_or_else(|| "illimité".to_owned(), |value| value.to_string()),
-                        profile
-                            .runtime
-                            .max_tokens_per_minute
-                            .map_or_else(|| "illimité".to_owned(), |value| value.to_string()),
-                        profile.runtime.max_concurrent_requests,
-                        profile.runtime.cooldown_base_seconds,
-                        profile.runtime.cooldown_max_seconds
-                    );
-                    if !profile.fallback_profiles.is_empty() {
-                        println!("  Fallback : {}", profile.fallback_profiles.join(" → "));
-                    }
-                    match profile.credential_env.as_deref() {
-                        Some(variable) => {
-                            println!("  Identifiant : trousseau système, puis variable {variable}")
-                        }
-                        None => println!("  Identifiant : trousseau système"),
-                    }
-                }
+                print!(
+                    "{}",
+                    render_provider_summary_tables(&registry.providers, marked_default)
+                );
             }
         }
         ProviderConfigCommand::Add {
@@ -8242,7 +8450,44 @@ mod tests {
     use nemo_llm::{ProviderRegistry, ProviderTokenizerBackend};
     use std::ffi::OsString;
 
-    use super::{Cli, PdfTheme, ProviderKind, ProviderProfile};
+    use super::{
+        Cli, PdfTheme, ProviderKind, ProviderProfile, format_provider_tokens,
+        render_provider_summary_tables,
+    };
+
+    #[test]
+    fn provider_tables_show_calculated_budgets_and_unavailable_capacities() {
+        let mut configured = ProviderProfile::new(
+            "gemini-main".to_owned(),
+            ProviderKind::Gemini,
+            "gemini-flash".to_owned(),
+        );
+        configured.max_context_tokens = Some(1_000_000);
+        configured.max_input_tokens = Some(1_000_000);
+        configured.max_supported_output_tokens = Some(65_536);
+        let unconfigured = ProviderProfile::new(
+            "openai-missing-limits".to_owned(),
+            ProviderKind::OpenAi,
+            "model-x".to_owned(),
+        );
+
+        let rendered =
+            render_provider_summary_tables(&[configured, unconfigured], Some("GEMINI-MAIN"));
+
+        assert!(rendered.contains("Budgets Digest calculés"));
+        assert!(rendered.contains("Map"));
+        assert!(rendered.contains("1 000 000"));
+        assert!(rendered.contains("65 536"));
+        assert!(rendered.contains("Erreur:"));
+        assert!(rendered.contains("Trousseau système"));
+        assert!(rendered.contains("Oui"));
+    }
+
+    #[test]
+    fn provider_token_counts_are_grouped_without_overflow() {
+        assert_eq!(format_provider_tokens(Some(1_234_567_890), "—"), "1 234 567 890");
+        assert_eq!(format_provider_tokens(None, "non déclaré"), "non déclaré");
+    }
 
     #[test]
     fn setup_command_parses_interactive_and_explicit_provider_options()
