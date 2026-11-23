@@ -8,8 +8,9 @@ use std::{
     process::{Command as ProcessCommand, ExitCode, Stdio},
     str::FromStr,
     sync::{
-        Arc, mpsc,
+        Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -19,9 +20,9 @@ use anyhow::{Context, Result, bail};
 use chrono::{NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use nemo_app::{
-    BackupOptions, DigestReviewDecision, JobState, NemoApp, QuestionEvidence, QuestionOption,
-    QuestionPayload, QuestionState, QuestionType, QuizAnswer, TopicSuggestionState,
-    TranscriptionOutcome, short_ref_from_str, MAX_FORCED_DIGEST_JOB_ATTEMPTS,
+    BackupOptions, DigestReviewDecision, JobState, MAX_FORCED_DIGEST_JOB_ATTEMPTS, NemoApp,
+    QuestionEvidence, QuestionOption, QuestionPayload, QuestionState, QuestionType, QuizAnswer,
+    TopicSuggestionState, TranscriptionOutcome, short_ref_from_str,
 };
 use nemo_core::{
     AudioEnhancementPreset, AudioNormalizationOptions, ExecutionProgress, SelectedReference,
@@ -33,11 +34,11 @@ use nemo_export::{
     render_typst_source,
 };
 use nemo_llm::{
-    BudgetEngine, DefaultsRegistry, FallbackProvider, KeyringCredentialResolver, LlmProvider, ProviderAdapter,
-    ProviderContextAccounting, ProviderKind, ProviderMultimodalAccounting, ProviderProfile,
-    ProviderRegistry, ProviderRoute, ProviderRuntimeManager, ProviderTokenCountingScope,
-    ProviderTokenizerBackend,
-    delete_provider_credential, inspect_provider_credential, store_provider_credential,
+    BudgetEngine, DefaultsRegistry, FallbackProvider, KeyringCredentialResolver, LlmProvider,
+    ProviderAdapter, ProviderContextAccounting, ProviderKind, ProviderMultimodalAccounting,
+    ProviderProfile, ProviderRegistry, ProviderRoute, ProviderRuntimeManager,
+    ProviderTokenCountingScope, ProviderTokenizerBackend, delete_provider_credential,
+    inspect_provider_credential, store_provider_credential,
 };
 use serde::{Deserialize, Serialize};
 use tracing_subscriber::EnvFilter;
@@ -746,6 +747,8 @@ enum TopicsCommand {
 
 #[derive(Debug, Subcommand)]
 enum QuestionsCommand {
+    /// Génère des questions brouillon depuis les éléments approuvés d'un digest.
+    Generate(QuestionGenerateArgs),
     /// Crée une question en brouillon depuis un fichier JSON validé.
     New(QuestionCreateArgs),
     /// Liste les questions du cours courant ou de --course.
@@ -791,12 +794,12 @@ struct QuizArgs {
     /// Mode du moteur de composition (seul le mode déterministe est disponible ici).
     #[arg(long, value_enum, default_value = "deterministic")]
     mode: QuizMode,
-    /// Nombre de questions souhaité (1 à 100).
-    #[arg(long, default_value_t = 5)]
-    count: usize,
-    /// Jours minimum avant de reproposer une question déjà répondue.
-    #[arg(long, default_value_t = 0)]
-    repeat_after_days: u32,
+    /// Nombre de questions souhaité (1 à 100) ; défaut global Nemo.
+    #[arg(long)]
+    count: Option<usize>,
+    /// Jours minimum avant de reproposer une question déjà répondue ; défaut global Nemo.
+    #[arg(long)]
+    repeat_after_days: Option<u32>,
     /// Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable.
     #[arg(long = "answer", action = clap::ArgAction::Append, global = true)]
     answers: Vec<String>,
@@ -863,6 +866,25 @@ struct QuestionCreateArgs {
     /// Cours propriétaire ; à défaut, cours courant ou cours unique du contexte.
     #[arg(long)]
     course: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct QuestionGenerateArgs {
+    /// Run digest dont les éléments approuvés serviront de base.
+    #[arg(long)]
+    run: String,
+    /// Topics acceptés à utiliser ; sinon ceux acceptés pour la séance du run.
+    #[arg(long = "topic", action = clap::ArgAction::Append)]
+    topics: Vec<String>,
+    /// Profil fournisseur ; défaut : fournisseur sélectionné pour les digests.
+    #[arg(long)]
+    provider: Option<String>,
+    /// Modèle du profil pour cette génération uniquement.
+    #[arg(long)]
+    model: Option<String>,
+    /// Nombre maximal de questions candidates ; défaut global Nemo.
+    #[arg(long)]
+    max_questions: Option<usize>,
 }
 
 #[derive(Debug, Args)]
@@ -1049,9 +1071,7 @@ enum ProviderConfigCommand {
     /// Liste les profils sans tester leur connectivité.
     List,
     /// Inspecte le contrat de capacités complet d'un profil.
-    Inspect {
-        provider: String,
-    },
+    Inspect { provider: String },
     /// Ajoute ou met à jour un profil fournisseur.
     Add {
         /// Identifiant local stable (par exemple openai-main ou ollama-local).
@@ -2928,49 +2948,68 @@ fn run() -> Result<ExitCode> {
                 Command::Digest { command: DigestCommand::Plan(args) } => {
                     let registry = load_provider_registry(&provider_config_path()?)?;
                     let defaults = load_defaults(&defaults_config_path()?)?;
-                    let available = registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
-                    let selected = defaults.resolve(
-                        "digest.provider",
-                        args.provider.as_deref(),
-                        registry.default_provider.as_deref(),
-                        &available,
-                    ).context("impossible de choisir le fournisseur LLM")?;
-                    let profile = registry.get(&selected.value)
-                        .ok_or_else(|| anyhow::anyhow!("profil fournisseur `{}` introuvable", selected.value))?;
-                    let report = app.inspect_digest_plan(
-                        &args.reference,
-                        args.packet.as_deref(),
-                        profile,
-                    )?;
-                    if cli.json { emit(true, &report)?; } else { println!("{}", serde_json::to_string_pretty(&report)?); }
+                    let available = registry
+                        .providers
+                        .iter()
+                        .map(|profile| profile.id.clone())
+                        .collect::<Vec<_>>();
+                    let selected = defaults
+                        .resolve(
+                            "digest.provider",
+                            args.provider.as_deref(),
+                            registry.default_provider.as_deref(),
+                            &available,
+                        )
+                        .context("impossible de choisir le fournisseur LLM")?;
+                    let profile = registry.get(&selected.value).ok_or_else(|| {
+                        anyhow::anyhow!("profil fournisseur `{}` introuvable", selected.value)
+                    })?;
+                    let report =
+                        app.inspect_digest_plan(&args.reference, args.packet.as_deref(), profile)?;
+                    if cli.json {
+                        emit(true, &report)?;
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&report)?);
+                    }
                 }
                 Command::Digest { command: DigestCommand::Estimate(args) } => {
                     let registry = load_provider_registry(&provider_config_path()?)?;
                     let defaults = load_defaults(&defaults_config_path()?)?;
-                    let available = registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
-                    let selected = defaults.resolve(
-                        "digest.provider",
-                        args.provider.as_deref(),
-                        registry.default_provider.as_deref(),
-                        &available,
-                    ).context("impossible de choisir le fournisseur LLM")?;
-                    let profile = registry.get(&selected.value)
-                        .ok_or_else(|| anyhow::anyhow!("profil fournisseur `{}` introuvable", selected.value))?;
-                    let report = app.inspect_digest_plan(
-                        &args.reference,
-                        args.packet.as_deref(),
-                        profile,
-                    )?;
-                    if cli.json { emit(true, &report)?; } else { println!("{}", serde_json::to_string_pretty(&report)?); }
+                    let available = registry
+                        .providers
+                        .iter()
+                        .map(|profile| profile.id.clone())
+                        .collect::<Vec<_>>();
+                    let selected = defaults
+                        .resolve(
+                            "digest.provider",
+                            args.provider.as_deref(),
+                            registry.default_provider.as_deref(),
+                            &available,
+                        )
+                        .context("impossible de choisir le fournisseur LLM")?;
+                    let profile = registry.get(&selected.value).ok_or_else(|| {
+                        anyhow::anyhow!("profil fournisseur `{}` introuvable", selected.value)
+                    })?;
+                    let report =
+                        app.inspect_digest_plan(&args.reference, args.packet.as_deref(), profile)?;
+                    if cli.json {
+                        emit(true, &report)?;
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&report)?);
+                    }
                 }
                 Command::Digest { command: DigestCommand::Usage(args) } => {
                     let report = app.digest_run_diagnostics(&args.run_ref)?;
-                    if cli.json { emit(true, &report)?; } else { println!("{}", serde_json::to_string_pretty(&report)?); }
+                    if cli.json {
+                        emit(true, &report)?;
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&report)?);
+                    }
                 }
                 Command::Digest {
-                    command: DigestCommand::Runs {
-                        command: DigestRunsCommand::Show { run_ref, budget },
-                    },
+                    command:
+                        DigestCommand::Runs { command: DigestRunsCommand::Show { run_ref, budget } },
                 } => {
                     let diagnostics = app.digest_run_diagnostics(&run_ref)?;
                     let report = if budget {
@@ -2984,7 +3023,11 @@ fn run() -> Result<ExitCode> {
                     } else {
                         diagnostics
                     };
-                    if cli.json { emit(true, &report)?; } else { println!("{}", serde_json::to_string_pretty(&report)?); }
+                    if cli.json {
+                        emit(true, &report)?;
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&report)?);
+                    }
                 }
                 Command::Digest { command: DigestCommand::Resume(args) } => {
                     let candidates = app.list_resumable_digest_runs(100)?;
@@ -3360,6 +3403,8 @@ fn run() -> Result<ExitCode> {
                 },
                 Command::Quiz(args) => match args.action {
                     None => {
+                        let defaults = load_defaults(&defaults_config_path()?)?;
+                        let (count, repeat_after_days) = resolve_quiz_settings(&args, &defaults)?;
                         let _mode = args.mode;
                         let interactive = !cli.json
                             && !cli.no_interactive
@@ -3373,12 +3418,14 @@ fn run() -> Result<ExitCode> {
                         let details = app.start_quiz(
                             args.course.as_deref(),
                             &args.topics,
-                            args.count,
-                            args.repeat_after_days,
+                            count,
+                            repeat_after_days,
                         )?;
                         run_quiz_flow(&app, details, &args.answers, interactive, cli.json)?;
                     }
                     Some(QuizCommand::Web { lan, ttl }) => {
+                        let defaults = load_defaults(&defaults_config_path()?)?;
+                        let (count, repeat_after_days) = resolve_quiz_settings(&args, &defaults)?;
                         if !(1..=nemo_web::MAX_WEB_TTL_MINUTES).contains(&ttl) {
                             bail!(
                                 "--ttl doit être compris entre 1 et {} minutes",
@@ -3388,8 +3435,8 @@ fn run() -> Result<ExitCode> {
                         let details = app.start_quiz(
                             args.course.as_deref(),
                             &args.topics,
-                            args.count,
-                            args.repeat_after_days,
+                            count,
+                            repeat_after_days,
                         )?;
                         let session_reference = details.session.id.short_ref();
                         nemo_web::run_quiz_web(
@@ -3535,6 +3582,131 @@ fn run() -> Result<ExitCode> {
                     }
                 }
                 Command::Questions { command } => match command {
+                    QuestionsCommand::Generate(args) => {
+                        let registry = load_provider_registry(&provider_config_path()?)?;
+                        let defaults = load_defaults(&defaults_config_path()?)?;
+                        let max_questions = args.max_questions.unwrap_or(
+                            effective_default_value(
+                                &defaults,
+                                "question_generation.max_questions",
+                            )?
+                            .parse::<usize>()
+                            .context("question_generation.max_questions invalide")?,
+                        );
+                        let available = registry
+                            .providers
+                            .iter()
+                            .map(|profile| profile.id.clone())
+                            .collect::<Vec<_>>();
+                        let selected = defaults
+                            .resolve(
+                                "digest.provider",
+                                args.provider.as_deref(),
+                                registry.default_provider.as_deref(),
+                                &available,
+                            )
+                            .context("impossible de choisir le fournisseur pour les questions")?;
+                        let mut profile =
+                            registry.get(&selected.value).cloned().with_context(|| {
+                                format!("profil fournisseur `{}` introuvable", selected.value)
+                            })?;
+                        apply_digest_profile_defaults(
+                            &mut profile,
+                            args.model.as_deref(),
+                            &defaults,
+                        )?;
+                        let provider = ProviderAdapter::from_profile(
+                            profile.clone(),
+                            &KeyringCredentialResolver,
+                        )?;
+                        let outcome = app.generate_question_drafts_for_digest(
+                            &args.run,
+                            &args.topics,
+                            max_questions,
+                            &profile,
+                            &provider,
+                        )?;
+                        if cli.json {
+                            emit(true, &outcome)?;
+                        } else {
+                            print!(
+                                "{}",
+                                pretty::heading("Questions générées — brouillons à relire")
+                            );
+                            print!(
+                                "{}",
+                                pretty::label_value(
+                                    "Digest",
+                                    &format!(
+                                        "{} · {}",
+                                        outcome.session_title, outcome.digest_run_reference
+                                    ),
+                                )
+                            );
+                            print!(
+                                "{}",
+                                pretty::label_value(
+                                    "Questions / doublons ignorés",
+                                    &format!(
+                                        "{} / {}",
+                                        outcome.generated_count, outcome.duplicate_count
+                                    ),
+                                )
+                            );
+                            print!(
+                                "{}",
+                                pretty::label_value(
+                                    "Maximum configuré",
+                                    &outcome.max_questions.to_string(),
+                                )
+                            );
+                            print!(
+                                "{}",
+                                pretty::label_value(
+                                    "Fournisseur",
+                                    &format!(
+                                        "{} / {} / {}",
+                                        outcome.provider_profile_id,
+                                        outcome.provider_kind,
+                                        outcome.model,
+                                    ),
+                                )
+                            );
+                            if outcome.questions.is_empty() {
+                                println!(
+                                    "{}",
+                                    pretty::status_label(
+                                        "Aucune nouvelle question distincte et exploitable n'a été créée."
+                                    )
+                                );
+                            } else {
+                                let rows = outcome
+                                    .questions
+                                    .iter()
+                                    .map(|question| {
+                                        vec![
+                                            question.question_reference.clone(),
+                                            question.question_type.clone(),
+                                            question.prompt.clone(),
+                                        ]
+                                    })
+                                    .collect::<Vec<_>>();
+                                print!(
+                                    "{}",
+                                    pretty::render_table(
+                                        &["Réf.", "Type", "Question brouillon"],
+                                        &rows,
+                                        &[1],
+                                    )
+                                );
+                                println!(
+                                    "Revue : `nemo iter start questions --course {}`",
+                                    outcome.course_reference
+                                );
+                            }
+                            print!("{}", pretty::label_value("Manifeste", &outcome.manifest_path));
+                        }
+                    }
                     QuestionsCommand::New(args) => {
                         let payload = read_question_payload(&args.input)?;
                         let (question, version) =
@@ -4848,9 +5020,8 @@ impl DigestProgressReporter {
         let stderr_is_terminal = io::stderr().is_terminal();
         let (sender, worker) = if stderr_is_terminal && !json {
             let (sender, receiver) = mpsc::channel();
-            let worker = thread::Builder::new()
-                .name("nemo-digest-progress".to_owned())
-                .spawn(move || {
+            let worker = thread::Builder::new().name("nemo-digest-progress".to_owned()).spawn(
+                move || {
                     let mut current = ExecutionProgress::activity("Démarrage du digest");
                     let mut history = VecDeque::new();
                     history.push_back(current.message.clone());
@@ -4880,19 +5051,13 @@ impl DigestProgressReporter {
                             eprintln!("  · {message}");
                         }
                     }
-                })?;
+                },
+            )?;
             (Some(sender), Some(worker))
         } else {
             (None, None)
         };
-        Ok(Self {
-            started_at,
-            tick: 0,
-            json,
-            stderr_is_terminal,
-            sender,
-            worker,
-        })
+        Ok(Self { started_at, tick: 0, json, stderr_is_terminal, sender, worker })
     }
 
     fn report(&mut self, event: ExecutionProgress) {
@@ -4918,9 +5083,9 @@ impl DigestProgressReporter {
             finish_progress_line(self.stderr_is_terminal, self.json);
         }
         if let Some(worker) = self.worker.take() {
-            worker
-                .join()
-                .map_err(|_| anyhow::anyhow!("le rendu de progression du digest s'est interrompu"))?;
+            worker.join().map_err(|_| {
+                anyhow::anyhow!("le rendu de progression du digest s'est interrompu")
+            })?;
         }
         Ok(())
     }
@@ -4931,12 +5096,7 @@ fn render_digest_spinner(event: &ExecutionProgress, started_at: Instant, tick: &
     let symbol = SPINNER[*tick % SPINNER.len()];
     *tick = tick.wrapping_add(1);
     let seconds = started_at.elapsed().as_secs();
-    eprint!(
-        "\r\x1b[2K{symbol} {} · {:02}:{:02}",
-        event.message,
-        seconds / 60,
-        seconds % 60
-    );
+    eprint!("\r\x1b[2K{symbol} {} · {:02}:{:02}", event.message, seconds / 60, seconds % 60);
     let _flush_result = io::stderr().flush();
 }
 
@@ -6406,6 +6566,35 @@ fn load_defaults(path: &Path) -> Result<DefaultsRegistry> {
     Ok(defaults)
 }
 
+fn effective_default_value(defaults: &DefaultsRegistry, key: &str) -> Result<String> {
+    if let Some(value) = defaults.values.get(key) {
+        return Ok(value.clone());
+    }
+    let shipped: BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../../../config/defaults.json"))
+            .context("configuration Nemo des valeurs par défaut embarquées invalide")?;
+    shipped
+        .get(key)
+        .cloned()
+        .with_context(|| format!("aucune valeur par défaut Nemo livrée pour `{key}`"))
+}
+
+fn resolve_quiz_settings(args: &QuizArgs, defaults: &DefaultsRegistry) -> Result<(usize, u32)> {
+    let count = match args.count {
+        Some(count) => count,
+        None => effective_default_value(defaults, "quiz.count")?
+            .parse::<usize>()
+            .context("quiz.count invalide")?,
+    };
+    let repeat_after_days = match args.repeat_after_days {
+        Some(days) => days,
+        None => effective_default_value(defaults, "quiz.repeat_after_days")?
+            .parse::<u32>()
+            .context("quiz.repeat_after_days invalide")?,
+    };
+    Ok((count, repeat_after_days))
+}
+
 fn save_defaults(path: &Path, defaults: &DefaultsRegistry) -> Result<()> {
     defaults.validate().context("validation des defaults")?;
     let parent = path.parent().context("répertoire parent des defaults absent")?;
@@ -6520,7 +6709,9 @@ fn validate_default_value(key: &str, value: &str, registry: &ProviderRegistry) -
             }
         }
         "digest.model" => {
-            bail!("digest.model est obsolète : renseigne le modèle directement dans `nemo config providers add` ; chaque modèle doit partager son profil avec ses propres capacités et ratios");
+            bail!(
+                "digest.model est obsolète : renseigne le modèle directement dans `nemo config providers add` ; chaque modèle doit partager son profil avec ses propres capacités et ratios"
+            );
         }
         "transcription.model" => {
             if value.trim().is_empty() || value.chars().any(char::is_control) {
@@ -6535,7 +6726,9 @@ fn validate_default_value(key: &str, value: &str, registry: &ProviderRegistry) -
             }
         }
         "digest.max_output_tokens" => {
-            bail!("digest.max_output_tokens est obsolète : configure les capacités et ratios avec `nemo config providers set-model-limits` et `set-digest-ratios`");
+            bail!(
+                "digest.max_output_tokens est obsolète : configure les capacités et ratios avec `nemo config providers set-model-limits` et `set-digest-ratios`"
+            );
         }
         "digest.timeout_seconds" => {
             let seconds =
@@ -6613,6 +6806,11 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
     let mut defaults = load_defaults(&defaults_path)?;
     match command {
         DefaultsCommand::Show => {
+            let question_generation_max_questions =
+                effective_default_value(&defaults, "question_generation.max_questions")?;
+            let quiz_count = effective_default_value(&defaults, "quiz.count")?;
+            let quiz_repeat_after_days =
+                effective_default_value(&defaults, "quiz.repeat_after_days")?;
             let available =
                 registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
             let effective_provider = if available.is_empty() {
@@ -6642,6 +6840,9 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
                     "digest.temperature": defaults.values.get("digest.temperature").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.temperature.to_string()).unwrap_or_else(|| "0.2 (profil)".to_owned())),
                     "digest.max_output_tokens": "obsolète (ignoré) — budgets calculés depuis le profil fournisseur",
                     "digest.timeout_seconds": defaults.values.get("digest.timeout_seconds").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.timeout_seconds.to_string()).unwrap_or_else(|| "120 (profil)".to_owned())),
+                    "question_generation.max_questions": question_generation_max_questions,
+                    "quiz.count": quiz_count,
+                    "quiz.repeat_after_days": quiz_repeat_after_days,
                     "transcription.model": defaults.values.get("transcription.model").cloned().or_else(|| std::env::var("NEMO_WHISPER_MODEL").ok()).unwrap_or_else(|| "non configuré".to_owned()),
                     "transcription.language": defaults.values.get("transcription.language").cloned().unwrap_or_else(|| "auto".to_owned()),
                     "transcription.threads": defaults.values.get("transcription.threads").cloned().unwrap_or_else(|| "4".to_owned()),
@@ -6679,6 +6880,17 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
                     result["effective"]["digest.model"].as_str().unwrap_or("—"),
                     result["effective"]["digest.temperature"].as_str().unwrap_or("—"),
                     result["effective"]["digest.timeout_seconds"].as_str().unwrap_or("—")
+                );
+                println!(
+                    "Enrichissement : au plus {} questions candidates par génération",
+                    result["effective"]["question_generation.max_questions"]
+                        .as_str()
+                        .unwrap_or("50")
+                );
+                println!(
+                    "Quiz : {} questions · répétition après {} jour(s)",
+                    result["effective"]["quiz.count"].as_str().unwrap_or("5"),
+                    result["effective"]["quiz.repeat_after_days"].as_str().unwrap_or("0")
                 );
                 println!(
                     "Transcription : modèle {} · {} threads · langue {}",
@@ -6741,18 +6953,15 @@ fn load_provider_registry(path: &Path) -> Result<ProviderRegistry> {
         .with_context(|| format!("lecture UTF-8 du registre fournisseur {}", path.display()))?;
     let mut registry: ProviderRegistry = toml::from_str(&raw)
         .with_context(|| format!("analyse du registre fournisseur {}", path.display()))?;
-    let config_directory = fs::canonicalize(
-        path.parent().context("répertoire du registre fournisseur absent")?,
-    )
-    .with_context(|| format!("résolution du répertoire de {}", path.display()))?;
+    let config_directory =
+        fs::canonicalize(path.parent().context("répertoire du registre fournisseur absent")?)
+            .with_context(|| format!("résolution du répertoire de {}", path.display()))?;
     for profile in &mut registry.providers {
         if let Some(tokenizer_file) = profile.model_contract.tokenizer.tokenizer_file.as_mut() {
             let tokenizer_path = Path::new(tokenizer_file);
             if tokenizer_path.is_relative() {
-                *tokenizer_file = config_directory
-                    .join(tokenizer_path)
-                    .to_string_lossy()
-                    .into_owned();
+                *tokenizer_file =
+                    config_directory.join(tokenizer_path).to_string_lossy().into_owned();
             }
         }
     }
@@ -7093,14 +7302,7 @@ fn render_provider_summary_tables(
     ));
     output.push_str(&pretty::heading("Quotas runtime et reprises"));
     output.push_str(&pretty::render_table(
-        &[
-            "Profil",
-            "RPM local",
-            "TPM local",
-            "Concurrence",
-            "Cooldown local",
-            "Fallbacks",
-        ],
+        &["Profil", "RPM local", "TPM local", "Concurrence", "Cooldown local", "Fallbacks"],
         &runtime_rows,
         &[],
     ));
@@ -7164,10 +7366,7 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
                             .filter(|_| registry.providers.len() == 1)
                             .map(|profile| profile.id.as_str())
                     });
-                print!(
-                    "{}",
-                    render_provider_summary_tables(&registry.providers, marked_default)
-                );
+                print!("{}", render_provider_summary_tables(&registry.providers, marked_default));
             }
         }
         ProviderConfigCommand::Add {
@@ -7215,8 +7414,8 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
             // ses budgets depuis les capacités et ratios du profil.
             profile.legacy_max_output_tokens = None;
             profile.max_context_tokens = max_context_tokens.or(profile.max_context_tokens);
-            profile.max_supported_output_tokens = max_supported_output_tokens
-                .or(profile.max_supported_output_tokens);
+            profile.max_supported_output_tokens =
+                max_supported_output_tokens.or(profile.max_supported_output_tokens);
             profile.temperature = temperature;
             let profile_id = profile.id.clone();
             registry.upsert(profile)?;
@@ -7337,8 +7536,9 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
                 profile.max_supported_output_tokens = Some(output);
             }
             if let Some(accounting) = context_accounting {
-                profile.model_contract.context_accounting = ProviderContextAccounting::from_str(&accounting)
-                    .context("mode de comptabilisation du contexte invalide")?;
+                profile.model_contract.context_accounting =
+                    ProviderContextAccounting::from_str(&accounting)
+                        .context("mode de comptabilisation du contexte invalide")?;
             }
             if let Some(percent) = context_utilization_percent {
                 profile.model_contract.context_utilization_percent = percent;
@@ -7407,26 +7607,41 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
                 tokenizer.backend = ProviderTokenizerBackend::from_str(&value)
                     .context("backend tokenizer invalide")?;
             }
-            if let Some(value) = encoding { tokenizer.encoding = Some(value); }
-            if let Some(value) = tokenizer_file { tokenizer.tokenizer_file = Some(value); }
-            if let Some(value) = revision { tokenizer.revision = Some(value); }
-            if let Some(value) = sha256 { tokenizer.sha256 = Some(value); }
+            if let Some(value) = encoding {
+                tokenizer.encoding = Some(value);
+            }
+            if let Some(value) = tokenizer_file {
+                tokenizer.tokenizer_file = Some(value);
+            }
+            if let Some(value) = revision {
+                tokenizer.revision = Some(value);
+            }
+            if let Some(value) = sha256 {
+                tokenizer.sha256 = Some(value);
+            }
             if let Some(value) = counting_scope {
                 tokenizer.counting_scope = ProviderTokenCountingScope::from_str(&value)
                     .context("portée de comptage invalide")?;
             }
-            if let Some(value) = allow_estimator_fallback { tokenizer.allow_estimator_fallback = value; }
-            if let Some(value) = uncertainty_percent { tokenizer.uncertainty_percent = value; }
+            if let Some(value) = allow_estimator_fallback {
+                tokenizer.allow_estimator_fallback = value;
+            }
+            if let Some(value) = uncertainty_percent {
+                tokenizer.uncertainty_percent = value;
+            }
             profile.validate().context("validation de la configuration tokenizer")?;
             registry.validate().context("validation du registre fournisseurs")?;
             save_provider_registry(&path, &registry)?;
             let updated = registry.get(&id).context("profil mis à jour introuvable")?;
-            emit(json, &serde_json::json!({
-                "status": "tokenizer_saved",
-                "profile": id,
-                "tokenizer": updated.model_contract.tokenizer,
-                "registry": registry,
-            }))?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status": "tokenizer_saved",
+                    "profile": id,
+                    "tokenizer": updated.model_contract.tokenizer,
+                    "registry": registry,
+                }),
+            )?;
         }
         ProviderConfigCommand::SetRequestAccounting {
             id,
@@ -7448,23 +7663,33 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
                 .find(|profile| profile.id == id)
                 .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
             let accounting = &mut profile.model_contract.request_accounting;
-            if let Some(value) = fixed_overhead_tokens { accounting.fixed_overhead_tokens = value; }
-            if let Some(value) = per_message_overhead_tokens { accounting.per_message_overhead_tokens = value; }
-            if let Some(value) = per_tool_overhead_tokens { accounting.per_tool_overhead_tokens = value; }
+            if let Some(value) = fixed_overhead_tokens {
+                accounting.fixed_overhead_tokens = value;
+            }
+            if let Some(value) = per_message_overhead_tokens {
+                accounting.per_message_overhead_tokens = value;
+            }
+            if let Some(value) = per_tool_overhead_tokens {
+                accounting.per_tool_overhead_tokens = value;
+            }
             if let Some(value) = multimodal_accounting {
-                accounting.multimodal_accounting = ProviderMultimodalAccounting::from_str(&value)
-                    .context("politique de comptabilisation multimodale invalide")?;
+                accounting.multimodal_accounting =
+                    ProviderMultimodalAccounting::from_str(&value)
+                        .context("politique de comptabilisation multimodale invalide")?;
             }
             profile.validate().context("validation de la comptabilisation des requêtes")?;
             registry.validate().context("validation du registre fournisseurs")?;
             save_provider_registry(&path, &registry)?;
             let updated = registry.get(&id).context("profil mis à jour introuvable")?;
-            emit(json, &serde_json::json!({
-                "status": "request_accounting_saved",
-                "profile": id,
-                "request_accounting": updated.model_contract.request_accounting,
-                "registry": registry,
-            }))?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status": "request_accounting_saved",
+                    "profile": id,
+                    "request_accounting": updated.model_contract.request_accounting,
+                    "registry": registry,
+                }),
+            )?;
         }
         ProviderConfigCommand::SetDigestRatios {
             id,
@@ -7508,20 +7733,48 @@ fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()>
                 .find(|profile| profile.id == id)
                 .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
             let ratios = &mut profile.digest_budget_ratios;
-            if let Some(value) = context_overhead_divisor { ratios.context_overhead_divisor = value; }
-            if let Some(value) = single_shot_input_context_divisor { ratios.single_shot_input_context_divisor = value; }
-            if let Some(value) = single_shot_output_capacity_divisor { ratios.single_shot_output_capacity_divisor = value; }
-            if let Some(value) = single_shot_output_compression_divisor { ratios.single_shot_output_compression_divisor = value; }
-            if let Some(value) = map_input_context_divisor { ratios.map_input_context_divisor = value; }
-            if let Some(value) = map_overlap_divisor { ratios.map_overlap_divisor = value; }
-            if let Some(value) = map_output_capacity_divisor { ratios.map_output_capacity_divisor = value; }
-            if let Some(value) = reduce_input_context_divisor { ratios.reduce_input_context_divisor = value; }
-            if let Some(value) = reduce_output_capacity_divisor { ratios.reduce_output_capacity_divisor = value; }
-            if let Some(value) = reduce_output_group_balance_divisor { ratios.reduce_output_group_balance_divisor = value; }
-            if let Some(value) = reduce_fan_in_divisor { ratios.reduce_fan_in_divisor = value; }
-            if let Some(value) = output_escalation_multiplier { ratios.output_escalation_multiplier = value; }
-            if let Some(value) = tokens_per_byte_numerator { ratios.tokens_per_byte_numerator = value; }
-            if let Some(value) = tokens_per_byte_denominator { ratios.tokens_per_byte_denominator = value; }
+            if let Some(value) = context_overhead_divisor {
+                ratios.context_overhead_divisor = value;
+            }
+            if let Some(value) = single_shot_input_context_divisor {
+                ratios.single_shot_input_context_divisor = value;
+            }
+            if let Some(value) = single_shot_output_capacity_divisor {
+                ratios.single_shot_output_capacity_divisor = value;
+            }
+            if let Some(value) = single_shot_output_compression_divisor {
+                ratios.single_shot_output_compression_divisor = value;
+            }
+            if let Some(value) = map_input_context_divisor {
+                ratios.map_input_context_divisor = value;
+            }
+            if let Some(value) = map_overlap_divisor {
+                ratios.map_overlap_divisor = value;
+            }
+            if let Some(value) = map_output_capacity_divisor {
+                ratios.map_output_capacity_divisor = value;
+            }
+            if let Some(value) = reduce_input_context_divisor {
+                ratios.reduce_input_context_divisor = value;
+            }
+            if let Some(value) = reduce_output_capacity_divisor {
+                ratios.reduce_output_capacity_divisor = value;
+            }
+            if let Some(value) = reduce_output_group_balance_divisor {
+                ratios.reduce_output_group_balance_divisor = value;
+            }
+            if let Some(value) = reduce_fan_in_divisor {
+                ratios.reduce_fan_in_divisor = value;
+            }
+            if let Some(value) = output_escalation_multiplier {
+                ratios.output_escalation_multiplier = value;
+            }
+            if let Some(value) = tokens_per_byte_numerator {
+                ratios.tokens_per_byte_numerator = value;
+            }
+            if let Some(value) = tokens_per_byte_denominator {
+                ratios.tokens_per_byte_denominator = value;
+            }
             ratios.validate().context("validation des ratios Digest")?;
             registry.validate().context("validation du registre fournisseurs")?;
             save_provider_registry(&path, &registry)?;
@@ -8546,8 +8799,7 @@ mod tests {
             "test-model".to_owned(),
         );
         profile.model_contract.tokenizer.backend = ProviderTokenizerBackend::HuggingFace;
-        profile.model_contract.tokenizer.tokenizer_file =
-            Some("models/tokenizer.json".to_owned());
+        profile.model_contract.tokenizer.tokenizer_file = Some("models/tokenizer.json".to_owned());
         profile.model_contract.tokenizer.sha256 = Some("a".repeat(64));
         let registry = ProviderRegistry {
             schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
@@ -8557,17 +8809,8 @@ mod tests {
         super::save_provider_registry(&providers_path, &registry)?;
         let loaded = super::load_provider_registry(&providers_path)?;
         assert_eq!(
-            loaded.providers[0]
-                .model_contract
-                .tokenizer
-                .tokenizer_file
-                .as_deref(),
-            Some(
-                config_directory
-                    .join("models/tokenizer.json")
-                    .to_string_lossy()
-                    .as_ref()
-            )
+            loaded.providers[0].model_contract.tokenizer.tokenizer_file.as_deref(),
+            Some(config_directory.join("models/tokenizer.json").to_string_lossy().as_ref())
         );
         super::save_provider_registry(&providers_path, &loaded)?;
         let persisted = std::fs::read_to_string(&providers_path)?;
@@ -9080,9 +9323,16 @@ mod tests {
         assert_eq!(args.course.as_deref(), Some("course-ref"));
         assert_eq!(args.topics, vec!["regularisation"]);
         assert_eq!(args.mode, super::QuizMode::Deterministic);
-        assert_eq!(args.count, 2);
-        assert_eq!(args.repeat_after_days, 7);
+        assert_eq!(args.count, Some(2));
+        assert_eq!(args.repeat_after_days, Some(7));
         assert_eq!(args.answers, vec!["a", "b,c"]);
+
+        let defaults = nemo_llm::DefaultsRegistry::default();
+        let omitted = Cli::try_parse_from(["nemo", "quiz"])?;
+        let super::Command::Quiz(omitted_args) = omitted.command else {
+            return Err("commande quiz attendue".into());
+        };
+        assert_eq!(super::resolve_quiz_settings(&omitted_args, &defaults)?, (5, 0));
 
         let resume =
             Cli::try_parse_from(["nemo", "quiz", "resume", "01a1b163fd385b85", "--answer", "a"])?;
@@ -9252,7 +9502,9 @@ mod tests {
         assert!(super::validate_default_value("transcription.threads", "65", &registry).is_err());
         assert!(super::validate_default_value("digest.temperature", "0.7", &registry).is_ok());
         assert!(super::validate_default_value("digest.temperature", "2.1", &registry).is_err());
-        assert!(super::validate_default_value("digest.max_output_tokens", "8192", &registry).is_err());
+        assert!(
+            super::validate_default_value("digest.max_output_tokens", "8192", &registry).is_err()
+        );
         assert!(super::validate_default_value("digest.max_output_tokens", "0", &registry).is_err());
         assert!(super::validate_default_value("digest.timeout_seconds", "240", &registry).is_ok());
         assert!(super::validate_default_value("digest.timeout_seconds", "601", &registry).is_err());
@@ -9277,12 +9529,18 @@ mod tests {
         assert_eq!(profile.legacy_max_output_tokens, None);
         assert_eq!(profile.timeout_seconds, 240);
 
-        assert!(super::apply_digest_profile_defaults(
-            &mut profile,
-            Some("explicit-model"),
-            &defaults
-        ).is_err());
-        assert!(super::validate_default_value("digest.model", "configured-model", &ProviderRegistry::default()).is_err());
+        assert!(
+            super::apply_digest_profile_defaults(&mut profile, Some("explicit-model"), &defaults)
+                .is_err()
+        );
+        assert!(
+            super::validate_default_value(
+                "digest.model",
+                "configured-model",
+                &ProviderRegistry::default()
+            )
+            .is_err()
+        );
 
         let mut fallback = ProviderProfile::new(
             "fallback-profile".to_owned(),
@@ -9397,11 +9655,19 @@ mod tests {
         ));
 
         let tokenizer = Cli::try_parse_from([
-            "nemo", "config", "providers", "set-tokenizer", "gemini-main",
-            "--backend", "hugging-face",
-            "--tokenizer-file", "models/gemini/tokenizer.json",
-            "--sha256", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "--counting-scope", "provider-specific",
+            "nemo",
+            "config",
+            "providers",
+            "set-tokenizer",
+            "gemini-main",
+            "--backend",
+            "hugging-face",
+            "--tokenizer-file",
+            "models/gemini/tokenizer.json",
+            "--sha256",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--counting-scope",
+            "provider-specific",
         ])?;
         assert!(matches!(
             tokenizer.command,
@@ -9413,10 +9679,17 @@ mod tests {
         ));
 
         let accounting = Cli::try_parse_from([
-            "nemo", "config", "providers", "set-request-accounting", "gemini-main",
-            "--fixed-overhead-tokens", "12",
-            "--per-message-overhead-tokens", "4",
-            "--multimodal-accounting", "provider-reported",
+            "nemo",
+            "config",
+            "providers",
+            "set-request-accounting",
+            "gemini-main",
+            "--fixed-overhead-tokens",
+            "12",
+            "--per-message-overhead-tokens",
+            "4",
+            "--multimodal-accounting",
+            "provider-reported",
         ])?;
         assert!(matches!(
             accounting.command,
@@ -10214,6 +10487,36 @@ mod tests {
     #[test]
     fn question_commands_parse_crud_and_version_workflow() -> Result<(), Box<dyn std::error::Error>>
     {
+        let generate = Cli::try_parse_from([
+            "nemo",
+            "questions",
+            "generate",
+            "--run",
+            "run-ref",
+            "--topic",
+            "topic-ref",
+            "--max-questions",
+            "12",
+        ])?;
+        assert!(matches!(
+            generate.command,
+            super::Command::Questions {
+                command: super::QuestionsCommand::Generate(super::QuestionGenerateArgs {
+                    run,
+                    topics,
+                    max_questions,
+                    ..
+                })
+            } if run == "run-ref" && topics == ["topic-ref"] && max_questions == Some(12)
+        ));
+        assert_eq!(
+            super::effective_default_value(
+                &nemo_llm::DefaultsRegistry::default(),
+                "question_generation.max_questions"
+            )?,
+            "50"
+        );
+
         let new = Cli::try_parse_from([
             "nemo",
             "questions",

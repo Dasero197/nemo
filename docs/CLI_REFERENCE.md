@@ -1623,6 +1623,7 @@ Gère la banque de questions et ses versions immuables
 Usage: nemo questions [OPTIONS] <COMMAND>
 
 Commands:
+  generate  Génère des questions brouillon depuis les éléments approuvés d'un digest
   new       Crée une question en brouillon depuis un fichier JSON validé
   list      Liste les questions du cours courant ou de --course
   show      Affiche une question et toutes ses versions
@@ -1656,6 +1657,27 @@ Options:
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
+```
+
+## `nemo questions generate`
+
+```text
+Génère des questions brouillon depuis les éléments approuvés d'un digest
+
+Usage: nemo questions generate [OPTIONS] --run <RUN>
+
+Options:
+      --run <RUN>                  Run digest dont les éléments approuvés serviront de base
+      --topic <TOPICS>             Topics acceptés à utiliser ; option répétable
+      --provider <PROVIDER>        Profil fournisseur ; défaut : fournisseur sélectionné pour les digests
+      --model <MODEL>              Modèle du profil pour cette génération uniquement
+      --max-questions <MAX_QUESTIONS>  Nombre maximal de questions candidates ; défaut global Nemo
+      --vault <VAULT>              Chemin du vault Nemo (défaut : répertoire de données utilisateur)
+      --json                       Produit une sortie JSON destinée aux scripts
+      --quiet                      Réduit les messages non essentiels
+      --no-interactive             Interdit les questions interactives
+      --yes                        Confirme les opérations qui affichent un aperçu
+  -h, --help                       Print help
 ```
 
 ## `nemo questions list`
@@ -1792,9 +1814,9 @@ Options:
       --mode <MODE>
           Mode du moteur de composition (seul le mode déterministe est disponible ici) [default: deterministic] [possible values: deterministic]
       --count <COUNT>
-          Nombre de questions souhaité (1 à 100) [default: 5]
+          Nombre de questions souhaité (1 à 100) ; défaut global Nemo
       --repeat-after-days <REPEAT_AFTER_DAYS>
-          Jours minimum avant de reproposer une question déjà répondue [default: 0]
+          Jours minimum avant de reproposer une question déjà répondue ; défaut global Nemo
       --answer <ANSWERS>
           Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
   -h, --help

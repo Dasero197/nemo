@@ -128,9 +128,9 @@ impl FromStr for ProviderTokenCountingScope {
             "chat-messages" | "chat_messages" => Ok(Self::ChatMessages),
             "chat-messages-and-tools" | "chat_messages_and_tools" => Ok(Self::ChatMessagesAndTools),
             "provider-specific" | "provider_specific" => Ok(Self::ProviderSpecific),
-            other => Err(ProviderConfigError::Invalid(format!(
-                "scope tokenizer inconnu `{other}`"
-            ))),
+            other => {
+                Err(ProviderConfigError::Invalid(format!("scope tokenizer inconnu `{other}`")))
+            }
         }
     }
 }
@@ -282,10 +282,9 @@ struct ProviderTokenizerConfigDefaults {
 #[allow(clippy::expect_used)]
 impl Default for ProviderTokenizerConfig {
     fn default() -> Self {
-        let defaults: ProviderTokenizerConfigDefaults = serde_json::from_str(include_str!(
-            "../../../config/provider-tokenizer-defaults.json"
-        ))
-        .expect("configuration externe du tokenizer invalide");
+        let defaults: ProviderTokenizerConfigDefaults =
+            serde_json::from_str(include_str!("../../../config/provider-tokenizer-defaults.json"))
+                .expect("configuration externe du tokenizer invalide");
         Self {
             backend: defaults.backend,
             encoding: defaults.encoding,
@@ -428,7 +427,8 @@ impl Default for ProviderOutputEstimation {
     fn default() -> Self {
         let defaults: ProviderOutputEstimationDefaults = serde_json::from_str(include_str!(
             "../../../config/provider-output-estimation-defaults.json"
-        )).expect("configuration externe d'estimation des sorties invalide");
+        ))
+        .expect("configuration externe d'estimation des sorties invalide");
         Self {
             single_shot_output_percent: defaults.single_shot_output_percent,
             map_output_percent: defaults.map_output_percent,
@@ -493,11 +493,16 @@ impl ProviderModelContract {
         }
         self.tokenizer.validate()?;
         let estimation = &self.output_estimation;
-        if [estimation.single_shot_output_percent, estimation.map_output_percent,
-            estimation.reduce_output_percent, estimation.map_overlap_percent,
+        if [
+            estimation.single_shot_output_percent,
+            estimation.map_output_percent,
+            estimation.reduce_output_percent,
+            estimation.map_overlap_percent,
             estimation.expected_output_percent_of_input,
-            estimation.reduce_group_shrink_percent]
-            .into_iter().any(|value| value > 100)
+            estimation.reduce_group_shrink_percent,
+        ]
+        .into_iter()
+        .any(|value| value > 100)
             || estimation.output_escalation_multiplier <= 1
         {
             return Err(ProviderConfigError::Invalid(
@@ -509,7 +514,8 @@ impl ProviderModelContract {
             && self.tokenizer.uncertainty_percent > self.max_estimation_error_percent
         {
             return Err(ProviderConfigError::Invalid(
-                "tokenizer.uncertainty_percent ne peut pas dépasser max_estimation_error_percent".to_owned(),
+                "tokenizer.uncertainty_percent ne peut pas dépasser max_estimation_error_percent"
+                    .to_owned(),
             ));
         }
         Ok(())
@@ -668,20 +674,48 @@ impl<'de> Deserialize<'de> for ProviderDigestBudgetRatios {
     {
         let overrides = ProviderDigestBudgetRatiosOverrides::deserialize(deserializer)?;
         let mut ratios = Self::default();
-        if let Some(value) = overrides.context_overhead_divisor { ratios.context_overhead_divisor = value; }
-        if let Some(value) = overrides.single_shot_input_context_divisor { ratios.single_shot_input_context_divisor = value; }
-        if let Some(value) = overrides.single_shot_output_capacity_divisor { ratios.single_shot_output_capacity_divisor = value; }
-        if let Some(value) = overrides.single_shot_output_compression_divisor { ratios.single_shot_output_compression_divisor = value; }
-        if let Some(value) = overrides.map_input_context_divisor { ratios.map_input_context_divisor = value; }
-        if let Some(value) = overrides.map_overlap_divisor { ratios.map_overlap_divisor = value; }
-        if let Some(value) = overrides.map_output_capacity_divisor { ratios.map_output_capacity_divisor = value; }
-        if let Some(value) = overrides.reduce_input_context_divisor { ratios.reduce_input_context_divisor = value; }
-        if let Some(value) = overrides.reduce_output_capacity_divisor { ratios.reduce_output_capacity_divisor = value; }
-        if let Some(value) = overrides.reduce_output_group_balance_divisor { ratios.reduce_output_group_balance_divisor = value; }
-        if let Some(value) = overrides.reduce_fan_in_divisor { ratios.reduce_fan_in_divisor = value; }
-        if let Some(value) = overrides.output_escalation_multiplier { ratios.output_escalation_multiplier = value; }
-        if let Some(value) = overrides.tokens_per_byte_numerator { ratios.tokens_per_byte_numerator = value; }
-        if let Some(value) = overrides.tokens_per_byte_denominator { ratios.tokens_per_byte_denominator = value; }
+        if let Some(value) = overrides.context_overhead_divisor {
+            ratios.context_overhead_divisor = value;
+        }
+        if let Some(value) = overrides.single_shot_input_context_divisor {
+            ratios.single_shot_input_context_divisor = value;
+        }
+        if let Some(value) = overrides.single_shot_output_capacity_divisor {
+            ratios.single_shot_output_capacity_divisor = value;
+        }
+        if let Some(value) = overrides.single_shot_output_compression_divisor {
+            ratios.single_shot_output_compression_divisor = value;
+        }
+        if let Some(value) = overrides.map_input_context_divisor {
+            ratios.map_input_context_divisor = value;
+        }
+        if let Some(value) = overrides.map_overlap_divisor {
+            ratios.map_overlap_divisor = value;
+        }
+        if let Some(value) = overrides.map_output_capacity_divisor {
+            ratios.map_output_capacity_divisor = value;
+        }
+        if let Some(value) = overrides.reduce_input_context_divisor {
+            ratios.reduce_input_context_divisor = value;
+        }
+        if let Some(value) = overrides.reduce_output_capacity_divisor {
+            ratios.reduce_output_capacity_divisor = value;
+        }
+        if let Some(value) = overrides.reduce_output_group_balance_divisor {
+            ratios.reduce_output_group_balance_divisor = value;
+        }
+        if let Some(value) = overrides.reduce_fan_in_divisor {
+            ratios.reduce_fan_in_divisor = value;
+        }
+        if let Some(value) = overrides.output_escalation_multiplier {
+            ratios.output_escalation_multiplier = value;
+        }
+        if let Some(value) = overrides.tokens_per_byte_numerator {
+            ratios.tokens_per_byte_numerator = value;
+        }
+        if let Some(value) = overrides.tokens_per_byte_denominator {
+            ratios.tokens_per_byte_denominator = value;
+        }
         Ok(ratios)
     }
 }
@@ -840,20 +874,19 @@ impl ProviderProfile {
     pub fn digest_tokenizer_id(&self) -> String {
         let tokenizer = &self.model_contract.tokenizer;
         match tokenizer.backend {
-            ProviderTokenizerBackend::ProviderEstimate | ProviderTokenizerBackend::ProviderReported =>
-                self.digest_budget_ratios.token_estimator_id(),
-            ProviderTokenizerBackend::Tiktoken => format!(
-                "tiktoken_v1:{}",
-                tokenizer.encoding.as_deref().unwrap_or("unknown")
-            ),
-            ProviderTokenizerBackend::HuggingFace => format!(
-                "huggingface_v1:{}",
-                tokenizer.sha256.as_deref().unwrap_or("unknown")
-            ),
-            ProviderTokenizerBackend::SentencePiece => format!(
-                "sentencepiece_v1:{}",
-                tokenizer.sha256.as_deref().unwrap_or("unknown")
-            ),
+            ProviderTokenizerBackend::ProviderEstimate
+            | ProviderTokenizerBackend::ProviderReported => {
+                self.digest_budget_ratios.token_estimator_id()
+            }
+            ProviderTokenizerBackend::Tiktoken => {
+                format!("tiktoken_v1:{}", tokenizer.encoding.as_deref().unwrap_or("unknown"))
+            }
+            ProviderTokenizerBackend::HuggingFace => {
+                format!("huggingface_v1:{}", tokenizer.sha256.as_deref().unwrap_or("unknown"))
+            }
+            ProviderTokenizerBackend::SentencePiece => {
+                format!("sentencepiece_v1:{}", tokenizer.sha256.as_deref().unwrap_or("unknown"))
+            }
         }
     }
 
@@ -883,11 +916,13 @@ impl ProviderProfile {
         let output_usable = percent_of(output, contract.output_utilization_percent)
             .saturating_sub(contract.output_safety_reserve_tokens);
         let accounting = &contract.request_accounting;
-        let request_overhead = accounting.fixed_overhead_tokens
+        let request_overhead = accounting
+            .fixed_overhead_tokens
             .saturating_add(accounting.per_message_overhead_tokens)
             .saturating_add(accounting.per_tool_overhead_tokens);
         let output_policy = &contract.output_estimation;
-        let single_output = percent_of(output_usable, output_policy.single_shot_output_percent).max(1);
+        let single_output =
+            percent_of(output_usable, output_policy.single_shot_output_percent).max(1);
         let map_output = percent_of(output_usable, output_policy.map_output_percent).max(1);
         let reduce_output = percent_of(output_usable, output_policy.reduce_output_percent).max(1);
 
@@ -920,7 +955,9 @@ impl ProviderProfile {
 
         let output_retry_cap = |input: u32| {
             if shared_context {
-                output_usable.min(context_window_usable.saturating_sub(request_overhead).saturating_sub(input))
+                output_usable.min(
+                    context_window_usable.saturating_sub(request_overhead).saturating_sub(input),
+                )
             } else {
                 output_usable
             }
@@ -995,12 +1032,14 @@ impl ProviderProfile {
         self.runtime.validate()?;
         if self.max_context_tokens == Some(0) || self.max_input_tokens == Some(0) {
             return Err(ProviderConfigError::Invalid(
-                "max_context_tokens et max_input_tokens doivent être strictement positifs".to_owned(),
+                "max_context_tokens et max_input_tokens doivent être strictement positifs"
+                    .to_owned(),
             ));
         }
-        if self.max_input_tokens.is_some_and(|input| {
-            self.max_context_tokens.is_some_and(|context| input > context)
-        }) {
+        if self
+            .max_input_tokens
+            .is_some_and(|input| self.max_context_tokens.is_some_and(|context| input > context))
+        {
             return Err(ProviderConfigError::Invalid(
                 "max_input_tokens ne peut pas dépasser max_context_tokens".to_owned(),
             ));
@@ -1105,16 +1144,25 @@ impl ProviderRegistry {
                     let primary_budgets = profile.digest_token_budgets()?;
                     for candidate in chain.iter().skip(1) {
                         let fallback_budgets = candidate.digest_token_budgets()?;
-                        if fallback_budgets.single_shot_input_tokens < primary_budgets.single_shot_input_tokens
-                            || fallback_budgets.single_shot_output_tokens < primary_budgets.single_shot_output_tokens
-                            || fallback_budgets.single_shot_output_retry_cap < primary_budgets.single_shot_output_retry_cap
+                        if fallback_budgets.single_shot_input_tokens
+                            < primary_budgets.single_shot_input_tokens
+                            || fallback_budgets.single_shot_output_tokens
+                                < primary_budgets.single_shot_output_tokens
+                            || fallback_budgets.single_shot_output_retry_cap
+                                < primary_budgets.single_shot_output_retry_cap
                             || fallback_budgets.map_input_tokens < primary_budgets.map_input_tokens
-                            || fallback_budgets.map_output_tokens < primary_budgets.map_output_tokens
-                            || fallback_budgets.map_output_retry_cap < primary_budgets.map_output_retry_cap
-                            || fallback_budgets.reduce_input_tokens < primary_budgets.reduce_input_tokens
-                            || fallback_budgets.reduce_output_tokens < primary_budgets.reduce_output_tokens
-                            || fallback_budgets.reduce_output_retry_cap < primary_budgets.reduce_output_retry_cap
-                            || fallback_budgets.reduce_max_children < primary_budgets.reduce_max_children
+                            || fallback_budgets.map_output_tokens
+                                < primary_budgets.map_output_tokens
+                            || fallback_budgets.map_output_retry_cap
+                                < primary_budgets.map_output_retry_cap
+                            || fallback_budgets.reduce_input_tokens
+                                < primary_budgets.reduce_input_tokens
+                            || fallback_budgets.reduce_output_tokens
+                                < primary_budgets.reduce_output_tokens
+                            || fallback_budgets.reduce_output_retry_cap
+                                < primary_budgets.reduce_output_retry_cap
+                            || fallback_budgets.reduce_max_children
+                                < primary_budgets.reduce_max_children
                         {
                             return Err(ProviderConfigError::Invalid(format!(
                                 "le profil fallback `{}` ne peut pas respecter les budgets Digest du profil principal `{}` ; ajuste ses capacités ou ses ratios",
@@ -1263,6 +1311,9 @@ impl DefaultsRegistry {
         "digest.temperature",
         "digest.max_output_tokens",
         "digest.timeout_seconds",
+        "question_generation.max_questions",
+        "quiz.count",
+        "quiz.repeat_after_days",
         "transcription.model",
         "transcription.language",
         "transcription.threads",
@@ -1324,7 +1375,8 @@ impl DefaultsRegistry {
                     })?;
                     if tokens == 0 {
                         return Err(ProviderConfigError::Invalid(
-                            "digest.max_output_tokens historique doit être strictement positif".to_owned(),
+                            "digest.max_output_tokens historique doit être strictement positif"
+                                .to_owned(),
                         ));
                     }
                 }
@@ -1339,6 +1391,36 @@ impl DefaultsRegistry {
                             "digest.timeout_seconds doit être compris entre 1 et 600".to_owned(),
                         ));
                     }
+                }
+                "question_generation.max_questions" => {
+                    let count = value.parse::<usize>().map_err(|_| {
+                        ProviderConfigError::Invalid(
+                            "question_generation.max_questions doit être un entier".to_owned(),
+                        )
+                    })?;
+                    if !(1..=crate::MAX_SUPPORTED_QUESTION_DRAFTS).contains(&count) {
+                        return Err(ProviderConfigError::Invalid(format!(
+                            "question_generation.max_questions doit être compris entre 1 et {}",
+                            crate::MAX_SUPPORTED_QUESTION_DRAFTS
+                        )));
+                    }
+                }
+                "quiz.count" => {
+                    let count = value.parse::<usize>().map_err(|_| {
+                        ProviderConfigError::Invalid("quiz.count doit être un entier".to_owned())
+                    })?;
+                    if !(1..=100).contains(&count) {
+                        return Err(ProviderConfigError::Invalid(
+                            "quiz.count doit être compris entre 1 et 100".to_owned(),
+                        ));
+                    }
+                }
+                "quiz.repeat_after_days" => {
+                    value.parse::<u32>().map_err(|_| {
+                        ProviderConfigError::Invalid(
+                            "quiz.repeat_after_days doit être un entier non négatif".to_owned(),
+                        )
+                    })?;
                 }
                 "transcription.threads" => {
                     let threads = value.parse::<usize>().map_err(|_| {
@@ -1909,7 +1991,8 @@ mod tests {
     }
 
     #[test]
-    fn fallback_registry_rejects_missing_profiles_and_cycles_but_allows_incomplete_profiles_during_configuration() {
+    fn fallback_registry_rejects_missing_profiles_and_cycles_but_allows_incomplete_profiles_during_configuration()
+     {
         let mut primary = profile("primary", ProviderKind::OpenAi);
         primary.max_context_tokens = Some(32_768);
         primary.fallback_profiles = vec!["missing".to_owned()];
@@ -2155,6 +2238,23 @@ mod tests {
     }
 
     #[test]
+    fn question_and_quiz_defaults_validate_supported_ranges() -> Result<(), ProviderConfigError> {
+        let mut defaults = DefaultsRegistry::default();
+        defaults.set("question_generation.max_questions", "50")?;
+        defaults.set("quiz.count", "5")?;
+        defaults.set("quiz.repeat_after_days", "0")?;
+        assert!(defaults.set("question_generation.max_questions", "0").is_err());
+        assert!(defaults.set("question_generation.max_questions", "501").is_err());
+        assert!(defaults.set("quiz.count", "101").is_err());
+        assert!(defaults.set("quiz.repeat_after_days", "-1").is_err());
+        assert_eq!(
+            defaults.values.get("question_generation.max_questions").map(String::as_str),
+            Some("50")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn defaults_reject_unknown_keys_and_empty_values() {
         let mut defaults = DefaultsRegistry::default();
         assert!(defaults.set("api_key", "secret").is_err());
@@ -2203,30 +2303,20 @@ mod tests {
             "arbitrary-model".to_owned(),
         );
 
-        assert_eq!(
-            profile.digest_budget_ratios,
-            ProviderDigestBudgetRatios::default()
-        );
+        assert_eq!(profile.digest_budget_ratios, ProviderDigestBudgetRatios::default());
     }
 
     #[test]
     fn partial_provider_digest_ratios_merge_with_external_defaults() {
         let defaults = ProviderDigestBudgetRatios::default();
-        let configured: ProviderDigestBudgetRatios = serde_json::from_str(
-            r#"{"map_overlap_divisor":8,"reduce_fan_in_divisor":3}"#,
-        )
-        .expect("ratios partiels fusionnés avec les defaults externes");
+        let configured: ProviderDigestBudgetRatios =
+            serde_json::from_str(r#"{"map_overlap_divisor":8,"reduce_fan_in_divisor":3}"#)
+                .expect("ratios partiels fusionnés avec les defaults externes");
 
         assert_eq!(configured.map_overlap_divisor, 8);
         assert_eq!(configured.reduce_fan_in_divisor, 3);
-        assert_eq!(
-            configured.map_input_context_divisor,
-            defaults.map_input_context_divisor
-        );
-        assert_eq!(
-            configured.tokens_per_byte_numerator,
-            defaults.tokens_per_byte_numerator
-        );
+        assert_eq!(configured.map_input_context_divisor, defaults.map_input_context_divisor);
+        assert_eq!(configured.tokens_per_byte_numerator, defaults.tokens_per_byte_numerator);
     }
 
     #[test]
@@ -2295,15 +2385,22 @@ mod tests {
             + configured.model_contract.request_accounting.per_message_overhead_tokens
             + configured.model_contract.request_accounting.per_tool_overhead_tokens;
 
-        assert_eq!(budgets.map_input_tokens + budgets.map_output_retry_cap + overhead, effective_context);
+        assert_eq!(
+            budgets.map_input_tokens + budgets.map_output_retry_cap + overhead,
+            effective_context
+        );
         assert!(budgets.map_output_retry_cap >= budgets.map_output_tokens);
-        assert!(budgets.map_input_tokens + budgets.map_output_retry_cap + overhead <= effective_context);
-        assert!(budgets.single_shot_input_tokens
-            + budgets.single_shot_output_retry_cap
-            + overhead <= effective_context);
-        assert!(budgets.reduce_input_tokens
-            + budgets.reduce_output_retry_cap
-            + overhead <= effective_context);
+        assert!(
+            budgets.map_input_tokens + budgets.map_output_retry_cap + overhead <= effective_context
+        );
+        assert!(
+            budgets.single_shot_input_tokens + budgets.single_shot_output_retry_cap + overhead
+                <= effective_context
+        );
+        assert!(
+            budgets.reduce_input_tokens + budgets.reduce_output_retry_cap + overhead
+                <= effective_context
+        );
     }
 
     #[test]
@@ -2312,7 +2409,8 @@ mod tests {
             .expect("profil sérialisé");
         value.as_object_mut().expect("objet").remove("model_contract");
         value.as_object_mut().expect("objet").remove("max_input_tokens");
-        let migrated: ProviderProfile = serde_json::from_value(value).expect("profil historique lisible");
+        let migrated: ProviderProfile =
+            serde_json::from_value(value).expect("profil historique lisible");
         assert_eq!(migrated.model_contract, ProviderModelContract::default());
         assert_eq!(migrated.max_input_tokens, None);
     }
@@ -2340,7 +2438,8 @@ mod tests {
         configured.max_context_tokens = Some(32_768);
         configured.max_input_tokens = Some(16_384);
         configured.max_supported_output_tokens = Some(4_096);
-        configured.model_contract.context_accounting = ProviderContextAccounting::SeparateInputOutput;
+        configured.model_contract.context_accounting =
+            ProviderContextAccounting::SeparateInputOutput;
         configured.model_contract.context_utilization_percent = 80;
         configured.model_contract.output_utilization_percent = 75;
         let budgets = configured.digest_token_budgets().expect("budgets distincts");
@@ -2377,12 +2476,16 @@ mod tests {
     fn request_accounting_and_tokenizer_contract_serialize_with_provider_profile() {
         let mut configured = profile("provider", ProviderKind::OpenAiCompatible);
         configured.model_contract.tokenizer.backend = ProviderTokenizerBackend::HuggingFace;
-        configured.model_contract.tokenizer.tokenizer_file = Some("models/tokenizer.json".to_owned());
+        configured.model_contract.tokenizer.tokenizer_file =
+            Some("models/tokenizer.json".to_owned());
         configured.model_contract.tokenizer.sha256 = Some("a".repeat(64));
         configured.model_contract.request_accounting.per_message_overhead_tokens = 4;
         let serialized = serde_json::to_value(&configured).expect("profil sérialisé");
         assert_eq!(serialized["model_contract"]["tokenizer"]["backend"], "hugging_face");
-        assert_eq!(serialized["model_contract"]["request_accounting"]["per_message_overhead_tokens"], 4);
+        assert_eq!(
+            serialized["model_contract"]["request_accounting"]["per_message_overhead_tokens"],
+            4
+        );
     }
 
     #[test]

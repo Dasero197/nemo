@@ -34,6 +34,15 @@ Exemple (remplacer les UUID par ceux renvoyés par `nemo topics list` et `nemo d
 ## Commandes
 
 ```bash
+# Générer des brouillons depuis les éléments approuvés d'un digest
+nemo topics suggest <session-ref>
+nemo topics suggestions --state pending
+nemo topics accept <suggestion-ref>
+nemo questions generate --run <digest-run-ref>
+
+# Relire puis approuver les brouillons avant leur usage dans un quiz
+nemo iter start questions --course <course-ref>
+
 # Créer une question v1 en brouillon
 nemo questions new --input question.json --course <course-ref>
 
@@ -53,6 +62,20 @@ nemo questions archive <question-ref> --yes
 ```
 
 Les commandes de lecture et d'écriture utilisent le cours explicite ou le cours courant. Elles ne changent pas le contexte de navigation. `--json` fournit des objets structurés pour les scripts. L'archivage exige une confirmation interactive ou `--yes` ; il conserve les versions et leurs dates d'approbation, mais retire la question du pool utilisable.
+
+La génération suit un parcours volontairement séparé : les topics doivent d'abord
+être acceptés, puis `nemo questions generate --run <digest-run-ref>` produit au
+plus une question par concept distinct et les enregistre en brouillon. Une
+question n'est utilisable dans un quiz qu'après son approbation via `nemo iter`.
+Le maximum livré est de 50 questions candidates par génération; il se règle avec
+`nemo config defaults set question_generation.max_questions <nombre>` ou se
+remplace ponctuellement avec `--max-questions`.
+
+Les nouveaux quiz utilisent par défaut 5 questions et aucun délai minimal de
+répétition. Ces valeurs sont personnalisables globalement avec
+`nemo config defaults set quiz.count <nombre>` et
+`nemo config defaults set quiz.repeat_after_days <jours>`, ou ponctuellement avec
+`--count` et `--repeat-after-days`.
 
 ## États et revue humaine
 

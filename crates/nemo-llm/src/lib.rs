@@ -17,9 +17,15 @@ pub mod adaptive;
 mod digest_fragment;
 mod fallback;
 pub mod providers;
+mod question_generation;
 mod retry;
 mod runtime;
 pub use adapters::ProviderAdapter;
+pub use adaptive::{
+    AdaptiveUsageRecord, BudgetEngine, CanonicalPrompt, LocalTokenizer, PercentileStats,
+    PromptComponentAccounting, TokenCount, TokenPrecision, UsableBudgets,
+    account_structured_request, estimate_utf8, percentile_stats,
+};
 pub use digest_fragment::{
     DIGEST_FRAGMENT_ARTIFACT_SCHEMA_VERSION, DIGEST_FRAGMENT_PROMPT_VERSION,
     DIGEST_FRAGMENT_SCHEMA_VERSION, DigestFragment, DigestFragmentArtifact, DigestFragmentEvidence,
@@ -32,18 +38,17 @@ pub use providers::{
     EnvironmentCredentialResolver, KeyringCredentialResolver, ProviderConfigError,
     ProviderContextAccounting, ProviderCredentialInspection, ProviderDigestBudgetRatios,
     ProviderDigestTokenBudgets, ProviderKind, ProviderModelContract, ProviderMultimodalAccounting,
-    ProviderOutputEstimation, ProviderProfile, ProviderProtocol, ProviderRegistry, ProviderRequestAccounting,
-    ProviderRuntimeConfig, ProviderTokenCountingScope, ProviderTokenizerBackend,
-    ProviderTokenizerConfig, ResolvedDefault, delete_provider_credential,
+    ProviderOutputEstimation, ProviderProfile, ProviderProtocol, ProviderRegistry,
+    ProviderRequestAccounting, ProviderRuntimeConfig, ProviderTokenCountingScope,
+    ProviderTokenizerBackend, ProviderTokenizerConfig, ResolvedDefault, delete_provider_credential,
     inspect_provider_credential, store_provider_credential,
+};
+pub use question_generation::{
+    MAX_SUPPORTED_QUESTION_DRAFTS, QuestionDraftBatch, QuestionDraftOption, QuestionDraftProposal,
+    question_draft_generation_prompt, question_draft_generation_schema,
 };
 pub use retry::{RetryPolicy, RetrySleeper, RetryStats, RetryingProvider};
 pub use runtime::{ManagedProvider, ProviderRuntimeManager, QuotaManagedProvider};
-pub use adaptive::{
-    AdaptiveUsageRecord, BudgetEngine, CanonicalPrompt, LocalTokenizer, PercentileStats,
-    PromptComponentAccounting, account_structured_request,
-    TokenCount, TokenPrecision, UsableBudgets, estimate_utf8, percentile_stats,
-};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -61,6 +66,10 @@ pub const fn supports_digest_schema_version(version: u32) -> bool {
 pub const TOPIC_SUGGESTION_SCHEMA_VERSION: u32 = 1;
 /// Version immuable du prompt de suggestion de topics.
 pub const TOPIC_SUGGESTION_PROMPT_VERSION: &str = "topic-assistant-v1";
+/// Version du contrat des questions générées depuis un digest.
+pub const QUESTION_DRAFT_GENERATION_SCHEMA_VERSION: u32 = 1;
+/// Version immuable du prompt de génération des questions.
+pub const QUESTION_DRAFT_GENERATION_PROMPT_VERSION: &str = "question-drafts-v1";
 /// Version immuable du prompt système livré avec ce crate.
 pub const DIGEST_PROMPT_VERSION: &str = "digest-v2";
 const MAX_MODEL_ID_CHARS: usize = 256;
@@ -1335,6 +1344,99 @@ mod tests {
         assert!(topic_suggestion_system_prompt().contains("Nemo"));
         let schema = topic_suggestion_schema();
         assert!(schema.is_ok());
+    }
+
+    #[test]
+    fn generated_questions_must_use_unique_digest_items_topics_and_evidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let item: DigestItem = serde_json::from_value(serde_json::json!({
+            "id": "definition-1",
+            "kind": "definition",
+            "content": "Une base distribuée répartit les données entre plusieurs sites.",
+            "review_state": "needs_review",
+            "topic_ids": [],
+            "evidence": [{
+                "resource_id": "material-1",
+                "session_id": "session-1",
+                "page_number": 2
+            }]
+        }))?;
+        let items = [item];
+        let valid = serde_json::json!({
+            "schema_version": 1,
+            "questions": [{
+                "source_item_ids": ["definition-1"],
+                "question_type": "single_choice",
+                "prompt": "Que répartit une base distribuée ?",
+                "options": [
+                    {"key": "a", "text": "Les données entre plusieurs sites", "is_correct": true},
+                    {"key": "b", "text": "Les utilisateurs entre plusieurs cours", "is_correct": false}
+                ],
+                "explanation": "Le digest précise que les données sont réparties entre plusieurs sites.",
+                "topic_ids": ["topic-distributed-database"],
+                "evidence": [{
+                    "resource_id": "material-1",
+                    "session_id": "session-1",
+                    "page_number": 2
+                }]
+            }]
+        })
+        .to_string();
+        let allowed_topics = vec!["topic-distributed-database".to_owned()];
+        assert!(
+            QuestionDraftBatch::parse_and_validate(&valid, &items, &allowed_topics, 10).is_ok()
+        );
+
+        let fabricated_evidence = valid.replace("\"page_number\":2", "\"page_number\":9");
+        assert!(
+            QuestionDraftBatch::parse_and_validate(
+                &fabricated_evidence,
+                &items,
+                &allowed_topics,
+                10,
+            )
+            .is_err()
+        );
+
+        let unknown_topic = valid.replace("topic-distributed-database", "unknown-topic");
+        assert!(
+            QuestionDraftBatch::parse_and_validate(&unknown_topic, &items, &allowed_topics, 10)
+                .is_err()
+        );
+
+        let mut duplicate_source_item: Value = serde_json::from_str(&valid)?;
+        let mut repeated_question = duplicate_source_item["questions"][0].clone();
+        repeated_question["prompt"] =
+            serde_json::json!("Pourquoi les données sont-elles réparties ?");
+        duplicate_source_item["questions"]
+            .as_array_mut()
+            .ok_or("questions doit être un tableau")?
+            .push(repeated_question);
+        assert!(
+            QuestionDraftBatch::parse_and_validate(
+                &duplicate_source_item.to_string(),
+                &items,
+                &allowed_topics,
+                10,
+            )
+            .is_err()
+        );
+
+        let empty = r#"{"schema_version":1,"questions":[]}"#;
+        assert!(QuestionDraftBatch::parse_and_validate(empty, &items, &allowed_topics, 10).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn question_draft_schema_and_prompt_are_versioned() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(QUESTION_DRAFT_GENERATION_SCHEMA_VERSION, 1);
+        assert!(question_draft_generation_prompt().contains("Nemo"));
+        assert_eq!(
+            question_draft_generation_schema(12)?["properties"]["questions"]["maxItems"],
+            12
+        );
+        assert!(question_draft_generation_schema(0).is_err());
+        Ok(())
     }
 
     #[test]

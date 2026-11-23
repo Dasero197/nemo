@@ -1,0 +1,5 @@
+{
+  "question_generation.max_questions": "50",
+  "quiz.count": "5",
+  "quiz.repeat_after_days": "0"
+}

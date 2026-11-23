@@ -11,10 +11,11 @@ Commandes :
 ```bash
 nemo config defaults show
 nemo config defaults set digest.provider claude-main
-nemo config defaults set digest.model claude-model-id
 nemo config defaults set digest.temperature 0.2
-nemo config defaults set digest.max_output_tokens 4096
 nemo config defaults set digest.timeout_seconds 120
+nemo config defaults set question_generation.max_questions 50
+nemo config defaults set quiz.count 5
+nemo config defaults set quiz.repeat_after_days 0
 nemo config defaults set transcription.model ~/Models/ggml-small.bin
 nemo config defaults set transcription.language fr
 nemo config defaults set transcription.threads 4
@@ -29,15 +30,26 @@ Clés actuellement appliquées :
 | Clé | Effet |
 |---|---|
 | `digest.provider` | Référence d'un profil de `nemo config providers` |
-| `digest.model` | Modèle utilisé pour un digest, sauf surcharge `--model` |
 | `digest.temperature` | Température LLM pour les digests (0 à 2, sinon profil fournisseur) |
-| `digest.max_output_tokens` | Plafond de sortie (1 à 32768, sinon profil fournisseur) |
 | `digest.timeout_seconds` | Timeout HTTP du digest (1 à 600 secondes, sinon profil fournisseur) |
+| `question_generation.max_questions` | Plafond de questions candidates par `nemo questions generate` (1 à 500 ; défaut livré : `50`) |
+| `quiz.count` | Nombre de questions d'un nouveau quiz, sauf `--count` (1 à 100 ; défaut livré : `5`) |
+| `quiz.repeat_after_days` | Délai anti-répétition d'un nouveau quiz, sauf `--repeat-after-days` (défaut livré : `0`) |
 | `transcription.model` | Chemin du modèle Whisper local |
 | `transcription.language` | Langue Whisper (défaut intégré : `auto`) |
 | `transcription.threads` | Nombre de threads (défaut intégré : `4`) |
 | `extract.ocr` | Active/désactive l'OCR par défaut (défaut intégré : `false`) |
 | `extract.ocr_languages` | Langues Tesseract (défaut intégré : `fra+eng`) |
+
+Les valeurs livrées sont embarquées dans Nemo (`config/defaults.json`) et sont
+utilisées même lorsqu'aucun `defaults.toml` utilisateur n'existe. Une valeur
+enregistrée avec `nemo config defaults set` les remplace; une option de commande
+comme `--count` ou `--max-questions` a priorité sur le default utilisateur.
+`nemo config defaults show` affiche les valeurs effectives.
+
+Les anciennes clés `digest.model` et `digest.max_output_tokens` sont conservées
+pour compatibilité de lecture mais sont obsolètes et ignorées : le modèle et les
+capacités de sortie proviennent du profil fournisseur.
 
 Résolution d'un choix de fournisseur de digest :
 
