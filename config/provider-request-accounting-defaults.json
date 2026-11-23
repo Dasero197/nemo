@@ -1,6 +1,0 @@
-{
-  "fixed_overhead_tokens": 0,
-  "per_message_overhead_tokens": 0,
-  "per_tool_overhead_tokens": 0,
-  "multimodal_accounting": "provider_reported"
-}

@@ -14,6 +14,7 @@ Merci de contribuer à Nemo. Le cahier des charges `docs/specification/Nemo_Spec
 8. **Pas de dépendance prématurée** : justifier licence, maintenance, support Linux, taille de compilation et coût d'exécution avant ajout.
 9. **Pas de daemon obligatoire**, pas de branche Git par séance et pas de base SQLite divergente par branche en v1.
 10. **Pas de fonctionnalité fictive** : une commande non prise en charge doit échouer clairement plutôt que renvoyer une réussite simulée.
+11. **Defaults centralisés** : toute nouvelle valeur initiale configurable doit être ajoutée à `config/defaults.json`, au DTO/validateur `nemo-config` et à `schemas/defaults.schema.json`. Ne pas créer une seconde valeur concurrente dans un crate. Les plafonds absolus, versions de schéma, limites de payload et autres invariants de sécurité restent des constantes de code explicites et ne sont pas abaissés par un fichier de defaults.
 
 ## Règles Rust
 
@@ -35,7 +36,7 @@ Un patch doit avoir un objectif métier précis, être aussi petit que possible 
 - expliquer le comportement attendu et le lien au contrat ;
 - ajouter/adapter les tests ;
 - ajouter une migration si le schéma évolue ;
-- mettre à jour docs, schémas et matrice de conformité ;
+- mettre à jour docs, schémas (notamment le contrat des defaults) et matrice de conformité ;
 - indiquer les choix non résolus et mesures nécessaires ;
 - ne jamais intégrer des données de cours réelles ni des secrets dans les fixtures.
 

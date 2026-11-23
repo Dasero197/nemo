@@ -17,7 +17,11 @@ use nemo_domain::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const DEFAULT_QUIZ_COUNT: usize = 5;
+/// Nombre de questions proposé par défaut à la CLI.
+#[must_use]
+pub fn default_quiz_count() -> usize {
+    nemo_config::defaults().quiz.count
+}
 pub const MAX_QUIZ_COUNT: usize = 100;
 pub const MAX_REPEAT_INTERVAL_DAYS: u32 = 365;
 pub const MAX_TOPIC_FILTER_SIZE: usize = 64;

@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+nemo-config.workspace = true
 nemo-llm = { path = "../nemo-llm" }
 serde.workspace = true
 serde_json.workspace = true

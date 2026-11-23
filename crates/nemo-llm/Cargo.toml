@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+nemo-config.workspace = true
 chrono.workspace = true
 reqwest.workspace = true
 rand.workspace = true

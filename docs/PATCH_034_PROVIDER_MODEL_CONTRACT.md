@@ -19,7 +19,7 @@ Enrichir chaque profil provider avec les informations techniques nécessaires au
 - `model_contract.tokenizer` : backend, encodage, fichier local, révision, empreinte, périmètre, repli estimateur et incertitude.
 - `model_contract.request_accounting` : overhead fixe, par message et par outil, ainsi que politique multimodale.
 
-Le sous-contrat `model_contract` porte `schema_version = 1`. Les profils historiques qui n'ont pas encore `max_input_tokens` ou `model_contract` restent lisibles. À la désérialisation, Nemo fusionne les defaults génériques externes depuis `config/provider-*-defaults.json`. Le prochain enregistrement du profil persiste ces champs. La version du registre reste 1 car cette évolution est additive et n'altère pas les anciennes valeurs.
+Le sous-contrat `model_contract` porte `schema_version = 1`. Les profils historiques qui n'ont pas encore `max_input_tokens` ou `model_contract` restent lisibles. Dans l’état actuel du dépôt, ces valeurs génériques sont centralisées dans `config/defaults.json` et chargées une seule fois par `nemo-config`. Le prochain enregistrement du profil persiste les champs effectifs. La version du registre reste 1 car cette évolution est additive et n'altère pas les anciennes valeurs.
 
 ## Budgets
 

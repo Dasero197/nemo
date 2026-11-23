@@ -11,7 +11,7 @@
 - `digest_budget_ratios` : ratios génériques par défaut, enregistrés dans le profil et ajustables indépendamment pour chaque provider.
 - `runtime` : limites RPM/TPM, concurrence et cooldown du profil ; l'estimation TPM utilise le ratio de tokenisation de cette même configuration.
 
-Les profils historiques dépourvus de capacités ne reçoivent aucune capacité supposée. Les ratios par défaut sont chargés depuis `config/provider-digest-budget-defaults.json`; à la première sauvegarde du profil, ils sont sérialisés dans `providers.toml`.
+Les profils historiques dépourvus de capacités ne reçoivent aucune capacité supposée. Dans l’état actuel du dépôt, les ratios génériques sont chargés depuis `config/defaults.json` (`llm.digest_budget`) ; à la première sauvegarde du profil, ils sont sérialisés dans `providers.toml`.
 
 ## Algorithme
 

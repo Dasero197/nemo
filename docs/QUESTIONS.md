@@ -71,6 +71,10 @@ Le maximum livré est de 50 questions candidates par génération; il se règle 
 `nemo config defaults set question_generation.max_questions <nombre>` ou se
 remplace ponctuellement avec `--max-questions`.
 
+La génération suit les retries et la chaîne fallback du profil fournisseur.
+Si tous les profils renvoient une erreur temporaire telle que HTTP 503, attends
+la fin de la surcharge ou sélectionne un autre profil avec `--provider`.
+
 Les nouveaux quiz utilisent par défaut 5 questions et aucun délai minimal de
 répétition. Ces valeurs sont personnalisables globalement avec
 `nemo config defaults set quiz.count <nombre>` et

@@ -1,0 +1,631 @@
+//! Chargement unique des valeurs par défaut livrées avec Nemo.
+//!
+//! Le fichier `config/defaults.json` est la source de vérité versionnée. Il est
+//! installé à côté du binaire dans le répertoire de données Nemo ; en mode
+//! développement, ou si le fichier installé est absent, sa copie embarquée est
+//! utilisée. La structure validée est conservée dans un `OnceLock` pour toute
+//! la durée du processus.
+#![forbid(unsafe_code)]
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+use directories::ProjectDirs;
+use serde::Deserialize;
+use thiserror::Error;
+
+const EMBEDDED_DEFAULTS: &str = include_str!("../../../config/defaults.json");
+const MAX_DEFAULTS_BYTES: u64 = 1024 * 1024;
+const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+static DEFAULTS: OnceLock<Result<DefaultsFile, String>> = OnceLock::new();
+
+/// Erreur de chargement, d'analyse ou de validation du fichier des defaults.
+#[derive(Debug, Error)]
+pub enum DefaultsError {
+    #[error("configuration des valeurs par défaut invalide : {0}")]
+    Invalid(String),
+    #[error("impossible de lire le fichier des valeurs par défaut {path}: {source}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Structure racine immuable des paramètres livrés avec Nemo.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultsFile {
+    pub schema_version: u32,
+    pub app: AppDefaults,
+    pub cli: CliDefaults,
+    pub user_defaults: BTreeMap<String, String>,
+    pub quiz: QuizDefaults,
+    pub audio: AudioDefaults,
+    pub transcription: TranscriptionDefaults,
+    pub document_extraction: DocumentExtractionDefaults,
+    pub web_quiz: WebQuizDefaults,
+    pub processing: ProcessingDefaults,
+    pub llm: LlmDefaults,
+    pub pdf: PdfDefaults,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppDefaults {
+    pub timezone: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CliDefaults {
+    pub find_limit: usize,
+    pub history_log_limit: u8,
+    pub jobs_list_limit: usize,
+    pub digest_runs_limit: usize,
+    pub quiz_sessions_limit: usize,
+    pub question_list_limit: usize,
+    pub review_history_limit: usize,
+    pub audio_enhancement: String,
+    pub pdf_build_format: String,
+    pub pdf_build_profile: String,
+    pub pdf_detail_level: String,
+    pub transcript_format: String,
+    pub quiz_mode: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuizDefaults {
+    pub count: usize,
+    pub repeat_after_days: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AudioDefaults {
+    pub ffmpeg_program: String,
+    pub ffprobe_program: String,
+    pub probe_timeout_seconds: u64,
+    pub normalization_timeout_seconds: u64,
+    pub normalization: AudioNormalizationDefaults,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AudioNormalizationDefaults {
+    pub sample_rate_hz: u32,
+    pub channels: u16,
+    pub enhancement: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranscriptionDefaults {
+    pub program: String,
+    pub language: String,
+    pub threads: usize,
+    pub timeout_seconds: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentExtractionDefaults {
+    pub ocr: bool,
+    pub ocr_languages: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebQuizDefaults {
+    pub ttl_minutes: u64,
+    pub device_upload_ttl_seconds: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessingDefaults {
+    pub max_job_attempts: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LlmDefaults {
+    pub generation: ProviderGenerationDefaults,
+    pub base_urls: ProviderBaseUrlsDefaults,
+    pub runtime: ProviderRuntimeDefaults,
+    pub tokenizer: ProviderTokenizerDefaults,
+    pub request_accounting: ProviderRequestAccountingDefaults,
+    pub output_estimation: ProviderOutputEstimationDefaults,
+    pub model_contract: ProviderModelContractDefaults,
+    pub digest_budget: ProviderDigestBudgetDefaults,
+    pub retry: RetryDefaults,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderGenerationDefaults {
+    pub timeout_seconds: u64,
+    pub temperature: f32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderBaseUrlsDefaults {
+    pub anthropic: String,
+    pub gemini: String,
+    pub openai: String,
+    pub openai_compatible: String,
+    pub ollama: String,
+    pub llama_cpp: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderRuntimeDefaults {
+    pub max_requests_per_minute: Option<u32>,
+    pub max_tokens_per_minute: Option<u64>,
+    pub max_concurrent_requests: u32,
+    pub cooldown_base_seconds: u64,
+    pub cooldown_max_seconds: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderTokenizerDefaults {
+    pub backend: String,
+    pub encoding: Option<String>,
+    pub tokenizer_file: Option<String>,
+    pub revision: Option<String>,
+    pub sha256: Option<String>,
+    pub counting_scope: String,
+    pub allow_estimator_fallback: bool,
+    pub uncertainty_percent: u8,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderRequestAccountingDefaults {
+    pub fixed_overhead_tokens: u32,
+    pub per_message_overhead_tokens: u32,
+    pub per_tool_overhead_tokens: u32,
+    pub multimodal_accounting: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderOutputEstimationDefaults {
+    pub single_shot_output_percent: u8,
+    pub map_output_percent: u8,
+    pub reduce_output_percent: u8,
+    pub expected_output_percent_of_input: u8,
+    pub map_overlap_percent: u8,
+    pub output_escalation_multiplier: u32,
+    pub reduce_group_shrink_percent: u8,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderModelContractDefaults {
+    pub schema_version: u32,
+    pub context_accounting: String,
+    pub context_utilization_percent: u8,
+    pub output_utilization_percent: u8,
+    pub max_estimation_error_percent: u8,
+    pub context_safety_reserve_tokens: u32,
+    pub output_safety_reserve_tokens: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderDigestBudgetDefaults {
+    pub context_overhead_divisor: u32,
+    pub single_shot_input_context_divisor: u32,
+    pub single_shot_output_capacity_divisor: u32,
+    pub single_shot_output_compression_divisor: u32,
+    pub map_input_context_divisor: u32,
+    pub map_overlap_divisor: u32,
+    pub map_output_capacity_divisor: u32,
+    pub reduce_input_context_divisor: u32,
+    pub reduce_output_capacity_divisor: u32,
+    pub reduce_output_group_balance_divisor: u32,
+    pub reduce_fan_in_divisor: u32,
+    pub output_escalation_multiplier: u32,
+    pub tokens_per_byte_numerator: u32,
+    pub tokens_per_byte_denominator: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetryDefaults {
+    pub max_attempts: u8,
+    pub base_delay_ms: u64,
+    pub max_delay_ms: u64,
+    pub max_retry_after_seconds: u64,
+    pub jitter_percent: u8,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PdfDefaults {
+    pub theme: PdfThemeDefaults,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PdfThemeDefaults {
+    pub name: String,
+    pub version: u32,
+    pub page: PdfPageDefaults,
+    pub typography: PdfTypographyDefaults,
+    pub colors: PdfColorDefaults,
+    pub element_defaults: PdfElementDefaults,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PdfElementDefaults {
+    pub layout: String,
+    pub columns: u8,
+    pub spacing: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PdfPageDefaults {
+    pub size: String,
+    pub orientation: String,
+    pub margin_top: String,
+    pub margin_bottom: String,
+    pub margin_left: String,
+    pub margin_right: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PdfTypographyDefaults {
+    pub body_font: String,
+    pub heading_font: String,
+    pub body_size: String,
+    pub heading_size: String,
+    pub line_spacing: f64,
+    pub paragraph_spacing: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PdfColorDefaults {
+    pub text: String,
+    pub accent: String,
+    pub border: String,
+    pub card: String,
+}
+
+fn valid_program_name(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 4096
+        && !value.chars().any(char::is_control)
+}
+
+impl DefaultsFile {
+    /// Parse un JSON et valide l'ensemble des valeurs avant de le rendre accessible.
+    pub fn parse(source: &str) -> Result<Self, DefaultsError> {
+        let defaults: Self = serde_json::from_str(source)
+            .map_err(|error| DefaultsError::Invalid(error.to_string()))?;
+        defaults.validate()?;
+        Ok(defaults)
+    }
+
+    /// Vérifie la version, les types et les bornes sûres du fichier livré.
+    pub fn validate(&self) -> Result<(), DefaultsError> {
+        let invalid = |message: &str| DefaultsError::Invalid(message.to_owned());
+        if self.schema_version != CURRENT_SCHEMA_VERSION {
+            return Err(invalid(&format!(
+                "schema_version {} non pris en charge (attendu {})",
+                self.schema_version, CURRENT_SCHEMA_VERSION
+            )));
+        }
+        if self.app.timezone.parse::<chrono_tz::Tz>().is_err() {
+            return Err(invalid("app.timezone doit être un identifiant IANA valide"));
+        }
+        if !(1..=100).contains(&self.cli.find_limit)
+            || !(1..=100).contains(&self.cli.history_log_limit)
+            || !(1..=100).contains(&self.cli.jobs_list_limit)
+            || !(1..=100).contains(&self.cli.digest_runs_limit)
+            || !(1..=100).contains(&self.cli.quiz_sessions_limit)
+            || !(1..=500).contains(&self.cli.question_list_limit)
+            || !(1..=100).contains(&self.cli.review_history_limit)
+        {
+            return Err(invalid("une limite CLI par défaut est hors de sa plage autorisée"));
+        }
+        if !matches!(self.cli.audio_enhancement.as_str(), "passthrough" | "speech" | "broadcast")
+            || !matches!(self.cli.pdf_build_format.as_str(), "pdf" | "typst")
+            || !matches!(self.cli.pdf_build_profile.as_str(), "essential" | "understanding" | "practice" | "exam" | "complete")
+            || !matches!(self.cli.pdf_detail_level.as_str(), "compact" | "standard" | "detailed")
+            || !matches!(self.cli.transcript_format.as_str(), "text" | "srt" | "vtt" | "json")
+            || self.cli.quiz_mode != "deterministic"
+        {
+            return Err(invalid("une valeur enum par défaut de la CLI est inconnue"));
+        }
+        if !(1..=100).contains(&self.quiz.count) || self.quiz.repeat_after_days > 365 {
+            return Err(invalid("quiz.count ou quiz.repeat_after_days est hors limites"));
+        }
+        if !valid_program_name(&self.audio.ffmpeg_program)
+            || !valid_program_name(&self.audio.ffprobe_program)
+            || !(1..=300).contains(&self.audio.probe_timeout_seconds)
+            || !(1..=86_400).contains(&self.audio.normalization_timeout_seconds)
+            || !(8_000..=192_000).contains(&self.audio.normalization.sample_rate_hz)
+            || !(1..=8).contains(&self.audio.normalization.channels)
+            || !matches!(self.audio.normalization.enhancement.as_str(), "passthrough" | "speech" | "broadcast")
+        {
+            return Err(invalid("audio.normalization contient une valeur hors limites"));
+        }
+        if !valid_program_name(&self.transcription.program)
+            || !(1..=64).contains(&self.transcription.threads)
+            || !(1..=86_400).contains(&self.transcription.timeout_seconds)
+            || !(self.transcription.language == "auto"
+                || (2..=3).contains(&self.transcription.language.len())
+                    && self.transcription.language.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        {
+            return Err(invalid("transcription.language ou transcription.threads est invalide"));
+        }
+        if self.document_extraction.ocr_languages.trim().is_empty()
+            || self.document_extraction.ocr_languages.len() > 128
+            || !self.document_extraction.ocr_languages.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'_' | b'-')
+            })
+        {
+            return Err(invalid("document_extraction.ocr_languages est invalide"));
+        }
+        if !(1..=1_440).contains(&self.web_quiz.ttl_minutes)
+            || !(60..=3_600).contains(&self.web_quiz.device_upload_ttl_seconds)
+        {
+            return Err(invalid("web_quiz contient une durée hors limites"));
+        }
+        if !(1..=10).contains(&self.processing.max_job_attempts) {
+            return Err(invalid("processing.max_job_attempts doit être compris entre 1 et 10"));
+        }
+        self.validate_llm()?;
+        self.validate_pdf_theme()?;
+        for key in [
+            "digest.detail_level",
+            "question_generation.max_questions",
+            "quiz.count",
+            "quiz.repeat_after_days",
+        ] {
+            if !self.user_defaults.contains_key(key) {
+                return Err(invalid(&format!("user_defaults doit contenir `{key}`")));
+            }
+        }
+        let detail = self.user_defaults.get("digest.detail_level").map(String::as_str).unwrap_or_default();
+        if !matches!(detail, "concise" | "standard" | "detailed") {
+            return Err(invalid("user_defaults.digest.detail_level est invalide"));
+        }
+        let max_questions = self.user_defaults.get("question_generation.max_questions")
+            .and_then(|value| value.parse::<usize>().ok());
+        if !max_questions.is_some_and(|value| (1..=500).contains(&value)) {
+            return Err(invalid("user_defaults.question_generation.max_questions est invalide"));
+        }
+        let quiz_count = self.user_defaults.get("quiz.count").and_then(|value| value.parse::<usize>().ok());
+        let repeat_days = self.user_defaults.get("quiz.repeat_after_days").and_then(|value| value.parse::<u32>().ok());
+        if quiz_count != Some(self.quiz.count) || repeat_days != Some(self.quiz.repeat_after_days) {
+            return Err(invalid("user_defaults.quiz.* doit correspondre aux valeurs quiz.* typées"));
+        }
+        Ok(())
+    }
+
+    fn validate_llm(&self) -> Result<(), DefaultsError> {
+        let llm = &self.llm;
+        if !(1..=600).contains(&llm.generation.timeout_seconds)
+            || !llm.generation.temperature.is_finite()
+            || !(0.0..=2.0).contains(&llm.generation.temperature)
+        {
+            return Err(DefaultsError::Invalid("llm.generation contient une valeur hors limites".to_owned()));
+        }
+        let runtime = &llm.runtime;
+        if runtime.max_requests_per_minute.is_some_and(|value| !(1..=10_000).contains(&value))
+            || runtime.max_tokens_per_minute.is_some_and(|value| !(1..=1_000_000_000).contains(&value))
+            || !(1..=128).contains(&runtime.max_concurrent_requests)
+            || !(1..=3_600).contains(&runtime.cooldown_base_seconds)
+            || runtime.cooldown_max_seconds < runtime.cooldown_base_seconds
+            || runtime.cooldown_max_seconds > 86_400
+        {
+            return Err(DefaultsError::Invalid("llm.runtime contient une valeur hors limites".to_owned()));
+        }
+        let tokenizer = &llm.tokenizer;
+        if !matches!(tokenizer.backend.as_str(), "provider_estimate" | "tiktoken" | "hugging_face" | "sentence_piece" | "provider_reported")
+            || !matches!(tokenizer.counting_scope.as_str(), "text_only" | "chat_messages" | "chat_messages_and_tools" | "provider_specific")
+            || tokenizer.uncertainty_percent > 100
+        {
+            return Err(DefaultsError::Invalid("llm.tokenizer contient une valeur inconnue ou hors limites".to_owned()));
+        }
+        if llm.model_contract.schema_version != 1
+            || !matches!(llm.model_contract.context_accounting.as_str(), "shared_window" | "separate_input_output")
+            || !(1..=100).contains(&llm.model_contract.context_utilization_percent)
+            || !(1..=100).contains(&llm.model_contract.output_utilization_percent)
+            || llm.model_contract.max_estimation_error_percent > 100
+        {
+            return Err(DefaultsError::Invalid("llm.model_contract contient une valeur hors limites".to_owned()));
+        }
+        let estimation = &llm.output_estimation;
+        if [
+            estimation.single_shot_output_percent,
+            estimation.map_output_percent,
+            estimation.reduce_output_percent,
+            estimation.expected_output_percent_of_input,
+            estimation.map_overlap_percent,
+            estimation.reduce_group_shrink_percent,
+        ].into_iter().any(|value| value > 100) || estimation.output_escalation_multiplier <= 1 {
+            return Err(DefaultsError::Invalid("llm.output_estimation contient une valeur hors limites".to_owned()));
+        }
+        if llm.tokenizer.uncertainty_percent > llm.model_contract.max_estimation_error_percent {
+            return Err(DefaultsError::Invalid("llm.tokenizer.uncertainty_percent dépasse llm.model_contract.max_estimation_error_percent".to_owned()));
+        }
+        let digest = &llm.digest_budget;
+        let digest_divisors = [
+            digest.context_overhead_divisor,
+            digest.single_shot_input_context_divisor,
+            digest.single_shot_output_capacity_divisor,
+            digest.single_shot_output_compression_divisor,
+            digest.map_input_context_divisor,
+            digest.map_overlap_divisor,
+            digest.map_output_capacity_divisor,
+            digest.reduce_input_context_divisor,
+            digest.reduce_output_capacity_divisor,
+            digest.reduce_output_group_balance_divisor,
+            digest.reduce_fan_in_divisor,
+            digest.tokens_per_byte_numerator,
+            digest.tokens_per_byte_denominator,
+        ];
+        if digest_divisors.contains(&0) || digest.output_escalation_multiplier <= 1 {
+            return Err(DefaultsError::Invalid("llm.digest_budget doit utiliser des diviseurs positifs et un multiplicateur supérieur à 1".to_owned()));
+        }
+        let retry = &llm.retry;
+        if !(1..=10).contains(&retry.max_attempts)
+            || retry.base_delay_ms == 0
+            || retry.base_delay_ms > retry.max_delay_ms
+            || retry.max_delay_ms > 60_000
+            || retry.max_retry_after_seconds > 3_600
+            || retry.jitter_percent > 50
+        {
+            return Err(DefaultsError::Invalid("llm.retry contient une valeur hors limites".to_owned()));
+        }
+        for (name, value) in [
+            ("anthropic", &llm.base_urls.anthropic),
+            ("gemini", &llm.base_urls.gemini),
+            ("openai", &llm.base_urls.openai),
+            ("openai_compatible", &llm.base_urls.openai_compatible),
+            ("ollama", &llm.base_urls.ollama),
+            ("llama_cpp", &llm.base_urls.llama_cpp),
+        ] {
+            if !(value.starts_with("http://") || value.starts_with("https://"))
+                || value.chars().any(char::is_control)
+            {
+                return Err(DefaultsError::Invalid(format!("llm.base_urls.{name} est invalide")));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_pdf_theme(&self) -> Result<(), DefaultsError> {
+        let theme = &self.pdf.theme;
+        if theme.name.is_empty()
+            || theme.version != 1
+            || !matches!(theme.page.size.as_str(), "a4" | "a5" | "letter")
+            || !matches!(theme.page.orientation.as_str(), "portrait" | "landscape")
+            || !matches!(theme.element_defaults.layout.as_str(), "auto" | "card" | "formula_block" | "code_block")
+            || !(1..=4).contains(&theme.element_defaults.columns)
+            || theme.element_defaults.spacing.trim().is_empty()
+            || !theme.typography.line_spacing.is_finite()
+            || !(1.0..=3.0).contains(&theme.typography.line_spacing)
+        {
+            return Err(DefaultsError::Invalid("pdf.theme contient une valeur invalide".to_owned()));
+        }
+        for (field, color) in [
+            ("text", &theme.colors.text),
+            ("accent", &theme.colors.accent),
+            ("border", &theme.colors.border),
+            ("card", &theme.colors.card),
+        ] {
+            if color.len() != 7 || !color.starts_with('#')
+                || !color[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                return Err(DefaultsError::Invalid(format!("pdf.theme.colors.{field} doit être au format #RRGGBB")));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Initialise et valide les defaults avant de démarrer les commandes de l'application.
+/// L'analyse et les éventuelles lectures disque ne se produisent qu'une seule fois.
+pub fn initialize() -> Result<&'static DefaultsFile, DefaultsError> {
+    let result = DEFAULTS.get_or_init(load_defaults);
+    match result {
+        Ok(defaults) => Ok(defaults),
+        Err(message) => Err(DefaultsError::Invalid(message.clone())),
+    }
+}
+
+/// Accès partagé à la même instance immuable dans tous les crates.
+///
+/// Les exécutables doivent appeler [`initialize`] au démarrage pour transformer
+/// une erreur de configuration en message explicite plutôt qu'en panic.
+#[must_use]
+pub fn defaults() -> &'static DefaultsFile {
+    match initialize() {
+        Ok(defaults) => defaults,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// Analyse un fichier externe, utile pour les commandes de diagnostic et les tests.
+pub fn load_from_path(path: &Path) -> Result<DefaultsFile, DefaultsError> {
+    let metadata = fs::symlink_metadata(path).map_err(|source| DefaultsError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(DefaultsError::Invalid(format!(
+            "le fichier doit être régulier et non symbolique : {}",
+            path.display()
+        )));
+    }
+    if metadata.len() > MAX_DEFAULTS_BYTES {
+        return Err(DefaultsError::Invalid(format!(
+            "le fichier dépasse {MAX_DEFAULTS_BYTES} octets"
+        )));
+    }
+    let raw = fs::read_to_string(path).map_err(|source| DefaultsError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    DefaultsFile::parse(&raw)
+}
+
+fn load_defaults() -> Result<DefaultsFile, String> {
+    if let Some(path) = std::env::var_os("NEMO_DEFAULTS_PATH") {
+        return load_from_path(Path::new(&path)).map_err(|error| error.to_string());
+    }
+    if let Some(project_dirs) = ProjectDirs::from("org", "Nemo", "Nemo") {
+        let installed_path = project_dirs.data_dir().join("defaults.json");
+        match fs::symlink_metadata(&installed_path) {
+            Ok(_) => return load_from_path(&installed_path).map_err(|error| error.to_string()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!("inspection de {} : {error}", installed_path.display()));
+            }
+        }
+    }
+    DefaultsFile::parse(EMBEDDED_DEFAULTS).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_defaults_parse_and_validate() {
+        let defaults = DefaultsFile::parse(EMBEDDED_DEFAULTS).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(defaults.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(defaults.app.timezone, "Africa/Porto-Novo");
+    }
+
+    #[test]
+    fn initialization_reuses_one_immutable_instance() {
+        let first = initialize().unwrap_or_else(|error| panic!("defaults invalides : {error}"));
+        let second = defaults();
+        assert!(std::ptr::eq(first, second));
+    }
+
+    #[test]
+    fn invalid_default_limits_are_rejected() {
+        let invalid = EMBEDDED_DEFAULTS.replace("\"find_limit\": 10", "\"find_limit\": 0");
+        assert!(DefaultsFile::parse(&invalid).is_err());
+    }
+}

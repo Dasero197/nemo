@@ -8,7 +8,7 @@ Assistant académique local-first, Rust, CLI d'abord. Ce dépôt couvre les fond
 
 Fondations Phase 0 livrées :
 
-- workspace Rust modulaire ; crates fondatrices (`domain`, `core`, `store`, `vault`, `app`, `cli`) et crates spécialisés `nemo-media`, `nemo-asr`, `nemo-docs`, `nemo-llm` et `nemo-quiz` ;
+- workspace Rust modulaire ; crates fondatrices (`domain`, `core`, `store`, `vault`, `app`, `cli`), crate transversal `nemo-config` et crates spécialisés `nemo-media`, `nemo-asr`, `nemo-docs`, `nemo-llm`, `nemo-export`, `nemo-web` et `nemo-quiz` ;
 - identifiants UUIDv7 et premières entités métier ;
 - configuration TOML non secrète et création du vault ;
 - SQLite, migrations versionnées, clés étrangères, WAL, FTS5 et recherche d'intégrité ;
@@ -152,7 +152,7 @@ Depuis un clone du dépôt, l'installateur compile la CLI en mode release (`--lo
 nemo --version
 ```
 
-Il ajoute `~/.local/bin` au démarrage du shell utilisateur (Bash, Zsh ou Fish) si nécessaire ; ouvre un nouveau terminal après l'installation. `--no-path` désactive cette modification si ton environnement gère déjà le `PATH`. Le script remplace atomiquement le binaire Nemo existant après compilation réussie ; il n'installe pas Whisper, FFmpeg, Poppler, Typst ni de modèle IA.
+Il ajoute `~/.local/bin` au démarrage du shell utilisateur (Bash, Zsh ou Fish) si nécessaire ; ouvre un nouveau terminal après l'installation. `--no-path` désactive cette modification si ton environnement gère déjà le `PATH`. Le script remplace atomiquement le binaire Nemo existant après compilation réussie et installe la copie versionnée de `config/defaults.json` dans `~/.local/share/nemo/defaults.json` (ou `$XDG_DATA_HOME/nemo/`). Il n'installe pas Whisper, FFmpeg, Poppler, Typst ni de modèle IA.
 
 Pour mettre à jour l'installation, récupère d'abord la révision voulue dans le clone, puis relance `./scripts/install.sh`. Le script construit le checkout courant et ne fait pas de `git pull` automatique, afin de ne pas écraser des modifications locales. Le dépôt ne publie pas encore de tags ni de releases binaires : l'installation compile donc depuis les sources ; le téléchargement d'un binaire GitHub Release n'est pas encore disponible.
 
@@ -314,13 +314,21 @@ Cette liste couvre les commandes et sous-commandes déclarées par la CLI. Les o
 | `build`, `pdf` | `build` liste les éléments ou génère un export PDF/Typst ; `pdf theme init`, `pdf theme list`, `pdf theme validate` gèrent les thèmes. |
 | `help` | Affiche l'aide globale ou celle d'une commande. |
 
-Guides détaillés : [fournisseurs IA et identifiants](docs/LLM_PROVIDERS.md), [defaults et contexte](docs/CLI_DEFAULTS_AND_CONTEXT.md), [topics](docs/TOPICS.md), [revues itératives](docs/REVIEW_ITERATIONS.md), [questions](docs/QUESTIONS.md), [moteur de quiz](docs/QUIZ_ENGINE.md), [export PDF](docs/PDF_EXPORT_MODEL.md) et [validation E2E](docs/E2E_VALIDATION.md). Ces guides expliquent les flux spécialisés ; l'aide `--help` reste la référence pour chaque option.
+Guides détaillés : [fournisseurs IA et identifiants](docs/LLM_PROVIDERS.md), [defaults applicatifs](docs/DEFAULTS_CONFIGURATION.md), [audit des valeurs par défaut](docs/DEFAULTS_AUDIT.md), [defaults utilisateur et contexte](docs/CLI_DEFAULTS_AND_CONTEXT.md), [topics](docs/TOPICS.md), [revues itératives](docs/REVIEW_ITERATIONS.md), [questions](docs/QUESTIONS.md), [moteur de quiz](docs/QUIZ_ENGINE.md), [export PDF](docs/PDF_EXPORT_MODEL.md) et [validation E2E](docs/E2E_VALIDATION.md). Ces guides expliquent les flux spécialisés ; l'aide `--help` reste la référence pour chaque option.
 
 ## Structure
 
 ```text
 .
+├── config/
+│   └── defaults.json   # valeurs initiales centralisées et versionnées
+├── schemas/
+│   └── defaults.schema.json
+├── templates/
+│   ├── default.typ     # template Typst livré pour les thèmes PDF
+│   └── nemo-kit.typ    # kit de rendu Typst intégré
 ├── crates/
+│   ├── nemo-config/   # chargement unique, validation et cache des defaults
 │   ├── nemo-domain/    # entités et invariants métier ; aucune dépendance infrastructure
 │   ├── nemo-core/      # ports / contrats applicatifs
 │   ├── nemo-store/     # SQLite, migrations, repositories
@@ -330,23 +338,21 @@ Guides détaillés : [fournisseurs IA et identifiants](docs/LLM_PROVIDERS.md), [
 │   ├── nemo-docs/      # extraction PDF native et OCR conditionnel
 │   ├── nemo-llm/       # port LLM, contrats structurés et validation des preuves
 │   ├── nemo-quiz/      # sélection déterministe, plans et correction QCM
+│   ├── nemo-export/    # sélection et export Typst/PDF
+│   ├── nemo-web/       # quiz web local et import temporaire
 │   ├── nemo-app/       # cas d'usage et orchestration
 │   └── nemo-cli/       # binaire `nemo`
-├── schemas/            # JSON Schema versionnés
-├── docs/               # architecture, contrat, protocole de patch
+├── docs/               # architecture, CLI, configuration, contrat, protocole de patch
 ├── scripts/            # contrôles exécutables localement
 └── .github/workflows/  # CI
 ```
 
 ## Flux de contribution par patch
 
-Le dépôt livré n'est pas encore un dépôt Git initialisé. Après extraction :
+Depuis un clone Git du dépôt, crée une branche dédiée à chaque incrément :
 
 ```bash
-git init
-git add .
-git commit -m "chore: bootstrap Nemo Phase 0 workspace"
-git branch -M main
+git switch -c patch/<slug>
 ```
 
 Pour chaque incrément :
@@ -375,11 +381,15 @@ Il couvre la création du contexte académique, l'import/recherche d'un texte, l
 
 ## Données et confidentialité
 
-Le vault sépare les sources et artefacts versionnables de sa base active : `.nemo/state.sqlite3` est exclu de Git. Les profils fournisseurs et les defaults sont conservés dans la configuration utilisateur, séparément du vault. Les identifiants sont lus depuis le trousseau système, avec repli possible vers la variable d'environnement configurée ; aucune clé API ne doit être placée dans un TOML, une commande ou le vault. Les adaptateurs réseau intégrés sont Anthropic, Gemini, OpenAI, OpenAI-compatible, Ollama et llama.cpp. Les originaux importés ne sont jamais modifiés.
+Le vault sépare les sources et artefacts versionnables de sa base active : `.nemo/state.sqlite3` est exclu de Git. Les defaults applicatifs sont livrés dans `config/defaults.json` et installés dans le répertoire de données Nemo ; les profils fournisseurs et les préférences de l'utilisateur restent dans sa configuration locale, séparément du vault. Les identifiants sont lus depuis le trousseau système, avec repli possible vers la variable d'environnement configurée ; aucune clé API ne doit être placée dans un TOML, une commande ou le vault. Les adaptateurs réseau intégrés sont Anthropic, Gemini, OpenAI, OpenAI-compatible, Ollama et llama.cpp. Les originaux importés ne sont jamais modifiés.
+
+## Publication open source
+
+Le dépôt inclut une CI GitHub Actions, un guide de contribution, un code de conduite, une politique de sécurité et un changelog. Avant d'annoncer une première release publique, il reste notamment à choisir et ajouter explicitement une licence, activer le signalement privé des vulnérabilités GitHub, vérifier les droits de redistribution des dépendances/outils/modèles documentés et exécuter la matrice de validation de release. La liste des contrôles est tenue dans [docs/OPEN_SOURCE_RELEASE_CHECKLIST.md](docs/OPEN_SOURCE_RELEASE_CHECKLIST.md).
 
 ## Licence du projet
 
-La licence de distribution de Nemo n'est pas définie par le cahier des charges. Aucun octroi de licence n'est présumé dans ce socle ; choisir explicitement une licence avant publication ou redistribution.
+La licence de distribution de Nemo n'est pas définie par le cahier des charges. Aucun octroi de licence n'est présumé dans ce dépôt ; choisir explicitement une licence et ajouter le fichier `LICENSE` avant toute publication ou redistribution. Le champ `license` des manifests Cargo ne doit être renseigné qu'après cette décision.
 
 
 ## Audio local (Phase 2 — incréments 010-A à 010-C)
@@ -543,9 +553,11 @@ rendue avec `pdftoppm` avant OCR. Les blocs indiquent leur origine, leur index d
 longues entièrement incluses dans le texte natif sont supprimés. Les coordonnées, confiances par mot, hash de page, timeout et progression
 fine restent à compléter dans la Phase 3.
 
-## Defaults et contexte courant
+## Configuration et valeurs par défaut
 
-Nemo sépare le choix des outils de la sélection du travail académique. `nemo config defaults show|set|reset` affiche et configure les références par défaut (fournisseur/modèle digest, modèle et options Whisper, OCR). `nemo context show|clear` affiche ou efface le contexte du vault. `nemo use <ref>` sélectionne un cours ou une séance ; les commandes qui acceptent le contexte peuvent alors omettre leur référence. Les opérations réussies avec une cible explicite mettent à jour le contexte après succès ; les résolutions implicites ne le modifient pas. Les defaults configurent également la température, le plafond de tokens et le timeout des digests. Une option unique est sélectionnée automatiquement, tandis que plusieurs options sans default explicite provoquent une erreur d'ambiguïté plutôt qu'un choix arbitraire. Voir [docs/CLI_DEFAULTS_AND_CONTEXT.md](docs/CLI_DEFAULTS_AND_CONTEXT.md).
+Nemo distingue les valeurs livrées par l'application, les préférences personnelles et les options ponctuelles. Le fichier versionné [`config/defaults.json`](config/defaults.json) centralise les valeurs initiales par domaine. Le crate `nemo-config` le valide au démarrage et conserve une instance immuable partagée en mémoire : le JSON n'est pas reparsé à chaque lecture. Le schéma est disponible dans [`schemas/defaults.schema.json`](schemas/defaults.schema.json), le détail du chargement dans [Defaults applicatifs](docs/DEFAULTS_CONFIGURATION.md) et l’inventaire des valeurs déplacées ou conservées dans [Audit des valeurs par défaut](docs/DEFAULTS_AUDIT.md).
+
+Les préférences réellement choisies par l'utilisateur restent dans `defaults.toml` et `providers.toml`, hors du vault ; `nemo config defaults show|set|reset` les consulte et les modifie. Les arguments explicites d'une commande ont priorité sur ces préférences. Les secrets restent dans le trousseau système ou dans l'environnement. Le contexte académique (`nemo context show|clear`, `nemo use <ref>`) est un état séparé, propre au vault. Voir [defaults et contexte courant](docs/CLI_DEFAULTS_AND_CONTEXT.md).
 
 ## Banque de questions
 

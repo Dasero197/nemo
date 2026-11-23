@@ -69,7 +69,11 @@ use crate::{
 };
 
 /// Fuseau de départ du contrat, toujours configurable dans le vault.
-pub const DEFAULT_TIMEZONE: &str = "Africa/Porto-Novo";
+/// Fuseau horaire livré par le fichier central des valeurs par défaut.
+#[must_use]
+pub fn default_timezone() -> &'static str {
+    &nemo_config::defaults().app.timezone
+}
 
 /// Plafond absolu des tentatives d'un job digest, même avec `--force`.
 pub const MAX_FORCED_DIGEST_JOB_ATTEMPTS: u32 = 15;
@@ -1082,12 +1086,17 @@ impl NemoApp {
     }
     /// Initialise un vault et sa base sans écraser un vault existant.
     pub fn initialize(path: impl AsRef<Path>, timezone: Option<&str>) -> Result<Self, AppError> {
-        let vault = Vault::initialize(path, timezone.unwrap_or(DEFAULT_TIMEZONE))?;
+        nemo_config::initialize()?;
+
+        let timezone = timezone.map(str::to_owned).unwrap_or_else(|| default_timezone().to_owned());
+
+        let vault = Vault::initialize(path, &timezone)?;
         Self::from_vault(vault)
     }
 
     /// Ouvre un vault et applique les migrations nécessaires.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {
+        nemo_config::initialize()?;
         Self::from_vault(Vault::open(path)?)
     }
 
@@ -1126,6 +1135,7 @@ impl NemoApp {
         audio_capture_engine: Arc<dyn AudioCaptureEngine>,
         transcription_engine: Arc<dyn TranscriptionEngine>,
     ) -> Result<Self, AppError> {
+        nemo_config::initialize()?;
         let store = Arc::new(SqliteStore::open(vault.database_path())?);
         let repository: Arc<dyn NemoRepository> = store.clone();
         let search_repository: Arc<dyn SearchRepository> = store.clone();
@@ -1576,6 +1586,20 @@ impl NemoApp {
             )
             .into());
         }
+        let managed_provider = if provider.manages_retry_policy() {
+            None
+        } else {
+            Some(ManagedProvider::new_with_digest_budget_ratios(
+                provider,
+                provider_profile.id.clone(),
+                provider_profile.runtime.clone(),
+                provider_profile.retry_policy,
+                provider_profile.digest_budget_ratios.clone(),
+                ProviderRuntimeManager::global(),
+            )?)
+        };
+        let provider: &dyn LlmProvider =
+            managed_provider.as_ref().map_or(provider, |managed| managed as &dyn LlmProvider);
 
         let location = self.resolve_digest_run_location(run_reference)?;
         if location.course.status == CourseStatus::Archived
@@ -1819,7 +1843,10 @@ impl NemoApp {
                     "created_at": created_at,
                 }),
             )?;
-            return Err(error.into());
+            return Err(nemo_llm::LlmError::InvalidResponse(format!(
+                "{error}; réponse brute conservée dans `{raw_response_path}` pour la génération `{generation_id}`"
+            ))
+            .into());
         }
         let batch = match QuestionDraftBatch::parse_and_validate(
             &response.output_text,
@@ -1847,7 +1874,10 @@ impl NemoApp {
                         "created_at": created_at,
                     }),
                 )?;
-                return Err(error.into());
+                return Err(nemo_llm::LlmError::InvalidResponse(format!(
+                    "{error}; réponse brute conservée dans `{raw_response_path}` pour la génération `{generation_id}`"
+                ))
+                .into());
             }
         };
         write_json(
@@ -2226,7 +2256,12 @@ impl NemoApp {
         }
 
         // Réutilise exactement le paquet déterministe du digest : sources et bornes identiques.
-        let packet = self.prepare_digest_context(&session.id.to_string(), false, "fra+eng", &[])?;
+        let packet = self.prepare_digest_context(
+            &session.id.to_string(),
+            nemo_config::defaults().document_extraction.ocr,
+            &nemo_config::defaults().document_extraction.ocr_languages,
+            &[],
+        )?;
         if packet.chunks.is_empty() {
             return Err(CoreError::Conflict("aucun extrait exploitable pour proposer des topics ; aucun appel IA n'a été effectué".to_owned()).into());
         }
@@ -3833,7 +3868,11 @@ impl NemoApp {
         target: ProcessingTarget,
         job_type: ProcessingJobType,
     ) -> Result<ProcessingJob, AppError> {
-        let job = ProcessingJob::new(target, job_type);
+        let job = ProcessingJob::with_max_attempts(
+            target,
+            job_type,
+            nemo_config::defaults().processing.max_job_attempts,
+        )?;
         self.repository.create_processing_job(&job)?;
         Ok(job)
     }
@@ -6508,6 +6547,7 @@ impl NemoApp {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_digest_internal(
         &self,
         session_reference: &str,
@@ -12564,7 +12604,7 @@ mod tests {
     fn audio_capture_creates_job_manifest_and_imports_into_explicit_session()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let vault = Vault::initialize(dir.path().join("vault"), super::DEFAULT_TIMEZONE)?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
         let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
         let year = app.create_year("2026-2027", None, None, None)?;
         app.use_year(&year.label)?;
@@ -12611,7 +12651,7 @@ mod tests {
     fn failed_capture_import_keeps_ready_file_for_explicit_recovery()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let vault = Vault::initialize(dir.path().join("vault"), super::DEFAULT_TIMEZONE)?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
         let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
         let year = app.create_year("2026-2027", None, None, None)?;
         app.use_year(&year.label)?;
@@ -12640,7 +12680,7 @@ mod tests {
     fn orphaned_partial_capture_is_listed_imported_and_keeps_original_run_interrupted()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let vault = Vault::initialize(dir.path().join("vault"), super::DEFAULT_TIMEZONE)?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
         let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
         let year = app.create_year("2026-2027", None, None, None)?;
         app.use_year(&year.label)?;
@@ -12695,7 +12735,7 @@ mod tests {
     fn orphaned_paused_capture_is_recoverable_without_reopening_its_run()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let vault = Vault::initialize(dir.path().join("vault"), super::DEFAULT_TIMEZONE)?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
         let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
         let year = app.create_year("2026-2027", None, None, None)?;
         app.use_year(&year.label)?;
@@ -12726,7 +12766,7 @@ mod tests {
     fn abandoned_importing_capture_returns_to_ready_and_remains_idempotently_recoverable()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let vault = Vault::initialize(dir.path().join("vault"), super::DEFAULT_TIMEZONE)?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
         let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
         let year = app.create_year("2026-2027", None, None, None)?;
         app.use_year(&year.label)?;
@@ -12958,7 +12998,7 @@ mod tests {
     fn audio_normalization_is_traced_and_keeps_the_original_immutable()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let vault = Vault::initialize(dir.path().join("vault"), super::DEFAULT_TIMEZONE)?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
         let app = NemoApp::from_vault_with_audio_engine(vault, Arc::new(FakeAudioEngine))?;
         let year = app.create_year("2026-2027", None, None, None)?;
         app.use_year(&year.label)?;
@@ -13014,7 +13054,7 @@ mod tests {
     fn transcription_is_traced_and_keeps_original_and_normalized_sources()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let vault = Vault::initialize(dir.path().join("vault"), super::DEFAULT_TIMEZONE)?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
         let app = NemoApp::from_vault_with_engines(
             vault,
             Arc::new(FakeAudioEngine),

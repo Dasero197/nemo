@@ -24,7 +24,6 @@ use serde_json::Value;
 const MAX_STDOUT_BYTES: usize = 128 * 1024;
 const MAX_STDERR_BYTES: usize = 32 * 1024;
 const MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Adaptateur de l'exécutable `whisper-cli` livré par whisper.cpp.
 #[derive(Debug, Clone)]
@@ -40,10 +39,13 @@ impl Default for WhisperCliEngine {
 }
 
 impl WhisperCliEngine {
-    /// Utilise `whisper-cli` depuis le `PATH` avec un délai maximal de six heures.
+    /// Utilise `whisper-cli` depuis le `PATH` avec le délai de transcription configuré.
     #[must_use]
     pub fn new() -> Self {
-        Self { program: OsString::from("whisper-cli"), timeout: DEFAULT_TIMEOUT }
+        Self {
+            program: OsString::from(nemo_config::defaults().transcription.program.as_str()),
+            timeout: Duration::from_secs(nemo_config::defaults().transcription.timeout_seconds),
+        }
     }
 
     /// Constructeur déterministe, notamment destiné aux tests avec exécutable simulé.

@@ -1,0 +1,16 @@
+[package]
+name = "nemo-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Chargement et validation des valeurs par défaut embarquées de Nemo"
+
+[dependencies]
+chrono-tz.workspace = true
+directories.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

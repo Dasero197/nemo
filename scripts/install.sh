@@ -88,6 +88,16 @@ TEMP_FILES+=("$INSTALL_TMP")
 install -m 0755 "$BUILT_BINARY" "$INSTALL_TMP"
 mv -f -- "$INSTALL_TMP" "$INSTALLED_BINARY"
 
+# The runtime reads this file once per process. Keep the installed copy aligned
+# with the binary; the embedded copy remains a safe fallback for portable use.
+DATA_ROOT="${XDG_DATA_HOME:-${HOME:?HOME doit être défini}/.local/share}"
+DEFAULTS_DIR="$DATA_ROOT/nemo"
+mkdir -p -- "$DEFAULTS_DIR"
+DEFAULTS_TMP="$(mktemp "$DEFAULTS_DIR/.defaults.XXXXXX")"
+TEMP_FILES+=("$DEFAULTS_TMP")
+install -m 0644 "$ROOT_DIR/config/defaults.json" "$DEFAULTS_TMP"
+mv -f -- "$DEFAULTS_TMP" "$DEFAULTS_DIR/defaults.json"
+
 append_path_block() {
   local target="$1"
   local marker="$2"
@@ -198,6 +208,7 @@ else
 fi
 
 printf '\nNemo installé : %s\n' "$INSTALLED_BINARY"
+printf 'Defaults installés : %s\n' "$DEFAULTS_DIR/defaults.json"
 "$INSTALLED_BINARY" --version
 if [[ "$path_configured" == true ]]; then
   printf 'Ouvre un nouveau terminal pour utiliser `nemo` partout.\n'

@@ -182,8 +182,15 @@ impl PdfProfile {
 
     /// Profil utilisé quand l'utilisateur ne précise aucun profil.
     #[must_use]
-    pub const fn default_profile() -> Self {
-        Self::Understanding
+    pub fn default_profile() -> Self {
+        match nemo_config::defaults().cli.pdf_build_profile.as_str() {
+            "essential" => Self::Essential,
+            "understanding" => Self::Understanding,
+            "practice" => Self::Practice,
+            "exam" => Self::Exam,
+            "complete" => Self::Complete,
+            _ => unreachable!("les defaults PDF sont validés avant leur exposition"),
+        }
     }
 
     fn categories(self) -> BTreeSet<ElementCategory> {
@@ -346,7 +353,12 @@ impl Default for SelectionOptions {
             profile: PdfProfile::default_profile(),
             include: None,
             exclude: None,
-            detail_level: DetailLevel::Standard,
+            detail_level: match nemo_config::defaults().cli.pdf_detail_level.as_str() {
+                "standard" => DetailLevel::Standard,
+                "detailed" => DetailLevel::Detailed,
+                "compact" => DetailLevel::Compact,
+                _ => unreachable!("les defaults PDF sont validés avant leur exposition"),
+            },
         }
     }
 }

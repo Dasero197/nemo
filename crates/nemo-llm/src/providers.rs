@@ -18,6 +18,18 @@ const MAX_MODEL_ID_CHARS: usize = 256;
 const MAX_TIMEOUT_SECONDS: u64 = 600;
 const MAX_FALLBACK_PROFILES: usize = 8;
 
+
+fn parse_default_enum<T>(value: &str, key: &str) -> T
+where
+    T: FromStr,
+    T::Err: std::fmt::Display,
+{
+    match value.parse() {
+        Ok(parsed) => parsed,
+        Err(error) => panic!("default enum invalide pour {key}: {error}"),
+    }
+}
+
 /// Protocole d'adaptation vers lequel le profil sera routé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,13 +76,15 @@ impl ProviderKind {
 
     /// Endpoint racine proposé si le profil ne précise pas de surcharge.
     #[must_use]
-    pub const fn default_base_url(self) -> &'static str {
+    pub fn default_base_url(self) -> &'static str {
+        let urls = &nemo_config::defaults().llm.base_urls;
         match self {
-            Self::Anthropic => "https://api.anthropic.com",
-            Self::Gemini => "https://generativelanguage.googleapis.com/v1beta",
-            Self::OpenAi | Self::OpenAiCompatible => "https://api.openai.com/v1",
-            Self::Ollama => "http://127.0.0.1:11434",
-            Self::LlamaCpp => "http://127.0.0.1:8080",
+            Self::Anthropic => &urls.anthropic,
+            Self::Gemini => &urls.gemini,
+            Self::OpenAi => &urls.openai,
+            Self::OpenAiCompatible => &urls.openai_compatible,
+            Self::Ollama => &urls.ollama,
+            Self::LlamaCpp => &urls.llama_cpp,
         }
     }
 
@@ -190,12 +204,13 @@ pub struct ProviderRuntimeConfig {
 
 impl Default for ProviderRuntimeConfig {
     fn default() -> Self {
+        let defaults = &nemo_config::defaults().llm.runtime;
         Self {
-            max_requests_per_minute: None,
-            max_tokens_per_minute: None,
-            max_concurrent_requests: 1,
-            cooldown_base_seconds: 30,
-            cooldown_max_seconds: 300,
+            max_requests_per_minute: defaults.max_requests_per_minute,
+            max_tokens_per_minute: defaults.max_tokens_per_minute,
+            max_concurrent_requests: defaults.max_concurrent_requests,
+            cooldown_base_seconds: defaults.cooldown_base_seconds,
+            cooldown_max_seconds: defaults.cooldown_max_seconds,
         }
     }
 }
@@ -266,32 +281,17 @@ pub struct ProviderTokenizerConfig {
     pub uncertainty_percent: u8,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProviderTokenizerConfigDefaults {
-    backend: ProviderTokenizerBackend,
-    encoding: Option<String>,
-    tokenizer_file: Option<String>,
-    revision: Option<String>,
-    sha256: Option<String>,
-    counting_scope: ProviderTokenCountingScope,
-    allow_estimator_fallback: bool,
-    uncertainty_percent: u8,
-}
 
-#[allow(clippy::expect_used)]
 impl Default for ProviderTokenizerConfig {
     fn default() -> Self {
-        let defaults: ProviderTokenizerConfigDefaults =
-            serde_json::from_str(include_str!("../../../config/provider-tokenizer-defaults.json"))
-                .expect("configuration externe du tokenizer invalide");
+        let defaults = &nemo_config::defaults().llm.tokenizer;
         Self {
-            backend: defaults.backend,
-            encoding: defaults.encoding,
-            tokenizer_file: defaults.tokenizer_file,
-            revision: defaults.revision,
-            sha256: defaults.sha256,
-            counting_scope: defaults.counting_scope,
+            backend: parse_default_enum(&defaults.backend, "llm.tokenizer.backend"),
+            encoding: defaults.encoding.clone(),
+            tokenizer_file: defaults.tokenizer_file.clone(),
+            revision: defaults.revision.clone(),
+            sha256: defaults.sha256.clone(),
+            counting_scope: parse_default_enum(&defaults.counting_scope, "llm.tokenizer.counting_scope"),
             allow_estimator_fallback: defaults.allow_estimator_fallback,
             uncertainty_percent: defaults.uncertainty_percent,
         }
@@ -352,27 +352,18 @@ pub struct ProviderRequestAccounting {
     pub multimodal_accounting: ProviderMultimodalAccounting,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProviderRequestAccountingDefaults {
-    fixed_overhead_tokens: u32,
-    per_message_overhead_tokens: u32,
-    per_tool_overhead_tokens: u32,
-    multimodal_accounting: ProviderMultimodalAccounting,
-}
 
-#[allow(clippy::expect_used)]
 impl Default for ProviderRequestAccounting {
     fn default() -> Self {
-        let defaults: ProviderRequestAccountingDefaults = serde_json::from_str(include_str!(
-            "../../../config/provider-request-accounting-defaults.json"
-        ))
-        .expect("configuration externe du comptage des requêtes invalide");
+        let defaults = &nemo_config::defaults().llm.request_accounting;
         Self {
             fixed_overhead_tokens: defaults.fixed_overhead_tokens,
             per_message_overhead_tokens: defaults.per_message_overhead_tokens,
             per_tool_overhead_tokens: defaults.per_tool_overhead_tokens,
-            multimodal_accounting: defaults.multimodal_accounting,
+            multimodal_accounting: parse_default_enum(
+                &defaults.multimodal_accounting,
+                "llm.request_accounting.multimodal_accounting",
+            ),
         }
     }
 }
@@ -410,25 +401,10 @@ pub struct ProviderOutputEstimation {
     pub reduce_group_shrink_percent: u8,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProviderOutputEstimationDefaults {
-    single_shot_output_percent: u8,
-    map_output_percent: u8,
-    reduce_output_percent: u8,
-    expected_output_percent_of_input: u8,
-    map_overlap_percent: u8,
-    output_escalation_multiplier: u32,
-    reduce_group_shrink_percent: u8,
-}
 
-#[allow(clippy::expect_used)]
 impl Default for ProviderOutputEstimation {
     fn default() -> Self {
-        let defaults: ProviderOutputEstimationDefaults = serde_json::from_str(include_str!(
-            "../../../config/provider-output-estimation-defaults.json"
-        ))
-        .expect("configuration externe d'estimation des sorties invalide");
+        let defaults = &nemo_config::defaults().llm.output_estimation;
         Self {
             single_shot_output_percent: defaults.single_shot_output_percent,
             map_output_percent: defaults.map_output_percent,
@@ -441,28 +417,15 @@ impl Default for ProviderOutputEstimation {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProviderModelContractDefaults {
-    schema_version: u32,
-    context_accounting: ProviderContextAccounting,
-    context_utilization_percent: u8,
-    output_utilization_percent: u8,
-    max_estimation_error_percent: u8,
-    context_safety_reserve_tokens: u32,
-    output_safety_reserve_tokens: u32,
-}
-
-#[allow(clippy::expect_used)]
 impl Default for ProviderModelContract {
     fn default() -> Self {
-        let defaults: ProviderModelContractDefaults = serde_json::from_str(include_str!(
-            "../../../config/provider-model-contract-defaults.json"
-        ))
-        .expect("configuration externe du contrat de modèle invalide");
+        let defaults = &nemo_config::defaults().llm.model_contract;
         Self {
             schema_version: defaults.schema_version,
-            context_accounting: defaults.context_accounting,
+            context_accounting: parse_default_enum(
+                &defaults.context_accounting,
+                "llm.model_contract.context_accounting",
+            ),
             context_utilization_percent: defaults.context_utilization_percent,
             output_utilization_percent: defaults.output_utilization_percent,
             max_estimation_error_percent: defaults.max_estimation_error_percent,
@@ -589,24 +552,6 @@ pub struct ProviderDigestBudgetRatios {
     pub tokens_per_byte_denominator: u32,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProviderDigestBudgetRatiosDefaults {
-    context_overhead_divisor: u32,
-    single_shot_input_context_divisor: u32,
-    single_shot_output_capacity_divisor: u32,
-    single_shot_output_compression_divisor: u32,
-    map_input_context_divisor: u32,
-    map_overlap_divisor: u32,
-    map_output_capacity_divisor: u32,
-    reduce_input_context_divisor: u32,
-    reduce_output_capacity_divisor: u32,
-    reduce_output_group_balance_divisor: u32,
-    reduce_fan_in_divisor: u32,
-    output_escalation_multiplier: u32,
-    tokens_per_byte_numerator: u32,
-    tokens_per_byte_denominator: u32,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -641,13 +586,9 @@ struct ProviderDigestBudgetRatiosOverrides {
     tokens_per_byte_denominator: Option<u32>,
 }
 
-#[allow(clippy::expect_used)]
 impl Default for ProviderDigestBudgetRatios {
     fn default() -> Self {
-        let defaults: ProviderDigestBudgetRatiosDefaults = serde_json::from_str(include_str!(
-            "../../../config/provider-digest-budget-defaults.json"
-        ))
-        .expect("configuration externe des ratios Digest invalide");
+        let defaults = &nemo_config::defaults().llm.digest_budget;
         Self {
             context_overhead_divisor: defaults.context_overhead_divisor,
             single_shot_input_context_divisor: defaults.single_shot_input_context_divisor,
@@ -1816,10 +1757,10 @@ pub enum ProviderConfigError {
 }
 
 fn default_timeout_seconds() -> u64 {
-    120
+    nemo_config::defaults().llm.generation.timeout_seconds
 }
 fn default_temperature() -> f32 {
-    0.2
+    nemo_config::defaults().llm.generation.temperature
 }
 
 fn valid_provider_id(value: &str) -> bool {

@@ -106,7 +106,8 @@ pub struct ExtractionOptions {
 
 impl Default for ExtractionOptions {
     fn default() -> Self {
-        Self { ocr: false, ocr_languages: "fra+eng" }
+        let defaults = &nemo_config::defaults().document_extraction;
+        Self { ocr: defaults.ocr, ocr_languages: defaults.ocr_languages.as_str() }
     }
 }
 

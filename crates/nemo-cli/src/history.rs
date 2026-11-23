@@ -26,7 +26,7 @@ pub(crate) enum HistoryCommand {
     /// Liste les derniers jalons Git.
     Log {
         /// Nombre d'entrées à afficher (1 à 100).
-        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u8).range(1..=100))]
+        #[arg(long, default_value_t = nemo_config::defaults().cli.history_log_limit, value_parser = clap::value_parser!(u8).range(1..=100))]
         limit: u8,
     },
     /// Affiche les différences depuis REF, ou depuis le dernier commit.

@@ -15,7 +15,7 @@ const MAX_SOURCE_ITEMS_PER_QUESTION: usize = MAX_SUPPORTED_QUESTION_DRAFTS;
 /// Prompt système versionné pour produire des questions en attente de revue.
 #[must_use]
 pub const fn question_draft_generation_prompt() -> &'static str {
-    include_str!("../../../prompts/question-drafts-v1.md")
+    include_str!("../../../prompts/question-drafts-v2.md")
 }
 
 /// Schéma JSON strict des questions candidates.
@@ -57,9 +57,10 @@ impl QuestionDraftBatch {
                 "réponse de génération des questions supérieure à la limite autorisée".to_owned(),
             ));
         }
-        let draft: Self = serde_json::from_str(raw_json).map_err(|error| {
+        let mut draft: Self = serde_json::from_str(raw_json).map_err(|error| {
             LlmError::InvalidResponse(format!("JSON des questions non conforme : {error}"))
         })?;
+        normalize_generated_option_keys(&mut draft.questions);
         draft.validate(digest_items, allowed_topic_ids, max_questions)?;
         Ok(draft)
     }
@@ -133,18 +134,11 @@ impl QuestionDraftBatch {
             let mut keys = HashSet::new();
             let mut correct_count = 0_usize;
             for option in &question.options {
-                if option.key.is_empty()
-                    || option.key.len() > 24
-                    || !option.key.bytes().all(|byte| {
-                        byte.is_ascii_lowercase()
-                            || byte.is_ascii_digit()
-                            || byte == b'_'
-                            || byte == b'-'
-                    })
+                if !is_valid_option_key(&option.key)
                     || option.text.trim().is_empty()
                     || option.text.chars().count() > 1_000
                     || option.text.chars().any(char::is_control)
-                    || !keys.insert(option.key.as_str())
+                    || !keys.insert(option.key.to_ascii_lowercase())
                 {
                     return Err(LlmError::InvalidResponse(format!(
                         "choix invalide ou répété dans la question {question_number}"
@@ -263,4 +257,47 @@ fn normalize_prompt(value: &str) -> String {
         .flat_map(char::to_lowercase)
         .filter(|character| character.is_alphanumeric())
         .collect()
+}
+
+fn normalize_generated_option_keys(questions: &mut [QuestionDraftProposal]) {
+    for question in questions {
+        match question.question_type.as_str() {
+            "single_choice" | "multi_select" => {
+                let mut keys = HashSet::new();
+                let keys_are_valid_and_unique = question.options.iter().all(|option| {
+                    is_valid_option_key(&option.key) && keys.insert(option.key.to_ascii_lowercase())
+                });
+                if !keys_are_valid_and_unique {
+                    for (index, option) in question.options.iter_mut().enumerate() {
+                        option.key = generated_option_key(index);
+                    }
+                }
+            }
+            "true_false" => {
+                for option in &mut question.options {
+                    match option.key.trim().to_ascii_lowercase().as_str() {
+                        "true" | "vrai" => option.key = "true".to_owned(),
+                        "false" | "faux" => option.key = "false".to_owned(),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_valid_option_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 24
+        && key.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        })
+}
+
+fn generated_option_key(index: usize) -> String {
+    match u8::try_from(index) {
+        Ok(index) if index < 26 => char::from(b'a' + index).to_string(),
+        _ => format!("option-{}", index.saturating_add(1)),
+    }
 }

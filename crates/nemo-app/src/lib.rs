@@ -36,7 +36,7 @@ pub use service::{
     ActiveAudioCapture, AnkiExportCard, AudioCaptureOutcome, AudioCaptureRecoveryCandidate,
     AudioCaptureRecoveryIssue, AudioCaptureRecoveryOutcome, AudioCaptureRecoveryReport,
     AudioCaptureStarted, AudioInspectOutcome, AudioNormalizationOutcome, CheckStatus,
-    DEFAULT_TIMEZONE, DigestContextChunk, DigestEvidenceCountDelta, DigestExportCatalog,
+    default_timezone, DigestContextChunk, DigestEvidenceCountDelta, DigestExportCatalog,
     DigestItemChange, DigestNotesAdoptionOutcome, DigestOmittedMaterial, DigestPlanningReport,
     DigestPreparedPacket, DigestResumableRunSummary, DigestReviewDecision, DigestReviewDraft,
     DigestReviewItem, DigestReviewOutcome, DigestRunDiffOutcome, DigestRunOutcome,

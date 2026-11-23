@@ -119,9 +119,10 @@ impl TranscriptionOptions {
 
 impl Default for TranscriptionOptions {
     fn default() -> Self {
+        let defaults = &nemo_config::defaults().transcription;
         Self {
-            language: "auto".to_owned(),
-            threads: 4,
+            language: defaults.language.clone(),
+            threads: defaults.threads,
             initial_prompt: None,
             lexicon_terms: Vec::new(),
         }

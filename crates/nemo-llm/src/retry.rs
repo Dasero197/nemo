@@ -40,12 +40,13 @@ pub struct RetryPolicy {
 
 impl Default for RetryPolicy {
     fn default() -> Self {
+        let defaults = &nemo_config::defaults().llm.retry;
         Self {
-            max_attempts: 3,
-            base_delay_ms: 500,
-            max_delay_ms: 8_000,
-            max_retry_after_seconds: 60,
-            jitter_percent: 20,
+            max_attempts: defaults.max_attempts,
+            base_delay_ms: defaults.base_delay_ms,
+            max_delay_ms: defaults.max_delay_ms,
+            max_retry_after_seconds: defaults.max_retry_after_seconds,
+            jitter_percent: defaults.jitter_percent,
         }
     }
 }

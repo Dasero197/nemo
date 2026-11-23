@@ -1,6 +1,6 @@
 # Référence complète de la CLI Nemo
 
-> Référence statique générée à partir des sorties Clap (`nemo <commande> --help`). Les commandes, arguments, options, valeurs possibles et defaults proviennent du binaire construit dans ce dépôt. Pour une version installée différente, `nemo --help` et `nemo <commande> --help` sont la source de vérité.
+> Référence statique générée à partir des sorties Clap (`nemo <commande> --help`). Les commandes, arguments, options, valeurs possibles et defaults proviennent du binaire construit dans ce dépôt. Certains defaults affichés par Clap sont lus dans `config/defaults.json` par le crate `nemo-config` au démarrage. Pour une version installée différente, `nemo --help` et `nemo <commande> --help` sont la source de vérité. La configuration centrale et ses priorités sont décrites dans [DEFAULTS_CONFIGURATION.md](./DEFAULTS_CONFIGURATION.md).
 
 ## Options globales
 
@@ -11,7 +11,9 @@
 - `--yes` confirme les opérations qui affichent un aperçu et demandent normalement un accord.
 - `-h/--help` affiche l’aide ; `-V/--version` affiche la version.
 
-Les blocs suivants reproduisent l’aide Clap complète de toutes les commandes et sous-commandes, y compris leurs arguments positionnels, options, valeurs de `ValueEnum`, defaults et règles de conflit/requis. Les options globales peuvent apparaître à nouveau dans l’aide des sous-commandes.
+Les blocs suivants reproduisent l’aide Clap complète de toutes les commandes et sous-commandes, y compris leurs arguments positionnels, options, valeurs de `ValueEnum`, defaults et règles de conflit/requis. Les defaults d'application sont validés avant l'analyse des arguments puis lus depuis l'instance partagée en mémoire. Les options globales peuvent apparaître à nouveau dans l’aide des sous-commandes.
+
+`nemo config defaults show|set|reset` gère les préférences utilisateur persistées dans `defaults.toml`. Ce mécanisme est distinct du fichier livré `config/defaults.json` : les valeurs applicatives ne sont pas modifiées par `set` ou `reset`. Les arguments explicites d'une commande priment sur les préférences utilisateur, elles-mêmes prioritaires sur les defaults livrés.
 
 ## `nemo`
 
@@ -2320,6 +2322,7 @@ Options:
       --format <FORMAT>              Format demandé : pdf pour compiler, typst pour écrire la source [default: pdf] [possible values: pdf, typst]
       --vault <VAULT>                Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json                         Produit une sortie JSON destinée aux scripts
+      --course <COURSE>              Référence du cours, requise avec --list-builds
       --profile <PROFILE>            Profil pédagogique ; défaut : understanding [default: understanding] [possible values: essential, understanding, practice, exam, complete]
       --include <INCLUDE>            Catégories à inclure à la place du profil
       --quiet                        Réduit les messages non essentiels
@@ -2328,12 +2331,15 @@ Options:
       --detail-level <DETAIL_LEVEL>  Variante de contenu à sélectionner sans modifier le contenu canonique [default: standard] [possible values: compact, standard, detailed]
       --yes                          Confirme les opérations qui affichent un aperçu et demandent normalement un accord
       --list-elements                Affiche le catalogue dynamique sans lancer de rendu
+      --list-builds                  Liste les fichiers déjà construits et enregistrés pour un cours
       --open                         Ouvre le fichier produit avec l'application système associée
       --output <OUTPUT>              Écrit un nouveau fichier de sortie ; sans cette option, le PDF utilise un nom Nemo unique
       --theme <THEME>                Thème personnalisé installé via `nemo pdf theme init`
       --theme-file <THEME_FILE>      Charge un thème TOML local sans template personnalisé
   -h, --help                         Print help
 ```
+
+`nemo build --list-builds --course <cours>` liste les sorties PDF et Typst cataloguées, leur disponibilité et leur commande `nemo open`. Les nouvelles sorties sont cataloguées automatiquement; les fichiers créés avant cette fonctionnalité ou en dehors de `nemo build` ne sont pas ajoutés rétroactivement.
 
 ## `nemo pdf`
 

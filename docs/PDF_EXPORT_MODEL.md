@@ -79,7 +79,7 @@ Le modèle refuse plus de 500 éléments, des IDs dupliqués, des métadonnées 
 
 ## Compilation PDF et templates — patch 065
 
-`nemo build [séance] --format pdf [--output support.pdf] [--theme academic]` compile un PDF avec Typst. Sans `--output`, Nemo crée `nemo-<référence-courte-de-séance>.pdf` dans le répertoire courant. Un export existant n'est jamais remplacé. Typst doit être installé et accessible dans `PATH`.
+`nemo build [séance] --format pdf [--output support.pdf] [--theme academic]` compile un PDF avec Typst. Sans `--output`, Nemo crée dans le répertoire courant un nom PDF unique contenant la référence de séance, la révision de revue et un horodatage. Un export existant n'est jamais remplacé. Typst doit être installé et accessible dans `PATH`. La sortie terminal affiche aussi une commande `nemo open` copiable; `--open` ouvre directement le fichier.
 
 Les thèmes personnalisés sont installés sous le répertoire de configuration utilisateur avec `nemo pdf theme init|list|validate`. Un thème inclut `theme.toml`, `template.typ` et un répertoire `assets` facultatif. `--theme` charge le thème et son template ; `--theme-file` continue de charger un TOML local avec le renderer intégré.
 
@@ -90,3 +90,5 @@ Le template reçoit `doc`, `theme` et `kit` depuis des modules générés. Typst
 Chaque PDF est accompagné d'un manifeste JSON sidecar nommé `support.pdf.manifest.json`. La génération refuse l'écrasement du PDF comme celui de son manifeste ; la CLI JSON et la sortie terminal donnent le chemin du sidecar.
 
 Le manifeste versionné conserve les métadonnées du digest et de la revue, le profil, le niveau de détail, les catégories sélectionnées, les identifiants et titres de ressources cités, le thème et son empreinte SHA-256, le type et l'empreinte du template personnalisé, la version de Typst, ainsi que l'empreinte SHA-256 et la taille du PDF. Chaque asset de thème est listé par chemin relatif, taille et empreinte. `nemo-app` enrichit les preuves depuis les ressources du cours sans modifier leur identifiant source. Les tests visuels et le durcissement PDF restent des incréments ultérieurs. La gestion académique reste reportée.
+
+Chaque sortie PDF ou source Typst produite par `nemo build` est aussi inscrite dans `.nemo/exports/builds/<identifiant-du-cours>/` dans le vault. `nemo build --list-builds --course <cours>` liste les fichiers, leur disponibilité et la commande pour les ouvrir. Les exports antérieurs à ce catalogue ne sont pas indexés automatiquement.

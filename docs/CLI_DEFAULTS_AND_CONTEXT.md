@@ -4,7 +4,7 @@ Nemo distingue volontairement deux mécanismes indépendants.
 
 ## 1. Defaults : quel outil ou quelle configuration utiliser ?
 
-Les defaults sont des choix de configuration utilisateur. Ils vivent hors du vault, dans `defaults.toml` sous le répertoire de configuration de Nemo. Les profils de fournisseurs restent décrits dans `providers.toml`. Aucun secret n'est écrit dans ces fichiers.
+Les defaults modifiables avec cette commande sont des choix de configuration utilisateur. Ils vivent hors du vault, dans `defaults.toml` sous le répertoire de configuration de Nemo. Les profils de fournisseurs restent décrits dans `providers.toml`. Aucun secret n'est écrit dans ces fichiers. Ils se superposent aux valeurs livrées dans `config/defaults.json`, documentées dans [Defaults applicatifs](./DEFAULTS_CONFIGURATION.md) : ce dernier est chargé et validé une seule fois par `nemo-config`, tandis que `defaults.toml` contient les préférences locales.
 
 Commandes :
 
@@ -43,10 +43,14 @@ Clés actuellement appliquées :
 | `extract.ocr` | Active/désactive l'OCR par défaut (défaut intégré : `false`) |
 | `extract.ocr_languages` | Langues Tesseract (défaut intégré : `fra+eng`) |
 
-Les valeurs livrées sont embarquées dans Nemo (`config/defaults.json`) et sont
-utilisées même lorsqu'aucun `defaults.toml` utilisateur n'existe. Une valeur
-enregistrée avec `nemo config defaults set` les remplace; une option de commande
-comme `--detail-level`, `--count` ou `--max-questions` a priorité sur le default utilisateur.
+Les valeurs initiales des clés ci-dessus sont embarquées dans la section
+`user_defaults` de `config/defaults.json` et sont utilisées même lorsqu'aucun
+`defaults.toml` utilisateur n'existe. Une valeur enregistrée avec
+`nemo config defaults set` les remplace ; une option de commande comme
+`--detail-level`, `--count` ou `--max-questions` a priorité sur le default utilisateur.
+Le JSON central comporte aussi les autres réglages techniques et produit (audio,
+transcription, LLM, PDF et CLI) ; ils ne sont pas nécessairement modifiables via
+`nemo config defaults`.
 `nemo config defaults show` affiche les valeurs effectives.
 
 Les anciennes clés `digest.model` et `digest.max_output_tokens` sont conservées

@@ -1,0 +1,883 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Nemo application defaults",
+  "description": "Versioned application defaults loaded once at process startup.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "app": {
+      "type": "object",
+      "properties": {
+        "timezone": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "timezone"
+      ]
+    },
+    "cli": {
+      "type": "object",
+      "properties": {
+        "find_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "history_log_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "jobs_list_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "digest_runs_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "quiz_sessions_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "question_list_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "review_history_limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "audio_enhancement": {
+          "enum": [
+            "passthrough",
+            "speech",
+            "broadcast"
+          ]
+        },
+        "pdf_build_format": {
+          "enum": [
+            "pdf",
+            "typst"
+          ]
+        },
+        "pdf_build_profile": {
+          "enum": [
+            "essential",
+            "understanding",
+            "practice",
+            "exam",
+            "complete"
+          ]
+        },
+        "pdf_detail_level": {
+          "enum": [
+            "compact",
+            "standard",
+            "detailed"
+          ]
+        },
+        "transcript_format": {
+          "enum": [
+            "text",
+            "srt",
+            "vtt",
+            "json"
+          ]
+        },
+        "quiz_mode": {
+          "const": "deterministic"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "find_limit",
+        "history_log_limit",
+        "jobs_list_limit",
+        "digest_runs_limit",
+        "quiz_sessions_limit",
+        "question_list_limit",
+        "review_history_limit",
+        "audio_enhancement",
+        "pdf_build_format",
+        "pdf_build_profile",
+        "pdf_detail_level",
+        "transcript_format",
+        "quiz_mode"
+      ]
+    },
+    "user_defaults": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "quiz": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "repeat_after_days": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 365
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "repeat_after_days"
+      ]
+    },
+    "audio": {
+      "type": "object",
+      "properties": {
+        "normalization": {
+          "type": "object",
+          "properties": {
+            "sample_rate_hz": {
+              "type": "integer",
+              "minimum": 8000,
+              "maximum": 192000
+            },
+            "channels": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8
+            },
+            "enhancement": {
+              "enum": [
+                "passthrough",
+                "speech",
+                "broadcast"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "sample_rate_hz",
+            "channels",
+            "enhancement"
+          ]
+        },
+        "probe_timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300
+        },
+        "normalization_timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
+        },
+        "ffmpeg_program": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "ffprobe_program": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ffmpeg_program",
+        "ffprobe_program",
+        "probe_timeout_seconds",
+        "normalization_timeout_seconds",
+        "normalization"
+      ]
+    },
+    "transcription": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "type": "string",
+          "pattern": "^(auto|[A-Za-z]{2,3})$"
+        },
+        "threads": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
+        },
+        "program": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "program",
+        "language",
+        "threads",
+        "timeout_seconds"
+      ]
+    },
+    "document_extraction": {
+      "type": "object",
+      "properties": {
+        "ocr": {
+          "type": "boolean"
+        },
+        "ocr_languages": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_+-]{1,128}$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ocr",
+        "ocr_languages"
+      ]
+    },
+    "web_quiz": {
+      "type": "object",
+      "properties": {
+        "ttl_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1440
+        },
+        "device_upload_ttl_seconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 3600
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ttl_minutes",
+        "device_upload_ttl_seconds"
+      ]
+    },
+    "llm": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "object",
+          "properties": {
+            "timeout_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 600
+            },
+            "temperature": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "timeout_seconds",
+            "temperature"
+          ]
+        },
+        "base_urls": {
+          "type": "object",
+          "properties": {
+            "anthropic": {
+              "type": "string"
+            },
+            "gemini": {
+              "type": "string"
+            },
+            "openai": {
+              "type": "string"
+            },
+            "openai_compatible": {
+              "type": "string"
+            },
+            "ollama": {
+              "type": "string"
+            },
+            "llama_cpp": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "anthropic",
+            "gemini",
+            "openai",
+            "openai_compatible",
+            "ollama",
+            "llama_cpp"
+          ]
+        },
+        "runtime": {
+          "type": "object",
+          "properties": {
+            "max_requests_per_minute": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 10000
+            },
+            "max_tokens_per_minute": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 1000000000
+            },
+            "max_concurrent_requests": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 128
+            },
+            "cooldown_base_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "cooldown_max_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "max_requests_per_minute",
+            "max_tokens_per_minute",
+            "max_concurrent_requests",
+            "cooldown_base_seconds",
+            "cooldown_max_seconds"
+          ]
+        },
+        "tokenizer": {
+          "type": "object",
+          "properties": {
+            "backend": {
+              "enum": [
+                "provider_estimate",
+                "tiktoken",
+                "hugging_face",
+                "sentence_piece",
+                "provider_reported"
+              ]
+            },
+            "encoding": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tokenizer_file": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "revision": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sha256": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "counting_scope": {
+              "enum": [
+                "text_only",
+                "chat_messages",
+                "chat_messages_and_tools",
+                "provider_specific"
+              ]
+            },
+            "allow_estimator_fallback": {
+              "type": "boolean"
+            },
+            "uncertainty_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "backend",
+            "encoding",
+            "tokenizer_file",
+            "revision",
+            "sha256",
+            "counting_scope",
+            "allow_estimator_fallback",
+            "uncertainty_percent"
+          ]
+        },
+        "request_accounting": {
+          "type": "object",
+          "properties": {
+            "fixed_overhead_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "per_message_overhead_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "per_tool_overhead_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "multimodal_accounting": {
+              "enum": [
+                "unsupported",
+                "provider_reported",
+                "configured_estimate"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "fixed_overhead_tokens",
+            "per_message_overhead_tokens",
+            "per_tool_overhead_tokens",
+            "multimodal_accounting"
+          ]
+        },
+        "output_estimation": {
+          "type": "object",
+          "properties": {
+            "single_shot_output_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "map_output_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "reduce_output_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "expected_output_percent_of_input": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "map_overlap_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "reduce_group_shrink_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "output_escalation_multiplier": {
+              "type": "integer",
+              "minimum": 2
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "single_shot_output_percent",
+            "map_output_percent",
+            "reduce_output_percent",
+            "expected_output_percent_of_input",
+            "map_overlap_percent",
+            "output_escalation_multiplier",
+            "reduce_group_shrink_percent"
+          ]
+        },
+        "model_contract": {
+          "type": "object",
+          "properties": {
+            "schema_version": {
+              "const": 1
+            },
+            "context_accounting": {
+              "enum": [
+                "shared_window",
+                "separate_input_output"
+              ]
+            },
+            "context_utilization_percent": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "output_utilization_percent": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "max_estimation_error_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "context_safety_reserve_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "output_safety_reserve_tokens": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "context_accounting",
+            "context_utilization_percent",
+            "output_utilization_percent",
+            "max_estimation_error_percent",
+            "context_safety_reserve_tokens",
+            "output_safety_reserve_tokens"
+          ]
+        },
+        "digest_budget": {
+          "type": "object",
+          "properties": {
+            "context_overhead_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "single_shot_input_context_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "single_shot_output_capacity_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "single_shot_output_compression_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "map_input_context_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "map_overlap_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "map_output_capacity_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reduce_input_context_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reduce_output_capacity_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reduce_output_group_balance_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reduce_fan_in_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "tokens_per_byte_numerator": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "tokens_per_byte_denominator": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "output_escalation_multiplier": {
+              "type": "integer",
+              "minimum": 2
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "context_overhead_divisor",
+            "single_shot_input_context_divisor",
+            "single_shot_output_capacity_divisor",
+            "single_shot_output_compression_divisor",
+            "map_input_context_divisor",
+            "map_overlap_divisor",
+            "map_output_capacity_divisor",
+            "reduce_input_context_divisor",
+            "reduce_output_capacity_divisor",
+            "reduce_output_group_balance_divisor",
+            "reduce_fan_in_divisor",
+            "output_escalation_multiplier",
+            "tokens_per_byte_numerator",
+            "tokens_per_byte_denominator"
+          ]
+        },
+        "retry": {
+          "type": "object",
+          "properties": {
+            "max_attempts": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10
+            },
+            "base_delay_ms": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_delay_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60000
+            },
+            "max_retry_after_seconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3600
+            },
+            "jitter_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 50
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "max_attempts",
+            "base_delay_ms",
+            "max_delay_ms",
+            "max_retry_after_seconds",
+            "jitter_percent"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "generation",
+        "base_urls",
+        "runtime",
+        "tokenizer",
+        "request_accounting",
+        "output_estimation",
+        "model_contract",
+        "digest_budget",
+        "retry"
+      ]
+    },
+    "pdf": {
+      "type": "object",
+      "properties": {
+        "theme": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "version": {
+              "const": 1
+            },
+            "page": {
+              "type": "object",
+              "properties": {
+                "size": {
+                  "enum": [
+                    "a4",
+                    "a5",
+                    "letter"
+                  ]
+                },
+                "orientation": {
+                  "enum": [
+                    "portrait",
+                    "landscape"
+                  ]
+                },
+                "margin_top": {
+                  "type": "string"
+                },
+                "margin_bottom": {
+                  "type": "string"
+                },
+                "margin_left": {
+                  "type": "string"
+                },
+                "margin_right": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "size",
+                "orientation",
+                "margin_top",
+                "margin_bottom",
+                "margin_left",
+                "margin_right"
+              ]
+            },
+            "typography": {
+              "type": "object",
+              "properties": {
+                "body_font": {
+                  "type": "string"
+                },
+                "heading_font": {
+                  "type": "string"
+                },
+                "body_size": {
+                  "type": "string"
+                },
+                "heading_size": {
+                  "type": "string"
+                },
+                "line_spacing": {
+                  "type": "number",
+                  "minimum": 1,
+                  "maximum": 3
+                },
+                "paragraph_spacing": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "body_font",
+                "heading_font",
+                "body_size",
+                "heading_size",
+                "line_spacing",
+                "paragraph_spacing"
+              ]
+            },
+            "colors": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "pattern": "^#[0-9A-Fa-f]{6}$"
+                },
+                "accent": {
+                  "type": "string",
+                  "pattern": "^#[0-9A-Fa-f]{6}$"
+                },
+                "border": {
+                  "type": "string",
+                  "pattern": "^#[0-9A-Fa-f]{6}$"
+                },
+                "card": {
+                  "type": "string",
+                  "pattern": "^#[0-9A-Fa-f]{6}$"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "text",
+                "accent",
+                "border",
+                "card"
+              ]
+            },
+            "element_defaults": {
+              "type": "object",
+              "properties": {
+                "layout": {
+                  "enum": [
+                    "auto",
+                    "card",
+                    "formula_block",
+                    "code_block"
+                  ]
+                },
+                "columns": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4
+                },
+                "spacing": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "layout",
+                "columns",
+                "spacing"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "version",
+            "page",
+            "typography",
+            "colors",
+            "element_defaults"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "theme"
+      ]
+    },
+    "processing": {
+      "type": "object",
+      "properties": {
+        "max_job_attempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        }
+      },
+      "required": [
+        "max_job_attempts"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "app",
+    "cli",
+    "user_defaults",
+    "quiz",
+    "audio",
+    "transcription",
+    "document_extraction",
+    "web_quiz",
+    "processing",
+    "llm",
+    "pdf"
+  ]
+}

@@ -6,9 +6,6 @@ use serde_json::Value;
 
 use crate::{DomainError, JobId, MaterialId, RunId, SessionId};
 
-/// Nombre maximal de tentatives d'un traitement lorsqu'aucune autre valeur n'est configurée.
-pub const DEFAULT_MAX_JOB_ATTEMPTS: u32 = 3;
-
 /// Cible métier sur laquelle porte un traitement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]
@@ -459,26 +456,6 @@ pub struct ProcessingJob {
 }
 
 impl ProcessingJob {
-    /// Crée un job avec le nombre de tentatives par défaut du produit.
-    pub fn new(target: ProcessingTarget, job_type: ProcessingJobType) -> Self {
-        let now = Utc::now();
-        Self {
-            id: JobId::new(),
-            target,
-            job_type,
-            state: crate::JobState::Queued,
-            progress: 0.0,
-            stage: None,
-            attempt_count: 0,
-            max_attempts: DEFAULT_MAX_JOB_ATTEMPTS,
-            started_at: None,
-            finished_at: None,
-            failure: None,
-            created_at: now,
-            updated_at: now,
-        }
-    }
-
     /// Crée un job avec une limite de tentatives explicite.
     pub fn with_max_attempts(
         target: ProcessingTarget,
@@ -735,10 +712,11 @@ mod tests {
             )
             .is_err()
         );
-        let mut job = ProcessingJob::new(
+        let mut job = ProcessingJob::with_max_attempts(
             ProcessingTarget::Material(MaterialId::new()),
             ProcessingJobType::Extraction,
-        );
+            3,
+        )?;
         assert!(job.update_progress(ProcessingStage::Extract, f64::NAN).is_err());
         assert!(job.mark_succeeded().is_err());
         assert!(job.mark_cancelled().is_ok());
@@ -768,10 +746,11 @@ mod tests {
     #[test]
     fn successful_run_requires_a_completed_validation_state()
     -> Result<(), Box<dyn std::error::Error>> {
-        let mut job = ProcessingJob::new(
+        let mut job = ProcessingJob::with_max_attempts(
             ProcessingTarget::Material(MaterialId::new()),
             ProcessingJobType::Extraction,
-        );
+            3,
+        )?;
         let mut run = job.start_attempt(metadata()?)?;
         assert!(run.mark_succeeded(None, RunValidationState::Pending).is_err());
         assert_eq!(run.state, ProcessingRunState::Running);

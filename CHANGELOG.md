@@ -1,3 +1,12 @@
+## Unreleased — defaults applicatifs centralisés et préparation open source
+
+- Ajouter `nemo-config` et regrouper les defaults applicatifs versionnés dans `config/defaults.json`, avec sections métier imbriquées et schéma JSON dédié.
+- Valider une seule fois le fichier au démarrage puis conserver une instance immuable partagée via `OnceLock` ; supporter `NEMO_DEFAULTS_PATH`, le fichier installé dans le répertoire de données Nemo et une copie embarquée de repli.
+- Rebrancher les defaults existants CLI, fuseau, audio, ASR, OCR, quiz, provider/LLM, retry, jobs et thème PDF vers cette instance ; conserver les limites de sécurité dans le code.
+- Supprimer les fichiers fournisseur defaults séparés et clarifier la distinction entre defaults applicatifs, préférences `defaults.toml` et profils `providers.toml`.
+- Installer le fichier de defaults avec le binaire Linux ; documenter les priorités, le schéma et les règles d'ajout d'un paramètre.
+- Actualiser README, architecture, référence CLI, contribution et sécurité ; ajouter une checklist de publication GitHub qui signale la licence comme décision mainteneur non résolue.
+
 ## Unreleased — patch 061 (Digest v2 – fondation pédagogique)
 
 - Versionne le contrat de digest en v2 avec finalités pédagogiques (`memorize`, `understand`, `apply`, `revise`, `prepare_exam`), importance (`essential`, `important`, `supplementary`) et représentations facultatives `compact` / `detailed`.

@@ -101,7 +101,7 @@ Le sous-objet `model_contract.tokenizer` décrit le backend : `provider_estimate
 
 Le sous-objet `model_contract.request_accounting` déclare les coûts fixes, par message et par outil, ainsi que la politique de comptage multimodale (`unsupported`, `provider_reported`, `configured_estimate`). Le comptage canonique inclut les instructions système, le prompt rendu, le schéma et l'overhead déclaré ; les sous-comptages source/métadonnées servent au diagnostic et ne sont pas additionnés deux fois.
 
-Les defaults génériques sont stockés dans `config/provider-model-contract-defaults.json`, `config/provider-tokenizer-defaults.json` et `config/provider-request-accounting-defaults.json`. Les profils historiques sans ces champs restent lisibles grâce à la désérialisation additive ; leurs valeurs effectives proviennent des defaults externes, puis sont persistées lors de leur prochaine modification. Le registre conserve actuellement `schema_version = 1` car cette extension n'altère pas la structure des données existantes.
+Les defaults génériques sont centralisés dans `config/defaults.json`, sous `llm.model_contract`, `llm.tokenizer` et `llm.request_accounting`. Les profils historiques sans ces champs restent lisibles grâce à la désérialisation additive ; leurs valeurs effectives proviennent de l'instance chargée par `nemo-config`, puis sont persistées lors de leur prochaine modification. Le registre conserve actuellement `schema_version = 1` car cette extension n'altère pas la structure des données existantes.
 
 Commandes de configuration :
 
@@ -173,7 +173,7 @@ La configuration d'un profil ne garantit pas la disponibilité distante du servi
 
 Chaque profil doit déclarer les capacités du modèle réellement associé à son endpoint : `max_context_tokens` et `max_supported_output_tokens`. Nemo ne déduit plus ces capacités à partir du type de fournisseur, du nom commercial ou d'une table de modèles codée dans l'application. Un profil sans ces capacités reste affichable et éditable, mais ne peut pas lancer de génération Digest tant que les limites ne sont pas renseignées.
 
-Les ratios de calcul sont enregistrés dans chaque profil sous `digest_budget_ratios`. Lorsqu'un profil historique ne possède pas encore ce bloc, Nemo charge les ratios génériques de `config/provider-digest-budget-defaults.json`; dès qu'une commande modifie et sauvegarde le profil, les ratios effectifs sont écrits dans `providers.toml`. Ils peuvent ensuite être réglés indépendamment pour chaque modèle. Ces valeurs sont des proportions, jamais des budgets absolus : le même algorithme sert aux profils Anthropic, Gemini, OpenAI, OpenAI-compatible, Ollama et llama.cpp.
+Les ratios de calcul sont enregistrés dans chaque profil sous `digest_budget_ratios`. Lorsqu'un profil historique ne possède pas encore ce bloc, Nemo charge les ratios génériques depuis `config/defaults.json` (`llm.digest_budget`) ; dès qu'une commande modifie et sauvegarde le profil, les ratios effectifs sont écrits dans `providers.toml`. Ils peuvent ensuite être réglés indépendamment pour chaque modèle. Ces valeurs sont des proportions, jamais des budgets absolus : le même algorithme sert aux profils Anthropic, Gemini, OpenAI, OpenAI-compatible, Ollama et llama.cpp.
 
 Exemple de profil persisté (les capacités sont renseignées avec les valeurs publiées pour le modèle réellement ciblé ; les ratios peuvent être omis à la création pour recevoir les défauts génériques, puis personnalisés) :
 

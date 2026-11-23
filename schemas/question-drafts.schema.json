@@ -86,7 +86,7 @@
         "options": {
           "type": "array",
           "minItems": 2,
-          "maxItems": 64,
+          "maxItems": 8,
           "items": { "$ref": "#/$defs/option" }
         },
         "explanation": { "type": "string", "minLength": 1, "maxLength": 4000 },

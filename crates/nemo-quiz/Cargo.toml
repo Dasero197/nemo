@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+nemo-config.workspace = true
 chrono.workspace = true
 nemo-domain = { path = "../nemo-domain" }
 serde.workspace = true

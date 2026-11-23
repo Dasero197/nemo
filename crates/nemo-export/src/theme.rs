@@ -23,8 +23,12 @@ pub struct PdfTheme {
 
 impl Default for PdfTheme {
     fn default() -> Self {
+        let defaults = &nemo_config::defaults().pdf.theme;
         Self {
-            theme: ThemeIdentity { name: "default".to_owned(), version: 1 },
+            theme: ThemeIdentity {
+                name: defaults.name.clone(),
+                version: defaults.version,
+            },
             page: PageTheme::default(),
             typography: TypographyTheme::default(),
             colors: ThemeColors::default(),
@@ -162,21 +166,30 @@ pub struct PageTheme {
 
 impl Default for PageTheme {
     fn default() -> Self {
+        let defaults = &nemo_config::defaults().pdf.theme.page;
         Self {
-            size: PaperSize::A4,
-            orientation: PageOrientation::Portrait,
-            margin_top: "20mm".to_owned(),
-            margin_bottom: "18mm".to_owned(),
-            margin_left: "17mm".to_owned(),
-            margin_right: "17mm".to_owned(),
+            size: match defaults.size.as_str() {
+                "a4" => PaperSize::A4,
+                "a5" => PaperSize::A5,
+                "letter" => PaperSize::Letter,
+                _ => unreachable!("les defaults PDF sont validés avant leur exposition"),
+            },
+            orientation: match defaults.orientation.as_str() {
+                "portrait" => PageOrientation::Portrait,
+                "landscape" => PageOrientation::Landscape,
+                _ => unreachable!("les defaults PDF sont validés avant leur exposition"),
+            },
+            margin_top: defaults.margin_top.clone(),
+            margin_bottom: defaults.margin_bottom.clone(),
+            margin_left: defaults.margin_left.clone(),
+            margin_right: defaults.margin_right.clone(),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaperSize {
-    #[default]
     A4,
     A5,
     Letter,
@@ -192,10 +205,9 @@ impl PaperSize {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PageOrientation {
-    #[default]
     Portrait,
     Landscape,
 }
@@ -213,13 +225,14 @@ pub struct TypographyTheme {
 
 impl Default for TypographyTheme {
     fn default() -> Self {
+        let defaults = &nemo_config::defaults().pdf.theme.typography;
         Self {
-            body_font: "Libertinus Serif".to_owned(),
-            heading_font: "Libertinus Sans".to_owned(),
-            body_size: "10.5pt".to_owned(),
-            heading_size: "16pt".to_owned(),
-            line_spacing: 1.25,
-            paragraph_spacing: "5pt".to_owned(),
+            body_font: defaults.body_font.clone(),
+            heading_font: defaults.heading_font.clone(),
+            body_size: defaults.body_size.clone(),
+            heading_size: defaults.heading_size.clone(),
+            line_spacing: defaults.line_spacing,
+            paragraph_spacing: defaults.paragraph_spacing.clone(),
         }
     }
 }
@@ -235,11 +248,12 @@ pub struct ThemeColors {
 
 impl Default for ThemeColors {
     fn default() -> Self {
+        let defaults = &nemo_config::defaults().pdf.theme.colors;
         Self {
-            text: "#20242A".to_owned(),
-            accent: "#245A8D".to_owned(),
-            border: "#CCD4DC".to_owned(),
-            card: "#F5F7F9".to_owned(),
+            text: defaults.text.clone(),
+            accent: defaults.accent.clone(),
+            border: defaults.border.clone(),
+            card: defaults.card.clone(),
         }
     }
 }
@@ -254,14 +268,24 @@ pub struct ElementTheme {
 
 impl Default for ElementTheme {
     fn default() -> Self {
-        Self { layout: ElementLayout::Auto, columns: 1, spacing: "8pt".to_owned() }
+        let defaults = &nemo_config::defaults().pdf.theme.element_defaults;
+        Self {
+            layout: match defaults.layout.as_str() {
+                "auto" => ElementLayout::Auto,
+                "card" => ElementLayout::Card,
+                "formula_block" => ElementLayout::FormulaBlock,
+                "code_block" => ElementLayout::CodeBlock,
+                _ => unreachable!("les defaults PDF sont validés avant leur exposition"),
+            },
+            columns: defaults.columns,
+            spacing: defaults.spacing.clone(),
+        }
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ElementLayout {
-    #[default]
     Auto,
     Card,
     FormulaBlock,

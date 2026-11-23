@@ -35,6 +35,8 @@ pub struct AudioNormalizationOptions {
 }
 
 /// Amélioration déterministe optionnelle appliquée avant Whisper.
+/// `Passthrough` reste le repli de désérialisation pour les anciennes options
+/// persistées qui ne contenaient pas encore le champ `enhancement`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioEnhancementPreset {
@@ -47,8 +49,8 @@ pub enum AudioEnhancementPreset {
 impl AudioNormalizationOptions {
     /// Format d'interopérabilité retenu pour le premier adaptateur Whisper.
     #[must_use]
-    pub const fn whisper_pcm16k_mono() -> Self {
-        Self { sample_rate_hz: 16_000, channels: 1, enhancement: AudioEnhancementPreset::Speech }
+    pub fn whisper_pcm16k_mono() -> Self {
+        Self::default()
     }
 
     /// Vérifie les paramètres avant de les transmettre à un moteur externe.
@@ -69,7 +71,18 @@ impl AudioNormalizationOptions {
 
 impl Default for AudioNormalizationOptions {
     fn default() -> Self {
-        Self::whisper_pcm16k_mono()
+        let defaults = &nemo_config::defaults().audio.normalization;
+        let enhancement = match defaults.enhancement.as_str() {
+            "passthrough" => AudioEnhancementPreset::Passthrough,
+            "speech" => AudioEnhancementPreset::Speech,
+            "broadcast" => AudioEnhancementPreset::Broadcast,
+            _ => unreachable!("les defaults audio sont validés avant leur exposition"),
+        };
+        Self {
+            sample_rate_hz: defaults.sample_rate_hz,
+            channels: defaults.channels,
+            enhancement,
+        }
     }
 }
 

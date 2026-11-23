@@ -1,9 +1,0 @@
-{
-  "schema_version": 1,
-  "context_accounting": "shared_window",
-  "context_utilization_percent": 85,
-  "output_utilization_percent": 85,
-  "max_estimation_error_percent": 20,
-  "context_safety_reserve_tokens": 0,
-  "output_safety_reserve_tokens": 0
-}

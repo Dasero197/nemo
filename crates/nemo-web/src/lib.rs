@@ -30,7 +30,7 @@ use chrono::Utc;
 use http_body_util::BodyExt;
 use nemo_app::{NemoApp, QuizAnswer, QuizSessionState};
 use nemo_domain::{QuestionType, QuizSessionId};
-use qrcode::QrCode;
+use qrcode::{Color, QrCode};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::{
@@ -42,11 +42,9 @@ use tokio::{
 };
 use uuid::Uuid;
 
-pub const DEFAULT_WEB_TTL_MINUTES: u64 = 30;
 pub const MAX_WEB_TTL_MINUTES: u64 = 1_440;
 const MAX_ANSWER_BODY_BYTES: usize = 8 * 1024;
 const MAX_DEVICE_UPLOAD_FILENAME_BYTES: usize = 255;
-const DEVICE_UPLOAD_TTL: Duration = Duration::from_secs(15 * 60);
 pub const MAX_DEVICE_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Paramètres explicites du serveur de quiz.
@@ -60,7 +58,7 @@ pub struct WebQuizOptions {
 
 impl Default for WebQuizOptions {
     fn default() -> Self {
-        Self { lan: false, ttl_minutes: DEFAULT_WEB_TTL_MINUTES }
+        Self { lan: false, ttl_minutes: nemo_config::defaults().web_quiz.ttl_minutes }
     }
 }
 
@@ -118,12 +116,24 @@ pub fn run_quiz_web(
                     "session": session_reference,
                 })
             );
-            eprintln!("QR code du quiz web :\n{qr}");
+            match qr {
+                Some(qr) => eprintln!("QR code du quiz web :\n{qr}"),
+                None => eprintln!(
+                    "Terminal trop étroit pour afficher le QR ; agrandis la fenêtre ou ouvre l'adresse ci-dessus."
+                ),
+            }
         } else {
             println!("Quiz web Nemo — session {session_reference}");
             println!("Adresse : {}", server.access_url());
             println!("Expiration : {} minute(s)", options.ttl_minutes);
-            println!("Scanne ce QR code avec l'iPhone ou ouvre l'adresse ci-dessus :\n{qr}");
+            match qr {
+                Some(qr) => println!(
+                    "Scanne ce QR code avec l'iPhone ou ouvre l'adresse ci-dessus :\n{qr}"
+                ),
+                None => println!(
+                    "Terminal trop étroit pour afficher le QR ; agrandis la fenêtre ou ouvre l'adresse ci-dessus."
+                ),
+            }
             println!("Le serveur s'arrête à la fin du quiz, à l'expiration ou avec Ctrl+C.");
         }
         server.serve().await
@@ -199,9 +209,11 @@ pub fn receive_file_over_lan(
         .build()
         .map_err(|error| WebUploadError::Runtime(error.to_string()))?;
     let staging_directory_for_server = staging_directory.clone();
+    let upload_ttl = Duration::from_secs(nemo_config::defaults().web_quiz.device_upload_ttl_seconds);
 
     let original_name = runtime.block_on(async move {
-        let mut server = BoundDeviceUpload::bind(&staging_directory_for_server, transport).await?;
+        let mut server =
+            BoundDeviceUpload::bind(&staging_directory_for_server, transport, upload_ttl).await?;
         let mut tunnel: Option<Child> = None;
         if transport == DeviceUploadTransport::CloudflareQuickTunnel {
             let port = server.listener.local_addr()?.port();
@@ -220,11 +232,16 @@ pub fn receive_file_over_lan(
             eprintln!("{}", serde_json::json!({
                 "event": "device_upload_waiting",
                 "url": server.access_url(),
-                "expires_in_seconds": DEVICE_UPLOAD_TTL.as_secs(),
+                "expires_in_seconds": upload_ttl.as_secs(),
                 "max_bytes": MAX_DEVICE_UPLOAD_BYTES,
                 "transport": if transport == DeviceUploadTransport::CloudflareQuickTunnel { "cloudflare_quick_tunnel" } else { "lan" },
             }));
-            eprintln!("QR code d'import temporaire :\n{qr}");
+            match qr {
+                Some(qr) => eprintln!("QR code d'import temporaire :\n{qr}"),
+                None => eprintln!(
+                    "Terminal trop étroit pour afficher le QR ; agrandis la fenêtre ou ouvre l'adresse ci-dessus."
+                ),
+            }
         } else {
             println!("Import depuis un appareil");
             if transport == DeviceUploadTransport::CloudflareQuickTunnel {
@@ -233,8 +250,18 @@ pub fn receive_file_over_lan(
                 println!("Ouvre ce lien sur le téléphone ou l'ordinateur du même réseau :");
             }
             println!("{}", server.access_url());
-            println!("Scanne le QR code. Sélectionne un seul fichier (maximum 512 Mio) :\n{qr}");
-            println!("Le serveur s'arrêtera dès que le transfert sera terminé, ou dans 15 minutes.");
+            match qr {
+                Some(qr) => println!(
+                    "Scanne le QR code. Sélectionne un seul fichier (maximum 512 Mio) :\n{qr}"
+                ),
+                None => println!(
+                    "Terminal trop étroit pour afficher le QR ; agrandis la fenêtre ou ouvre l'adresse ci-dessus."
+                ),
+            }
+            println!(
+                "Le serveur s'arrêtera dès que le transfert sera terminé, ou dans {} minute(s).",
+                upload_ttl.as_secs() / 60
+            );
         }
         let result = server.serve().await;
         if let Some(mut child) = tunnel.take() {
@@ -334,6 +361,7 @@ impl BoundDeviceUpload {
     async fn bind(
         staging_directory: &Path,
         transport: DeviceUploadTransport,
+        ttl: Duration,
     ) -> Result<Self, WebUploadError> {
         let advertised_ip = if transport == DeviceUploadTransport::CloudflareQuickTunnel {
             Ipv4Addr::LOCALHOST
@@ -344,7 +372,7 @@ impl BoundDeviceUpload {
         let port = listener.local_addr()?.port();
         let token = Uuid::new_v4().to_string();
         let access_url = format!("http://{advertised_ip}:{port}/#token={token}");
-        let expires_at = Instant::now() + DEVICE_UPLOAD_TTL;
+        let expires_at = Instant::now() + ttl;
         let (shutdown_sender, shutdown_receiver) = watch::channel(false);
         let state = Arc::new(DeviceUploadState {
             token,
@@ -1033,16 +1061,61 @@ fn detect_lan_ipv4() -> io::Result<Ipv4Addr> {
     }
 }
 
-fn render_qr(url: &str) -> Result<String, WebQuizError> {
-    let terminal_width =
-        std::env::var("COLUMNS").ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(80);
+const QR_QUIET_ZONE_MODULES: usize = 4;
+
+fn render_qr(url: &str) -> Result<Option<String>, WebQuizError> {
+    let terminal_width = terminal_size::terminal_size()
+        .map(|(terminal_size::Width(width), _)| usize::from(width))
+        .filter(|width| *width > 0)
+        .or_else(|| {
+            std::env::var("COLUMNS")
+                .ok()
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|width| *width > 0)
+        })
+        .unwrap_or(80);
     render_qr_for_width(url, terminal_width)
 }
 
-fn render_qr_for_width(url: &str, terminal_width: usize) -> Result<String, WebQuizError> {
+fn render_qr_for_width(
+    url: &str,
+    terminal_width: usize,
+) -> Result<Option<String>, WebQuizError> {
     let code = QrCode::new(url.as_bytes()).map_err(|error| WebQuizError::Qr(error.to_string()))?;
-    let horizontal_modules = if terminal_width >= 100 { 2 } else { 1 };
-    Ok(code.render::<char>().quiet_zone(true).module_dimensions(horizontal_modules, 1).build())
+    let matrix_width = code.width() + QR_QUIET_ZONE_MODULES * 2;
+    if terminal_width < matrix_width {
+        return Ok(None);
+    }
+    if terminal_width >= matrix_width.saturating_mul(2) {
+        return Ok(Some(
+            code.render::<char>().quiet_zone(true).module_dimensions(2, 1).build(),
+        ));
+    }
+
+    let mut rendered = String::new();
+    for y in (0..matrix_width).step_by(2) {
+        for x in 0..matrix_width {
+            let top = qr_module_is_dark(&code, x, y);
+            let bottom = y + 1 < matrix_width && qr_module_is_dark(&code, x, y + 1);
+            rendered.push(match (top, bottom) {
+                (true, true) => '█',
+                (true, false) => '▀',
+                (false, true) => '▄',
+                (false, false) => ' ',
+            });
+        }
+        rendered.push('\n');
+    }
+    Ok(Some(rendered))
+}
+
+fn qr_module_is_dark(code: &QrCode, x: usize, y: usize) -> bool {
+    if x < QR_QUIET_ZONE_MODULES || y < QR_QUIET_ZONE_MODULES {
+        return false;
+    }
+    let x = x - QR_QUIET_ZONE_MODULES;
+    let y = y - QR_QUIET_ZONE_MODULES;
+    x < code.width() && y < code.width() && code[(x, y)] == Color::Dark
 }
 
 #[cfg(test)]
@@ -1425,7 +1498,10 @@ mod tests {
 
     #[test]
     fn ttl_is_bounded_and_zero_is_rejected() -> Result<(), WebQuizError> {
-        assert_eq!(WebQuizOptions::default().validate()?.as_secs(), DEFAULT_WEB_TTL_MINUTES * 60);
+        assert_eq!(
+            WebQuizOptions::default().validate()?.as_secs(),
+            nemo_config::defaults().web_quiz.ttl_minutes * 60
+        );
         assert!(WebQuizOptions { lan: false, ttl_minutes: 0 }.validate().is_err());
         assert!(
             WebQuizOptions { lan: false, ttl_minutes: MAX_WEB_TTL_MINUTES + 1 }.validate().is_err()
@@ -1818,8 +1894,14 @@ mod tests {
     fn qr_renderer_returns_a_consistent_terminal_matrix_for_the_access_url()
     -> Result<(), Box<dyn Error>> {
         let url = "http://192.168.1.42:43127/#token=01234567-89ab-cdef-0123-456789abcdef";
-        let compact = render_qr_for_width(url, 48)?;
-        let wide = render_qr_for_width(url, 120)?;
+        let matrix_width = QrCode::new(url.as_bytes())?.width() + QR_QUIET_ZONE_MODULES * 2;
+        let compact = render_qr_for_width(url, matrix_width)?.ok_or_else(|| {
+            io::Error::other("QR compact absent malgré une largeur de terminal suffisante")
+        })?;
+        let wide = render_qr_for_width(url, matrix_width * 2)?.ok_or_else(|| {
+            io::Error::other("QR large absent malgré une largeur de terminal suffisante")
+        })?;
+        assert!(render_qr_for_width(url, matrix_width - 1)?.is_none());
         let compact_rows = compact.lines().collect::<Vec<_>>();
         let wide_rows = wide.lines().collect::<Vec<_>>();
         let compact_widths =
@@ -1842,6 +1924,15 @@ mod tests {
         assert!(
             wide_widths.iter().max().copied().unwrap_or(0)
                 > compact_widths.iter().max().copied().unwrap_or(0)
+        );
+        assert_eq!(
+            compact_widths.iter().next().copied(),
+            Some(matrix_width),
+            "le QR compact utilise un module par colonne de terminal"
+        );
+        assert!(
+            compact_rows.len() < wide_rows.len(),
+            "le QR compact encode deux lignes de modules par ligne de terminal"
         );
         Ok(())
     }

@@ -1,6 +1,170 @@
 {
-  "digest.detail_level": "detailed",
-  "question_generation.max_questions": "50",
-  "quiz.count": "5",
-  "quiz.repeat_after_days": "0"
+  "schema_version": 1,
+  "app": {
+    "timezone": "Africa/Porto-Novo"
+  },
+  "cli": {
+    "find_limit": 10,
+    "history_log_limit": 20,
+    "jobs_list_limit": 20,
+    "digest_runs_limit": 20,
+    "quiz_sessions_limit": 20,
+    "question_list_limit": 50,
+    "review_history_limit": 10,
+    "audio_enhancement": "speech",
+    "pdf_build_format": "pdf",
+    "pdf_build_profile": "understanding",
+    "pdf_detail_level": "standard",
+    "transcript_format": "text",
+    "quiz_mode": "deterministic"
+  },
+  "user_defaults": {
+    "digest.detail_level": "detailed",
+    "question_generation.max_questions": "50",
+    "quiz.count": "5",
+    "quiz.repeat_after_days": "0"
+  },
+  "quiz": {
+    "count": 5,
+    "repeat_after_days": 0
+  },
+  "audio": {
+    "probe_timeout_seconds": 30,
+    "normalization_timeout_seconds": 7200,
+    "normalization": {
+      "sample_rate_hz": 16000,
+      "channels": 1,
+      "enhancement": "speech"
+    },
+    "ffmpeg_program": "ffmpeg",
+    "ffprobe_program": "ffprobe"
+  },
+  "transcription": {
+    "language": "auto",
+    "threads": 4,
+    "timeout_seconds": 21600,
+    "program": "whisper-cli"
+  },
+  "document_extraction": {
+    "ocr": false,
+    "ocr_languages": "fra+eng"
+  },
+  "web_quiz": {
+    "ttl_minutes": 30,
+    "device_upload_ttl_seconds": 900
+  },
+  "llm": {
+    "base_urls": {
+      "anthropic": "https://api.anthropic.com",
+      "gemini": "https://generativelanguage.googleapis.com/v1beta",
+      "openai": "https://api.openai.com/v1",
+      "openai_compatible": "https://api.openai.com/v1",
+      "ollama": "http://127.0.0.1:11434",
+      "llama_cpp": "http://127.0.0.1:8080"
+    },
+    "runtime": {
+      "max_requests_per_minute": null,
+      "max_tokens_per_minute": null,
+      "max_concurrent_requests": 1,
+      "cooldown_base_seconds": 30,
+      "cooldown_max_seconds": 300
+    },
+    "tokenizer": {
+      "backend": "provider_estimate",
+      "encoding": null,
+      "tokenizer_file": null,
+      "revision": null,
+      "sha256": null,
+      "counting_scope": "text_only",
+      "allow_estimator_fallback": true,
+      "uncertainty_percent": 20
+    },
+    "request_accounting": {
+      "fixed_overhead_tokens": 0,
+      "per_message_overhead_tokens": 0,
+      "per_tool_overhead_tokens": 0,
+      "multimodal_accounting": "provider_reported"
+    },
+    "output_estimation": {
+      "single_shot_output_percent": 50,
+      "map_output_percent": 20,
+      "reduce_output_percent": 35,
+      "expected_output_percent_of_input": 25,
+      "map_overlap_percent": 3,
+      "output_escalation_multiplier": 2,
+      "reduce_group_shrink_percent": 25
+    },
+    "model_contract": {
+      "schema_version": 1,
+      "context_accounting": "shared_window",
+      "context_utilization_percent": 85,
+      "output_utilization_percent": 85,
+      "max_estimation_error_percent": 20,
+      "context_safety_reserve_tokens": 0,
+      "output_safety_reserve_tokens": 0
+    },
+    "digest_budget": {
+      "context_overhead_divisor": 256,
+      "single_shot_input_context_divisor": 8,
+      "single_shot_output_capacity_divisor": 2,
+      "single_shot_output_compression_divisor": 4,
+      "map_input_context_divisor": 32,
+      "map_overlap_divisor": 16,
+      "map_output_capacity_divisor": 16,
+      "reduce_input_context_divisor": 4,
+      "reduce_output_capacity_divisor": 4,
+      "reduce_output_group_balance_divisor": 2,
+      "reduce_fan_in_divisor": 2,
+      "output_escalation_multiplier": 2,
+      "tokens_per_byte_numerator": 1,
+      "tokens_per_byte_denominator": 3
+    },
+    "retry": {
+      "max_attempts": 3,
+      "base_delay_ms": 500,
+      "max_delay_ms": 8000,
+      "max_retry_after_seconds": 60,
+      "jitter_percent": 20
+    },
+    "generation": {
+      "timeout_seconds": 120,
+      "temperature": 0.2
+    }
+  },
+  "pdf": {
+    "theme": {
+      "name": "default",
+      "version": 1,
+      "page": {
+        "size": "a4",
+        "orientation": "portrait",
+        "margin_top": "20mm",
+        "margin_bottom": "18mm",
+        "margin_left": "17mm",
+        "margin_right": "17mm"
+      },
+      "typography": {
+        "body_font": "Libertinus Serif",
+        "heading_font": "Libertinus Sans",
+        "body_size": "10.5pt",
+        "heading_size": "16pt",
+        "line_spacing": 1.25,
+        "paragraph_spacing": "5pt"
+      },
+      "colors": {
+        "text": "#20242A",
+        "accent": "#245A8D",
+        "border": "#CCD4DC",
+        "card": "#F5F7F9"
+      },
+      "element_defaults": {
+        "layout": "auto",
+        "columns": 1,
+        "spacing": "8pt"
+      }
+    }
+  },
+  "processing": {
+    "max_job_attempts": 3
+  }
 }

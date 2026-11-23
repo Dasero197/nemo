@@ -280,7 +280,7 @@ struct FindArgs {
     /// Termes à rechercher (tous les termes doivent correspondre).
     query: String,
     /// Nombre maximal de résultats (1 à 100).
-    #[arg(long, default_value_t = 10)]
+    #[arg(long, default_value_t = nemo_config::defaults().cli.find_limit)]
     limit: usize,
 }
 
@@ -296,7 +296,7 @@ struct JobsListArgs {
     #[arg(long)]
     state: Option<JobState>,
     /// Nombre maximal de jobs (1 à 100).
-    #[arg(long, default_value_t = 20)]
+    #[arg(long, default_value_t = nemo_config::defaults().cli.jobs_list_limit)]
     limit: usize,
 }
 
@@ -334,7 +334,7 @@ enum AudioCommand {
     Normalize {
         reference: String,
         /// Chaîne déterministe appliquée avant la conversion mono 16 kHz.
-        #[arg(long, value_enum, default_value = "speech")]
+        #[arg(long, value_enum, default_value = nemo_config::defaults().cli.audio_enhancement.as_str())]
         enhance: AudioEnhancementArg,
         /// Ouvre la dérivation produite avec l'application système.
         #[arg(long)]
@@ -373,7 +373,7 @@ struct ExtractArgs {
     /// Désactive l'OCR même si un default l'active.
     #[arg(long)]
     no_ocr: bool,
-    /// Langues Tesseract ; sinon default puis fra+eng.
+    /// Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json.
     #[arg(long)]
     ocr_languages: Option<String>,
     /// Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé.
@@ -388,11 +388,14 @@ struct ExtractArgs {
 struct PdfBuildArgs {
     /// Référence d'une séance ; sinon contexte courant ou séance unique du contexte.
     session: Option<String>,
+    /// Référence d'un cours, requise avec --list-builds.
+    #[arg(long, requires = "list_builds")]
+    course: Option<String>,
     /// Format demandé : pdf pour compiler, typst pour écrire la source.
-    #[arg(long, value_enum, default_value = "pdf")]
+    #[arg(long, value_enum, default_value = nemo_config::defaults().cli.pdf_build_format.as_str())]
     format: PdfBuildFormat,
     /// Profil pédagogique ; défaut : understanding.
-    #[arg(long, value_enum, default_value = "understanding")]
+    #[arg(long, value_enum, default_value = nemo_config::defaults().cli.pdf_build_profile.as_str())]
     profile: PdfBuildProfile,
     /// Catégories à inclure à la place du profil.
     #[arg(long, conflicts_with = "exclude")]
@@ -401,15 +404,18 @@ struct PdfBuildArgs {
     #[arg(long, conflicts_with = "include")]
     exclude: Option<String>,
     /// Variante de contenu à sélectionner sans modifier le contenu canonique.
-    #[arg(long, value_enum, default_value = "standard")]
+    #[arg(long, value_enum, default_value = nemo_config::defaults().cli.pdf_detail_level.as_str())]
     detail_level: PdfBuildDetailLevel,
     /// Affiche le catalogue dynamique sans lancer de rendu.
     #[arg(long)]
     list_elements: bool,
+    /// Liste les fichiers déjà construits et enregistrés pour un cours.
+    #[arg(long)]
+    list_builds: bool,
     /// Ouvre le fichier produit avec l'application système associée.
     #[arg(long)]
     open: bool,
-    /// Écrit un nouveau fichier de sortie ; sans cette option, le PDF utilise un nom Nemo unique.
+    /// Écrit un nouveau fichier de sortie ; sans cette option, un nom Nemo unique est choisi.
     #[arg(long, requires = "format")]
     output: Option<PathBuf>,
     /// Thème personnalisé installé via `nemo pdf theme init`.
@@ -419,6 +425,28 @@ struct PdfBuildArgs {
     #[arg(long, requires = "format", conflicts_with = "theme")]
     theme_file: Option<PathBuf>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PdfBuildCatalogRecord {
+    schema_version: u32,
+    artifact_kind: String,
+    course_id: String,
+    course_title: String,
+    session_id: String,
+    session_title: String,
+    format: String,
+    output_path: String,
+    manifest_path: Option<String>,
+    digest_run_reference: String,
+    review_revision: u64,
+    profile: String,
+    detail_level: String,
+    generated_at: String,
+}
+
+const PDF_BUILD_CATALOG_DIRECTORY: &str = ".nemo/exports/builds";
+const MAX_PDF_BUILD_RECORD_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Subcommand)]
 enum PdfCommand {
@@ -524,7 +552,7 @@ struct TranscriptShowArgs {
     /// Référence courte ou complète du run Whisper (ancienne syntaxe job run).
     legacy_run_reference: Option<String>,
     /// Format d'affichage ou d'export.
-    #[arg(long, value_enum, default_value = "text")]
+    #[arg(long, value_enum, default_value = nemo_config::defaults().cli.transcript_format.as_str())]
     format: TranscriptFormat,
     /// Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé.
     #[arg(long)]
@@ -589,7 +617,7 @@ struct DigestEstimateArgs {
 enum DigestRunsCommand {
     /// Liste les derniers runs Map-Reduce reprenables ou nécessitant une vérification.
     List {
-        #[arg(long, default_value_t = 20)]
+        #[arg(long, default_value_t = nemo_config::defaults().cli.digest_runs_limit)]
         limit: usize,
     },
     /// Affiche les budgets d'un run existant.
@@ -619,7 +647,7 @@ struct DigestPrepareArgs {
     /// Désactive l'OCR même si un default l'active.
     #[arg(long)]
     no_ocr: bool,
-    /// Langues Tesseract ; sinon default puis fra+eng.
+    /// Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json.
     #[arg(long)]
     ocr_languages: Option<String>,
     /// Exclut une ressource liée à la séance ; option répétable.
@@ -796,7 +824,7 @@ struct QuizArgs {
     #[arg(long = "topic", action = clap::ArgAction::Append)]
     topics: Vec<String>,
     /// Mode du moteur de composition (seul le mode déterministe est disponible ici).
-    #[arg(long, value_enum, default_value = "deterministic")]
+    #[arg(long, value_enum, default_value = nemo_config::defaults().cli.quiz_mode.as_str())]
     mode: QuizMode,
     /// Nombre de questions souhaité (1 à 100) ; défaut global Nemo.
     #[arg(long)]
@@ -821,7 +849,7 @@ enum QuizCommand {
     Sessions {
         #[arg(long)]
         course: Option<String>,
-        #[arg(long, default_value_t = 20)]
+        #[arg(long, default_value_t = nemo_config::defaults().cli.quiz_sessions_limit)]
         limit: usize,
     },
     /// Exporte les questions actives approuvées au format Anki TSV.
@@ -832,7 +860,7 @@ enum QuizCommand {
         #[arg(long)]
         lan: bool,
         /// Durée de validité du serveur et du jeton (1 à 1440 minutes).
-        #[arg(long, default_value_t = nemo_web::DEFAULT_WEB_TTL_MINUTES)]
+        #[arg(long, default_value_t = nemo_config::defaults().web_quiz.ttl_minutes)]
         ttl: u64,
     },
 }
@@ -911,7 +939,7 @@ struct QuestionListArgs {
     #[arg(long)]
     state: Option<String>,
     /// Nombre maximal de questions (1 à 500).
-    #[arg(long, default_value_t = 50)]
+    #[arg(long, default_value_t = nemo_config::defaults().cli.question_list_limit)]
     limit: usize,
 }
 
@@ -986,7 +1014,7 @@ enum IterCommand {
     /// Consulte les dernières itérations, réponses et corrections humaines.
     History {
         /// Nombre maximal d'itérations à afficher (1 à 100).
-        #[arg(long, default_value_t = 10)]
+        #[arg(long, default_value_t = nemo_config::defaults().cli.review_history_limit)]
         limit: usize,
     },
     /// Reprend l'itération suspendue à sa position sauvegardée.
@@ -1093,7 +1121,7 @@ enum ProviderConfigCommand {
         #[arg(long)]
         api_key_env: Option<String>,
         /// Délai maximal en secondes (1 à 600).
-        #[arg(long, default_value_t = 120)]
+        #[arg(long, default_value_t = nemo_config::defaults().llm.generation.timeout_seconds)]
         timeout_seconds: u64,
         /// Taille de contexte maximale déclarée pour ce modèle.
         #[arg(long)]
@@ -1102,7 +1130,7 @@ enum ProviderConfigCommand {
         #[arg(long)]
         max_supported_output_tokens: Option<u32>,
         /// Température (0 à 2).
-        #[arg(long, default_value_t = 0.2)]
+        #[arg(long, default_value_t = nemo_config::defaults().llm.generation.temperature)]
         temperature: f32,
         /// Définit ce profil comme fournisseur par défaut.
         #[arg(long)]
@@ -1444,6 +1472,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<ExitCode> {
+    nemo_config::initialize().context("chargement des valeurs par défaut de Nemo")?;
     let cli = Cli::parse();
     let filter = if cli.quiet { "warn" } else { "info" };
     let _subscriber_result = tracing_subscriber::fmt()
@@ -2221,9 +2250,8 @@ fn run() -> Result<ExitCode> {
                             );
                         };
                         let options = AudioNormalizationOptions {
-                            sample_rate_hz: 16_000,
-                            channels: 1,
                             enhancement: enhance.into(),
+                            ..AudioNormalizationOptions::default()
                         };
                         let result = app.normalize_audio_with_options_and_progress(
                             &reference,
@@ -2245,12 +2273,12 @@ fn run() -> Result<ExitCode> {
                         args.ocr,
                         args.no_ocr,
                         defaults.values.get("extract.ocr").map(String::as_str),
-                        false,
+                        nemo_config::defaults().document_extraction.ocr,
                     )?;
                     let requested_languages = args
                         .ocr_languages
                         .or_else(|| defaults.values.get("extract.ocr_languages").cloned())
-                        .unwrap_or_else(|| "fra+eng".to_owned());
+                        .unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr_languages.clone());
                     let languages = validate_ocr_languages(&requested_languages)?;
                     let result = app.extract_pdf(&args.reference, ocr, languages)?;
                     let extraction = &result.extraction;
@@ -2365,6 +2393,55 @@ fn run() -> Result<ExitCode> {
                     }
                 }
                 Command::Build(args) => {
+                    if args.list_builds {
+                        if args.session.is_some()
+                            || args.open
+                            || args.list_elements
+                            || args.output.is_some()
+                            || args.theme.is_some()
+                            || args.theme_file.is_some()
+                            || args.include.is_some()
+                            || args.exclude.is_some()
+                        {
+                            bail!(
+                                "--list-builds s'utilise seul, avec --course et éventuellement --json"
+                            );
+                        }
+                        let course_reference = args
+                            .course
+                            .as_deref()
+                            .context("--course est requis avec --list-builds")?;
+                        let course = app.show_course(course_reference)?;
+                        let records = list_pdf_builds(&app, &course.id.to_string())?;
+                        if cli.json {
+                            let builds = records
+                                .iter()
+                                .map(|record| {
+                                    let mut value = serde_json::to_value(record)?;
+                                    value["available"] = serde_json::Value::Bool(
+                                        build_file_exists(&record.output_path)?,
+                                    );
+                                    value["open_command"] = serde_json::Value::String(
+                                        open_command(Path::new(&record.output_path)),
+                                    );
+                                    Ok(value)
+                                })
+                                .collect::<Result<Vec<_>>>()?;
+                            emit(
+                                true,
+                                &serde_json::json!({
+                                    "status": "builds_listed",
+                                    "course_id": course.id.to_string(),
+                                    "course_title": course.name,
+                                    "count": builds.len(),
+                                    "builds": builds,
+                                }),
+                            )?;
+                        } else {
+                            print_pdf_builds(&course.name, &records)?;
+                        }
+                        return Ok(ExitCode::SUCCESS);
+                    }
                     if args.open && args.list_elements {
                         bail!("--open ne s'utilise pas avec --list-elements");
                     }
@@ -2453,15 +2530,49 @@ fn run() -> Result<ExitCode> {
                                     &session.id.to_string(),
                                     &options,
                                 )?;
-                                let output_path = args.output.clone().unwrap_or_else(|| {
-                                    PathBuf::from(format!("nemo-{}.pdf", session.id.short_ref()))
-                                });
+                                let output_path = match args.output.clone() {
+                                    Some(path) => path,
+                                    None => {
+                                        let timestamp = SystemTime::now()
+                                            .duration_since(UNIX_EPOCH)
+                                            .context("horloge système antérieure à l'époque Unix")?
+                                            .as_nanos();
+                                        PathBuf::from(format!(
+                                            "nemo-{}-r{}-{timestamp}.pdf",
+                                            session.id.short_ref(),
+                                            document.metadata.review_revision
+                                        ))
+                                    }
+                                };
                                 let manifest_path = pdf_export::compile_pdf_document(
                                     &document,
                                     &theme,
                                     theme_bundle.as_ref(),
                                     &output_path,
                                 )?;
+                                let output_path =
+                                    fs::canonicalize(&output_path).with_context(|| {
+                                        format!(
+                                            "résolution du PDF construit {}",
+                                            output_path.display()
+                                        )
+                                    })?;
+                                let manifest_path =
+                                    fs::canonicalize(&manifest_path).with_context(|| {
+                                        format!(
+                                            "résolution du manifeste PDF {}",
+                                            manifest_path.display()
+                                        )
+                                    })?;
+                                let build_record_path = record_pdf_build(
+                                    &app,
+                                    &session,
+                                    &document,
+                                    "pdf",
+                                    &output_path,
+                                    Some(&manifest_path),
+                                )?;
+                                let open_command = open_command(&output_path);
                                 if args.open {
                                     open_in_system_app(&output_path)?;
                                 }
@@ -2477,6 +2588,8 @@ fn run() -> Result<ExitCode> {
                                     "detail_level": detail_level,
                                     "selected_categories": document.selected_categories.iter().map(|category| category.as_str()).collect::<Vec<_>>(),
                                     "theme": theme.theme.name,
+                                    "open_command": open_command,
+                                    "catalog_record": build_record_path.display().to_string(),
                                 });
                                 if args.open {
                                     output["opened"] = serde_json::Value::Bool(true);
@@ -2486,6 +2599,8 @@ fn run() -> Result<ExitCode> {
                                 } else {
                                     println!("PDF créé : {}", output_path.display());
                                     println!("Manifeste : {}", manifest_path.display());
+                                    println!("Ouvrir : {open_command}");
+                                    println!("Catalogue : {}", build_record_path.display());
                                     if args.open {
                                         println!("Ouvert dans l'application système.");
                                     }
@@ -2524,8 +2639,23 @@ fn run() -> Result<ExitCode> {
                                 .build_digest_export_document(&session.id.to_string(), &options)?;
                             let source = render_typst_source(&document, &theme)?;
                             write_new_export(output_path, source.as_bytes())?;
+                            let output_path = fs::canonicalize(output_path).with_context(|| {
+                                format!(
+                                    "résolution de la source Typst construite {}",
+                                    output_path.display()
+                                )
+                            })?;
+                            let build_record_path = record_pdf_build(
+                                &app,
+                                &session,
+                                &document,
+                                "typst",
+                                &output_path,
+                                None,
+                            )?;
+                            let open_command = open_command(&output_path);
                             if args.open {
-                                open_in_system_app(output_path)?;
+                                open_in_system_app(&output_path)?;
                             }
                             let mut output = serde_json::json!({
                                 "status": "typst_source_created",
@@ -2538,6 +2668,8 @@ fn run() -> Result<ExitCode> {
                                 "detail_level": detail_level,
                                 "selected_categories": document.selected_categories.iter().map(|category| category.as_str()).collect::<Vec<_>>(),
                                 "theme": theme.theme.name,
+                                "open_command": open_command,
+                                "catalog_record": build_record_path.display().to_string(),
                             });
                             if args.open {
                                 output["opened"] = serde_json::Value::Bool(true);
@@ -2546,6 +2678,8 @@ fn run() -> Result<ExitCode> {
                                 emit(true, &output)?;
                             } else {
                                 println!("Source Typst créé : {}", output_path.display());
+                                println!("Ouvrir : {open_command}");
+                                println!("Catalogue : {}", build_record_path.display());
                                 if args.open {
                                     println!("Ouverte dans l'application système.");
                                 }
@@ -2568,7 +2702,7 @@ fn run() -> Result<ExitCode> {
                     let language = args
                         .language
                         .or_else(|| defaults.values.get("transcription.language").cloned())
-                        .unwrap_or_else(|| "auto".to_owned());
+                        .unwrap_or_else(|| nemo_config::defaults().transcription.language.clone());
                     let threads = args
                         .threads
                         .or_else(|| {
@@ -2577,7 +2711,7 @@ fn run() -> Result<ExitCode> {
                                 .get("transcription.threads")
                                 .and_then(|value| value.parse::<usize>().ok())
                         })
-                        .unwrap_or(4);
+                        .unwrap_or(nemo_config::defaults().transcription.threads);
                     if !(1..=64).contains(&threads) {
                         anyhow::bail!("le nombre de threads doit être compris entre 1 et 64");
                     }
@@ -2625,12 +2759,12 @@ fn run() -> Result<ExitCode> {
                         args.ocr,
                         args.no_ocr,
                         defaults.values.get("extract.ocr").map(String::as_str),
-                        false,
+                        nemo_config::defaults().document_extraction.ocr,
                     )?;
                     let requested_languages = args
                         .ocr_languages
                         .or_else(|| defaults.values.get("extract.ocr_languages").cloned())
-                        .unwrap_or_else(|| "fra+eng".to_owned());
+                        .unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr_languages.clone());
                     let languages = validate_ocr_languages(&requested_languages)?;
                     let session_reference = session.id.to_string();
                     let packet = app.prepare_digest_context(
@@ -3615,25 +3749,69 @@ fn run() -> Result<ExitCode> {
                                 &available,
                             )
                             .context("impossible de choisir le fournisseur pour les questions")?;
-                        let mut profile =
+                        let stored_profile =
                             registry.get(&selected.value).cloned().with_context(|| {
                                 format!("profil fournisseur `{}` introuvable", selected.value)
                             })?;
+                        let mut profile = stored_profile.clone();
                         apply_digest_profile_defaults(
                             &mut profile,
                             args.model.as_deref(),
                             &defaults,
                         )?;
-                        let provider = ProviderAdapter::from_profile(
-                            profile.clone(),
-                            &KeyringCredentialResolver,
+                        if !stored_profile.fallback_profiles.is_empty()
+                            && profile.model != stored_profile.model
+                        {
+                            bail!(
+                                "le modèle a été remplacé pour cette génération, mais la chaîne fallback est liée aux limites de contexte du modèle enregistré ; modifie le profil avec `nemo config providers add` avant d'utiliser un autre modèle"
+                            );
+                        }
+                        let route_profiles = registry.fallback_chain(&profile.id).context(
+                            "impossible de résoudre la chaîne fallback pour les questions",
                         )?;
+                        let provider_owner: Box<dyn LlmProvider> = if route_profiles.len() == 1 {
+                            Box::new(ProviderAdapter::from_profile(
+                                profile.clone(),
+                                &KeyringCredentialResolver,
+                            )?)
+                        } else {
+                            let mut routes = Vec::with_capacity(route_profiles.len());
+                            for route_profile in route_profiles {
+                                let mut route_profile = if route_profile.id == profile.id {
+                                    profile.clone()
+                                } else {
+                                    route_profile
+                                };
+                                if route_profile.id != profile.id {
+                                    apply_digest_non_model_defaults(&mut route_profile, &defaults)
+                                        .context(
+                                            "application des paramètres digest au profil fallback",
+                                        )?;
+                                }
+                                match ProviderAdapter::from_profile(
+                                    route_profile.clone(),
+                                    &KeyringCredentialResolver,
+                                ) {
+                                    Ok(adapter) => routes.push(ProviderRoute::available(
+                                        route_profile,
+                                        Box::new(adapter),
+                                    )?),
+                                    Err(_) => {
+                                        routes.push(ProviderRoute::unavailable(route_profile)?);
+                                    }
+                                }
+                            }
+                            Box::new(FallbackProvider::new_with_runtime_manager(
+                                routes,
+                                ProviderRuntimeManager::global(),
+                            )?)
+                        };
                         let outcome = app.generate_question_drafts_for_digest(
                             &args.run,
                             &args.topics,
                             max_questions,
                             &profile,
-                            &provider,
+                            provider_owner.as_ref(),
                         )?;
                         if cli.json {
                             emit(true, &outcome)?;
@@ -5916,6 +6094,171 @@ fn print_pdf_export_catalog(
     }
 }
 
+fn record_pdf_build(
+    app: &NemoApp,
+    session: &nemo_domain::Session,
+    document: &nemo_export::ApprovedDigestDocument,
+    format: &str,
+    output_path: &Path,
+    manifest_path: Option<&Path>,
+) -> Result<PathBuf> {
+    let output_path = fs::canonicalize(output_path)
+        .with_context(|| format!("résolution du fichier construit {}", output_path.display()))?;
+    let manifest_path = manifest_path
+        .map(fs::canonicalize)
+        .transpose()
+        .with_context(|| "résolution du manifeste PDF construit")?;
+    let course_title = document
+        .metadata
+        .course_title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty())
+        .context("le document construit ne contient pas de titre de cours")?;
+    let record = PdfBuildCatalogRecord {
+        schema_version: 1,
+        artifact_kind: "nemo_build".to_owned(),
+        course_id: session.course_id.to_string(),
+        course_title: course_title.to_owned(),
+        session_id: session.id.to_string(),
+        session_title: document
+            .metadata
+            .session_title
+            .clone()
+            .unwrap_or_else(|| session.title.clone()),
+        format: format.to_owned(),
+        output_path: output_path.display().to_string(),
+        manifest_path: manifest_path.map(|path| path.display().to_string()),
+        digest_run_reference: document.metadata.digest_run_ref.clone(),
+        review_revision: document.metadata.review_revision,
+        profile: document.profile.as_str().to_owned(),
+        detail_level: match document.detail_level {
+            DetailLevel::Compact => "compact",
+            DetailLevel::Standard => "standard",
+            DetailLevel::Detailed => "detailed",
+        }
+        .to_owned(),
+        generated_at: Utc::now().to_rfc3339(),
+    };
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("horloge système antérieure à l'époque Unix")?
+        .as_nanos();
+    let course_directory = PathBuf::from(PDF_BUILD_CATALOG_DIRECTORY).join(&record.course_id);
+    app.vault().ensure_directory(&course_directory)?;
+    let record_path = course_directory.join(format!("{}-{timestamp}.json", session.id.short_ref()));
+    let bytes =
+        serde_json::to_vec_pretty(&record).context("sérialisation du catalogue de builds")?;
+    app.vault()
+        .write_atomic(&record_path, &bytes)
+        .with_context(|| format!("enregistrement du build dans {}", record_path.display()))?;
+    Ok(record_path)
+}
+
+fn list_pdf_builds(app: &NemoApp, course_id: &str) -> Result<Vec<PdfBuildCatalogRecord>> {
+    let relative_directory = PathBuf::from(PDF_BUILD_CATALOG_DIRECTORY).join(course_id);
+    let directory = app.vault().resolve_relative(&relative_directory)?;
+    let metadata = match fs::symlink_metadata(&directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("lecture du catalogue {}", directory.display()));
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        bail!("le catalogue de builds doit être un dossier régulier : {}", directory.display());
+    }
+
+    let mut records = Vec::new();
+    for entry in fs::read_dir(&directory)
+        .with_context(|| format!("lecture du catalogue {}", directory.display()))?
+    {
+        let entry = entry.context("lecture d'une entrée du catalogue de builds")?;
+        let entry_path = entry.path();
+        let metadata = fs::symlink_metadata(&entry_path)
+            .with_context(|| format!("lecture des métadonnées de {}", entry_path.display()))?;
+        if metadata.file_type().is_symlink() {
+            bail!("lien symbolique interdit dans le catalogue : {}", entry_path.display());
+        }
+        if !metadata.is_file() || entry_path.extension().and_then(OsStr::to_str) != Some("json") {
+            continue;
+        }
+        if metadata.len() > MAX_PDF_BUILD_RECORD_BYTES {
+            bail!("entrée de catalogue trop volumineuse : {}", entry_path.display());
+        }
+        let bytes = fs::read(&entry_path)
+            .with_context(|| format!("lecture de {}", entry_path.display()))?;
+        let record: PdfBuildCatalogRecord = serde_json::from_slice(&bytes)
+            .with_context(|| format!("catalogue invalide : {}", entry_path.display()))?;
+        if record.schema_version != 1
+            || record.artifact_kind != "nemo_build"
+            || record.course_id != course_id
+            || !matches!(record.format.as_str(), "pdf" | "typst")
+            || !Path::new(&record.output_path).is_absolute()
+            || record.session_id.trim().is_empty()
+            || record.session_title.trim().is_empty()
+        {
+            bail!("entrée de build invalide : {}", entry_path.display());
+        }
+        records.push(record);
+    }
+    records.sort_by(|left, right| right.generated_at.cmp(&left.generated_at));
+    Ok(records)
+}
+
+fn build_file_exists(path: &str) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.is_file() && !metadata.file_type().is_symlink()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("vérification du fichier {path}")),
+    }
+}
+
+fn open_command(path: &Path) -> String {
+    format!("nemo open {}", quote_shell_argument(&path.display().to_string()))
+}
+
+#[cfg(windows)]
+fn quote_shell_argument(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\\\""))
+}
+
+#[cfg(not(windows))]
+fn quote_shell_argument(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn print_pdf_builds(course_title: &str, records: &[PdfBuildCatalogRecord]) -> Result<()> {
+    print!("{}", pretty::heading(&format!("Fichiers construits — {course_title}")));
+    if records.is_empty() {
+        println!("Aucun build Nemo enregistré pour ce cours.");
+        return Ok(());
+    }
+    for (index, record) in records.iter().enumerate() {
+        let availability =
+            if build_file_exists(&record.output_path)? { "présent" } else { "introuvable" };
+        if index > 0 {
+            println!();
+        }
+        print!(
+            "{}",
+            pretty::label_value(
+                &format!("{} · {}", record.format.to_uppercase(), record.session_title),
+                &format!(
+                    "{} · révision {} · {} · détail {}",
+                    availability, record.review_revision, record.profile, record.detail_level
+                ),
+            )
+        );
+        println!("  Fichier : {}", record.output_path);
+        if let Some(manifest_path) = &record.manifest_path {
+            println!("  Manifeste : {manifest_path}");
+        }
+        println!("  Ouvrir : {}", open_command(Path::new(&record.output_path)));
+    }
+    Ok(())
+}
+
 fn print_digest_review(review: &nemo_app::DigestReviewDraft) {
     print!(
         "{}",
@@ -6579,10 +6922,8 @@ fn effective_default_value(defaults: &DefaultsRegistry, key: &str) -> Result<Str
     if let Some(value) = defaults.values.get(key) {
         return Ok(value.clone());
     }
-    let shipped: BTreeMap<String, String> =
-        serde_json::from_str(include_str!("../../../config/defaults.json"))
-            .context("configuration Nemo des valeurs par défaut embarquées invalide")?;
-    shipped
+    nemo_config::defaults()
+        .user_defaults
         .get(key)
         .cloned()
         .with_context(|| format!("aucune valeur par défaut Nemo livrée pour `{key}`"))
@@ -6860,17 +7201,17 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
                     "digest.provider": effective_provider.clone(),
                     "digest.model": "obsolète (ignoré) — modèle stocké dans le profil fournisseur",
                     "digest.detail_level": digest_detail_level,
-                    "digest.temperature": defaults.values.get("digest.temperature").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.temperature.to_string()).unwrap_or_else(|| "0.2 (profil)".to_owned())),
+                    "digest.temperature": defaults.values.get("digest.temperature").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.temperature.to_string()).unwrap_or_else(|| format!("{} (profil)", nemo_config::defaults().llm.generation.temperature))),
                     "digest.max_output_tokens": "obsolète (ignoré) — budgets calculés depuis le profil fournisseur",
-                    "digest.timeout_seconds": defaults.values.get("digest.timeout_seconds").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.timeout_seconds.to_string()).unwrap_or_else(|| "120 (profil)".to_owned())),
+                    "digest.timeout_seconds": defaults.values.get("digest.timeout_seconds").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.timeout_seconds.to_string()).unwrap_or_else(|| format!("{} (profil)", nemo_config::defaults().llm.generation.timeout_seconds))),
                     "question_generation.max_questions": question_generation_max_questions,
                     "quiz.count": quiz_count,
                     "quiz.repeat_after_days": quiz_repeat_after_days,
                     "transcription.model": defaults.values.get("transcription.model").cloned().or_else(|| std::env::var("NEMO_WHISPER_MODEL").ok()).unwrap_or_else(|| "non configuré".to_owned()),
-                    "transcription.language": defaults.values.get("transcription.language").cloned().unwrap_or_else(|| "auto".to_owned()),
-                    "transcription.threads": defaults.values.get("transcription.threads").cloned().unwrap_or_else(|| "4".to_owned()),
-                    "extract.ocr": defaults.values.get("extract.ocr").cloned().unwrap_or_else(|| "false".to_owned()),
-                    "extract.ocr_languages": defaults.values.get("extract.ocr_languages").cloned().unwrap_or_else(|| "fra+eng".to_owned()),
+                    "transcription.language": defaults.values.get("transcription.language").cloned().unwrap_or_else(|| nemo_config::defaults().transcription.language.clone()),
+                    "transcription.threads": defaults.values.get("transcription.threads").cloned().unwrap_or_else(|| nemo_config::defaults().transcription.threads.to_string()),
+                    "extract.ocr": defaults.values.get("extract.ocr").cloned().unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr.to_string()),
+                    "extract.ocr_languages": defaults.values.get("extract.ocr_languages").cloned().unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr_languages.clone()),
                 },
             });
             if json {
@@ -6906,29 +7247,29 @@ fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
                 );
                 println!(
                     "Digest : détail {}",
-                    result["effective"]["digest.detail_level"].as_str().unwrap_or("detailed")
+                    result["effective"]["digest.detail_level"].as_str().unwrap_or(nemo_config::defaults().user_defaults.get("digest.detail_level").map(String::as_str).unwrap_or(""))
                 );
                 println!(
                     "Enrichissement : au plus {} questions candidates par génération",
                     result["effective"]["question_generation.max_questions"]
                         .as_str()
-                        .unwrap_or("50")
+                        .unwrap_or(nemo_config::defaults().user_defaults.get("question_generation.max_questions").map(String::as_str).unwrap_or(""))
                 );
                 println!(
                     "Quiz : {} questions · répétition après {} jour(s)",
-                    result["effective"]["quiz.count"].as_str().unwrap_or("5"),
-                    result["effective"]["quiz.repeat_after_days"].as_str().unwrap_or("0")
+                    result["effective"]["quiz.count"].as_str().unwrap_or(nemo_config::defaults().user_defaults.get("quiz.count").map(String::as_str).unwrap_or("")),
+                    result["effective"]["quiz.repeat_after_days"].as_str().unwrap_or(nemo_config::defaults().user_defaults.get("quiz.repeat_after_days").map(String::as_str).unwrap_or(""))
                 );
                 println!(
                     "Transcription : modèle {} · {} threads · langue {}",
                     result["effective"]["transcription.model"].as_str().unwrap_or("—"),
-                    result["effective"]["transcription.threads"].as_str().unwrap_or("4"),
-                    result["effective"]["transcription.language"].as_str().unwrap_or("auto")
+                    result["effective"]["transcription.threads"].as_str().unwrap_or("—"),
+                    result["effective"]["transcription.language"].as_str().unwrap_or(nemo_config::defaults().transcription.language.as_str())
                 );
                 println!(
                     "OCR : {} · langues : {}",
-                    result["effective"]["extract.ocr"].as_str().unwrap_or("false"),
-                    result["effective"]["extract.ocr_languages"].as_str().unwrap_or("fra+eng")
+                    result["effective"]["extract.ocr"].as_str().unwrap_or("—"),
+                    result["effective"]["extract.ocr_languages"].as_str().unwrap_or(nemo_config::defaults().document_extraction.ocr_languages.as_str())
                 );
             }
         }
@@ -8018,9 +8359,9 @@ fn run_setup_with_config_directory(
         println!(
             "Le fuseau sert à afficher les dates et à déterminer le jour local. Il reste propre à ce vault."
         );
-        Some(prompt_timezone(nemo_app::DEFAULT_TIMEZONE)?)
+        Some(prompt_timezone(nemo_app::default_timezone())?)
     } else {
-        Some(nemo_app::DEFAULT_TIMEZONE.to_owned())
+        Some(nemo_app::default_timezone().to_owned())
     };
 
     let allow_non_empty_directory = if !has_config
@@ -8036,7 +8377,7 @@ fn run_setup_with_config_directory(
     };
     let app = ensure_setup_vault(
         &vault_path,
-        timezone.as_deref().unwrap_or(nemo_app::DEFAULT_TIMEZONE),
+        timezone.as_deref().unwrap_or(nemo_app::default_timezone()),
         allow_non_empty_directory,
     )?;
     let absolute_vault_path = vault_path
@@ -8731,8 +9072,8 @@ mod tests {
     use std::ffi::OsString;
 
     use super::{
-        Cli, PdfTheme, ProviderKind, ProviderProfile, format_provider_tokens,
-        render_provider_summary_tables,
+        Cli, PdfBuildCatalogRecord, PdfTheme, ProviderKind, ProviderProfile, build_file_exists,
+        format_provider_tokens, list_pdf_builds, render_provider_summary_tables,
     };
 
     #[test]
@@ -10237,6 +10578,61 @@ mod tests {
         };
         assert!(args.open);
         assert_eq!(args.output, Some(std::path::PathBuf::from("support.pdf")));
+        Ok(())
+    }
+
+    #[test]
+    fn pdf_build_parses_course_build_listing() -> Result<(), Box<dyn std::error::Error>> {
+        let parsed =
+            Cli::try_parse_from(["nemo", "build", "--list-builds", "--course", "course-ref"])?;
+        let super::Command::Build(args) = parsed.command else {
+            return Err("commande build attendue".into());
+        };
+        assert!(args.list_builds);
+        assert_eq!(args.course.as_deref(), Some("course-ref"));
+        assert!(args.session.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn build_catalog_lists_outputs_by_course() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Cours avec builds", None)?;
+        let course_id = course.id.to_string();
+        let output = directory.path().join("cours.pdf");
+        std::fs::write(&output, b"%PDF-1.7\n")?;
+        let record = PdfBuildCatalogRecord {
+            schema_version: 1,
+            artifact_kind: "nemo_build".to_owned(),
+            course_id: course_id.clone(),
+            course_title: course.name,
+            session_id: "session-id".to_owned(),
+            session_title: "Séance 1".to_owned(),
+            format: "pdf".to_owned(),
+            output_path: output.canonicalize()?.display().to_string(),
+            manifest_path: None,
+            digest_run_reference: "run-ref".to_owned(),
+            review_revision: 1,
+            profile: "understanding".to_owned(),
+            detail_level: "standard".to_owned(),
+            generated_at: "2026-11-23T12:00:00+01:00".to_owned(),
+        };
+        let course_directory =
+            std::path::PathBuf::from(super::PDF_BUILD_CATALOG_DIRECTORY).join(&course_id);
+        app.vault().ensure_directory(&course_directory)?;
+        app.vault()
+            .write_atomic(course_directory.join("fixture.json"), &serde_json::to_vec(&record)?)?;
+
+        let records = list_pdf_builds(&app, &course_id)?;
+        assert_eq!(records, vec![record]);
+        assert!(build_file_exists(&records[0].output_path)?);
+        assert!(
+            super::open_command(std::path::Path::new(&records[0].output_path))
+                .starts_with("nemo open ")
+        );
         Ok(())
     }
 

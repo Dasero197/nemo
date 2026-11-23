@@ -70,7 +70,7 @@ pub const TOPIC_SUGGESTION_PROMPT_VERSION: &str = "topic-assistant-v1";
 /// Version du contrat des questions générées depuis un digest.
 pub const QUESTION_DRAFT_GENERATION_SCHEMA_VERSION: u32 = 1;
 /// Version immuable du prompt de génération des questions.
-pub const QUESTION_DRAFT_GENERATION_PROMPT_VERSION: &str = "question-drafts-v1";
+pub const QUESTION_DRAFT_GENERATION_PROMPT_VERSION: &str = "question-drafts-v2";
 /// Version immuable du prompt système livré avec ce crate.
 pub const DIGEST_PROMPT_VERSION: &str = "digest-v3";
 const MAX_MODEL_ID_CHARS: usize = 256;
@@ -1388,6 +1388,31 @@ mod tests {
             QuestionDraftBatch::parse_and_validate(&valid, &items, &allowed_topics, 10).is_ok()
         );
 
+        let mut malformed_keys: Value = serde_json::from_str(&valid)?;
+        malformed_keys["questions"][0]["options"][0]["key"] = serde_json::json!("A");
+        malformed_keys["questions"][0]["options"][1]["key"] = serde_json::json!("A");
+        let normalized = QuestionDraftBatch::parse_and_validate(
+            &malformed_keys.to_string(),
+            &items,
+            &allowed_topics,
+            10,
+        )?;
+        assert_eq!(normalized.questions[0].options[0].key, "a");
+        assert_eq!(normalized.questions[0].options[1].key, "b");
+
+        let mut localized_true_false: Value = serde_json::from_str(&valid)?;
+        localized_true_false["questions"][0]["question_type"] = serde_json::json!("true_false");
+        localized_true_false["questions"][0]["options"][0]["key"] = serde_json::json!("Vrai");
+        localized_true_false["questions"][0]["options"][1]["key"] = serde_json::json!("Faux");
+        let normalized = QuestionDraftBatch::parse_and_validate(
+            &localized_true_false.to_string(),
+            &items,
+            &allowed_topics,
+            10,
+        )?;
+        assert_eq!(normalized.questions[0].options[0].key, "true");
+        assert_eq!(normalized.questions[0].options[1].key, "false");
+
         let fabricated_evidence = valid.replace("\"page_number\":2", "\"page_number\":9");
         assert!(
             QuestionDraftBatch::parse_and_validate(
@@ -1431,10 +1456,16 @@ mod tests {
     #[test]
     fn question_draft_schema_and_prompt_are_versioned() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(QUESTION_DRAFT_GENERATION_SCHEMA_VERSION, 1);
+        assert_eq!(QUESTION_DRAFT_GENERATION_PROMPT_VERSION, "question-drafts-v2");
         assert!(question_draft_generation_prompt().contains("Nemo"));
+        assert!(question_draft_generation_prompt().contains("clés uniques"));
         assert_eq!(
             question_draft_generation_schema(12)?["properties"]["questions"]["maxItems"],
             12
+        );
+        assert_eq!(
+            question_draft_generation_schema(12)?["$defs"]["question"]["properties"]["options"]["maxItems"],
+            8
         );
         assert!(question_draft_generation_schema(0).is_err());
         Ok(())

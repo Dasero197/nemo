@@ -1,16 +1,19 @@
-# Architecture initiale
+# Architecture du dépôt
 
 ## Dépendances entre crates
 
 ```text
 nemo-cli ───────▶ nemo-app ───────▶ nemo-core ───────▶ nemo-domain
-                    │                   ▲                  ▲
-                    ├──▶ nemo-store ─────┘                  │
-                    ├──▶ nemo-vault ────────────────────────┤
-                    ├──▶ nemo-media ─────┘                  │
-                    └──▶ nemo-asr ───────┘                  │
+    │                 │                   ▲                  ▲
+    └──────┐          ├──▶ nemo-store ─────┘                  │
+           ▼          ├──▶ nemo-vault ────────────────────────┤
+      nemo-config ◀───┼──▶ nemo-media ─────┘                  │
+           ▲          ├──▶ nemo-asr ───────┘                  │
+           ├──────────┼──▶ nemo-llm / nemo-export / nemo-web  │
+           └──────────┴──▶ nemo-docs / nemo-quiz              │
 ```
 
+- `nemo-config` : parsing, validation et cache process-wide des defaults embarqués/installés ; aucune dépendance vers le domaine.
 - `nemo-domain` : entités, identifiants et invariants. Il ne connaît ni SQLite, ni le système de fichiers, ni le terminal.
 - `nemo-core` : ports de persistance et contrats qui utilisent les types du domaine.
 - `nemo-store` : adaptateur SQLite qui implémente les ports de `nemo-core`.
@@ -18,10 +21,12 @@ nemo-cli ───────▶ nemo-app ───────▶ nemo-core �
 - `nemo-media` : adaptateur d'inspection et de normalisation audio via FFmpeg/FFprobe ; dépend du port `nemo-core`, jamais du domaine.
 - `nemo-asr` : adaptateur de transcription local qui exécute `whisper-cli` et traduit son JSON vers les types de `nemo-core` ; aucun binding FFI ni type Whisper ne franchit le port.
 - `nemo-quiz` : moteur métier pur de sélection, diversité et correction QCM ; il reçoit des candidats versionnés et des agrégats d’historique, sans dépendre du stockage ou de l’IA.
+- `nemo-export` : sélection pédagogique, thèmes et rendu Typst/PDF.
+- `nemo-web` : serveur local de quiz et réception temporaire de fichiers depuis un appareil.
 - `nemo-app` : orchestration des cas d'usage ; composition des adaptateurs.
 - `nemo-cli` : parsing, affichage et codes de sortie.
 
-Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, mais les opérations métier s'appuient sur les ports de `nemo-core`. `nemo-media` et `nemo-asr` sont les premiers adaptateurs spécialisés livrés. Les adaptateurs denoise, docs, LLM, export et web seront introduits au moment de leur incrément et resteront derrière des contrats.
+Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, mais les opérations métier s'appuient sur les ports de `nemo-core`. Les crates `nemo-media`, `nemo-asr`, `nemo-docs`, `nemo-llm`, `nemo-export` et `nemo-web` portent les intégrations spécialisées livrées : capture/traitement audio, transcription locale, extraction/OCR, fournisseurs IA, export Typst/PDF et quiz web. Le débruitage dédié et les autres intégrations non présentes restent hors du périmètre livré.
 
 ## Modèle métier et ingestion Phase 1
 
@@ -33,23 +38,33 @@ Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, ma
 
 ## SQLite
 
-La migration `0001_foundation.sql` installe le schéma de base prévu pour les évolutions ultérieures : année, cours, séance, ressources, association many-to-many, jobs/runs, blocs extraits, thèmes, digests, preuves, questions, quiz et historique. Les fonctionnalités qui n'ont pas encore de cas d'usage ne sont pas exposées par le CLI. Le moteur pur `nemo-quiz` reste indépendant de SQLite. Le port `QuizRepository` du crate `nemo-core` est implémenté par `nemo-store` : migration 0008, plans immuables, sessions, réponses liées à leur version UUID exacte et agrégats d'historique par question/thème. L'orchestration applicative et les commandes CLI sont ajoutées dans un incrément séparé.
+Les migrations fondatrices et incrémentales couvrent les années, cours, séances, ressources, associations, jobs/runs, blocs extraits, thèmes, digests, preuves, questions, quiz et historique. Le moteur pur `nemo-quiz` reste indépendant de SQLite. Le port `QuizRepository` de `nemo-core` est implémenté par `nemo-store` : plans immuables, sessions, réponses liées à leur version UUID exacte et agrégats d'historique par question/thème. `nemo-app` orchestre ces cas d'usage et la CLI les expose notamment via `nemo questions`, `nemo quiz`, `nemo stats` et `nemo iter`.
 
 `SqliteStore::open` active les clés étrangères, WAL et `synchronous=NORMAL`, applique les migrations et expose des diagnostics d'intégrité et de disponibilité FTS5. `SearchRepository` conserve les documents canoniques dans `search_documents` ; les triggers maintiennent la projection FTS5 utilisée par `nemo find`.
 
 ## Vault
 
-La configuration TOML versionnée se trouve à la racine. La base active se trouve dans `.nemo/state.sqlite3`, exclue de Git. La bibliothèque de fichiers s'organise sous `academic-years/<year>/courses/<course>/materials/<material-id>/`. Chaque ressource importée conserve `original.<ext>`, `metadata.json` versionné et un répertoire `extracted/` réservé aux dérivations ultérieures. Les chemins doivent être relatifs au vault et passer par les primitives de validation du crate `nemo-vault`. L'import vérifie la signature, copie vers un fichier temporaire puis renomme atomiquement, recalcule l'empreinte et n'enregistre la ressource qu'après validation du stockage.
+Les paramètres propres au vault sont stockés dans ses fichiers TOML versionnés. La base active se trouve dans `.nemo/state.sqlite3`, exclue de Git. La bibliothèque de fichiers s'organise sous `academic-years/<year>/courses/<course>/materials/<material-id>/`. Chaque ressource importée conserve `original.<ext>`, `metadata.json` versionné et un répertoire `extracted/` pour ses dérivations. Les chemins doivent être relatifs au vault et passer par les primitives de validation du crate `nemo-vault`. L'import vérifie la signature, copie vers un fichier temporaire puis renomme atomiquement, recalcule l'empreinte et n'enregistre la ressource qu'après validation du stockage.
+
+## Defaults applicatifs centralisés
+
+`config/defaults.json` est le fichier de référence versionné des valeurs par défaut de l'application. Il regroupe les choix par domaine (`app`, `cli`, `user_defaults`, `quiz`, `audio`, `transcription`, `document_extraction`, `web_quiz`, `processing`, `llm`, `pdf`) et utilise des sous-objets pour conserver une structure lisible. `schemas/defaults.schema.json` décrit son format ; `nemo-config` applique en plus les validations métier et les bornes avant toute exposition.
+
+Au lancement de la CLI, `nemo-config::initialize()` sélectionne et parse le fichier une seule fois, puis conserve une structure immuable dans un `OnceLock`. Tous les crates consommateurs obtiennent une référence à cette même instance avec `nemo_config::defaults()` ; aucun module n'ouvre ou ne reparcourt le JSON lors de chaque lecture. La résolution est : `NEMO_DEFAULTS_PATH` si défini, sinon `$XDG_DATA_HOME/nemo/defaults.json` (par défaut `~/.local/share/nemo/defaults.json`), puis copie embarquée au build si le fichier installé est absent. Un fichier explicite invalide provoque un échec clair au démarrage plutôt qu'un fallback silencieux.
+
+`defaults.json` est la configuration des valeurs livrées par Nemo, pas le fichier des préférences personnelles. `nemo config defaults set` continue de gérer les surcharges utilisateur dans `defaults.toml` ; les options explicites de CLI priment sur ces surcharges. Les limites absolues et invariants de sécurité restent dans le code : un default ne peut pas lever un plafond de sécurité.
+
+Le crate `nemo-config` ne dépend pas du domaine et peut être utilisé à la frontière de l'application et par les crates d'infrastructure. `nemo-domain` reste indépendant de la configuration du produit.
 
 ## Contrat multi-provider et capacités Digest (Patch 034)
 
-Le registre `providers.toml` est la source de vérité des capacités et du comptage propres à chaque modèle. Chaque profil peut déclarer une fenêtre de contexte, une limite d'entrée distincte, une capacité de sortie, le mode de partage de la fenêtre, des pourcentages d'utilisation, un backend tokenizer et les coûts du format de requête. Les defaults génériques sont versionnés dans `config/provider-*-defaults.json` ; les profils historiques restent lisibles et reçoivent ces defaults lors de leur désérialisation.
+Le registre `providers.toml` est la source de vérité des capacités et du comptage propres à chaque modèle. Chaque profil peut déclarer une fenêtre de contexte, une limite d'entrée distincte, une capacité de sortie, le mode de partage de la fenêtre, des pourcentages d'utilisation, un backend tokenizer et les coûts du format de requête. Les valeurs génériques des profils (runtime, tokenizer, comptage, budgets et retry) sont regroupées dans `config/defaults.json` et lues par `nemo-config` ; les profils historiques restent lisibles et reçoivent ces valeurs lors de leur désérialisation.
 
 `nemo-llm` expose le contrat provider, ses backends locaux de tokenisation, la comptabilisation canonique des requêtes structurées et le calcul des budgets sûrs. Les tokenizers fichier sont vérifiés par SHA-256 ; les estimateurs approximatifs conservent leur incertitude déclarée. Les planificateurs Map et Reduce ajustent les unités sur la requête complète et refusent les demandes qui dépassent les limites sûres. Les commandes `digest plan`, `digest estimate`, `digest runs show --budget` et `digest usage` rendent les décisions et usages persistés inspectables. Voir [Fournisseurs IA](./LLM_PROVIDERS.md) et [Patch 034](./PATCH_034_PROVIDER_MODEL_CONTRACT.md).
 
 ## Décisions non figées
 
-Le débruitage, l'OCR, les providers LLM, les embeddings, les tâches async et le serveur web ne sont pas inclus dans les incréments livrés. Leur version, leur licence, leurs features et leur coût de compilation/exécution seront vérifiés au moment du patch qui les introduit. La capture CPAL est désormais engagée dans les sous-incréments 010-A/010-B ; l'orchestration applicative et la récupération restent à livrer en 010-C. Les performances des modèles ASR restent à mesurer sur le matériel de référence, jamais à extrapoler.
+Le débruitage dédié, les embeddings et la gestion académique (devoirs, notes et échéances) ne font pas partie des fonctions livrées. Les fonctionnalités présentes doivent encore être validées sur des environnements réels : qualité ASR, capture microphone, diversité des PDF, rendu Typst, transfert depuis téléphone, coffre système et restauration déplacée. Les versions, licences, features et coûts des intégrations ajoutées doivent être vérifiés avant chaque release ; les performances ne sont jamais extrapolées à partir d'une autre machine.
 
 
 ## Recherche documentaire (patch 003)

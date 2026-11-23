@@ -26,8 +26,6 @@ use uuid::Uuid;
 mod audio_capture;
 pub use audio_capture::CpalAudioCaptureEngine;
 
-const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
-const DEFAULT_NORMALIZATION_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 const MAX_STDERR_BYTES: usize = 4 * 1024;
 const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 
@@ -55,10 +53,12 @@ pub struct FfmpegAudioEngine {
 impl Default for FfmpegAudioEngine {
     fn default() -> Self {
         Self {
-            ffmpeg_program: OsString::from("ffmpeg"),
-            ffprobe_program: OsString::from("ffprobe"),
-            probe_timeout: DEFAULT_PROBE_TIMEOUT,
-            normalization_timeout: DEFAULT_NORMALIZATION_TIMEOUT,
+            ffmpeg_program: OsString::from(nemo_config::defaults().audio.ffmpeg_program.as_str()),
+            ffprobe_program: OsString::from(nemo_config::defaults().audio.ffprobe_program.as_str()),
+            probe_timeout: Duration::from_secs(nemo_config::defaults().audio.probe_timeout_seconds),
+            normalization_timeout: Duration::from_secs(
+                nemo_config::defaults().audio.normalization_timeout_seconds,
+            ),
         }
     }
 }
