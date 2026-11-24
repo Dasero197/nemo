@@ -119,3 +119,9 @@ Le kit livré exporte les composants ci-dessus. Les clés des dictionnaires sont
 - Typst compile sans shell avec `--root` limité au répertoire de staging. Les imports de packages `@namespace/name` sont refusés ; seuls les modules locaux générés sont disponibles. Voir [la documentation Typst sur les chemins et les racines](https://typst.app/docs/reference/foundations/path/).
 - Les assets copiés dans le staging sont limités aux images PNG/JPEG/SVG et polices TTF/OTF, sans liens symboliques, avec des limites de taille et de nombre. Les fichiers Typst et WebAssembly ne sont pas acceptés comme assets.
 - Un délai maximal borne la compilation. Le PDF et son manifeste JSON sidecar sont écrits dans des fichiers temporaires au voisinage de la destination, contrôlés, puis publiés sans écrasement. Une destination déjà utilisée par le PDF ou le manifeste bloque l'export.
+
+## Présentation du thème intégré
+
+Le thème intégré privilégie une mise en page éditoriale sobre : titre compact, hiérarchie de sections numérotées, cartes discrètes pour les contenus, différenciation visuelle des incertitudes, blocs dédiés aux commandes et formules, et références de provenance placées au plus près de l'élément. Le pied de page rappelle le titre du document et la pagination. Un sommaire est ajouté automatiquement pour les documents comportant au moins quatre sections.
+
+Les composants gardent le texte et les preuves fournis par le document normalisé ; ils ne reformulent pas les données. Les extraits de source restent distingués du contenu pédagogique. Les styles du kit intégré utilisent une palette fixe et neutre ; les thèmes personnalisés peuvent remplacer la composition complète via `template.typ`.
