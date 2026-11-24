@@ -1,0 +1,193 @@
+//! Opérations applicatives liées au cycle de vie des opérations IA.
+
+use super::*;
+
+impl NemoApp {
+    /// Crée une opération IA persistante commune à Digest, Topics, Questions et futures intégrations.
+    pub fn create_ai_operation(
+        &self,
+        operation_type: &str,
+        run_id: Option<&str>,
+        provider: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<AiOperationRecord, AppError> {
+        AiOperationStore::open(&self.vault).create(
+            operation_type,
+            run_id,
+            provider,
+            model,
+        )
+    }
+
+    pub fn persist_ai_raw_response(
+        &self,
+        operation_id: &str,
+        raw_response: &[u8],
+        provider: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<AiOperationRecord, AppError> {
+        let mut store = AiOperationStore::open(&self.vault);
+        store.persist_raw_response(operation_id, raw_response, provider, model)
+    }
+
+    pub fn inspect_ai_operation(
+        &self,
+        operation_id: &str,
+    ) -> Result<AiOperationInspection, AppError> {
+        AiOperationStore::open(&self.vault).inspect(operation_id)
+    }
+
+    pub fn list_ai_operations(&self) -> Result<Vec<AiOperationRecord>, AppError> {
+        AiOperationStore::open(&self.vault).list()
+    }
+
+    pub fn mark_ai_operation_state(
+        &self,
+        operation_id: &str,
+        state: AiOperationState,
+    ) -> Result<AiOperationRecord, AppError> {
+        let mut store = AiOperationStore::open(&self.vault);
+        store.mark_state(operation_id, state)
+    }
+
+    pub fn persist_ai_parsed(
+        &self,
+        operation_id: &str,
+        parsed: &serde_json::Value,
+    ) -> Result<AiOperationRecord, AppError> {
+        let mut store = AiOperationStore::open(&self.vault);
+        store.persist_parsed(operation_id, parsed)
+    }
+
+    pub fn persist_ai_validated(
+        &self,
+        operation_id: &str,
+        validated: &serde_json::Value,
+    ) -> Result<AiOperationRecord, AppError> {
+        let mut store = AiOperationStore::open(&self.vault);
+        store.persist_validated(operation_id, validated)
+    }
+
+    pub fn record_ai_operation_error(
+        &self,
+        operation_id: &str,
+        state: AiOperationState,
+        error: AiOperationError,
+    ) -> Result<AiOperationRecord, AppError> {
+        let mut store = AiOperationStore::open(&self.vault);
+        store.record_error(operation_id, state, error)
+    }
+
+    pub fn correct_ai_operation(
+        &self,
+        operation_id: &str,
+        correction: &serde_json::Value,
+    ) -> Result<AiOperationRecord, AppError> {
+        let mut store = AiOperationStore::open(&self.vault);
+        store.correct(operation_id, correction)
+    }
+
+    pub fn retry_ai_operation_locally(
+        &self,
+        operation_id: &str,
+    ) -> Result<AiOperationInspection, AppError> {
+        let mut store = AiOperationStore::open(&self.vault);
+        store.retry_local(operation_id)
+    }
+
+    pub fn inspect_digest_plan(
+        &self,
+        session_reference: &str,
+        packet_reference: Option<&str>,
+        provider_profile: &ProviderProfile,
+    ) -> Result<DigestPlanningReport, AppError> {
+        let session = self.resolve_session(session_reference)?;
+        let (packet, _packet_path, packet_sha256) =
+            self.load_prepared_digest_packet(&session.id.to_string(), packet_reference)?;
+        if packet.chunks.is_empty() {
+            return Err(CoreError::Conflict(
+                "le paquet ne contient aucun extrait exploitable".to_owned(),
+            )
+            .into());
+        }
+        let budgets = provider_profile.digest_token_budgets().map_err(|error| {
+            CoreError::Conflict(format!("capacités du profil Digest invalides : {error}"))
+        })?;
+        let user_prompt = build_digest_user_prompt(&packet)?;
+        let system_prompt = digest_system_prompt().to_owned();
+        let schema = digest_schema()?;
+        let prompt = CanonicalPrompt {
+            system_instructions: system_prompt,
+            user_prompt,
+            source_content: packet
+                .chunks
+                .iter()
+                .map(|chunk| chunk.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            json_schema: serde_json::to_string(&schema).map_err(|error| {
+                CoreError::Persistence(format!("sérialisation du schéma digest : {error}"))
+            })?,
+            metadata: String::new(),
+            tools: String::new(),
+            conversation_overhead: "{\"role\":\"user\"}".to_owned(),
+            multimodal_descriptors: String::new(),
+        };
+        let (single_shot_safe, accounting, _) = BudgetEngine::safe_request(
+            provider_profile,
+            &prompt,
+            u64::from(budgets.single_shot_output_tokens),
+        )
+        .map_err(|error| {
+            CoreError::Conflict(format!("comptabilisation locale du prompt impossible : {error}"))
+        })?;
+        let expected_output = accounting.source_content_tokens.saturating_mul(u64::from(
+            provider_profile.model_contract.output_estimation.expected_output_percent_of_input,
+        )) / 100;
+        let mode = if single_shot_safe
+            && select_digest_generation_mode(
+                accounting.upper_bound_total_tokens,
+                expected_output,
+                budgets.single_shot_input_tokens,
+                budgets.single_shot_output_tokens,
+            ) == DigestGenerationMode::SingleShot
+        {
+            DigestGenerationMode::SingleShot
+        } else {
+            DigestGenerationMode::MapReduce
+        };
+        let map_configuration = DigestPlanConfiguration {
+            target_content_tokens: budgets.map_input_tokens,
+            overlap_tokens: budgets.map_overlap_tokens,
+            token_estimator: provider_profile.digest_tokenizer_id(),
+        };
+        let map_plan = build_digest_generation_plan_for_safe_requests(
+            &packet,
+            &packet_sha256,
+            map_configuration,
+            provider_profile,
+        )
+        .map_err(|error| CoreError::Conflict(format!("planification Map impossible : {error}")))?;
+        let decision_reason = if mode == DigestGenerationMode::SingleShot {
+            "le prompt complet et la sortie estimée tiennent dans les budgets sûrs".to_owned()
+        } else if !single_shot_safe {
+            "le prompt complet et sa sortie maximale ne tiennent pas dans le budget sûr".to_owned()
+        } else {
+            "la sortie estimée dépasse le budget One-Shot".to_owned()
+        };
+        Ok(DigestPlanningReport {
+            packet_id: packet.packet_id,
+            packet_sha256,
+            provider_profile_id: provider_profile.id.clone(),
+            model: provider_profile.model.clone(),
+            tokenizer_id: provider_profile.digest_tokenizer_id(),
+            tokenizer_uncertainty_percent: provider_profile.model_contract.tokenizer.uncertainty_percent,
+            generation_mode: mode.as_str().to_owned(),
+            decision_reason,
+            prompt_accounting: accounting,
+            budgets,
+            map_plan,
+            reduce_policy: "les groupes Reduce sont formés après Map à partir des fragments sérialisés réellement produits; seules les unités adjacentes qui tiennent ensemble sont regroupées".to_owned(),
+        })
+    }
+}

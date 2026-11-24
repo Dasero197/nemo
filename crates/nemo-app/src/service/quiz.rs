@@ -1,0 +1,241 @@
+//! Cas d'utilisation du moteur de quiz et exports de cartes.
+
+use super::*;
+
+impl NemoApp {
+    /// Construit et persiste un plan déterministe, puis démarre sa session.
+    /// Les thèmes sont résolus dans le cours cible ; aucune question non approuvée n'entre au plan.
+    pub fn start_quiz(
+        &self,
+        course_reference: Option<&str>,
+        topic_references: &[String],
+        count: usize,
+        minimum_repeat_interval_days: u32,
+    ) -> Result<QuizSessionDetails, AppError> {
+        let course = self.resolve_course_for_context(course_reference)?;
+        if course.status == CourseStatus::Archived {
+            return Err(CoreError::Conflict(
+                "un cours archivé ne peut pas démarrer de nouveau quiz".to_owned(),
+            )
+            .into());
+        }
+        let topic_ids = topic_references
+            .iter()
+            .map(|reference| {
+                self.resolve_topic_for_course(course.id, reference).map(|topic| topic.id)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let request = QuizSelectionRequest::new(
+            course.id,
+            topic_ids,
+            count,
+            minimum_repeat_interval_days,
+            None,
+        )
+        .map_err(|error| CoreError::Conflict(error.to_string()))?;
+        let now = Utc::now();
+        let questions =
+            self.repository.list_questions(Some(course.id), Some(QuestionState::Active), 500)?;
+        let mut candidates = Vec::with_capacity(questions.len());
+        for question in questions {
+            let version_id = question.active_version_id.ok_or_else(|| {
+                CoreError::Persistence(format!(
+                    "question active {} sans version active",
+                    question.id
+                ))
+            })?;
+            let version = self.repository.get_question_version(version_id)?.ok_or_else(|| {
+                CoreError::Persistence(format!(
+                    "version active {version_id} introuvable pour {}",
+                    question.id
+                ))
+            })?;
+            candidates.push(QuizCandidate::new(question, version));
+        }
+        let history = self.repository.quiz_history(course.id)?;
+        let plan =
+            build_deterministic_plan(&request, &candidates, &history, now).map_err(|error| {
+                CoreError::Conflict(format!("sélection du quiz impossible : {error}"))
+            })?;
+        if plan.ordered_questions.is_empty() {
+            let scope = if topic_references.is_empty() {
+                format!("le cours `{}`", course.name)
+            } else {
+                format!("les notions {} du cours `{}`", topic_references.join(", "), course.name)
+            };
+            return Err(CoreError::NotFound {
+                entity: "question éligible",
+                reference: format!("aucune question approuvée disponible pour {scope}"),
+            }
+            .into());
+        }
+        let record = QuizPlanRecord::new(plan, Utc::now())
+            .map_err(|error| CoreError::Conflict(format!("plan de quiz invalide : {error}")))?;
+        self.repository.create_quiz_plan(&record)?;
+        let session = QuizSession::new(record.id, &record.plan, Utc::now())
+            .map_err(|error| CoreError::Conflict(error.to_string()))?;
+        Ok(self.repository.create_quiz_session(&session)?)
+    }
+
+    /// Charge une session par UUID complet ou référence courte non ambiguë.
+    pub fn show_quiz_session(&self, reference: &str) -> Result<QuizSessionDetails, AppError> {
+        let query = reference.trim();
+        let matches = self
+            .repository
+            .list_quiz_sessions(None, 500)?
+            .into_iter()
+            .filter(|session| id_matches(&session.id.to_string(), query))
+            .collect::<Vec<_>>();
+        let session = match matches.len() {
+            0 => {
+                return Err(CoreError::NotFound {
+                    entity: "session de quiz",
+                    reference: query.to_owned(),
+                }
+                .into());
+            }
+            1 => matches.into_iter().next().ok_or_else(|| {
+                CoreError::Persistence("résolution de session incohérente".to_owned())
+            })?,
+            _ => {
+                return Err(CoreError::AmbiguousReference {
+                    reference: query.to_owned(),
+                    matches: matches.iter().map(|item| item.id.short_ref()).collect(),
+                }
+                .into());
+            }
+        };
+        self.repository.get_quiz_session(session.id)?.ok_or_else(|| {
+            CoreError::NotFound { entity: "session de quiz", reference: query.to_owned() }.into()
+        })
+    }
+
+    /// Enregistre une réponse et retourne sa correction déterministe.
+    pub fn answer_quiz(
+        &self,
+        session_id: QuizSessionId,
+        answer: &QuizAnswer,
+    ) -> Result<GradedAnswer, AppError> {
+        Ok(self.repository.record_quiz_answer(session_id, answer)?)
+    }
+
+    /// Termine une session après vérification de l'ensemble de ses réponses.
+    pub fn finish_quiz(&self, session_id: QuizSessionId) -> Result<QuizSessionDetails, AppError> {
+        Ok(self.repository.complete_quiz_session(session_id)?)
+    }
+
+    /// Abandonne explicitement une session ; ses réponses ne contribuent pas aux statistiques.
+    pub fn abandon_quiz(&self, session_id: QuizSessionId) -> Result<QuizSession, AppError> {
+        Ok(self.repository.abandon_quiz_session(session_id)?)
+    }
+
+    /// Liste les sessions récentes, éventuellement limitées à un cours.
+    pub fn list_quiz_sessions(
+        &self,
+        course_reference: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<QuizSession>, AppError> {
+        let course_id = course_reference
+            .map(|reference| self.resolve_course(reference).map(|course| course.id))
+            .transpose()?;
+        Ok(self.repository.list_quiz_sessions(course_id, limit)?)
+    }
+
+    /// Calcule les statistiques question/thème et joint l'historique des sessions.
+    pub fn quiz_statistics(
+        &self,
+        course_reference: Option<&str>,
+        topic_references: &[String],
+    ) -> Result<QuizStatistics, AppError> {
+        let course = self.resolve_course_for_context(course_reference)?;
+        let requested_topics = topic_references
+            .iter()
+            .map(|reference| {
+                self.resolve_topic_for_course(course.id, reference).map(|topic| topic.id)
+            })
+            .collect::<Result<HashSet<_>, _>>()?;
+        let mut topics = self.repository.list_topics(course.id)?;
+        let mut history = self.repository.quiz_history(course.id)?;
+        if !requested_topics.is_empty() {
+            topics.retain(|topic| requested_topics.contains(&topic.id));
+            history.topics.retain(|item| requested_topics.contains(&item.topic_id));
+            let mut matching_questions = Vec::new();
+            for performance in history.questions {
+                let version = self.repository.get_question_version(performance.version_id)?;
+                if version.is_some_and(|version| {
+                    version
+                        .payload
+                        .topic_ids
+                        .iter()
+                        .any(|topic_id| requested_topics.contains(topic_id))
+                }) {
+                    matching_questions.push(performance);
+                }
+            }
+            history.questions = matching_questions;
+        }
+        Ok(QuizStatistics {
+            course_id: course.id,
+            course_name: course.name,
+            topics,
+            history,
+            sessions: self.repository.list_quiz_sessions(Some(course.id), 100)?,
+        })
+    }
+
+    /// Produit les cartes Anki depuis les versions actives approuvées uniquement.
+    pub fn anki_export_cards(
+        &self,
+        course_reference: Option<&str>,
+        topic_references: &[String],
+    ) -> Result<Vec<AnkiExportCard>, AppError> {
+        let course = self.resolve_course_for_context(course_reference)?;
+        let requested_topics = topic_references
+            .iter()
+            .map(|reference| {
+                self.resolve_topic_for_course(course.id, reference).map(|topic| topic.id)
+            })
+            .collect::<Result<HashSet<_>, _>>()?;
+        let topics = self.repository.list_topics(course.id)?;
+        let topic_names =
+            topics.into_iter().map(|topic| (topic.id, topic.slug)).collect::<BTreeMap<_, _>>();
+        let questions =
+            self.repository.list_questions(Some(course.id), Some(QuestionState::Active), 500)?;
+        let mut cards = Vec::new();
+        for question in questions {
+            let Some(version_id) = question.active_version_id else {
+                continue;
+            };
+            let Some(version) = self.repository.get_question_version(version_id)? else {
+                continue;
+            };
+            if version.state != QuestionVersionState::Approved || version.question_id != question.id
+            {
+                continue;
+            }
+            if !requested_topics.is_empty()
+                && !version.payload.topic_ids.iter().any(|topic| requested_topics.contains(topic))
+            {
+                continue;
+            }
+            let answer = version
+                .payload
+                .options
+                .iter()
+                .filter(|option| option.is_correct)
+                .map(|option| option.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ; ");
+            let back = format!("{answer}\n\n{}", version.payload.explanation);
+            let tags = version
+                .payload
+                .topic_ids
+                .iter()
+                .filter_map(|topic_id| topic_names.get(topic_id).cloned())
+                .collect::<Vec<_>>();
+            cards.push(AnkiExportCard { front: version.payload.prompt, back, tags });
+        }
+        cards.sort_by(|left, right| left.front.cmp(&right.front));
+        Ok(cards)
+    }
+}

@@ -1,0 +1,1445 @@
+use super::*;
+
+    use chrono::{NaiveDate, Utc};
+    use nemo_core::{
+        AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession,
+        AudioEngine, AudioInputConfiguration, AudioInputDevice, AudioInspection,
+        AudioNormalizationOptions, AudioNormalizationResult, AudioStreamInfo,
+        AudioToolchainVersion, CoreError, CoreResult, CurrentContext, SelectedReference,
+        TranscriptionEngine, TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
+    };
+    use nemo_domain::{
+        QuestionEvidence, QuestionOption, QuestionPayload, QuestionState, QuestionType,
+        QuestionVersionState, TopicRelationKind,
+    };
+    use nemo_vault::Vault;
+    use std::{path::Path, sync::Arc};
+
+    #[derive(Debug)]
+    struct FakeAudioEngine;
+
+    impl AudioEngine for FakeAudioEngine {
+        fn versions(&self) -> CoreResult<AudioToolchainVersion> {
+            Ok(AudioToolchainVersion {
+                ffmpeg: "ffmpeg test 1.0".to_owned(),
+                ffprobe: "ffprobe test 1.0".to_owned(),
+            })
+        }
+
+        fn inspect(&self, input: &Path) -> CoreResult<AudioInspection> {
+            let metadata = std::fs::metadata(input).map_err(|error| CoreError::External {
+                component: "fake-audio",
+                operation: "inspect",
+                message: error.to_string(),
+            })?;
+            Ok(AudioInspection {
+                format_name: "mov,mp4,m4a".to_owned(),
+                duration_ms: 12_000,
+                size_bytes: metadata.len(),
+                audio_streams: vec![AudioStreamInfo {
+                    stream_index: 0,
+                    codec_name: "aac".to_owned(),
+                    sample_rate_hz: 44_100,
+                    channels: 2,
+                    channel_layout: Some("stereo".to_owned()),
+                    sample_format: Some("fltp".to_owned()),
+                    bit_rate_bps: Some(128_000),
+                }],
+            })
+        }
+
+        fn normalize(
+            &self,
+            _input: &Path,
+            output: &Path,
+            options: AudioNormalizationOptions,
+        ) -> CoreResult<AudioNormalizationResult> {
+            std::fs::write(output, b"RIFF0000WAVE normalized fixture").map_err(|error| {
+                CoreError::External {
+                    component: "fake-audio",
+                    operation: "normalize",
+                    message: error.to_string(),
+                }
+            })?;
+            let output_metadata =
+                std::fs::metadata(output).map_err(|error| CoreError::External {
+                    component: "fake-audio",
+                    operation: "inspect_output",
+                    message: error.to_string(),
+                })?;
+            Ok(AudioNormalizationResult {
+                format_name: "wav".to_owned(),
+                duration_ms: 12_000,
+                size_bytes: output_metadata.len(),
+                codec_name: "pcm_s16le".to_owned(),
+                sample_rate_hz: options.sample_rate_hz,
+                channels: options.channels,
+            })
+        }
+    }
+
+    #[derive(Debug)]
+    struct FakeAudioCaptureEngine;
+
+    struct FakeAudioCaptureSession {
+        partial_path: std::path::PathBuf,
+        ready_path: std::path::PathBuf,
+    }
+
+    impl AudioCaptureSession for FakeAudioCaptureSession {
+        fn check_status(&self) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn pause(&mut self) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn resume(&mut self) -> CoreResult<()> {
+            Ok(())
+        }
+
+        fn frames_written(&self) -> u64 {
+            16
+        }
+
+        fn stop(self: Box<Self>) -> CoreResult<AudioCaptureResult> {
+            let wav = tiny_test_wav();
+            std::fs::write(&self.ready_path, &wav).map_err(|error| CoreError::External {
+                component: "fake-audio-capture",
+                operation: "write_ready",
+                message: error.to_string(),
+            })?;
+            let _remove_partial_result = std::fs::remove_file(&self.partial_path);
+            Ok(AudioCaptureResult {
+                output_path: self.ready_path.clone(),
+                device_id: Some("fake:microphone-1".to_owned()),
+                device_name: "Microphone de test".to_owned(),
+                input_sample_format: "F32".to_owned(),
+                sample_rate_hz: 16_000,
+                channels: 1,
+                frames_written: 16,
+                duration_ms: 1,
+                size_bytes: wav.len() as u64,
+            })
+        }
+    }
+
+    impl AudioCaptureEngine for FakeAudioCaptureEngine {
+        fn list_input_devices(&self) -> CoreResult<Vec<AudioInputDevice>> {
+            Ok(vec![AudioInputDevice {
+                id: Some("fake:microphone-1".to_owned()),
+                name: "Microphone de test".to_owned(),
+                is_default: true,
+                default_config: Some(AudioInputConfiguration {
+                    sample_rate_hz: 16_000,
+                    channels: 1,
+                    sample_format: "F32".to_owned(),
+                }),
+                configuration_error: None,
+            }])
+        }
+
+        fn start_capture(
+            &self,
+            options: AudioCaptureOptions,
+        ) -> CoreResult<Box<dyn AudioCaptureSession>> {
+            std::fs::write(&options.partial_path, tiny_test_wav()).map_err(|error| {
+                CoreError::External {
+                    component: "fake-audio-capture",
+                    operation: "create_partial",
+                    message: error.to_string(),
+                }
+            })?;
+            Ok(Box::new(FakeAudioCaptureSession {
+                partial_path: options.partial_path,
+                ready_path: options.ready_path,
+            }))
+        }
+    }
+
+    fn tiny_test_wav() -> Vec<u8> {
+        let channels = 1_u16;
+        let sample_rate = 16_000_u32;
+        let samples = [0_i16; 16];
+        let data_size = (samples.len() * 2) as u32;
+        let mut wav = Vec::with_capacity(44 + data_size as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_size).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        wav.extend_from_slice(&1_u16.to_le_bytes());
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * u32::from(channels) * 2).to_le_bytes());
+        wav.extend_from_slice(&(channels * 2).to_le_bytes());
+        wav.extend_from_slice(&16_u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_size.to_le_bytes());
+        for sample in samples {
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        wav
+    }
+
+    #[derive(Debug)]
+    struct FakeTranscriptionEngine;
+
+    impl TranscriptionEngine for FakeTranscriptionEngine {
+        fn version(&self) -> CoreResult<String> {
+            Ok("whisper-cli test 1.0".to_owned())
+        }
+
+        fn transcribe(
+            &self,
+            _input_audio: &Path,
+            _model_path: &Path,
+            output_json: &Path,
+            _options: TranscriptionOptions,
+        ) -> CoreResult<TranscriptionOutput> {
+            std::fs::write(
+                output_json,
+                br#"{"result":{"language":"fr"},"transcription":[{"timestamps":{"from":"00:00:00.250","to":"00:00:01.750"},"offsets":{"from":250,"to":1750},"text":" La transcription locale fonctionne."}]}"#,
+            )
+            .map_err(|error| CoreError::External {
+                component: "fake-whisper",
+                operation: "write_output",
+                message: error.to_string(),
+            })?;
+            Ok(TranscriptionOutput {
+                detected_language: Some("fr".to_owned()),
+                segments: vec![TranscriptionSegment {
+                    start_ms: 250,
+                    end_ms: 1_750,
+                    text: "La transcription locale fonctionne.".to_owned(),
+                    speaker_label: None,
+                    confidence: None,
+                }],
+            })
+        }
+    }
+
+    #[test]
+    fn year_rename_and_archive_preserve_courses_sessions_and_context_rules()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.id.short_ref())?;
+        let course = app.create_course("Analyse", None)?;
+        let session =
+            app.create_session(&course.id.short_ref(), None, Some("Cours 1".to_owned()))?;
+
+        let renamed = app.rename_year(&year.id.short_ref(), "2026/2027")?;
+        assert_eq!(renamed.label, "2026/2027");
+        assert_eq!(app.list_courses(None)?.len(), 1);
+        assert_eq!(app.list_sessions(Some(&course.id.to_string()))?.len(), 1);
+
+        let archived = app.archive_year(&renamed.id.short_ref())?;
+        assert!(!archived.is_active);
+        assert_eq!(app.show_course_details(&course.id.short_ref())?.active_session_count, 1);
+        assert_eq!(app.show_session(&session.id.short_ref())?.title, "Cours 1");
+        Ok(())
+    }
+
+    #[test]
+    fn phase_zero_flow_works_without_ai() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year("2026-2027")?;
+        let course = app.create_course("Apprentissage automatique", None)?;
+        let date = NaiveDate::from_ymd_opt(2026, 11, 6).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+        })?;
+        let session = app.create_session(&course.id.short_ref(), Some(date), None)?;
+        assert_eq!(
+            app.use_reference(&session.id.short_ref())?,
+            SelectedReference::Session(session.id)
+        );
+        assert_eq!(app.current_context()?.academic_year_id, Some(year.id));
+        assert_eq!(app.current_context()?.session_id, Some(session.id));
+        assert_eq!(app.list_courses(None)?.len(), 1);
+        assert_eq!(app.list_sessions(None)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn question_cli_use_cases_preserve_versions_and_archive_atomically()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Apprentissage automatique", None)?;
+        app.use_reference(&course.id.short_ref())?;
+        let topic = app.create_topic(
+            "Régularisation",
+            Some(&course.id.short_ref()),
+            None,
+            Vec::new(),
+            None,
+        )?;
+        let source_path = directory.path().join("support.txt");
+        std::fs::write(&source_path, "La régularisation L2 pénalise les grands coefficients.")?;
+        let material =
+            app.ingest_add(&source_path, "professor_material", Some(&course.id.short_ref()), None)?;
+        let payload = QuestionPayload::new(
+            QuestionType::SingleChoice,
+            "Quel est l'effet de la régularisation L2 ?",
+            vec![
+                QuestionOption::new("a", "Pénaliser les grands coefficients", true)?,
+                QuestionOption::new("b", "Supprimer les observations", false)?,
+            ],
+            "La pénalité L2 réduit les amplitudes des coefficients.",
+            vec![topic.id],
+            vec![QuestionEvidence::new(
+                material.material.id,
+                None,
+                Some(0),
+                Some(1_000),
+                Some("pénalise les grands coefficients".to_owned()),
+            )?],
+        )?;
+
+        let (question, first_version) =
+            app.create_question_draft(payload.clone(), Some(&course.id.short_ref()))?;
+        assert_eq!(question.state, QuestionState::Draft);
+        assert_eq!(first_version.version_no, 1);
+        assert_eq!(first_version.state, QuestionVersionState::Draft);
+        let details = app.show_question(&question.id.short_ref(), Some(&course.id.short_ref()))?;
+        assert_eq!(details.versions.len(), 1);
+        assert_eq!(details.versions[0].id, first_version.id);
+
+        let second_version =
+            app.revise_question(&question.id.short_ref(), payload, Some(&course.id.short_ref()))?;
+        assert_eq!(second_version.version_no, 2);
+        assert_eq!(second_version.state, QuestionVersionState::Draft);
+        assert_eq!(
+            app.list_question_versions(&question.id.short_ref(), Some(&course.id.short_ref()),)?
+                .len(),
+            2
+        );
+        let listed =
+            app.list_questions(Some(&course.id.short_ref()), Some(QuestionState::Draft), 10)?;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].latest_version_no, Some(2));
+        assert_eq!(listed[0].latest_version_state, Some(QuestionVersionState::Draft));
+
+        let archived =
+            app.archive_question(&question.id.short_ref(), Some(&course.id.short_ref()))?;
+        assert_eq!(archived.state, QuestionState::Archived);
+        assert_eq!(archived.active_version_id, None);
+        let archived_versions =
+            app.list_question_versions(&question.id.short_ref(), Some(&course.id.short_ref()))?;
+        assert!(
+            archived_versions.iter().all(|version| version.state == QuestionVersionState::Archived)
+        );
+        assert!(
+            app.revise_question(
+                &question.id.short_ref(),
+                QuestionPayload::new(
+                    QuestionType::SingleChoice,
+                    "Une nouvelle question ?",
+                    vec![
+                        QuestionOption::new("a", "Oui", true)?,
+                        QuestionOption::new("b", "Non", false)?
+                    ],
+                    "Une explication.",
+                    vec![topic.id],
+                    vec![QuestionEvidence::new(
+                        material.material.id,
+                        None,
+                        Some(0),
+                        Some(1_000),
+                        None
+                    )?],
+                )?,
+                Some(&course.id.short_ref()),
+            )
+            .is_err()
+        );
+        assert_eq!(app.current_context()?.course_id, Some(course.id));
+        Ok(())
+    }
+
+    #[test]
+    fn quiz_application_flow_persists_answers_stats_and_anki_cards()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Apprentissage automatique", None)?;
+        app.use_reference(&course.id.short_ref())?;
+        let topic = app.create_topic(
+            "Régularisation",
+            Some(&course.id.short_ref()),
+            None,
+            Vec::new(),
+            None,
+        )?;
+        let source_path = directory.path().join("support.txt");
+        std::fs::write(&source_path, "La régularisation L2 pénalise les coefficients élevés.")?;
+        let material =
+            app.ingest_add(&source_path, "professor_material", Some(&course.id.short_ref()), None)?;
+        let payload = QuestionPayload::new(
+            QuestionType::SingleChoice,
+            "Quel est l'effet de la régularisation L2 ?",
+            vec![
+                QuestionOption::new("a", "Pénaliser les coefficients élevés", true)?,
+                QuestionOption::new("b", "Supprimer les variables", false)?,
+            ],
+            "La pénalité L2 limite l'amplitude des coefficients.",
+            vec![topic.id],
+            vec![QuestionEvidence::new(
+                material.material.id,
+                None,
+                Some(0),
+                Some(1_000),
+                Some("pénalise les coefficients élevés".to_owned()),
+            )?],
+        )?;
+        let (question, version) =
+            app.create_question_draft(payload, Some(&course.id.short_ref()))?;
+        let review = app.start_question_review_iteration(Some(&course.id.short_ref()))?;
+        assert_eq!(review.items.len(), 1);
+        app.choose_review_iteration_item(&version.id.to_string(), "approve", None)?;
+        app.confirm_review_iteration()?;
+
+        let details =
+            app.start_quiz(Some(&course.id.short_ref()), &["regularisation".to_owned()], 1, 0)?;
+        assert_eq!(details.plan.question_count(), 1);
+        assert_eq!(details.plan.ordered_questions[0].question_id, question.id);
+        let answer = QuizAnswer {
+            question_id: question.id,
+            version_id: version.id,
+            selected_option_ids: vec!["a".to_owned()],
+            elapsed_ms: Some(750),
+            answered_at: Utc::now(),
+        };
+        assert!(app.answer_quiz(details.session.id, &answer)?.is_correct);
+        let completed = app.finish_quiz(details.session.id)?;
+        assert_eq!(completed.session.state.as_str(), "completed");
+        assert_eq!(completed.session.grade.as_ref().map(|grade| grade.correct_count), Some(1));
+
+        let statistics = app.quiz_statistics(Some(&course.id.short_ref()), &[])?;
+        assert_eq!(statistics.history.questions.len(), 1);
+        assert_eq!(statistics.history.questions[0].attempts, 1);
+        assert_eq!(statistics.history.topics[0].attempts, 1);
+        assert_eq!(statistics.sessions.len(), 1);
+        let filtered_statistics =
+            app.quiz_statistics(Some(&course.id.short_ref()), &["regularisation".to_owned()])?;
+        assert_eq!(filtered_statistics.topics.len(), 1);
+        assert_eq!(filtered_statistics.history.topics.len(), 1);
+        assert_eq!(filtered_statistics.history.questions.len(), 1);
+
+        let cards = app.anki_export_cards(Some(&course.id.short_ref()), &[])?;
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].front, "Quel est l'effet de la régularisation L2 ?");
+        assert!(cards[0].back.contains("Pénaliser les coefficients élevés"));
+        assert!(cards[0].back.contains("limite l'amplitude"));
+        assert_eq!(cards[0].tags, vec!["regularisation"]);
+        Ok(())
+    }
+
+    #[test]
+    fn question_review_iteration_approves_latest_version_and_rejects_atomically()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Apprentissage automatique", None)?;
+        app.use_reference(&course.id.short_ref())?;
+        let topic = app.create_topic(
+            "Régularisation",
+            Some(&course.id.short_ref()),
+            None,
+            Vec::new(),
+            None,
+        )?;
+        let source_path = directory.path().join("support.txt");
+        std::fs::write(&source_path, "La régularisation L2 pénalise les grands coefficients.")?;
+        let material =
+            app.ingest_add(&source_path, "professor_material", Some(&course.id.short_ref()), None)?;
+        let payload = QuestionPayload::new(
+            QuestionType::SingleChoice,
+            "Quel est l'effet de la régularisation L2 ?",
+            vec![
+                QuestionOption::new("a", "Pénaliser les grands coefficients", true)?,
+                QuestionOption::new("b", "Supprimer les observations", false)?,
+            ],
+            "La pénalité L2 réduit les amplitudes des coefficients.",
+            vec![topic.id],
+            vec![QuestionEvidence::new(
+                material.material.id,
+                None,
+                Some(0),
+                Some(1_000),
+                Some("pénalise les grands coefficients".to_owned()),
+            )?],
+        )?;
+
+        let (approved_question, first_version) =
+            app.create_question_draft(payload.clone(), Some(&course.id.short_ref()))?;
+        let latest_version = app.revise_question(
+            &approved_question.id.short_ref(),
+            payload.clone(),
+            Some(&course.id.short_ref()),
+        )?;
+        let (rejected_question, rejected_version) =
+            app.create_question_draft(payload, Some(&course.id.short_ref()))?;
+
+        let iteration = app.start_question_review_iteration(Some(&course.id.short_ref()))?;
+        assert_eq!(iteration.kind, "question_versions");
+        assert_eq!(iteration.items.len(), 2);
+        assert!(iteration.items.iter().any(|item| item.item_ref == latest_version.id.to_string()));
+        assert!(
+            !iteration.items.iter().any(|item| item.item_ref == first_version.id.to_string()),
+            "seule la dernière version d'une question doit rejoindre la revue"
+        );
+        assert!(
+            app.start_question_review_iteration(Some(&course.id.short_ref())).is_err(),
+            "une seule itération ouverte est autorisée dans le vault"
+        );
+
+        let _staged_approval =
+            app.choose_review_iteration_item(&latest_version.id.to_string(), "approve", None)?;
+        let staged_rejection = app.choose_review_iteration_item(
+            &rejected_version.id.to_string(),
+            "reject",
+            Some(serde_json::json!({"reason": "La formulation est ambiguë."})),
+        )?;
+        assert_eq!(staged_rejection.state, nemo_domain::ReviewIterationState::AwaitingConfirmation);
+
+        let suspended = app.suspend_review_iteration()?;
+        assert_eq!(suspended.state, nemo_domain::ReviewIterationState::Suspended);
+        let resumed = app.resume_review_iteration()?;
+        assert_eq!(resumed.state, nemo_domain::ReviewIterationState::AwaitingConfirmation);
+        let completed = app.confirm_review_iteration()?;
+        assert_eq!(completed.state, nemo_domain::ReviewIterationState::Completed);
+        assert_eq!(app.current_review_iteration()?, None);
+
+        let approved_details =
+            app.show_question(&approved_question.id.short_ref(), Some(&course.id.short_ref()))?;
+        assert_eq!(approved_details.question.state, QuestionState::Active);
+        assert_eq!(approved_details.question.active_version_id, Some(latest_version.id));
+        assert_eq!(approved_details.versions[0].state, QuestionVersionState::Approved);
+        assert_eq!(
+            approved_details.versions[1].state,
+            QuestionVersionState::Draft,
+            "la version antérieure doit rester immuable et conserver son état"
+        );
+
+        let rejected_details =
+            app.show_question(&rejected_question.id.short_ref(), Some(&course.id.short_ref()))?;
+        assert_eq!(rejected_details.question.state, QuestionState::Draft);
+        assert_eq!(rejected_details.question.active_version_id, None);
+        assert_eq!(rejected_details.versions[0].state, QuestionVersionState::Rejected);
+        Ok(())
+    }
+
+    #[test]
+    fn topic_taxonomy_uses_course_context_and_preserves_aliases_relations_and_targets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Apprentissage automatique", None)?;
+        app.use_reference(&course.id.to_string())?;
+        let date = NaiveDate::from_ymd_opt(2026, 11, 13).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+        })?;
+        let session = app.create_session(&course.id.short_ref(), Some(date), None)?;
+
+        let root = app.create_topic(
+            "Régularisation",
+            None,
+            None,
+            vec!["penalty".to_owned()],
+            Some("Contrôle de complexité"),
+        )?;
+        let child = app.create_topic(
+            "Régularisation L2",
+            None,
+            Some(&root.id.short_ref()),
+            Vec::new(),
+            None,
+        )?;
+        assert!(app.create_topic("Penalty", None, None, Vec::new(), None).is_err());
+        assert_eq!(app.list_topics(None)?.len(), 2);
+        let context_before = app.current_context()?;
+
+        let renamed = app.rename_topic(&child.id.short_ref(), "Pénalité L2", None)?;
+        assert!(renamed.aliases.iter().any(|alias| alias == "Régularisation L2"));
+        assert!(renamed.aliases.iter().any(|alias| alias == "regularisation-l2"));
+        let relation = app.relate_topics(&root.slug, "Pénalité L2", "prerequisite_of", None)?;
+        assert_eq!(relation.relation_kind, TopicRelationKind::PrerequisiteOf);
+        assert_eq!(app.list_topic_relations(&root.name, None)?.len(), 1);
+
+        let source_path = dir.path().join("notes.txt");
+        std::fs::write(&source_path, "Notes sur la régularisation L2.")?;
+        let ingest =
+            app.ingest_add(&source_path, "personal_note", Some(&course.id.short_ref()), None)?;
+        app.attach_topic_to_session("Régularisation L2", &session.id.short_ref())?;
+        app.attach_topic_to_material(&renamed.slug, &ingest.material.id.short_ref())?;
+        app.detach_topic_from_session(&renamed.slug, &session.id.short_ref())?;
+        app.attach_topic_to_session(&renamed.slug, &session.id.short_ref())?;
+
+        let merged = app.merge_topics(&renamed.slug, &root.slug, None)?;
+        assert_eq!(merged.id, root.id);
+        assert!(merged.aliases.iter().any(|alias| alias == "Pénalité L2"));
+        assert!(merged.aliases.iter().any(|alias| alias == "Régularisation L2"));
+        assert!(merged.aliases.iter().any(|alias| alias == "regularisation-l2"));
+        assert_eq!(app.current_context()?, context_before);
+        assert_eq!(app.list_topics(None)?.len(), 1);
+        assert_eq!(app.list_topic_relations(&root.slug, None)?.len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn current_context_resolves_unique_session_and_clear_preserves_navigation_history()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        app.create_year("2026-2027", None, None, None)?;
+        app.use_year("2026-2027")?;
+        let course = app.create_course("Réseaux", None)?;
+        app.use_reference(&course.id.to_string())?;
+        let date = NaiveDate::from_ymd_opt(2026, 11, 11).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+        })?;
+        let first = app.create_session_in_context(None, Some(date), Some("TCP/IP".to_owned()))?;
+        assert_eq!(app.resolve_session_for_context(None)?.id, first.id);
+
+        let second = app.create_session_in_context(
+            Some(&course.id.to_string()),
+            Some(date),
+            Some("Routage".to_owned()),
+        )?;
+        assert!(app.resolve_session_for_context(None).is_err());
+        assert_eq!(app.resolve_session_for_context(Some(&first.id.short_ref()))?.id, first.id);
+
+        app.use_reference(&second.id.to_string())?;
+        app.clear_current_context()?;
+        assert_eq!(app.current_context()?, CurrentContext::default());
+        assert!(app.resolve_session_for_context(None).is_err());
+        assert_eq!(
+            app.repository.recent_selections(1)?,
+            vec![SelectedReference::Session(second.id)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn current_year_infers_a_unique_course_when_creating_a_session()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        app.create_year("2026-2027", None, None, None)?;
+        app.use_year("2026-2027")?;
+        app.create_course("Statistiques", None)?;
+        let session = app.create_session_in_context(None, None, None)?;
+        assert_eq!(app.list_sessions(None)?.len(), 1);
+        assert!(!session.title.trim().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn audio_capture_creates_job_manifest_and_imports_into_explicit_session()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+        let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Capture", None)?;
+        let date = NaiveDate::from_ymd_opt(2026, 11, 9).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+        })?;
+        let session = app.create_session(&course.id.short_ref(), Some(date), None)?;
+
+        let (started, mut capture) =
+            app.begin_audio_capture(&session.id.short_ref(), "professor_lecture", None)?;
+        assert_eq!(started.session_reference, session.id.short_ref());
+        assert_eq!(started.device.name, "Microphone de test");
+        let active_job = app.show_processing_job(&started.job_reference)?;
+        assert_eq!(active_job.job.job_type, nemo_domain::ProcessingJobType::AudioCapture);
+        assert_eq!(active_job.job.state, nemo_domain::JobState::Running);
+        assert_eq!(active_job.job.stage, Some(nemo_domain::ProcessingStage::Capture));
+
+        assert_eq!(app.pause_audio_capture(&mut capture)?, 16);
+        assert_eq!(app.resume_audio_capture(&mut capture)?, 16);
+        let outcome = app.stop_audio_capture(capture)?;
+        assert_eq!(outcome.job.state, nemo_domain::JobState::Succeeded);
+        assert_eq!(outcome.run.state, nemo_domain::ProcessingRunState::Succeeded);
+        assert_eq!(outcome.run.validation_state, nemo_domain::RunValidationState::Valid);
+        assert_eq!(outcome.ingest.material.media_kind, nemo_domain::MediaKind::Audio);
+        assert!(outcome.ingest.created);
+        assert!(outcome.ingest.session_linked);
+
+        let stored = app.vault().resolve_relative(&outcome.ingest.material.stored_path)?;
+        assert!(stored.is_file());
+        let manifest_path = app.vault().resolve_relative(&outcome.manifest_path)?;
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+        assert_eq!(manifest["state"].as_str(), Some("imported"));
+        let expected_material_id = outcome.ingest.material.id.to_string();
+        assert_eq!(manifest["material_id"].as_str(), Some(expected_material_id.as_str()));
+        let ready_path = app
+            .vault()
+            .resolve_relative(format!(".nemo/captures/{}/capture.ready.wav", started.capture_id))?;
+        assert!(!ready_path.exists(), "le ready de staging est retiré après import vérifié");
+        Ok(())
+    }
+
+    #[test]
+    fn failed_capture_import_keeps_ready_file_for_explicit_recovery()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+        let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Capture", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let (started, capture) =
+            app.begin_audio_capture(&session.id.short_ref(), "professor_lecture", None)?;
+        app.archive_course(&course.id.short_ref())?;
+
+        assert!(app.stop_audio_capture(capture).is_err());
+        let ready_path = app
+            .vault()
+            .resolve_relative(format!(".nemo/captures/{}/capture.ready.wav", started.capture_id))?;
+        assert!(ready_path.is_file(), "le ready reste disponible si l'import échoue");
+        let manifest_path = app.vault().resolve_relative(&started.manifest_path)?;
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest_path)?)?;
+        assert_eq!(manifest["state"].as_str(), Some("ready"));
+        assert_eq!(
+            app.show_processing_job(&started.job_reference)?.job.state,
+            nemo_domain::JobState::Succeeded,
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn orphaned_partial_capture_is_listed_imported_and_keeps_original_run_interrupted()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+        let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Récupération audio", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let (started, capture) =
+            app.begin_audio_capture(&session.id.short_ref(), "professor_lecture", None)?;
+        drop(capture);
+
+        let report = app.list_audio_capture_recoveries(Some(&session.id.short_ref()))?;
+        assert!(report.issues.is_empty());
+        assert_eq!(report.candidates.len(), 1);
+        let candidate = &report.candidates[0];
+        assert_eq!(candidate.capture_id, started.capture_id);
+        assert_eq!(candidate.artifact_kind, "partial");
+        assert_eq!(candidate.frames_recoverable, 16);
+        assert_eq!(candidate.manifest_state, "interrupted");
+        assert!(candidate.recoverable);
+
+        let before_import = app.show_processing_job(&started.job_reference)?;
+        assert_eq!(before_import.job.state, nemo_domain::JobState::Interrupted);
+        assert_eq!(before_import.runs[0].state, nemo_domain::ProcessingRunState::Interrupted);
+
+        let recovered = app.recover_audio_capture(&started.capture_id)?;
+        assert!(recovered.recovered_from_partial);
+        assert_eq!(recovered.frames_recovered, 16);
+        assert!(recovered.ingest.created);
+        assert!(recovered.ingest.session_linked);
+        assert!(app.vault().resolve_relative(&recovered.ingest.material.stored_path)?.is_file());
+
+        let after_import = app.show_processing_job(&started.job_reference)?;
+        assert_eq!(after_import.job.state, nemo_domain::JobState::Interrupted);
+        assert_eq!(after_import.runs[0].state, nemo_domain::ProcessingRunState::Interrupted);
+        let ready = app
+            .vault()
+            .resolve_relative(format!(".nemo/captures/{}/capture.ready.wav", started.capture_id))?;
+        let partial = app.vault().resolve_relative(format!(
+            ".nemo/captures/{}/capture.partial.wav",
+            started.capture_id
+        ))?;
+        assert!(!ready.exists());
+        assert!(!partial.exists());
+        let manifest_path = app.vault().resolve_relative(&recovered.manifest_path)?;
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest_path)?)?;
+        assert_eq!(manifest["state"].as_str(), Some("imported"));
+        let expected_material_id = recovered.ingest.material.id.to_string();
+        assert_eq!(manifest["material_id"].as_str(), Some(expected_material_id.as_str()));
+        Ok(())
+    }
+
+    #[test]
+    fn orphaned_paused_capture_is_recoverable_without_reopening_its_run()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+        let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Capture en pause", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let (started, mut capture) =
+            app.begin_audio_capture(&session.id.short_ref(), "professor_lecture", None)?;
+        app.pause_audio_capture(&mut capture)?;
+        drop(capture);
+
+        let report = app.list_audio_capture_recoveries(Some(&session.id.short_ref()))?;
+        assert_eq!(report.candidates.len(), 1);
+        assert_eq!(report.candidates[0].manifest_state, "interrupted");
+        assert!(report.candidates[0].recoverable);
+        let before = app.show_processing_job(&started.job_reference)?;
+        assert_eq!(before.job.state, nemo_domain::JobState::Interrupted);
+        assert_eq!(before.runs[0].state, nemo_domain::ProcessingRunState::Interrupted);
+
+        let recovered = app.recover_audio_capture(&started.capture_id)?;
+        assert!(recovered.ingest.session_linked);
+        let after = app.show_processing_job(&started.job_reference)?;
+        assert_eq!(after.job.state, nemo_domain::JobState::Interrupted);
+        assert_eq!(after.runs[0].state, nemo_domain::ProcessingRunState::Interrupted);
+        Ok(())
+    }
+
+    #[test]
+    fn abandoned_importing_capture_returns_to_ready_and_remains_idempotently_recoverable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+        let app = NemoApp::from_vault_with_capture_engine(vault, Arc::new(FakeAudioCaptureEngine))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Import interrompu", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let (started, capture) =
+            app.begin_audio_capture(&session.id.short_ref(), "professor_lecture", None)?;
+        drop(capture);
+
+        let manifest_path = app.vault().resolve_relative(&started.manifest_path)?;
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+        manifest["state"] = serde_json::Value::String("importing".to_owned());
+        manifest["process_id"] = serde_json::Value::from(0_u32);
+        std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+
+        let report = app.list_audio_capture_recoveries(Some(&session.id.short_ref()))?;
+        assert_eq!(report.candidates.len(), 1);
+        assert_eq!(report.candidates[0].manifest_state, "ready");
+        assert!(report.candidates[0].recoverable);
+        assert_eq!(
+            app.show_processing_job(&started.job_reference)?.job.state,
+            nemo_domain::JobState::Interrupted,
+        );
+
+        let recovered = app.recover_audio_capture(&started.capture_id)?;
+        assert!(recovered.ingest.session_linked);
+        assert!(recovered.recovered_from_partial);
+        let second_report = app.list_audio_capture_recoveries(Some(&session.id.short_ref()))?;
+        assert!(second_report.candidates.is_empty());
+        let material = app.show_material(&recovered.ingest.material.id.short_ref())?;
+        assert_eq!(material.sha256, recovered.ingest.material.sha256);
+        Ok(())
+    }
+
+    #[test]
+    fn processing_job_commands_share_the_persisted_lifecycle()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_domain::{ProcessingJobType, ProcessingStage, ProcessingTarget, RunMetadata};
+
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        app.create_year("2026-2027", None, None, None)?;
+        app.use_year("2026-2027")?;
+        let course = app.create_course("Traitements", None)?;
+        let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+        })?;
+        let session = app.create_session(&course.id.short_ref(), Some(date), None)?;
+        let job = app.create_processing_job(
+            ProcessingTarget::Session(session.id),
+            ProcessingJobType::Extraction,
+        )?;
+        assert_eq!(app.list_processing_jobs(None, 10)?.len(), 1);
+
+        app.start_processing_attempt(
+            &job.id.short_ref(),
+            RunMetadata::new(
+                "pdftotext",
+                Some("24.02".to_owned()),
+                None,
+                serde_json::json!({"layout": true}),
+                None,
+                "manifests/material.json",
+                None,
+            )?,
+        )?;
+        app.update_processing_progress(&job.id.short_ref(), ProcessingStage::Extract, 0.6)?;
+        app.fail_processing_job(&job.id.short_ref(), "extract_failed", "erreur de test")?;
+
+        let details = app.show_processing_job(&job.id.short_ref())?;
+        assert_eq!(details.job.state, nemo_domain::JobState::Failed);
+        assert_eq!(details.runs.len(), 1);
+        assert_eq!(details.runs[0].state, nemo_domain::ProcessingRunState::Failed);
+
+        let retried = app.retry_processing_job(&job.id.short_ref())?;
+        assert_eq!(retried.state, nemo_domain::JobState::Queued);
+        assert_eq!(retried.attempt_count, 1);
+        let cancelled = app.cancel_processing_job(&job.id.short_ref())?;
+        assert_eq!(cancelled.state, nemo_domain::JobState::Cancelled);
+        assert_eq!(app.show_processing_job(&job.id.short_ref())?.runs.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn pdf_extraction_is_traced_persisted_and_indexed_without_mutating_source()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        app.create_year("2026-2027", None, None, None)?;
+        app.use_year("2026-2027")?;
+        let course = app.create_course("Documents", None)?;
+        let source = dir.path().join("support.pdf");
+        let original = b"%PDF-1.7\nfixture PDF bytes, kept immutable\n";
+        std::fs::write(&source, original)?;
+        let imported =
+            app.ingest_add(&source, "professor_material", Some(&course.id.short_ref()), None)?;
+        assert_eq!(imported.material.media_kind, nemo_domain::MediaKind::Pdf);
+        let source_path = app.vault().resolve_relative(&imported.material.stored_path)?;
+        let before = Vault::fingerprint_file(&source_path)?;
+
+        let outcome = app.extract_pdf_with(
+            &imported.material.id.short_ref(),
+            true,
+            "fra+eng",
+            |input, options| {
+                assert!(input.is_file());
+                assert!(options.ocr);
+                assert_eq!(options.ocr_languages, "fra+eng");
+                Ok(nemo_docs::ExtractionOutput {
+                    source_path: input.display().to_string(),
+                    pages: vec![nemo_docs::ExtractedPage {
+                        page_number: 1,
+                        text: "La régression logistique est un modèle de classification."
+                            .to_owned(),
+                        extraction_method: nemo_docs::ExtractionMethod::Native,
+                        blocks: vec![nemo_docs::ExtractedBlock {
+                            block_index: 1,
+                            origin: nemo_docs::ExtractionOrigin::Native,
+                            image_index: None,
+                            text: "La régression logistique est un modèle de classification."
+                                .to_owned(),
+                            possible_overlap_with_native: false,
+                        }],
+                        ocr_attempted: false,
+                        duplicate_blocks_suppressed: 0,
+                    }],
+                    native_pages: 1,
+                    ocr_pages: 0,
+                    mixed_pages: 0,
+                    ocr_attempted_pages: 0,
+                    embedded_images_detected: 0,
+                    empty_pages: 0,
+                })
+            },
+        )?;
+
+        assert_eq!(outcome.job.job_type, nemo_domain::ProcessingJobType::Extraction);
+        assert_eq!(outcome.job.state, nemo_domain::JobState::Succeeded);
+        assert_eq!(outcome.run.state, nemo_domain::ProcessingRunState::Succeeded);
+        assert_eq!(outcome.run.engine, nemo_docs::EXTRACTION_ENGINE_ID);
+        assert_eq!(outcome.run.validation_state, nemo_domain::RunValidationState::Valid);
+        assert_eq!(outcome.run.options["ocr"].as_bool(), Some(true));
+        assert_eq!(outcome.extraction.source_path, imported.material.stored_path);
+
+        let after = Vault::fingerprint_file(&source_path)?;
+        assert_eq!(before, after);
+        assert_eq!(std::fs::read(&source_path)?.as_slice(), original);
+
+        let artifact_path = app.vault().resolve_relative(&outcome.output_path)?;
+        let artifact: serde_json::Value = serde_json::from_slice(&std::fs::read(artifact_path)?)?;
+        assert_eq!(artifact["schema_version"].as_u64(), Some(2));
+        assert_eq!(artifact["artifact_kind"].as_str(), Some("pdf_extraction"));
+        assert_eq!(artifact["engine"]["id"].as_str(), Some(nemo_docs::EXTRACTION_ENGINE_ID));
+        assert_eq!(
+            artifact["extraction"]["pages"][0]["blocks"][0]["origin"].as_str(),
+            Some("native")
+        );
+        assert_eq!(artifact["source"]["sha256"].as_str(), Some(imported.material.sha256.as_str()));
+        assert_eq!(artifact["extraction"]["pages"][0]["page_number"].as_u64(), Some(1));
+        assert_eq!(
+            artifact["extraction"]["source_path"].as_str(),
+            Some(imported.material.stored_path.as_str())
+        );
+
+        let hits = app.find("régression logistique", 10)?;
+        assert!(hits.iter().any(|hit| {
+            hit.target_type == "extraction" && hit.id == outcome.run.id.to_string()
+        }));
+        let details = app.show_processing_job(&outcome.job.id.short_ref())?;
+        assert_eq!(details.runs.len(), 1);
+        assert_eq!(details.runs[0].output_path.as_deref(), Some(outcome.output_path.as_str()));
+        let removed = app.remove_material(&imported.material.id.short_ref())?;
+        assert_eq!(removed.id, imported.material.id);
+        assert!(!source_path.exists());
+        assert!(app.show_material(&imported.material.id.short_ref()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pdf_extraction_failure_is_kept_in_job_and_run_history()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        assert_eq!(MAX_FORCED_DIGEST_JOB_ATTEMPTS, 15);
+        app.create_year("2026-2027", None, None, None)?;
+        app.use_year("2026-2027")?;
+        let course = app.create_course("Documents", None)?;
+        let source = dir.path().join("empty.pdf");
+        std::fs::write(&source, b"%PDF-1.7\nfixture PDF bytes\n")?;
+        let imported =
+            app.ingest_add(&source, "professor_material", Some(&course.id.short_ref()), None)?;
+
+        let result = app.extract_pdf_with(
+            &imported.material.id.short_ref(),
+            false,
+            "fra+eng",
+            |_input, _options| {
+                Ok(nemo_docs::ExtractionOutput {
+                    source_path: "unused".to_owned(),
+                    pages: Vec::new(),
+                    native_pages: 0,
+                    ocr_pages: 0,
+                    mixed_pages: 0,
+                    ocr_attempted_pages: 0,
+                    embedded_images_detected: 0,
+                    empty_pages: 0,
+                })
+            },
+        );
+        assert!(result.is_err());
+
+        let jobs = app.list_processing_jobs(None, 10)?;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].job_type, nemo_domain::ProcessingJobType::Extraction);
+        assert_eq!(jobs[0].state, nemo_domain::JobState::Failed);
+        let details = app.show_processing_job(&jobs[0].id.short_ref())?;
+        assert_eq!(details.runs.len(), 1);
+        assert_eq!(details.runs[0].state, nemo_domain::ProcessingRunState::Failed);
+        assert_eq!(
+            details.runs[0].failure.as_ref().map(|failure| failure.code.as_str()),
+            Some("pdf_extraction_failed")
+        );
+        assert!(details.runs[0].output_path.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn audio_normalization_is_traced_and_keeps_the_original_immutable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+        let app = NemoApp::from_vault_with_audio_engine(vault, Arc::new(FakeAudioEngine))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Audio", None)?;
+        let source = dir.path().join("cours.m4a");
+        let original = b"\0\0\0\x18ftypM4A \0\0\0\0 original audio bytes";
+        std::fs::write(&source, original)?;
+        let imported =
+            app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+        assert_eq!(imported.material.media_kind, nemo_domain::MediaKind::Audio);
+
+        let inspected = app.inspect_audio(&imported.material.id.short_ref())?;
+        assert_eq!(inspected.inspection.audio_streams[0].codec_name, "aac");
+
+        let normalized = app.normalize_audio(&imported.material.id.short_ref())?;
+        assert_eq!(normalized.job.state, nemo_domain::JobState::Succeeded);
+        assert_eq!(normalized.run.state, nemo_domain::ProcessingRunState::Succeeded);
+        assert_eq!(normalized.audio.codec_name, "pcm_s16le");
+        assert_eq!(normalized.audio.sample_rate_hz, 16_000);
+        assert_eq!(normalized.audio.channels, 1);
+        let original_path =
+            app.resolve_audio_playback_path(&imported.material.id.short_ref(), false)?;
+        assert_eq!(original_path, app.vault().resolve_relative(&imported.material.stored_path)?);
+        let normalized_path =
+            app.resolve_audio_playback_path(&imported.material.id.short_ref(), true)?;
+        assert_eq!(normalized_path, app.vault().resolve_relative(&normalized.output_path)?);
+        assert_eq!(std::fs::read(&source)?, original);
+        let stored_original = app.vault().resolve_relative(&imported.material.stored_path)?;
+        assert_eq!(std::fs::read(stored_original)?, original);
+        let output = app.vault().resolve_relative(&normalized.output_path)?;
+        assert!(output.is_file());
+        // `resolve_relative` renvoie un chemin absolu. Pour résoudre un second
+        // artefact du vault, conserver le chemin relatif de l'API et dériver
+        // le manifeste depuis celui-ci plutôt que depuis `output`.
+        let output_parent = Path::new(&normalized.output_path).parent().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "output sans parent")
+        })?;
+        let manifest = output_parent.join("normalization.json");
+        let manifest_path = app.vault().resolve_relative(manifest)?;
+        assert!(manifest_path.is_file());
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest_path)?)?;
+        assert_eq!(
+            manifest["source_inspection"]["audio_streams"][0]["codec_name"].as_str(),
+            Some("aac"),
+        );
+        assert_eq!(manifest["output"]["sha256"].as_str(), Some(normalized.output_sha256.as_str()),);
+        assert_eq!(manifest["output"]["sample_rate_hz"].as_u64(), Some(16_000));
+        assert_eq!(app.list_processing_jobs(None, 10)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn transcription_is_traced_and_keeps_original_and_normalized_sources()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+        let app = NemoApp::from_vault_with_engines(
+            vault,
+            Arc::new(FakeAudioEngine),
+            Arc::new(FakeTranscriptionEngine),
+        )?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Transcription", None)?;
+        let source = dir.path().join("cours.m4a");
+        let original = b"\0\0\0\x18ftypM4A \0\0\0\0 immutable source";
+        std::fs::write(&source, original)?;
+        let imported =
+            app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+        let model = dir.path().join("ggml-test.bin");
+        std::fs::write(&model, b"test model bytes")?;
+
+        let mut progress_events = Vec::new();
+        let outcome = {
+            let mut progress = |event| progress_events.push(event);
+            app.transcribe_audio_with_progress(
+                &imported.material.id.short_ref(),
+                &model,
+                TranscriptionOptions::default(),
+                &mut progress,
+            )?
+        };
+        assert!(progress_events.iter().any(|event| event.message.contains("Inspection audio")));
+        assert!(progress_events.iter().any(|event| event.message.contains("normalisation audio")
+            || event.message.contains("Normalisation audio")));
+        assert!(
+            progress_events.iter().any(|event| event.message.contains("moteur de transcription"))
+        );
+        assert_eq!(outcome.job.state, nemo_domain::JobState::Succeeded);
+        assert_eq!(outcome.run.state, nemo_domain::ProcessingRunState::Succeeded);
+        assert_eq!(outcome.run.engine, "whisper.cpp");
+        assert_eq!(outcome.run.model_id.as_deref(), Some("ggml-test.bin"));
+        let (resolved_job, resolved_run) =
+            app.resolve_transcription_for_material(&imported.material.id.short_ref())?;
+        assert_eq!(resolved_job, outcome.job.id.short_ref());
+        assert_eq!(resolved_run, outcome.run.id.short_ref());
+        assert_eq!(outcome.model_size_bytes, b"test model bytes".len() as u64);
+        assert_eq!(outcome.transcription.detected_language.as_deref(), Some("fr"));
+        assert_eq!(outcome.transcription.segments.len(), 1);
+        let raw_output_path = app.vault().resolve_relative(&outcome.raw_output_path)?;
+        let raw_output: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&raw_output_path)?)?;
+        assert_eq!(raw_output["transcription"][0]["offsets"]["from"].as_u64(), Some(250));
+        assert_eq!(raw_output["transcription"][0]["offsets"]["to"].as_u64(), Some(1_750));
+        assert_eq!(std::fs::metadata(raw_output_path)?.len(), outcome.raw_output_size_bytes);
+
+        let transcript_absolute = app.vault().resolve_relative(&outcome.transcript_path)?;
+        let raw_transcript_before = std::fs::read(&transcript_absolute)?;
+        let transcript: serde_json::Value = serde_json::from_slice(&raw_transcript_before)?;
+        assert_eq!(transcript["artifact_kind"].as_str(), Some("transcription"));
+        assert_eq!(
+            transcript["source"]["original_sha256"].as_str(),
+            Some(imported.material.sha256.as_str())
+        );
+        assert_eq!(transcript["engine"]["version"].as_str(), Some("whisper-cli test 1.0"));
+        assert_eq!(transcript["model_sha256"].as_str(), Some(outcome.model_sha256.as_str()));
+        assert_eq!(
+            transcript["raw_output_sha256"].as_str(),
+            Some(outcome.raw_output_sha256.as_str())
+        );
+        assert_eq!(transcript["segments"][0]["start_ms"].as_u64(), Some(250));
+        let search_hits = app.find("transcription locale", 10)?;
+        assert!(search_hits.iter().any(|hit| {
+            hit.target_type == "transcript" && hit.id == outcome.run.id.to_string()
+        }));
+
+        // Vérifier le cycle complet des corrections : persistance, rechargement,
+        // chaînage, immutabilité du brut et rejet d'un brouillon devenu obsolète.
+        let first_draft = app.load_transcription_edit_draft(
+            &outcome.job.id.short_ref(),
+            &outcome.run.id.short_ref(),
+        )?;
+        assert_eq!(first_draft.segments.len(), 1);
+        let stale_draft = first_draft.clone();
+        let mut first_edits = first_draft.segments.clone();
+        first_edits[0].text = "La transcription corrigée fonctionne.".to_owned();
+        let first_revision = app.save_transcription_revision(&first_draft, first_edits)?;
+        assert_eq!(first_revision.review_state, "approved");
+        assert_eq!(first_revision.parent_revision_id, None);
+        assert_eq!(first_revision.segment_count, 1);
+        let first_revision_path = app.vault().resolve_relative(&first_revision.revision_path)?;
+        let first_revision_bytes = std::fs::read(&first_revision_path)?;
+        let first_revision_json: serde_json::Value = serde_json::from_slice(&first_revision_bytes)?;
+        assert_eq!(first_revision_json["artifact_kind"].as_str(), Some("transcription_revision"));
+        assert_eq!(first_revision_json["review_state"].as_str(), Some("approved"));
+        assert_eq!(
+            first_revision_json["segments"][0]["text"].as_str(),
+            Some("La transcription corrigée fonctionne.")
+        );
+
+        let reloaded_draft = app.load_transcription_edit_draft(
+            &outcome.job.id.short_ref(),
+            &outcome.run.id.short_ref(),
+        )?;
+        assert_eq!(
+            reloaded_draft.parent_revision_id.as_deref(),
+            Some(first_revision.revision_id.as_str())
+        );
+        assert_eq!(reloaded_draft.segments[0].text, "La transcription corrigée fonctionne.");
+
+        let mut second_edits = reloaded_draft.segments.clone();
+        second_edits[0].text = "Deuxième version corrigée.".to_owned();
+        let second_revision = app.save_transcription_revision(&reloaded_draft, second_edits)?;
+        assert_eq!(
+            second_revision.parent_revision_id.as_deref(),
+            Some(first_revision.revision_id.as_str())
+        );
+        assert_eq!(second_revision.review_state, "approved");
+        assert_eq!(std::fs::read(&first_revision_path)?, first_revision_bytes);
+
+        let stale_result =
+            app.save_transcription_revision(&stale_draft, stale_draft.segments.clone());
+        assert!(
+            stale_result.is_err(),
+            "un brouillon basé sur une ancienne révision doit être refusé"
+        );
+        let latest_draft = app.load_transcription_edit_draft(
+            &outcome.job.id.short_ref(),
+            &outcome.run.id.short_ref(),
+        )?;
+        assert_eq!(
+            latest_draft.parent_revision_id.as_deref(),
+            Some(second_revision.revision_id.as_str())
+        );
+        assert_eq!(latest_draft.segments[0].text, "Deuxième version corrigée.");
+
+        let raw_transcript_after = std::fs::read(&transcript_absolute)?;
+        assert_eq!(
+            raw_transcript_after, raw_transcript_before,
+            "le transcript brut doit rester immuable"
+        );
+        let corrected_search_hits = app.find("deuxième version corrigée", 10)?;
+        assert!(corrected_search_hits.iter().any(|hit| {
+            hit.target_type == "transcript" && hit.id == outcome.run.id.to_string()
+        }));
+
+        assert_eq!(std::fs::read(&source)?, original);
+        assert_eq!(app.list_processing_jobs(None, 10)?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn audio_commands_reject_non_audio_materials() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Documents", None)?;
+        let source = dir.path().join("notes.txt");
+        std::fs::write(&source, "texte de cours")?;
+        let imported =
+            app.ingest_add(&source, "personal_note", Some(&course.id.short_ref()), None)?;
+        assert!(app.inspect_audio(&imported.material.id.short_ref()).is_err());
+        assert!(app.normalize_audio(&imported.material.id.short_ref()).is_err());
+        assert!(app.list_processing_jobs(None, 10)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn doctor_uses_supported_version_flags() {
+        assert_eq!(super::version_arguments("ffmpeg"), &["-version"]);
+        assert_eq!(super::version_arguments("ffprobe"), &["-version"]);
+        assert_eq!(super::version_arguments("pdftotext"), &["-v"]);
+        assert_eq!(super::version_arguments("pdfimages"), &["-v"]);
+        assert_eq!(super::version_arguments("pdftoppm"), &["-v"]);
+        assert_eq!(super::version_arguments("whisper-cli"), &["--version"]);
+        assert_eq!(super::version_arguments("tesseract"), &["--version"]);
+    }
+
+    #[test]
+    fn french_course_names_produce_readable_ascii_slugs() {
+        assert_eq!(super::slugify("Réseaux & systèmes distribués"), "reseaux-systemes-distribues");
+        assert_eq!(super::slugify("Économie, droit & management"), "economie-droit-management");
+        assert_eq!(super::slugify("Déjà vu 2026"), "deja-vu-2026");
+        assert_eq!(super::slugify("RÉSEAUX"), "reseaux");
+    }
+
+    #[test]
+    fn short_reference_resolver_accepts_canonical_and_legacy_refs() {
+        let id = "01a1b4db-686b-7070-bbb2-b163fd385b85";
+        assert!(super::id_matches(id, "01a1b163fd385b85"));
+        assert!(super::id_matches(id, "01a1b163"));
+        assert!(super::id_matches(id, "01a1b4db"));
+        assert!(super::id_matches(id, "01a1b4db686b7070bbb2b163fd385b85"));
+        assert!(!super::id_matches(id, "session:01a1b163fd385b85"));
+        assert!(!super::id_matches(id, "réseau"));
+    }
+
+    #[test]
+    fn last_and_indexed_recent_reference_work() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let first = app.create_course("Analyse", None)?;
+        let second = app.create_course("Statistiques", None)?;
+        assert_ne!(first.id.short_ref(), second.id.short_ref());
+        app.use_reference(&first.id.short_ref())?;
+        app.use_reference(&second.id.short_ref())?;
+        assert_eq!(app.use_reference("last")?, SelectedReference::Course(second.id));
+        assert_eq!(app.use_reference("@2")?, SelectedReference::Course(first.id));
+        Ok(())
+    }
+
+    #[test]
+    fn ingest_is_signature_based_deduplicated_and_keeps_original_unchanged()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+        let dir = tempfile::tempdir()?;
+        let vault_path = dir.path().join("vault");
+        let app = NemoApp::initialize(&vault_path, None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Réseaux & systèmes", None)?;
+        let session_a = app.create_session(&course.id.short_ref(), None, None)?;
+        let session_b = app.create_session(&course.id.short_ref(), None, None)?;
+        let source = dir.path().join("support.dat");
+        let original = b"%PDF-1.7\nNemo phase 1 fixture";
+        fs::write(&source, original)?;
+
+        let first = app.ingest_add(
+            &source,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            Some(&session_a.id.short_ref()),
+        )?;
+        assert!(first.created);
+        assert!(first.session_linked);
+        assert_eq!(first.material.media_kind, nemo_domain::MediaKind::Pdf);
+        assert_eq!(fs::read(&source)?, original);
+        let stored = app.vault().resolve_relative(&first.material.stored_path)?;
+        assert_eq!(fs::read(stored)?, original);
+        let manifest_path = std::path::Path::new(&first.material.stored_path)
+            .parent()
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "chemin sans parent")
+            })?
+            .join("metadata.json");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(app.vault().resolve_relative(&manifest_path)?)?)?;
+        assert_eq!(manifest["schema_version"].as_i64(), Some(1));
+        assert_eq!(manifest["sha256"].as_str(), Some(first.material.sha256.as_str()));
+        let extracted_path = manifest_path
+            .parent()
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "manifest sans parent")
+            })?
+            .join("extracted");
+        assert!(app.vault().resolve_relative(extracted_path)?.is_dir());
+
+        let second = app.ingest_add(
+            &source,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            Some(&session_b.id.short_ref()),
+        )?;
+        assert!(!second.created);
+        assert!(second.session_linked);
+        assert_eq!(first.material.id, second.material.id);
+        assert_eq!(app.list_materials(None, Some(&session_a.id.short_ref()))?.len(), 1);
+        assert_eq!(app.list_materials(None, Some(&session_b.id.short_ref()))?.len(), 1);
+        assert_eq!(app.list_materials(Some(&course.id.short_ref()), None)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn lab_report_is_stored_as_a_distinct_digest_source_kind()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Travaux pratiques", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let report_path = directory.path().join("rapport-tp.txt");
+        std::fs::write(&report_path, "Résultats et observations du TP.")?;
+
+        let report = app.ingest_add(
+            &report_path,
+            "lab_report",
+            Some(&course.id.short_ref()),
+            Some(&session.id.short_ref()),
+        )?;
+
+        assert_eq!(report.material.source_kind, nemo_domain::SourceKind::LabReport);
+        assert_eq!(report.material.original_name, "rapport-tp.txt");
+        let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+        assert_eq!(packet.chunks.len(), 1);
+        assert_eq!(packet.chunks[0].source_kind, "lab_report");
+        Ok(())
+    }
+
+    #[test]
+    fn imported_text_is_findable_without_network_or_ai() -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Apprentissage automatique", None)?;
+        let source = dir.path().join("notes.txt");
+        fs::write(&source, "La régularisation L2 réduit le surapprentissage.")?;
+        app.ingest_add(&source, "personal_note", Some(&course.id.short_ref()), None)?;
+
+        let hits = app.find("regularisation surapprentissage", 10)?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].target_type, "material");
+        assert_eq!(hits[0].title, "notes.txt");
+        assert!(
+            hits[0].snippet.contains("[régularisation]")
+                || hits[0].snippet.contains("[régularisation")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ingest_rejects_cross_course_session_links() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course_a = app.create_course("Analyse", None)?;
+        let course_b = app.create_course("Statistiques", None)?;
+        let session_b = app.create_session(&course_b.id.short_ref(), None, None)?;
+        let source = dir.path().join("notes.txt");
+        std::fs::write(&source, "Quelques notes de cours\n")?;
+        assert!(
+            app.ingest_add(
+                &source,
+                "personal_note",
+                Some(&course_a.id.short_ref()),
+                Some(&session_b.id.short_ref())
+            )
+            .is_err()
+        );
+        Ok(())
+    }

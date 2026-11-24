@@ -1,0 +1,81 @@
+//! Diagnostics de l'environnement et du vault.
+
+use super::*;
+
+impl NemoApp {
+    /// Diagnostics disponibles dans le socle Phase 0.
+    pub fn doctor(&self, full: bool) -> DoctorReport {
+        let mut checks = vec![
+            DoctorCheck {
+                name: "nemo".to_owned(),
+                status: CheckStatus::Ok,
+                detail: format!("version {}", env!("CARGO_PKG_VERSION")),
+            },
+            DoctorCheck {
+                name: "vault".to_owned(),
+                status: CheckStatus::Ok,
+                detail: self.vault.root().display().to_string(),
+            },
+        ];
+        match self.vault.writable_probe() {
+            Ok(()) => checks.push(ok_check("vault_writable", "écriture dans .nemo possible")),
+            Err(error) => checks.push(error_check("vault_writable", error.to_string())),
+        }
+        match self.vault.available_space_bytes() {
+            Ok(bytes) => checks.push(ok_check(
+                "disk_space",
+                format!("{bytes} octets disponibles sur le volume du vault"),
+            )),
+            Err(error) => checks.push(DoctorCheck {
+                name: "disk_space".to_owned(),
+                status: CheckStatus::Warning,
+                detail: format!("espace disponible non vérifié : {error}"),
+            }),
+        }
+        match self.store.integrity_check() {
+            Ok(value) if value.eq_ignore_ascii_case("ok") => {
+                checks.push(ok_check("sqlite_integrity", "PRAGMA integrity_check: ok"))
+            }
+            Ok(value) => checks.push(error_check("sqlite_integrity", value)),
+            Err(error) => checks.push(error_check("sqlite_integrity", error.to_string())),
+        }
+        match self.store.foreign_key_violations() {
+            Ok(0) => checks.push(ok_check("sqlite_foreign_keys", "aucune violation")),
+            Ok(count) => checks.push(error_check(
+                "sqlite_foreign_keys",
+                format!("{count} violation(s) détectée(s)"),
+            )),
+            Err(error) => checks.push(error_check("sqlite_foreign_keys", error.to_string())),
+        }
+        match self.store.fts5_available() {
+            Ok(true) => checks.push(ok_check("sqlite_fts5", "FTS5 disponible")),
+            Ok(false) => checks.push(error_check("sqlite_fts5", "FTS5 indisponible")),
+            Err(error) => checks.push(error_check("sqlite_fts5", error.to_string())),
+        }
+        match self.store.migration_version() {
+            Ok(version) => checks
+                .push(ok_check("sqlite_migrations", format!("migration courante : {version}"))),
+            Err(error) => checks.push(error_check("sqlite_migrations", error.to_string())),
+        }
+        for executable in [
+            "git",
+            "ffmpeg",
+            "ffprobe",
+            "whisper-cli",
+            "pdftotext",
+            "pdfimages",
+            "pdftoppm",
+            "tesseract",
+            "typst",
+        ] {
+            checks.push(check_executable(executable));
+        }
+        if full {
+            checks.push(ok_check(
+                "full_mode",
+                "aucun benchmark ou traitement lourd n'est lancé implicitement",
+            ));
+        }
+        DoctorReport { version: env!("CARGO_PKG_VERSION").to_owned(), full, checks }
+    }
+}

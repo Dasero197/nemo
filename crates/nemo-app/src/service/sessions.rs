@@ -1,0 +1,201 @@
+//! Gestion des séances et du contexte de travail actif.
+
+use super::*;
+
+impl NemoApp {
+    /// Crée une séance dans le cours explicitement référencé.
+    pub fn create_session(
+        &self,
+        course_reference: &str,
+        date: Option<NaiveDate>,
+        title: Option<String>,
+    ) -> Result<Session, AppError> {
+        let course = self.resolve_course(course_reference)?;
+        let session =
+            Session::new(course.id, date.unwrap_or_else(|| self.vault.local_date()), title)?;
+        self.repository.create_session(&session)?;
+        Ok(session)
+    }
+
+    /// Crée une séance dans le cours explicite ou le cours courant.
+    /// Si aucun cours n'est actif, une seule option dans l'année active peut être inférée.
+    pub fn create_session_in_context(
+        &self,
+        course_reference: Option<&str>,
+        date: Option<NaiveDate>,
+        title: Option<String>,
+    ) -> Result<Session, AppError> {
+        if let Some(reference) = course_reference {
+            return self.create_session(reference, date, title);
+        }
+        let context = self.repository.current_context()?;
+        if let Some(course_id) = context.course_id {
+            let course = self.repository.get_course(course_id)?.ok_or_else(|| {
+                CoreError::NotFound { entity: "cours courant", reference: course_id.to_string() }
+            })?;
+            if course.status == CourseStatus::Archived {
+                return Err(CoreError::Conflict("le cours courant est archivé".to_owned()).into());
+            }
+            let session =
+                Session::new(course.id, date.unwrap_or_else(|| self.vault.local_date()), title)?;
+            self.repository.create_session(&session)?;
+            Ok(session)
+        } else {
+            let courses = self
+                .repository
+                .list_courses(context.academic_year_id)?
+                .into_iter()
+                .filter(|course| course.status == CourseStatus::Active)
+                .collect::<Vec<_>>();
+            match courses.as_slice() {
+                [course] => {
+                    let session = Session::new(
+                        course.id,
+                        date.unwrap_or_else(|| self.vault.local_date()),
+                        title,
+                    )?;
+                    self.repository.create_session(&session)?;
+                    Ok(session)
+                }
+                [] => Err(CoreError::NotFound {
+                    entity: "cours courant",
+                    reference: "utilise `nemo use <cours>` ou passe --course".to_owned(),
+                }
+                .into()),
+                _ => Err(CoreError::AmbiguousReference {
+                    reference: "cours courant".to_owned(),
+                    matches: courses
+                        .iter()
+                        .map(|course| format!("{} ({})", course.name, course.id.short_ref()))
+                        .collect(),
+                }
+                .into()),
+            }
+        }
+    }
+
+    /// Résout une séance explicite ou le contexte courant sans modifier ce contexte.
+    /// À défaut de séance active, une séance unique dans le cours/année/vault peut être inférée.
+    pub fn resolve_session_for_context(
+        &self,
+        reference: Option<&str>,
+    ) -> Result<Session, AppError> {
+        if let Some(reference) = reference {
+            return self.resolve_session(reference);
+        }
+        let context = self.repository.current_context()?;
+        if let Some(session_id) = context.session_id {
+            return self.repository.get_session(session_id)?.ok_or_else(|| {
+                CoreError::NotFound {
+                    entity: "séance courante", reference: session_id.to_string()
+                }
+                .into()
+            });
+        }
+
+        let sessions = if let Some(course_id) = context.course_id {
+            self.repository.list_sessions(Some(course_id))?
+        } else if let Some(year_id) = context.academic_year_id {
+            let mut matches = Vec::new();
+            for course in self.repository.list_courses(Some(year_id))? {
+                if course.status == CourseStatus::Active {
+                    matches.extend(self.repository.list_sessions(Some(course.id))?);
+                }
+            }
+            matches
+        } else {
+            self.repository.list_sessions(None)?
+        };
+        let sessions = sessions
+            .into_iter()
+            .filter(|session| session.status != SessionStatus::Archived)
+            .collect::<Vec<_>>();
+        if sessions.len() == 1 {
+            return sessions.into_iter().next().ok_or_else(|| {
+                CoreError::Persistence("la séance unique du contexte a disparu".to_owned()).into()
+            });
+        }
+        match sessions.len() {
+            0 => Err(CoreError::NotFound {
+                entity: "séance cible",
+                reference: "aucune séance dans le contexte courant ; utilise `nemo use <séance>` ou passe une référence".to_owned(),
+            }.into()),
+            _ => Err(CoreError::AmbiguousReference {
+                reference: "séance dans le contexte courant".to_owned(),
+                matches: sessions.into_iter().map(|session| format!("{} ({})", session.title, session.id.short_ref())).collect(),
+            }.into()),
+        }
+    }
+
+    /// Efface le contexte actif ; l'historique des dernières sélections reste consultable.
+    pub fn clear_current_context(&self) -> Result<(), AppError> {
+        self.repository.clear_current_context()?;
+        Ok(())
+    }
+
+    /// Liste les séances, en utilisant le cours courant si aucun filtre n'est donné.
+    pub fn list_sessions(&self, course_reference: Option<&str>) -> Result<Vec<Session>, AppError> {
+        let course_id = match course_reference {
+            Some(reference) => Some(self.resolve_course(reference)?.id),
+            None => self.repository.current_context()?.course_id,
+        };
+        Ok(self.repository.list_sessions(course_id)?)
+    }
+
+    /// Résout une séance sans ambiguïté.
+    pub fn show_session(&self, reference: &str) -> Result<Session, AppError> {
+        self.resolve_session(reference)
+    }
+
+    /// Renomme une séance sans changer son UUID.
+    pub fn rename_session(&self, reference: &str, title: &str) -> Result<Session, AppError> {
+        let mut session = self.resolve_session(reference)?;
+        session.rename(title)?;
+        self.repository.update_session(&session)?;
+        Ok(session)
+    }
+
+    /// Archive une séance sans supprimer ses ressources.
+    pub fn archive_session(&self, reference: &str) -> Result<Session, AppError> {
+        let mut session = self.resolve_session(reference)?;
+        session.status = SessionStatus::Archived;
+        session.updated_at = Utc::now();
+        self.repository.update_session(&session)?;
+        Ok(session)
+    }
+
+    /// Sélectionne un cours ou une séance : ID, préfixe, nom unique, `last` ou `@N`.
+    pub fn use_reference(&self, reference: &str) -> Result<SelectedReference, AppError> {
+        let selected = self.resolve_selected_reference(reference)?;
+        match selected {
+            SelectedReference::Course(id) => self.repository.set_current_course(id)?,
+            SelectedReference::Session(id) => self.repository.set_current_session(id)?,
+        }
+        self.repository.record_selection(selected)?;
+        Ok(selected)
+    }
+
+    /// Contexte courant persisté.
+    pub fn current_context(&self) -> Result<CurrentContext, AppError> {
+        Ok(self.repository.current_context()?)
+    }
+
+    /// Résumé de la journée construit localement.
+    pub fn today(&self) -> Result<TodaySummary, AppError> {
+        let context = self.repository.current_context()?;
+        let active_year = self.repository.active_year()?;
+        let current_course =
+            context.course_id.map(|id| self.repository.get_course(id)).transpose()?.flatten();
+        let current_session =
+            context.session_id.map(|id| self.repository.get_session(id)).transpose()?.flatten();
+        let recent_sessions = self.repository.list_sessions(None)?;
+        Ok(TodaySummary {
+            date: self.vault.local_date(),
+            active_year: active_year.map(|year| year.label),
+            current_context: context,
+            current_course: current_course.map(|course| course.name),
+            current_session: current_session.map(|session| session.title),
+            recent_sessions: recent_sessions.into_iter().take(5).collect(),
+        })
+    }
+}

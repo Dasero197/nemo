@@ -30,6 +30,7 @@ pub struct CurrentContext {
 /// Port de persistance des entités académiques.
 pub trait AcademicRepository: Send + Sync {
     fn create_year(&self, year: &AcademicYear) -> CoreResult<()>;
+    fn update_year(&self, year: &AcademicYear) -> CoreResult<()>;
     fn list_years(&self) -> CoreResult<Vec<AcademicYear>>;
     fn get_year(&self, id: YearId) -> CoreResult<Option<AcademicYear>>;
     fn active_year(&self) -> CoreResult<Option<AcademicYear>>;

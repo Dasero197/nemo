@@ -1,0 +1,388 @@
+use super::{AcademicYear, Course, JobState, Session};
+use crate::YearId;
+use chrono::NaiveDate;
+
+#[test]
+fn academic_year_rejects_reversed_dates() {
+    let start = NaiveDate::from_ymd_opt(2027, 9, 1);
+    let end = NaiveDate::from_ymd_opt(2027, 6, 30);
+    assert!(matches!(
+        AcademicYear::new("2026-2027", start, end, "Africa/Porto-Novo"),
+        Err(crate::DomainError::InvalidDateRange)
+    ));
+}
+
+#[test]
+fn uuidv7_ids_have_stable_short_refs() -> Result<(), Box<dyn std::error::Error>> {
+    let id = YearId::new();
+    let reference = id.short_ref();
+    assert_eq!(reference.len(), 16);
+    assert_eq!(id.to_string().parse::<YearId>().ok(), Some(id));
+    assert_eq!(id.short_ref(), reference);
+    assert_eq!(crate::short_ref_from_str(&id.to_string()), Some(reference));
+    assert_eq!(crate::short_ref_from_str("not-a-uuid"), None);
+    Ok(())
+}
+
+#[test]
+fn short_refs_distinguish_ids_with_the_same_timestamp_prefix() {
+    let first =
+        YearId::from_uuid(uuid::Uuid::from_u128(0x01a1_b4db_686b_7070_bbb2_b163_fd38_5b85));
+    let second =
+        YearId::from_uuid(uuid::Uuid::from_u128(0x01a1_b4db_686b_7070_bbb2_b163_fd38_5b86));
+
+    let first_ref = first.short_ref();
+    let second_ref = second.short_ref();
+    assert_eq!(&first_ref[..4], &second_ref[..4]);
+    assert_eq!(first_ref, "01a1b163fd385b85");
+    assert_eq!(second_ref, "01a1b163fd385b86");
+    assert_ne!(first_ref, second_ref);
+}
+
+#[test]
+fn session_default_title_is_readable() -> Result<(), crate::DomainError> {
+    let date = NaiveDate::from_ymd_opt(2026, 11, 6)
+        .ok_or_else(|| crate::DomainError::invalid_field("date", "invalide"))?;
+    let course = Course::new(YearId::new(), "IA", "ia")?;
+    let session = Session::new(course.id, date, None)?;
+    assert_eq!(session.title, "Séance du 2026-11-06");
+    Ok(())
+}
+
+#[test]
+fn terminal_job_states_cannot_be_reopened() {
+    assert!(!JobState::Succeeded.can_transition_to(JobState::Running));
+    assert!(JobState::Failed.can_transition_to(JobState::Queued));
+}
+
+#[test]
+fn material_rejects_unsafe_paths_and_non_object_metadata() {
+    let course_id = crate::CourseId::new();
+    let unsafe_path = super::Material::new(
+        course_id,
+        super::SourceKind::Other,
+        super::MediaKind::Other,
+        "file.bin",
+        "materials/../outside.bin",
+        "a".repeat(64),
+        1,
+        serde_json::json!({}),
+    );
+    assert!(unsafe_path.is_err());
+
+    let non_object_metadata = super::Material::new(
+        course_id,
+        super::SourceKind::Other,
+        super::MediaKind::Other,
+        "file.bin",
+        "materials/file.bin",
+        "a".repeat(64),
+        1,
+        serde_json::json!("not-an-object"),
+    );
+    assert!(non_object_metadata.is_err());
+}
+
+#[test]
+fn topic_rename_preserves_previous_name_as_an_alias() -> Result<(), crate::DomainError> {
+    let mut topic = super::Topic::new(
+        crate::CourseId::new(),
+        "Régularisation",
+        "regularisation",
+        None,
+        vec!["pénalisation".to_owned()],
+        Some("Contrôle de la complexité du modèle".to_owned()),
+    )?;
+    topic.rename("Régularisation L2", "regularisation-l2")?;
+    assert_eq!(topic.name, "Régularisation L2");
+    assert_eq!(topic.aliases, vec!["pénalisation", "Régularisation", "regularisation"]);
+    Ok(())
+}
+
+#[test]
+fn topic_aliases_are_bounded_and_case_insensitively_unique() -> Result<(), crate::DomainError> {
+    let topic = super::Topic::new(
+        crate::CourseId::new(),
+        "Validation croisée",
+        "validation-croisee",
+        None,
+        vec!["CV".to_owned(), "cv".to_owned(), "Validation croisée".to_owned()],
+        None,
+    )?;
+    assert_eq!(topic.aliases, vec!["CV"]);
+    let too_many = (0..33).map(|index| format!("alias-{index}")).collect();
+    assert!(
+        super::Topic::new(
+            topic.course_id,
+            "Autre notion",
+            "autre-notion",
+            None,
+            too_many,
+            None,
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn topic_merge_preserves_both_descriptions_and_source_slug() -> Result<(), crate::DomainError> {
+    let mut target = super::Topic::new(
+        crate::CourseId::new(),
+        "Régularisation",
+        "regularisation",
+        None,
+        Vec::new(),
+        Some("Description cible".to_owned()),
+    )?;
+    let source = super::Topic::new(
+        target.course_id,
+        "Pénalité L2",
+        "penalite-l2",
+        None,
+        vec!["ridge".to_owned()],
+        Some("Description source".to_owned()),
+    )?;
+    target.absorb_aliases_from(&source)?;
+    assert_eq!(target.description.as_deref(), Some("Description cible\n\nDescription source"),);
+    assert!(target.aliases.iter().any(|alias| alias == "Pénalité L2"));
+    assert!(target.aliases.iter().any(|alias| alias == "penalite-l2"));
+    assert!(target.aliases.iter().any(|alias| alias == "ridge"));
+    Ok(())
+}
+
+#[test]
+fn topic_relation_rejects_self_links_and_invalid_confidence() {
+    let topic = crate::TopicId::new();
+    assert!(
+        super::TopicRelation::new(
+            topic,
+            topic,
+            super::TopicRelationKind::RelatedTo,
+            super::TopicRelationOrigin::Manual,
+            None,
+        )
+        .is_err()
+    );
+    assert!(
+        super::TopicRelation::new(
+            topic,
+            crate::TopicId::new(),
+            super::TopicRelationKind::RelatedTo,
+            super::TopicRelationOrigin::Assistant,
+            Some(1.1),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn material_rejects_invalid_sha256() {
+    let course_id = crate::CourseId::new();
+    let result = super::Material::new(
+        course_id,
+        super::SourceKind::Other,
+        super::MediaKind::Other,
+        "file.bin",
+        "materials/file.bin",
+        "not-a-sha256",
+        1,
+        serde_json::json!({}),
+    );
+    assert!(result.is_err());
+}
+
+#[test]
+fn topic_suggestions_require_grounded_evidence_and_one_target() {
+    let session = crate::SessionId::new();
+    let topic = crate::TopicId::new();
+    let proof = super::TopicSuggestionEvidence {
+        resource_id: "material-1".to_owned(),
+        session_id: Some(session.to_string()),
+        page_number: Some(1),
+        start_ms: None,
+        end_ms: None,
+        quote_or_excerpt: Some("régularisation".to_owned()),
+    };
+    assert!(
+        super::TopicSuggestion::new(
+            session,
+            Some(topic),
+            None,
+            0.8,
+            vec![proof.clone()],
+            "notion liée",
+            "run-1",
+        )
+        .is_ok()
+    );
+    assert!(
+        super::TopicSuggestion::new(
+            session,
+            None,
+            Some("Nouveau thème".to_owned()),
+            0.8,
+            vec![proof.clone()],
+            "nouveau thème",
+            "run-1",
+        )
+        .is_ok()
+    );
+    assert!(
+        super::TopicSuggestion::new(
+            session,
+            Some(topic),
+            Some("les deux".to_owned()),
+            0.8,
+            vec![proof.clone()],
+            "invalid",
+            "run-1",
+        )
+        .is_err()
+    );
+    assert!(
+        super::TopicSuggestion::new(
+            session,
+            None,
+            Some("thème".to_owned()),
+            1.2,
+            vec![proof.clone()],
+            "invalid confidence",
+            "run-1",
+        )
+        .is_err()
+    );
+    let mismatched_session = super::TopicSuggestionEvidence {
+        session_id: Some(crate::SessionId::new().to_string()),
+        ..proof
+    };
+    assert!(
+        super::TopicSuggestion::new(
+            session,
+            None,
+            Some("preuve hors séance".to_owned()),
+            0.8,
+            vec![mismatched_session],
+            "session incohérente",
+            "run-1",
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn question_payload_enforces_answer_rules_and_evidence() -> Result<(), crate::DomainError> {
+    let material_id = crate::MaterialId::new();
+    let evidence = super::QuestionEvidence::new(
+        material_id,
+        Some(2),
+        None,
+        None,
+        Some("Formule clé".to_owned()),
+    )?;
+    let valid = super::QuestionPayload::new(
+        super::QuestionType::SingleChoice,
+        "Quelle règle s'applique ?",
+        vec![
+            super::QuestionOption::new("a", "Première règle", true)?,
+            super::QuestionOption::new("b", "Deuxième règle", false)?,
+        ],
+        "La première règle est établie dans le support.",
+        vec![crate::TopicId::new()],
+        vec![evidence.clone()],
+    )?;
+    assert_eq!(valid.correct_option_ids, vec!["a"]);
+    let mut tampered = valid.clone();
+    tampered.correct_option_ids.clear();
+    assert!(tampered.validate().is_err());
+    assert!(
+        super::QuestionPayload::new(
+            super::QuestionType::SingleChoice,
+            "Question invalide",
+            vec![
+                super::QuestionOption::new("a", "A", true)?,
+                super::QuestionOption::new("b", "B", true)?,
+            ],
+            "Explication",
+            vec![crate::TopicId::new()],
+            vec![evidence.clone()],
+        )
+        .is_err()
+    );
+    assert!(
+        super::QuestionPayload::new(
+            super::QuestionType::MultiSelect,
+            "Question sans bonne réponse",
+            vec![
+                super::QuestionOption::new("a", "A", false)?,
+                super::QuestionOption::new("b", "B", false)?,
+            ],
+            "Explication",
+            vec![crate::TopicId::new()],
+            vec![evidence],
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn true_false_question_requires_true_false_keys() -> Result<(), crate::DomainError> {
+    let evidence = super::QuestionEvidence::new(
+        crate::MaterialId::new(),
+        None,
+        Some(100),
+        Some(250),
+        None,
+    )?;
+    let payload = super::QuestionPayload::new(
+        super::QuestionType::TrueFalse,
+        "La propriété est-elle vraie ?",
+        vec![
+            super::QuestionOption::new("true", "Vrai", true)?,
+            super::QuestionOption::new("false", "Faux", false)?,
+        ],
+        "Le passage confirme la propriété.",
+        vec![crate::TopicId::new()],
+        vec![evidence.clone()],
+    )?;
+    assert_eq!(payload.correct_option_ids, vec!["true"]);
+    assert!(
+        super::QuestionPayload::new(
+            super::QuestionType::TrueFalse,
+            "Question invalide",
+            vec![
+                super::QuestionOption::new("yes", "Oui", true)?,
+                super::QuestionOption::new("no", "Non", false)?,
+            ],
+            "Explication",
+            vec![crate::TopicId::new()],
+            vec![evidence],
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn question_version_state_transitions_are_controlled() -> Result<(), crate::DomainError> {
+    let evidence =
+        super::QuestionEvidence::new(crate::MaterialId::new(), Some(1), None, None, None)?;
+    let payload = super::QuestionPayload::new(
+        super::QuestionType::SingleChoice,
+        "Question ?",
+        vec![
+            super::QuestionOption::new("a", "A", true)?,
+            super::QuestionOption::new("b", "B", false)?,
+        ],
+        "Explication.",
+        vec![crate::TopicId::new()],
+        vec![evidence],
+    )?;
+    let mut version = super::QuestionVersion::draft(crate::QuestionId::new(), 1, payload)?;
+    version.transition_to(super::QuestionVersionState::PendingReview)?;
+    version.transition_to(super::QuestionVersionState::Approved)?;
+    assert!(version.approved_at.is_some());
+    assert!(version.transition_to(super::QuestionVersionState::Draft).is_err());
+    Ok(())
+}

@@ -1,0 +1,91 @@
+use std::collections::HashSet;
+
+use serde::Serialize;
+
+/// Comparaison déterministe de formulations pédagogiques.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ResourceSimilarity {
+    pub left_id: String,
+    pub right_id: String,
+    pub exact_duplicate: bool,
+    pub similarity_percent: u8,
+}
+
+/// Compare deux textes sans modifier ni supprimer les ressources.
+#[must_use]
+pub fn compare_resource_text(left_id: &str, left: &str, right_id: &str, right: &str)
+    -> ResourceSimilarity
+{
+    let left_normalized = normalize(left);
+    let right_normalized = normalize(right);
+    let exact_duplicate = left_normalized == right_normalized
+        && !left_normalized.is_empty();
+    let similarity_percent = jaccard_percent(&left_normalized, &right_normalized);
+    ResourceSimilarity {
+        left_id: left_id.to_owned(),
+        right_id: right_id.to_owned(),
+        exact_duplicate,
+        similarity_percent,
+    }
+}
+
+fn normalize(text: &str) -> String {
+    text.trim()
+        .chars()
+        .filter(|character| character.is_alphanumeric() || character.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn jaccard_percent(left: &str, right: &str) -> u8 {
+    if left.is_empty() || right.is_empty() {
+        return 0;
+    }
+    let left_tokens = left
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<HashSet<_>>();
+    let right_tokens = right
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<HashSet<_>>();
+    if left_tokens.is_empty() || right_tokens.is_empty() {
+        return 0;
+    }
+    let intersection = left_tokens.intersection(&right_tokens).count();
+    let union = left_tokens.union(&right_tokens).count();
+    ((intersection * 100).checked_div(union).unwrap_or(0)).min(100) as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_duplicate_uses_normalized_text_and_preserves_both_ids() {
+        let result = compare_resource_text(
+            "q1",
+            "  Quel est le coefficient ? ",
+            "q2",
+            "quel est le coefficient?",
+        );
+        assert!(result.exact_duplicate);
+        assert_eq!(result.left_id, "q1");
+        assert_eq!(result.right_id, "q2");
+    }
+
+    #[test]
+    fn distinct_formulations_remain_distinct_with_similarity() {
+        let result = compare_resource_text(
+            "q1",
+            "Calcule la dérivée de x au carré",
+            "q2",
+            "Quelle dérivée obtient-on pour x multiplié par lui-même",
+        );
+        assert!(!result.exact_duplicate);
+        assert!(result.similarity_percent < 100);
+    }
+}

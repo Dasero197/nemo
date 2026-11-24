@@ -1,0 +1,200 @@
+//! Import des ressources dans le vault.
+
+use super::*;
+
+impl NemoApp {
+    /// Importe un fichier dans la bibliothèque d'un cours et l'associe éventuellement à une séance.
+    /// La détection du média vient de la signature ; l'original utilisateur reste inchangé.
+    pub fn ingest_add(
+        &self,
+        source_path: impl AsRef<Path>,
+        source_kind: &str,
+        course_reference: Option<&str>,
+        session_reference: Option<&str>,
+    ) -> Result<IngestOutcome, AppError> {
+        let source_path = source_path.as_ref();
+        let source_kind = SourceKind::from_str(source_kind.trim())?;
+        let session = match session_reference {
+            Some(reference) => Some(self.resolve_session(reference)?),
+            None if course_reference.is_none() => {
+                let context = self.repository.current_context()?;
+                context.session_id.map(|id| self.repository.get_session(id)).transpose()?.flatten()
+            }
+            None => None,
+        };
+        let course = match (course_reference, session.as_ref()) {
+            (Some(reference), Some(session)) => {
+                let course = self.resolve_course(reference)?;
+                if course.id != session.course_id {
+                    return Err(CoreError::Conflict(
+                        "la séance indiquée n'appartient pas au cours indiqué".to_owned(),
+                    )
+                    .into());
+                }
+                course
+            }
+            (Some(reference), None) => self.resolve_course(reference)?,
+            (None, Some(session)) => {
+                self.repository.get_course(session.course_id)?.ok_or_else(|| {
+                    CoreError::NotFound {
+                        entity: "cours",
+                        reference: session.course_id.to_string(),
+                    }
+                })?
+            }
+            (None, None) => {
+                let context = self.repository.current_context()?;
+                let course_id = context.course_id.ok_or_else(|| CoreError::NotFound {
+                    entity: "cours cible",
+                    reference: "précise --course <ref> ou --session <ref> pour importer".to_owned(),
+                })?;
+                self.repository.get_course(course_id)?.ok_or_else(|| CoreError::NotFound {
+                    entity: "cours",
+                    reference: course_id.to_string(),
+                })?
+            }
+        };
+        if course.status == CourseStatus::Archived {
+            return Err(CoreError::Conflict(
+                "impossible d'importer dans un cours archivé".to_owned(),
+            )
+            .into());
+        }
+        if session.as_ref().is_some_and(|value| value.status == SessionStatus::Archived) {
+            return Err(CoreError::Conflict(
+                "impossible de lier une ressource à une séance archivée".to_owned(),
+            )
+            .into());
+        }
+
+        let inspection = Vault::inspect_file(source_path)?;
+        let fingerprint = Vault::fingerprint_file(source_path)?;
+        if let Some(existing) =
+            self.repository.find_material_by_hash(course.id, &fingerprint.sha256)?
+        {
+            let session_linked = if let Some(session) = &session {
+                self.repository.link_material_to_sessions(existing.id, &[session.id])? > 0
+            } else {
+                false
+            };
+            let existing_path = self.vault.resolve_relative(&existing.stored_path)?;
+            self.index_material(&existing, &existing_path)?;
+            return Ok(IngestOutcome { material: existing, created: false, session_linked });
+        }
+
+        let media_kind = match inspection.kind {
+            FileKind::Audio => MediaKind::Audio,
+            FileKind::Pdf => MediaKind::Pdf,
+            FileKind::Image => MediaKind::Image,
+            FileKind::Document => MediaKind::Document,
+            FileKind::Text => MediaKind::Text,
+            FileKind::Other => MediaKind::Other,
+        };
+        let year = self.repository.get_year(course.academic_year_id)?.ok_or_else(|| {
+            CoreError::NotFound {
+                entity: "année académique",
+                reference: course.academic_year_id.to_string(),
+            }
+        })?;
+        let material_id = MaterialId::new();
+        let relative_path = material_storage_path(
+            &year.label,
+            &course.slug,
+            &course.id.short_ref(),
+            &material_id.to_string(),
+            inspection.extension,
+        );
+        let stored_path = relative_path.to_string_lossy().replace('\\', "/");
+        let metadata = serde_json::json!({
+            "detected_mime_type": inspection.mime_type,
+            "detected_signature": inspection.signature,
+            "imported_from": "local_file",
+        });
+        let material = Material::new_with_id(
+            material_id,
+            course.id,
+            source_kind,
+            media_kind,
+            source_path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "resource".to_owned()),
+            stored_path,
+            fingerprint.sha256.clone(),
+            fingerprint.size_bytes,
+            metadata,
+        )?;
+        let relative_path = Path::new(&material.stored_path);
+        let copied_fingerprint = self.vault.copy_file_atomic(source_path, relative_path)?;
+        let stored_inspection = Vault::inspect_file(self.vault.root().join(relative_path));
+        let signature_matches = stored_inspection.is_ok_and(|stored| {
+            stored.kind == inspection.kind
+                && stored.mime_type == inspection.mime_type
+                && stored.signature == inspection.signature
+        });
+        if copied_fingerprint != fingerprint || !signature_matches {
+            let _cleanup_result = self.vault.remove_file(relative_path);
+            return Err(CoreError::Conflict(
+                "le fichier source a changé pendant l'import ; aucune ressource n'a été enregistrée".to_owned(),
+            )
+            .into());
+        }
+
+        // Le manifeste suit exactement le schéma versionné du vault. Il est
+        // écrit avant l'enregistrement DB ; tout échec nettoie les fichiers
+        // préparés afin de ne pas laisser de ressource partielle référencée.
+        let material_directory = relative_path.parent().ok_or_else(|| {
+            CoreError::Conflict("chemin de stockage de ressource invalide".to_owned())
+        })?;
+        let manifest_path = material_directory.join("metadata.json");
+        let extracted_path = material_directory.join("extracted");
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "id": material.id.to_string(),
+            "course_id": material.course_id.to_string(),
+            "source_kind": material.source_kind.as_str(),
+            "media_kind": material.media_kind.as_str(),
+            "original_name": material.original_name.as_str(),
+            "stored_path": material.stored_path.as_str(),
+            "sha256": material.sha256.as_str(),
+            "size_bytes": material.size_bytes,
+            "metadata": &material.metadata,
+            "created_at": material.created_at.to_rfc3339(),
+        });
+        let manifest_bytes = match serde_json::to_vec_pretty(&manifest) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let _ = self.vault.remove_file(relative_path);
+                return Err(CoreError::Persistence(error.to_string()).into());
+            }
+        };
+        let file_setup = self
+            .vault
+            .ensure_directory(&extracted_path)
+            .and_then(|_| self.vault.write_atomic(&manifest_path, &manifest_bytes).map(|_| ()));
+        if let Err(error) = file_setup {
+            let _ = self.vault.remove_file(relative_path);
+            let _ = self.vault.remove_file(&manifest_path);
+            return Err(error.into());
+        }
+
+        let registration = match self
+            .repository
+            .register_material(&material, session.as_ref().map(|value| value.id))
+        {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = self.vault.remove_file(relative_path);
+                let _ = self.vault.remove_file(&manifest_path);
+                return Err(error.into());
+            }
+        };
+        if !registration.created {
+            self.vault.remove_file(relative_path)?;
+            self.vault.remove_file(&manifest_path)?;
+        }
+        let indexed_path = self.vault.resolve_relative(&registration.material.stored_path)?;
+        self.index_material(&registration.material, &indexed_path)?;
+        Ok(ingest_outcome(registration))
+    }
+}

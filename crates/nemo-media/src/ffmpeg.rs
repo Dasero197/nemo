@@ -1,0 +1,1135 @@
+//! Implémentation FFmpeg/FFprobe du port AudioEngine.
+
+use std::{
+    ffi::OsString,
+    fs::{self, File, OpenOptions},
+    io::{self, Read},
+    path::Path,
+    process::{Command, ExitStatus, Stdio},
+    sync::mpsc::{self, SyncSender},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use nemo_core::{
+    AudioEngine, AudioEnhancementPreset, AudioInspection, AudioNormalizationOptions,
+    AudioNormalizationResult, AudioStreamInfo, AudioToolchainVersion, CoreError, CoreResult,
+    ExecutionProgress, ProgressCallback,
+};
+use serde_json::Value;
+use uuid::Uuid;
+
+
+const MAX_STDERR_BYTES: usize = 4 * 1024;
+const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+
+fn enhancement_filter_chain(preset: AudioEnhancementPreset) -> Option<&'static str> {
+    match preset {
+        AudioEnhancementPreset::Passthrough => None,
+        AudioEnhancementPreset::Speech => Some(
+            "highpass=f=80:p=2,lowpass=f=12000:p=2,afftdn=nf=-25:tn=1,loudnorm=I=-16:LRA=11:TP=-1.5",
+        ),
+        AudioEnhancementPreset::Broadcast => Some(
+            "highpass=f=60:p=2,lowpass=f=15000:p=2,afftdn=nf=-20:tn=1,dynaudnorm=p=0.95:s=5:g=15,loudnorm=I=-16:LRA=11:TP=-1.5",
+        ),
+    }
+}
+
+/// Adaptateur audio local fondé sur les binaires système FFmpeg et FFprobe.
+#[derive(Debug, Clone)]
+pub struct FfmpegAudioEngine {
+    ffmpeg_program: OsString,
+    ffprobe_program: OsString,
+    probe_timeout: Duration,
+    normalization_timeout: Duration,
+}
+
+impl Default for FfmpegAudioEngine {
+    fn default() -> Self {
+        Self {
+            ffmpeg_program: OsString::from(nemo_config::defaults().audio.ffmpeg_program.as_str()),
+            ffprobe_program: OsString::from(nemo_config::defaults().audio.ffprobe_program.as_str()),
+            probe_timeout: Duration::from_secs(nemo_config::defaults().audio.probe_timeout_seconds),
+            normalization_timeout: Duration::from_secs(
+                nemo_config::defaults().audio.normalization_timeout_seconds,
+            ),
+        }
+    }
+}
+
+impl FfmpegAudioEngine {
+    /// Construit l'adaptateur avec les exécutables présents dans `PATH`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Permet de configurer des chemins d'exécutables et des délais, notamment pour les tests.
+    #[must_use]
+    pub fn with_programs(
+        ffmpeg_program: impl Into<OsString>,
+        ffprobe_program: impl Into<OsString>,
+        probe_timeout: Duration,
+        normalization_timeout: Duration,
+    ) -> Self {
+        Self {
+            ffmpeg_program: ffmpeg_program.into(),
+            ffprobe_program: ffprobe_program.into(),
+            probe_timeout,
+            normalization_timeout,
+        }
+    }
+
+    fn inspect_with_probe(&self, input: &Path) -> CoreResult<AudioInspection> {
+        self.inspect_with_probe_progress(input, None)
+    }
+
+    fn inspect_with_probe_progress(
+        &self,
+        input: &Path,
+        mut progress: Option<&mut ProgressCallback<'_>>,
+    ) -> CoreResult<AudioInspection> {
+        validate_regular_file(input, "inspect")?;
+
+        let mut command = Command::new(&self.ffprobe_program);
+        command
+            .arg("-v")
+            .arg("error")
+            .arg("-protocol_whitelist")
+            .arg("file,pipe")
+            .arg("-select_streams")
+            .arg("a")
+            .arg("-show_entries")
+            .arg("format=format_name,duration:stream=index,codec_name,sample_rate,channels,channel_layout,sample_fmt,bit_rate,duration")
+            .arg("-show_format")
+            .arg("-show_streams")
+            .arg("-of")
+            .arg("json")
+            .arg("-i")
+            .arg(input);
+
+        let output = match progress.as_mut() {
+            Some(callback) => run_command_with_activity(
+                command,
+                self.probe_timeout,
+                "ffprobe",
+                "inspect",
+                callback,
+            )?,
+            None => run_command(command, self.probe_timeout, "ffprobe", "inspect")?,
+        };
+        parse_probe_output(&output.stdout, input)
+    }
+
+    fn normalize_to_temp(
+        &self,
+        input: &Path,
+        temporary_output: &Path,
+        options: AudioNormalizationOptions,
+        input_duration_ms: u64,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<()> {
+        let mut command = Command::new(&self.ffmpeg_program);
+        command
+            .arg("-nostdin")
+            .arg("-hide_banner")
+            .arg("-loglevel")
+            .arg("error")
+            .arg("-progress")
+            .arg("pipe:1")
+            .arg("-nostats")
+            .arg("-y")
+            .arg("-protocol_whitelist")
+            .arg("file,pipe")
+            .arg("-i")
+            .arg(input)
+            .arg("-map")
+            .arg("0:a:0")
+            .arg("-vn")
+            .arg("-ac")
+            .arg(options.channels.to_string())
+            .arg("-ar")
+            .arg(options.sample_rate_hz.to_string())
+            .arg("-c:a")
+            .arg("pcm_s16le")
+            .arg("-sample_fmt")
+            .arg("s16")
+            .arg("-map_metadata")
+            .arg("-1");
+        if let Some(filter_chain) = enhancement_filter_chain(options.enhancement) {
+            command.arg("-af").arg(filter_chain);
+        }
+        command.arg("-f").arg("wav").arg(temporary_output);
+
+        progress(ExecutionProgress::activity("Démarrage de la normalisation FFmpeg"));
+        let _output = run_command_with_progress(
+            command,
+            self.normalization_timeout,
+            "ffmpeg",
+            "normalize",
+            input_duration_ms,
+            progress,
+        )?;
+        Ok(())
+    }
+}
+
+impl AudioEngine for FfmpegAudioEngine {
+    fn versions(&self) -> CoreResult<AudioToolchainVersion> {
+        let ffmpeg = read_version(&self.ffmpeg_program, "ffmpeg", self.probe_timeout)?;
+        let ffprobe = read_version(&self.ffprobe_program, "ffprobe", self.probe_timeout)?;
+        Ok(AudioToolchainVersion { ffmpeg, ffprobe })
+    }
+
+    fn versions_with_progress(
+        &self,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<AudioToolchainVersion> {
+        progress(ExecutionProgress::activity("Vérification de la version FFmpeg"));
+        let ffmpeg = read_version_with_activity(
+            &self.ffmpeg_program,
+            "ffmpeg",
+            self.probe_timeout,
+            progress,
+        )?;
+        progress(ExecutionProgress::activity("Vérification de la version FFprobe"));
+        let ffprobe = read_version_with_activity(
+            &self.ffprobe_program,
+            "ffprobe",
+            self.probe_timeout,
+            progress,
+        )?;
+        progress(ExecutionProgress::activity("Versions FFmpeg et FFprobe vérifiées"));
+        Ok(AudioToolchainVersion { ffmpeg, ffprobe })
+    }
+
+    fn inspect(&self, input: &Path) -> CoreResult<AudioInspection> {
+        self.inspect_with_probe(input)
+    }
+
+    fn inspect_with_progress(
+        &self,
+        input: &Path,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<AudioInspection> {
+        progress(ExecutionProgress::activity("Lecture des métadonnées avec FFprobe"));
+        let result = self.inspect_with_probe_progress(input, Some(&mut *progress))?;
+        progress(ExecutionProgress::activity("Inspection FFprobe terminée"));
+        Ok(result)
+    }
+
+    fn normalize(
+        &self,
+        input: &Path,
+        output: &Path,
+        options: AudioNormalizationOptions,
+    ) -> CoreResult<AudioNormalizationResult> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.normalize_with_progress(input, output, options, &mut no_progress)
+    }
+
+    fn normalize_with_progress(
+        &self,
+        input: &Path,
+        output: &Path,
+        options: AudioNormalizationOptions,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<AudioNormalizationResult> {
+        progress(ExecutionProgress::activity("Inspection du fichier source avec FFprobe"));
+        let options = options.validate()?;
+        let input_info = self.inspect_with_probe_progress(input, Some(&mut *progress))?;
+        let parent = output_parent(output)?;
+        match fs::symlink_metadata(output) {
+            Ok(_) => {
+                return Err(external_error(
+                    "ffmpeg",
+                    "normalize",
+                    format!("la destination existe déjà : {}", output.display()),
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(external_error(
+                    "ffmpeg",
+                    "normalize",
+                    format!("vérification de la destination {} : {error}", output.display()),
+                ));
+            }
+        }
+
+        let temporary_output = parent.join(format!(".nemo-audio-{}.partial.wav", Uuid::now_v7()));
+        OpenOptions::new().write(true).create_new(true).open(&temporary_output).map_err(
+            |error| {
+                external_error(
+                    "ffmpeg",
+                    "prepare_output",
+                    format!("création du fichier temporaire : {error}"),
+                )
+            },
+        )?;
+
+        let conversion_result = (|| {
+            self.normalize_to_temp(
+                input,
+                &temporary_output,
+                options,
+                input_info.duration_ms,
+                progress,
+            )?;
+            let output_info =
+                self.inspect_with_probe_progress(&temporary_output, Some(&mut *progress))?;
+            let output_stream = output_info.audio_streams.first().ok_or_else(|| {
+                external_error("ffprobe", "validate_output", "aucun flux audio en sortie")
+            })?;
+            if !output_info.format_name.split(',').any(|format| format.trim() == "wav")
+                || output_stream.codec_name != "pcm_s16le"
+                || output_stream.sample_rate_hz != options.sample_rate_hz
+                || output_stream.channels != options.channels
+                || output_stream.sample_format.as_deref() != Some("s16")
+            {
+                return Err(external_error(
+                    "ffprobe",
+                    "validate_output",
+                    "la sortie ne respecte pas le contrat WAV PCM signé demandé".to_owned(),
+                ));
+            }
+            let duration_tolerance_ms = (input_info.duration_ms / 100).max(1_000);
+            if output_info.duration_ms.abs_diff(input_info.duration_ms) > duration_tolerance_ms {
+                return Err(external_error(
+                    "ffprobe",
+                    "validate_output",
+                    format!(
+                        "durée de sortie inattendue : {} ms au lieu de {} ms",
+                        output_info.duration_ms, input_info.duration_ms
+                    ),
+                ));
+            }
+
+            let codec_name = output_stream.codec_name.clone();
+            let sample_rate_hz = output_stream.sample_rate_hz;
+            let channels = output_stream.channels;
+
+            File::open(&temporary_output).and_then(|file| file.sync_all()).map_err(|error| {
+                external_error(
+                    "ffmpeg",
+                    "sync_output",
+                    format!("synchronisation du fichier temporaire : {error}"),
+                )
+            })?;
+
+            // hard_link fournit un renommage atomique sans écraser une destination
+            // apparue entre le contrôle initial et la fin de la conversion.
+            fs::hard_link(&temporary_output, output).map_err(|error| {
+                external_error(
+                    "ffmpeg",
+                    "publish_output",
+                    format!("publication de {} : {error}", output.display()),
+                )
+            })?;
+            fs::remove_file(&temporary_output).map_err(|error| {
+                external_error(
+                    "ffmpeg",
+                    "cleanup_output",
+                    format!("suppression du temporaire : {error}"),
+                )
+            })?;
+            if let Ok(directory) = File::open(parent) {
+                let _sync_directory_result = directory.sync_all();
+            }
+
+            Ok(AudioNormalizationResult {
+                format_name: output_info.format_name,
+                duration_ms: output_info.duration_ms,
+                size_bytes: output_info.size_bytes,
+                codec_name,
+                sample_rate_hz,
+                channels,
+            })
+        })();
+
+        if conversion_result.is_err() {
+            let _remove_temp_result = fs::remove_file(&temporary_output);
+        } else {
+            progress(ExecutionProgress::percentage(
+                100,
+                "Normalisation FFmpeg terminée et vérifiée",
+            ));
+        }
+        conversion_result
+    }
+}
+
+fn validate_regular_file(path: &Path, operation: &'static str) -> CoreResult<()> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        external_error("ffprobe", operation, format!("accès à {} : {error}", path.display()))
+    })?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(external_error(
+            "ffprobe",
+            operation,
+            format!("la source n'est pas un fichier régulier : {}", path.display()),
+        ));
+    }
+    if metadata.len() == 0 {
+        return Err(external_error(
+            "ffprobe",
+            operation,
+            format!("le fichier audio est vide : {}", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+fn output_parent(output: &Path) -> CoreResult<&Path> {
+    let parent =
+        output.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    if output.file_name().is_none() {
+        return Err(external_error("ffmpeg", "normalize", "nom de destination absent"));
+    }
+    let metadata = fs::metadata(parent).map_err(|error| {
+        external_error(
+            "ffmpeg",
+            "normalize",
+            format!("répertoire de destination {} : {error}", parent.display()),
+        )
+    })?;
+    if !metadata.is_dir() {
+        return Err(external_error(
+            "ffmpeg",
+            "normalize",
+            format!("la destination n'est pas un répertoire : {}", parent.display()),
+        ));
+    }
+    Ok(parent)
+}
+
+fn parse_probe_output(bytes: &[u8], input: &Path) -> CoreResult<AudioInspection> {
+    let document: Value = serde_json::from_slice(bytes).map_err(|error| {
+        external_error("ffprobe", "parse_output", format!("JSON invalide : {error}"))
+    })?;
+    let format = document
+        .get("format")
+        .ok_or_else(|| external_error("ffprobe", "parse_output", "champ format absent"))?;
+    let format_name = required_string(format.get("format_name"), "format.format_name")?;
+    let raw_streams = document
+        .get("streams")
+        .and_then(Value::as_array)
+        .ok_or_else(|| external_error("ffprobe", "parse_output", "tableau streams absent"))?;
+
+    let mut audio_streams = Vec::with_capacity(raw_streams.len());
+    for (position, stream) in raw_streams.iter().enumerate() {
+        let stream_index = parse_u64(stream.get("index"))
+            .and_then(|value| u32::try_from(value).ok())
+            .or_else(|| u32::try_from(position).ok())
+            .ok_or_else(|| {
+                external_error("ffprobe", "parse_output", "index de flux hors limites")
+            })?;
+        let codec_name = required_string(stream.get("codec_name"), "stream.codec_name")?;
+        let sample_rate_hz = parse_u64(stream.get("sample_rate"))
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| *value > 0)
+            .ok_or_else(|| {
+                external_error("ffprobe", "parse_output", "sample_rate absent ou invalide")
+            })?;
+        let channels = parse_u64(stream.get("channels"))
+            .and_then(|value| u16::try_from(value).ok())
+            .filter(|value| *value > 0)
+            .ok_or_else(|| {
+                external_error("ffprobe", "parse_output", "channels absent ou invalide")
+            })?;
+
+        audio_streams.push(AudioStreamInfo {
+            stream_index,
+            codec_name,
+            sample_rate_hz,
+            channels,
+            channel_layout: optional_string(stream.get("channel_layout")),
+            sample_format: optional_string(stream.get("sample_fmt")),
+            bit_rate_bps: parse_u64(stream.get("bit_rate")),
+        });
+    }
+    if audio_streams.is_empty() {
+        return Err(external_error("ffprobe", "parse_output", "aucun flux audio détecté"));
+    }
+
+    let duration_ms = parse_duration_ms(format.get("duration"))
+        .or_else(|| raw_streams.iter().find_map(|stream| parse_duration_ms(stream.get("duration"))))
+        .ok_or_else(|| {
+            external_error("ffprobe", "parse_output", "durée audio absente ou invalide")
+        })?;
+    let metadata = fs::metadata(input).map_err(|error| {
+        external_error(
+            "ffprobe",
+            "inspect",
+            format!("lecture des métadonnées de {} : {error}", input.display()),
+        )
+    })?;
+
+    Ok(AudioInspection { format_name, duration_ms, size_bytes: metadata.len(), audio_streams })
+}
+
+fn required_string(value: Option<&Value>, field: &str) -> CoreResult<String> {
+    value
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            external_error("ffprobe", "parse_output", format!("{field} absent ou invalide"))
+        })
+}
+
+fn optional_string(value: Option<&Value>) -> Option<String> {
+    value.and_then(Value::as_str).filter(|value| !value.trim().is_empty()).map(str::to_owned)
+}
+
+fn parse_u64(value: Option<&Value>) -> Option<u64> {
+    let value = value?;
+    value.as_u64().or_else(|| value.as_str().and_then(|text| text.parse::<u64>().ok()))
+}
+
+fn parse_duration_ms(value: Option<&Value>) -> Option<u64> {
+    let value = value?;
+    let seconds =
+        value.as_f64().or_else(|| value.as_str().and_then(|text| text.parse::<f64>().ok()))?;
+    if !seconds.is_finite() || seconds <= 0.0 || seconds > (u64::MAX as f64 / 1_000.0) {
+        return None;
+    }
+    Some((seconds * 1_000.0).round() as u64)
+}
+
+fn read_version(
+    program: &OsString,
+    component: &'static str,
+    timeout: Duration,
+) -> CoreResult<String> {
+    let mut command = Command::new(program);
+    command.arg("-version");
+    let output = run_command(command, timeout, component, "version")?;
+    parse_version_output(&output, component)
+}
+
+fn read_version_with_activity(
+    program: &OsString,
+    component: &'static str,
+    timeout: Duration,
+    progress: &mut ProgressCallback<'_>,
+) -> CoreResult<String> {
+    let mut command = Command::new(program);
+    command.arg("-version");
+    let output = run_command_with_activity(command, timeout, component, "version", progress)?;
+    parse_version_output(&output, component)
+}
+
+fn parse_version_output(output: &CommandOutput, component: &'static str) -> CoreResult<String> {
+    let version_bytes = if output.stdout.is_empty() { &output.stderr } else { &output.stdout };
+    let line =
+        String::from_utf8_lossy(version_bytes).lines().next().unwrap_or_default().trim().to_owned();
+    if line.is_empty() {
+        return Err(external_error(
+            component,
+            "version",
+            "la commande n'a retourné aucune version",
+        ));
+    }
+    Ok(line)
+}
+
+struct CommandOutput {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+struct CapturedBytes {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+// `ETXTBSY` peut être transitoire lorsqu'un exécutable est encore ouvert
+// en écriture au moment de son lancement. Ne réessayer que cette erreur précise.
+fn is_text_file_busy(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(26) // ETXTBSY sur les systèmes Unix ciblés.
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
+
+fn run_command(
+    command: Command,
+    timeout: Duration,
+    component: &'static str,
+    operation: &'static str,
+) -> CoreResult<CommandOutput> {
+    run_command_observed(command, timeout, component, operation, None, None)
+}
+
+fn run_command_with_activity(
+    command: Command,
+    timeout: Duration,
+    component: &'static str,
+    operation: &'static str,
+    progress: &mut ProgressCallback<'_>,
+) -> CoreResult<CommandOutput> {
+    run_command_observed(command, timeout, component, operation, Some(progress), None)
+}
+
+fn run_command_with_progress(
+    command: Command,
+    timeout: Duration,
+    component: &'static str,
+    operation: &'static str,
+    duration_ms: u64,
+    progress: &mut ProgressCallback<'_>,
+) -> CoreResult<CommandOutput> {
+    run_command_observed(command, timeout, component, operation, Some(progress), Some(duration_ms))
+}
+
+/// Exécute un sous-processus en drainant ses deux flux et en relayant sa progression.
+/// Le pourcentage n'est activé que pour les outils qui fournissent un temps de sortie mesurable.
+fn run_command_observed(
+    mut command: Command,
+    timeout: Duration,
+    component: &'static str,
+    operation: &'static str,
+    mut progress: Option<&mut ProgressCallback<'_>>,
+    progress_duration_ms: Option<u64>,
+) -> CoreResult<CommandOutput> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut retries_remaining = 10;
+    let mut child = loop {
+        match command.spawn() {
+            Ok(child) => break child,
+            Err(error) if is_text_file_busy(&error) && retries_remaining > 0 => {
+                retries_remaining -= 1;
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => {
+                return Err(external_error(
+                    component,
+                    operation,
+                    format!("démarrage de {program} : {error}"),
+                ));
+            }
+        }
+    };
+    let stdout = match child.stdout.take() {
+        Some(stdout) => stdout,
+        None => {
+            let _kill_result = child.kill();
+            let _wait_result = child.wait();
+            return Err(external_error(component, operation, "flux stdout indisponible"));
+        }
+    };
+    let stderr = match child.stderr.take() {
+        Some(stderr) => stderr,
+        None => {
+            let _kill_result = child.kill();
+            let _wait_result = child.wait();
+            return Err(external_error(component, operation, "flux stderr indisponible"));
+        }
+    };
+
+    let (progress_sender, progress_receiver) = mpsc::sync_channel(64);
+    let stdout_reader = if progress_duration_ms.is_some() {
+        // Le flux stdout ne contient que les événements `-progress` dans ce mode.
+        // On les parse en streaming sans conserver tout le journal en mémoire.
+        spawn_progress_reader(stdout, progress_sender)
+    } else {
+        drop(progress_sender);
+        spawn_reader(stdout, MAX_STDOUT_BYTES)
+    };
+    let stderr_reader = spawn_reader(stderr, MAX_STDERR_BYTES);
+    let started_at = Instant::now();
+    let mut last_heartbeat = started_at;
+    let deadline = started_at + timeout;
+    let mut timed_out = false;
+
+    let status: ExitStatus = loop {
+        for line in progress_receiver.try_iter() {
+            if let (Some(duration_ms), Some(callback)) = (progress_duration_ms, progress.as_mut()) {
+                if let Some(percent) = parse_ffmpeg_progress(&line, duration_ms) {
+                    callback(ExecutionProgress::percentage(percent, "Normalisation audio FFmpeg"));
+                }
+            }
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                if let Some(callback) = progress.as_mut() {
+                    if last_heartbeat.elapsed() >= Duration::from_secs(1) {
+                        callback(ExecutionProgress::activity(format!(
+                            "Processus {component} toujours actif · temps écoulé {}",
+                            format_elapsed(started_at.elapsed())
+                        )));
+                        last_heartbeat = Instant::now();
+                    }
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            Ok(None) => {
+                timed_out = true;
+                let _kill_result = child.kill();
+                break child.wait().map_err(|error| {
+                    external_error(
+                        component,
+                        operation,
+                        format!("arrêt après délai dépassé : {error}"),
+                    )
+                })?;
+            }
+            Err(error) => {
+                let _kill_result = child.kill();
+                let _wait_result = child.wait();
+                let _stdout_result = join_reader(stdout_reader, component, operation)?;
+                let _stderr_result = join_reader(stderr_reader, component, operation)?;
+                return Err(external_error(
+                    component,
+                    operation,
+                    format!("surveillance de {program} : {error}"),
+                ));
+            }
+        }
+    };
+
+    let stdout = join_reader(stdout_reader, component, operation)?;
+    let stderr = join_reader(stderr_reader, component, operation)?;
+    for line in progress_receiver.try_iter() {
+        if let (Some(duration_ms), Some(callback)) = (progress_duration_ms, progress.as_mut()) {
+            if let Some(percent) = parse_ffmpeg_progress(&line, duration_ms) {
+                callback(ExecutionProgress::percentage(percent, "Normalisation audio FFmpeg"));
+            }
+        }
+    }
+    if timed_out {
+        let timeout_description = if timeout.as_millis() < 1_000 {
+            format!("{} ms", timeout.as_millis())
+        } else {
+            format!("{:.1} s", timeout.as_secs_f64())
+        };
+        return Err(external_error(
+            component,
+            operation,
+            format!("{program} a dépassé le délai de {timeout_description}"),
+        ));
+    }
+    if stdout.truncated {
+        return Err(external_error(
+            component,
+            operation,
+            format!("{program} a dépassé la limite de sortie stdout ({MAX_STDOUT_BYTES} octets)"),
+        ));
+    }
+    if !status.success() {
+        let stderr_text = String::from_utf8_lossy(&stderr.bytes);
+        let detail = if stderr_text.is_empty() {
+            "aucun détail stderr".to_owned()
+        } else if stderr.truncated {
+            format!("{}… [sortie stderr tronquée]", truncate(&stderr_text, MAX_STDERR_BYTES))
+        } else {
+            truncate(&stderr_text, MAX_STDERR_BYTES)
+        };
+        return Err(external_error(
+            component,
+            operation,
+            format!("{program} a terminé avec le code {:?} : {detail}", status.code()),
+        ));
+    }
+    if let Some(callback) = progress.as_mut() {
+        if progress_duration_ms.is_some() {
+            callback(ExecutionProgress::percentage(100, "FFmpeg a terminé"));
+        } else {
+            callback(ExecutionProgress::activity(format!("{component} terminé")));
+        }
+    }
+    Ok(CommandOutput { stdout: stdout.bytes, stderr: stderr.bytes })
+}
+
+fn is_ffmpeg_progress_line(line: &str) -> bool {
+    line.starts_with("out_time_us=")
+        || line.starts_with("out_time_ms=")
+        || line.trim() == "progress=end"
+}
+
+fn parse_ffmpeg_progress(line: &str, duration_ms: u64) -> Option<u8> {
+    if line.trim() == "progress=end" {
+        return Some(100);
+    }
+    if duration_ms == 0 {
+        return None;
+    }
+    // FFmpeg expose ces deux champs en microsecondes ; out_time_us est le nom explicite.
+    let value = line
+        .strip_prefix("out_time_us=")
+        .or_else(|| line.strip_prefix("out_time_ms="))?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    let elapsed_ms = value / 1_000;
+    Some(((elapsed_ms as u128 * 100) / u128::from(duration_ms)).min(99) as u8)
+}
+
+fn format_elapsed(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn spawn_progress_reader<R>(
+    mut reader: R,
+    sender: SyncSender<String>,
+) -> JoinHandle<io::Result<CapturedBytes>>
+where
+    R: Read + Send + 'static,
+{
+    const MAX_LINE_BYTES: usize = 4 * 1024;
+    thread::spawn(move || {
+        let mut line = Vec::new();
+        let mut buffer = [0_u8; 8 * 1024];
+        loop {
+            let count = reader.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            for byte in &buffer[..count] {
+                if *byte == b'\n' || *byte == b'\r' {
+                    if !line.is_empty() {
+                        let message = String::from_utf8_lossy(&line).into_owned();
+                        if is_ffmpeg_progress_line(&message) {
+                            let _send_result = sender.try_send(message);
+                        }
+                        line.clear();
+                    }
+                } else if line.len() < MAX_LINE_BYTES {
+                    line.push(*byte);
+                }
+            }
+        }
+        if !line.is_empty() {
+            let message = String::from_utf8_lossy(&line).into_owned();
+            if is_ffmpeg_progress_line(&message) {
+                let _send_result = sender.try_send(message);
+            }
+        }
+        Ok(CapturedBytes { bytes: Vec::new(), truncated: false })
+    })
+}
+
+fn spawn_reader<R>(mut reader: R, maximum_bytes: usize) -> JoinHandle<io::Result<CapturedBytes>>
+where
+    R: Read + Send + 'static,
+{
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut buffer = [0_u8; 8 * 1024];
+        let mut truncated = false;
+        loop {
+            let count = reader.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            let remaining = maximum_bytes.saturating_sub(bytes.len());
+            let retained = count.min(remaining);
+            bytes.extend_from_slice(&buffer[..retained]);
+            truncated |= retained < count;
+        }
+        Ok(CapturedBytes { bytes, truncated })
+    })
+}
+
+fn join_reader(
+    reader: JoinHandle<io::Result<CapturedBytes>>,
+    component: &'static str,
+    operation: &'static str,
+) -> CoreResult<CapturedBytes> {
+    reader
+        .join()
+        .map_err(|_| external_error(component, operation, "thread de lecture interrompu"))?
+        .map_err(|error| {
+            external_error(component, operation, format!("lecture du processus : {error}"))
+        })
+}
+
+fn external_error(
+    component: &'static str,
+    operation: &'static str,
+    message: impl Into<String>,
+) -> CoreError {
+    CoreError::External { component, operation, message: message.into() }
+}
+
+fn truncate(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.trim().to_owned();
+    }
+    let mut end = max_bytes;
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… [sortie tronquée]", value[..end].trim())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+        path::Path,
+        time::Duration,
+    };
+
+    use nemo_core::{AudioEngine, AudioEnhancementPreset, AudioNormalizationOptions};
+
+    use super::{FfmpegAudioEngine, parse_duration_ms, parse_ffmpeg_progress, parse_probe_output};
+
+    const INPUT_PROBE: &str = r#"{
+        "streams": [{
+            "index": 1,
+            "codec_name": "aac",
+            "sample_rate": "44100",
+            "channels": 2,
+            "channel_layout": "stereo",
+            "sample_fmt": "fltp",
+            "bit_rate": "128000",
+            "duration": "12.500000"
+        }],
+        "format": {"format_name": "mov,mp4,m4a", "duration": "12.500000"}
+    }"#;
+
+    const OUTPUT_PROBE: &str = r#"{
+        "streams": [{
+            "index": 0,
+            "codec_name": "pcm_s16le",
+            "sample_rate": "16000",
+            "channels": 1,
+            "channel_layout": "mono",
+            "sample_fmt": "s16",
+            "bit_rate": "256000"
+        }],
+        "format": {"format_name": "wav", "duration": "12.500000"}
+    }"#;
+
+    fn write_executable(path: &Path, contents: &str) -> Result<(), Box<dyn std::error::Error>> {
+        // Publier le fixture seulement après écriture et chmod évite qu'un spawn
+        // concurrent voie un exécutable encore ouvert en écriture (ETXTBSY).
+        let temporary = path.with_extension("fixture-tmp");
+        fs::write(&temporary, contents)?;
+        let mut permissions = fs::metadata(&temporary)?.permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&temporary, permissions)?;
+        fs::rename(temporary, path)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_text_file_busy_is_classified_as_a_transient_spawn_error() {
+        assert!(super::is_text_file_busy(&std::io::Error::from_raw_os_error(26)));
+        assert!(!super::is_text_file_busy(&std::io::Error::from_raw_os_error(2)));
+        assert!(!super::is_text_file_busy(&std::io::Error::from_raw_os_error(13)));
+    }
+
+    #[test]
+    fn enhancement_presets_have_distinct_safe_filter_chains() {
+        assert_eq!(super::enhancement_filter_chain(AudioEnhancementPreset::Passthrough), None);
+        assert!(
+            super::enhancement_filter_chain(AudioEnhancementPreset::Speech)
+                .is_some_and(|filters| filters.contains("afftdn") && filters.contains("loudnorm"))
+        );
+        assert!(
+            super::enhancement_filter_chain(AudioEnhancementPreset::Broadcast).is_some_and(
+                |filters| filters.contains("dynaudnorm") && filters.contains("loudnorm")
+            )
+        );
+    }
+
+    #[test]
+    fn parses_ffmpeg_progress_using_microsecond_timestamps() {
+        assert_eq!(parse_ffmpeg_progress("out_time_us=6250000", 12_500), Some(50));
+        assert_eq!(parse_ffmpeg_progress("out_time_ms=6250000", 12_500), Some(50));
+        assert_eq!(parse_ffmpeg_progress("progress=end", 12_500), Some(100));
+        assert_eq!(parse_ffmpeg_progress("out_time_us=N/A", 12_500), None);
+        assert_eq!(parse_ffmpeg_progress("out_time_us=6250000", 0), None);
+    }
+
+    #[test]
+    fn parses_audio_metadata_and_duration() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("lecture.m4a");
+        fs::write(&source, b"audio")?;
+        let info = parse_probe_output(INPUT_PROBE.as_bytes(), &source)?;
+        assert_eq!(info.format_name, "mov,mp4,m4a");
+        assert_eq!(info.duration_ms, 12_500);
+        assert_eq!(info.size_bytes, 5);
+        assert_eq!(info.audio_streams[0].sample_rate_hz, 44_100);
+        assert_eq!(info.audio_streams[0].channels, 2);
+        assert_eq!(parse_duration_ms(Some(&serde_json::json!("nan"))), None);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_probe_output_without_audio_streams() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("silent.wav");
+        fs::write(&source, b"not-empty")?;
+        let output = br#"{"streams":[],"format":{"format_name":"wav","duration":"1.0"}}"#;
+        assert!(parse_probe_output(output, &source).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn normalizes_with_argument_safe_subprocess_and_preserves_source()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("cours avec espaces; $important.m4a");
+        fs::write(&source, b"source-audio-original")?;
+        let ffprobe = dir.path().join("fake-ffprobe");
+        let ffmpeg = dir.path().join("fake-ffmpeg");
+        // Le stub ignore les arguments et renvoie une structure adaptée à la sortie WAV.
+        write_executable(
+            &ffprobe,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then echo 'ffprobe version test'; else cat <<'JSON'\n{OUTPUT_PROBE}\nJSON\nfi\n"
+            ),
+        )?;
+        write_executable(
+            &ffmpeg,
+            "#!/bin/sh\nfor last do :; done\nprintf 'out_time_us=6250000\\nprogress=continue\\n'\nprintf 'RIFF0000WAVE' > \"$last\"\n",
+        )?;
+        let engine = FfmpegAudioEngine::with_programs(
+            ffmpeg.into_os_string(),
+            ffprobe.into_os_string(),
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        );
+        let output = dir.path().join("normalized.wav");
+        let mut progress_events = Vec::new();
+        let result = {
+            let mut progress = |event| progress_events.push(event);
+            engine.normalize_with_progress(
+                &source,
+                &output,
+                AudioNormalizationOptions::default(),
+                &mut progress,
+            )?
+        };
+        assert!(progress_events.iter().any(|event| event.percent == Some(50)));
+        assert_eq!(result.codec_name, "pcm_s16le");
+        assert_eq!(result.sample_rate_hz, 16_000);
+        assert_eq!(result.channels, 1);
+        assert_eq!(fs::read(&source)?, b"source-audio-original");
+        assert_eq!(fs::read(&output)?, b"RIFF0000WAVE");
+        assert!(engine.normalize(&source, &output, AudioNormalizationOptions::default()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn ffmpeg_failure_is_reported_and_temporary_output_is_removed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("lecture.m4a");
+        let ffprobe = dir.path().join("fake-ffprobe");
+        let ffmpeg = dir.path().join("failing-ffmpeg");
+        fs::write(&source, b"source-audio-original")?;
+        write_executable(&ffprobe, &format!("#!/bin/sh\ncat <<'JSON'\n{INPUT_PROBE}\nJSON\n"))?;
+        write_executable(&ffmpeg, "#!/bin/sh\necho 'conversion fixture failure' >&2\nexit 23\n")?;
+        let engine = FfmpegAudioEngine::with_programs(
+            ffmpeg.into_os_string(),
+            ffprobe.into_os_string(),
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        );
+        let output = dir.path().join("normalized.wav");
+        let error = match engine.normalize(&source, &output, AudioNormalizationOptions::default()) {
+            Err(error) => error,
+            Ok(_) => {
+                return Err(std::io::Error::other("la conversion aurait dû échouer").into());
+            }
+        };
+        assert!(error.to_string().contains("conversion fixture failure"));
+        assert!(!output.exists());
+        assert_eq!(fs::read(&source)?, b"source-audio-original");
+        assert!(fs::read_dir(dir.path())?.all(|entry| {
+            entry.is_ok_and(|entry| !entry.file_name().to_string_lossy().ends_with(".partial.wav"))
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn ffprobe_emits_liveness_heartbeats_without_fake_percentage()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("lecture.m4a");
+        let ffprobe = dir.path().join("slow-ffprobe");
+        let ffmpeg = dir.path().join("unused-ffmpeg");
+        fs::write(&source, b"audio")?;
+        write_executable(
+            &ffprobe,
+            &format!("#!/bin/sh\nsleep 1.2\ncat <<'JSON'\n{INPUT_PROBE}\nJSON\n"),
+        )?;
+        write_executable(&ffmpeg, "#!/bin/sh\nexit 0\n")?;
+        let engine = FfmpegAudioEngine::with_programs(
+            ffmpeg.into_os_string(),
+            ffprobe.into_os_string(),
+            Duration::from_secs(3),
+            Duration::from_secs(3),
+        );
+        let mut events = Vec::new();
+        let inspection = {
+            let mut callback = |event| events.push(event);
+            engine.inspect_with_progress(&source, &mut callback)?
+        };
+        assert_eq!(inspection.duration_ms, 12_500);
+        assert!(
+            events
+                .iter()
+                .any(|event| event.percent.is_none() && event.message.contains("toujours actif"))
+        );
+        assert!(events.iter().all(|event| event.percent.is_none()));
+        Ok(())
+    }
+
+    #[test]
+    fn subprocess_timeout_is_reported_and_child_is_stopped()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("lecture.wav");
+        let ffprobe = dir.path().join("slow-ffprobe");
+        let ffmpeg = dir.path().join("unused-ffmpeg");
+        fs::write(&source, b"audio")?;
+        write_executable(&ffprobe, "#!/bin/sh\nexec sleep 5\n")?;
+        write_executable(&ffmpeg, "#!/bin/sh\nexit 0\n")?;
+        let engine = FfmpegAudioEngine::with_programs(
+            ffmpeg.into_os_string(),
+            ffprobe.into_os_string(),
+            Duration::from_millis(50),
+            Duration::from_millis(50),
+        );
+        let error = match engine.inspect(&source) {
+            Err(error) => error,
+            Ok(_) => {
+                return Err(
+                    std::io::Error::other("la commande aurait dû dépasser son délai").into()
+                );
+            }
+        };
+        assert!(error.to_string().contains("dépassé le délai"));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_symlink_audio_inputs() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("source.wav");
+        let link = dir.path().join("linked.wav");
+        fs::write(&source, b"audio")?;
+        symlink(&source, &link)?;
+        let engine = FfmpegAudioEngine::new();
+        assert!(engine.inspect(&link).is_err());
+        Ok(())
+    }
+}

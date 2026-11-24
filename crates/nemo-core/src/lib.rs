@@ -3,6 +3,7 @@
 
 mod audio;
 mod audio_capture;
+mod application;
 mod error;
 mod ports;
 mod progress;
@@ -15,6 +16,10 @@ pub use audio::{
 pub use audio_capture::{
     AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession,
     AudioInputConfiguration, AudioInputDevice,
+};
+pub use application::{
+    ApplicationResult, CommandSuggestion, InteractionKind, InteractionRequest, OperationAction,
+    OperationEvent, OperationEventKind, OperationEventCallback,
 };
 pub use error::{CoreError, CoreResult};
 pub use ports::{

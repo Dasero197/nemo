@@ -7,9 +7,39 @@
 - `--vault <VAULT>` (ou `NEMO_VAULT`) sélectionne le vault.
 - `--json` écrit les résultats structurés sur `stdout`; les événements de progression des commandes longues restent sur `stderr`.
 - `--quiet` réduit les messages non essentiels, sans masquer le suivi d’une génération longue.
+- `--debug` active les journaux techniques DEBUG.
 - `--no-interactive` refuse toute question interactive.
 - `--yes` confirme les opérations qui affichent un aperçu et demandent normalement un accord.
 - `-h/--help` affiche l’aide ; `-V/--version` affiche la version.
+
+## Découverte et contexte
+
+- `nemo discover [--json] [--command <commande>]` expose récursivement les commandes réelles, leurs arguments, descriptions et sous-commandes.
+- `nemo use set --year <année> [--course <cours>] [--session <séance>]` sélectionne plusieurs dimensions du contexte actif en une opération.
+- `nemo use <référence>` conserve la sélection historique unique.
+- `nemo use clear` ou `nemo context clear` efface le contexte actif sans supprimer l’historique.
+
+## Années et audio
+
+- `nemo year rename <référence> <nouveau-label>` renomme une année sans changer ses dépendances.
+- `nemo year archive <référence>` désactive une année sans supprimer ses cours, séances ou documents.
+- `nemo course show <référence>` inclut `active_session_count` dans sa vue JSON.
+- `nemo audio list [--session <référence>] [--course <référence>] [--year <référence>]` liste les ressources audio persistées.
+- `nemo audio show <audio-id> [--session <référence>] [--course <référence>] [--year <référence>]` affiche leurs métadonnées techniques et leur état inspectable.
+
+## Opérations IA communes
+
+- `nemo ai list` liste les opérations persistantes.
+- `nemo ai show <operation-id>` affiche son état, ses tentatives et les fichiers conservés.
+- `nemo ai retry <operation-id>` rejoue les étapes locales sans nouvel appel fournisseur.
+- `nemo ai repair <operation-id> --file <correction.json>` applique une correction, puis revalide localement.
+- `nemo digest inspect|retry|repair` fournit les variantes compatibles avec le parcours Digest.
+
+## Comparaison des ressources
+
+- `nemo questions compare [--course <référence>] [--limit <nombre>]` signale les doublons normalisés et similitudes.
+- `nemo topics compare [--course <référence>]` signale les formulations proches dans la taxonomie.
+- Ces commandes ne suppriment ni ne fusionnent automatiquement les ressources.
 
 Les blocs suivants reproduisent l’aide Clap complète de toutes les commandes et sous-commandes, y compris leurs arguments positionnels, options, valeurs de `ValueEnum`, defaults et règles de conflit/requis. Les defaults d'application sont validés avant l'analyse des arguments puis lus depuis l'instance partagée en mémoire. Les options globales peuvent apparaître à nouveau dans l’aide des sous-commandes.
 

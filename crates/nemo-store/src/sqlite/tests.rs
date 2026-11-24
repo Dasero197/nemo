@@ -1,0 +1,1868 @@
+use super::SqliteStore;
+use chrono::NaiveDate;
+use chrono::Utc;
+use nemo_core::SearchRepository;
+use nemo_core::{
+    AcademicRepository, ContextRepository, CurrentContext, MaterialRepository,
+    ProcessingJobRepository, QuestionRepository, QuizRepository, ReviewIterationRepository,
+    SelectedReference, TopicRepository,
+};
+use nemo_domain::{
+    AcademicYear, Course, JobState, Material, MediaKind, ProcessingFailure, ProcessingJob,
+    ProcessingJobType, ProcessingStage, ProcessingTarget, QuestionEvidence, QuestionId,
+    QuestionOption, QuestionPayload, QuestionState, QuestionType, QuestionVersionId,
+    QuestionVersionReviewAction, QuestionVersionReviewActionKind, QuestionVersionState,
+    QuizSessionId, ReviewIteration, ReviewIterationItem, ReviewIterationState, ReviewOption,
+    RunMetadata, RunValidationState, Session, SourceKind, Topic, TopicId, TopicRelation,
+    TopicRelationKind, TopicRelationOrigin, TopicSuggestion, TopicSuggestionEvidence,
+    TopicSuggestionState,
+};
+use nemo_quiz::{
+    QuizAnswer, QuizCandidate, QuizPlanRecord, QuizSelectionRequest, QuizSession,
+    QuizSessionState, build_deterministic_plan,
+};
+use std::fs;
+
+fn run_metadata() -> Result<RunMetadata, nemo_domain::DomainError> {
+    RunMetadata::new(
+        "test-engine",
+        Some("1.0".to_owned()),
+        Some("model-small".to_owned()),
+        serde_json::json!({"threads": 2}),
+        None,
+        "manifests/input.json",
+        Some("1".to_owned()),
+    )
+}
+
+#[test]
+fn processing_job_lifecycle_persists_attempts_and_progress_atomically()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course = Course::new(year.id, "Traitements", "traitements")?;
+    store.create_course(&course)?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+    })?;
+    let session = Session::new(course.id, date, None)?;
+    store.create_session(&session)?;
+    let mut job = ProcessingJob::with_max_attempts(
+        ProcessingTarget::Session(session.id),
+        ProcessingJobType::Transcription,
+        2,
+    )?;
+    store.create_processing_job(&job)?;
+    assert_eq!(store.get_processing_job(job.id)?.as_ref(), Some(&job));
+    assert_eq!(store.list_processing_jobs(Some(JobState::Queued), 10)?.len(), 1);
+
+    let first_run = job.start_attempt(run_metadata()?)?;
+    store.start_processing_attempt(&job, &first_run)?;
+    assert!(store.start_processing_attempt(&job, &first_run).is_err());
+
+    let mut progressed = store
+        .get_processing_job(job.id)?
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "job absent"))?;
+    progressed.update_progress(ProcessingStage::Transcribe, 0.55)?;
+    store.persist_processing_job(&progressed, JobState::Running, None)?;
+
+    let failure = ProcessingFailure::new("engine_failed", "moteur de test indisponible")?;
+    let mut failed_job = store
+        .get_processing_job(job.id)?
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "job absent"))?;
+    failed_job.mark_failed(failure.clone())?;
+    let mut failed_run = store
+        .list_processing_runs(job.id)?
+        .into_iter()
+        .last()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "run absent"))?;
+    failed_run.mark_failed(failure)?;
+    store.persist_processing_job(&failed_job, JobState::Running, Some(&failed_run))?;
+
+    let mut retried_job = store
+        .get_processing_job(job.id)?
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "job absent"))?;
+    retried_job.retry()?;
+    store.persist_processing_job(&retried_job, JobState::Failed, None)?;
+    job = store
+        .get_processing_job(job.id)?
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "job absent"))?;
+    let second_run = job.start_attempt(run_metadata()?)?;
+    store.start_processing_attempt(&job, &second_run)?;
+
+    let mut completed_job = store
+        .get_processing_job(job.id)?
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "job absent"))?;
+    completed_job.mark_succeeded()?;
+    let mut completed_run =
+        store.list_processing_runs(job.id)?.into_iter().last().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "second run absent")
+        })?;
+    completed_run.mark_succeeded(
+        Some("outputs/transcript.json".to_owned()),
+        RunValidationState::Valid,
+    )?;
+    store.persist_processing_job(&completed_job, JobState::Running, Some(&completed_run))?;
+
+    let final_job = store
+        .get_processing_job(job.id)?
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "job absent"))?;
+    assert_eq!(final_job.state, JobState::Succeeded);
+    assert_eq!(final_job.attempt_count, 2);
+    assert_eq!(final_job.progress, 1.0);
+    let runs = store.list_processing_runs(job.id)?;
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].attempt_number, 1);
+    assert_eq!(runs[0].state, nemo_domain::ProcessingRunState::Failed);
+    assert_eq!(runs[1].attempt_number, 2);
+    assert_eq!(runs[1].state, nemo_domain::ProcessingRunState::Succeeded);
+    assert_eq!(runs[1].output_path.as_deref(), Some("outputs/transcript.json"));
+    assert_eq!(store.integrity_check()?, "ok");
+    assert_eq!(store.foreign_key_violations()?, 0);
+    Ok(())
+}
+
+#[test]
+fn processing_job_migration_backfills_legacy_run_attempts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    {
+        let connection = rusqlite::Connection::open(&path)?;
+        connection.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
+        )?;
+        connection.execute_batch(super::MIGRATION_1)?;
+        connection.execute(
+            "INSERT INTO schema_migrations(version,applied_at) VALUES (1,'2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute_batch(super::MIGRATION_2)?;
+        connection.execute(
+            "INSERT INTO schema_migrations(version,applied_at) VALUES (2,'2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute_batch(super::MIGRATION_3)?;
+        connection.execute(
+            "INSERT INTO schema_migrations(version,applied_at) VALUES (3,'2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute(
+            "INSERT INTO processing_jobs(id,target_type,target_id,job_type,state,progress,created_at)
+             VALUES ('legacy-job','session','legacy-session','transcription','failed',0.5,'2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute(
+            "INSERT INTO processing_jobs(id,target_type,target_id,job_type,state,progress,created_at)
+             VALUES ('legacy-running','session','legacy-session','transcription','running',0.4,'2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute(
+            "INSERT INTO processing_jobs(id,target_type,target_id,job_type,state,progress,created_at)
+             VALUES ('legacy-many','session','legacy-session','transcription','failed',0.4,'2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        for run_id in ["legacy-run-a", "legacy-run-b"] {
+            connection.execute(
+                "INSERT INTO processing_runs(id,job_id,engine,input_manifest_path,created_at)
+                 VALUES (?1,'legacy-job','legacy-engine','manifest.json','2026-11-07T00:00:00Z')",
+                [run_id],
+            )?;
+        }
+        for run_id in ["legacy-many-a", "legacy-many-b", "legacy-many-c", "legacy-many-d"] {
+            connection.execute(
+                "INSERT INTO processing_runs(id,job_id,engine,input_manifest_path,created_at)
+                 VALUES (?1,'legacy-many','legacy-engine','manifest.json','2026-11-07T00:00:00Z')",
+                [run_id],
+            )?;
+        }
+    }
+
+    let store = SqliteStore::open(&path)?;
+    assert_eq!(store.migration_version()?, 9);
+    let connection = rusqlite::Connection::open(&path)?;
+    let attempt_count: i64 = connection.query_row(
+        "SELECT attempt_count FROM processing_jobs WHERE id='legacy-job'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(attempt_count, 2);
+    let attempts: Vec<(i64, String)> = {
+        let mut statement = connection.prepare(
+            "SELECT attempt_number,state FROM processing_runs WHERE job_id='legacy-job' ORDER BY attempt_number",
+        )?;
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    assert_eq!(attempts, vec![(1, "unknown".to_owned()), (2, "unknown".to_owned())]);
+    let legacy_running: (String, Option<String>, i64) = connection.query_row(
+        "SELECT state,error_code,attempt_count FROM processing_jobs WHERE id='legacy-running'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    assert_eq!(
+        legacy_running,
+        ("interrupted".to_owned(), Some("legacy_run_state_unknown".to_owned()), 0)
+    );
+    let legacy_limits: (i64, i64) = connection.query_row(
+        "SELECT attempt_count,max_attempts FROM processing_jobs WHERE id='legacy-many'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!(legacy_limits, (4, 4));
+    Ok(())
+}
+
+#[test]
+fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    assert_eq!(store.migration_version()?, 9);
+    assert_eq!(store.integrity_check()?, "ok");
+    assert_eq!(store.foreign_key_violations()?, 0);
+    assert!(store.fts5_available()?);
+    Ok(())
+}
+
+#[test]
+fn migration_v2_backfills_existing_material_titles() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    {
+        let connection = rusqlite::Connection::open(&path)?;
+        connection.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
+        )?;
+        connection.execute_batch(super::MIGRATION_1)?;
+        connection.execute(
+            "INSERT INTO schema_migrations(version,applied_at) VALUES (1,'2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute_batch(super::MIGRATION_2)?;
+        connection.execute(
+            "INSERT INTO schema_migrations(version,applied_at) VALUES (2,'2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute(
+            "INSERT INTO academic_years(id,label,timezone,created_at)
+             VALUES ('legacy-year','2026-2027','Africa/Porto-Novo','2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute(
+            "INSERT INTO courses(id,academic_year_id,name,slug,status,created_at,updated_at)
+             VALUES ('legacy-course','legacy-year','Cours historique','cours-historique','active','2026-11-07T00:00:00Z','2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute(
+            "INSERT INTO materials(id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at)
+             VALUES ('legacy-material','legacy-course','personal_note','text','legacy-support.pdf','legacy/path.pdf',?1,0,'{}','2026-11-07T00:00:00Z')",
+            ["a".repeat(64)],
+        )?;
+        connection.execute(
+            "INSERT INTO search_documents(id,target_type,target_id,content,updated_at)
+             VALUES ('material:legacy-material','material','legacy-material','Texte de régularisation','2026-11-07T00:00:00Z')",
+            [],
+        )?;
+    }
+
+    let store = SqliteStore::open(&path)?;
+    assert_eq!(store.migration_version()?, 9);
+    let hits = store.search_documents("regularisation", 10)?;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "legacy-support.pdf");
+    Ok(())
+}
+
+#[test]
+fn lab_report_migration_preserves_existing_materials_and_session_links()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("legacy.sqlite3");
+    {
+        let connection = rusqlite::Connection::open(&path)?;
+        connection.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
+        )?;
+        connection.execute_batch(super::MIGRATION_1)?;
+        connection.execute(
+            "INSERT INTO schema_migrations(version,applied_at) VALUES (1,'2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute_batch(super::MIGRATION_2)?;
+        connection.execute(
+            "INSERT INTO schema_migrations(version,applied_at) VALUES (2,'2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute(
+            "INSERT INTO academic_years(id,label,timezone,created_at)
+             VALUES ('legacy-year','2026-2027','UTC','2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute(
+            "INSERT INTO courses(id,academic_year_id,name,slug,created_at,updated_at)
+             VALUES ('legacy-course','legacy-year','TP','tp','2026-11-07T00:00:00Z','2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute(
+            "INSERT INTO sessions(id,course_id,session_date,title,created_at,updated_at)
+             VALUES ('legacy-session','legacy-course','2026-11-07','Séance historique','2026-11-07T00:00:00Z','2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute(
+            "INSERT INTO materials(id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at)
+             VALUES ('legacy-material','legacy-course','exercise','text','énoncé.txt','legacy/enonce.txt',?1,12,'{}','2026-11-07T00:00:00Z')",
+            ["b".repeat(64)],
+        )?;
+        connection.execute(
+            "INSERT INTO session_materials(session_id,material_id,linked_at)
+             VALUES ('legacy-session','legacy-material','2026-11-07T00:00:00Z')",
+            [],
+        )?;
+    }
+
+    let store = SqliteStore::open(&path)?;
+    assert_eq!(store.migration_version()?, 9);
+    assert_eq!(store.foreign_key_violations()?, 0);
+    let connection = store.lock_store().map_err(std::io::Error::other)?;
+    let (source_kind, original_name): (String, String) = connection.query_row(
+        "SELECT source_kind, original_name FROM materials WHERE id='legacy-material'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let linked_material: String = connection.query_row(
+        "SELECT material_id FROM session_materials WHERE session_id='legacy-session'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(source_kind, "exercise");
+    assert_eq!(original_name, "énoncé.txt");
+    assert_eq!(linked_material, "legacy-material");
+    Ok(())
+}
+
+#[test]
+fn search_is_accent_insensitive_safe_and_updates_documents()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let id = "01a1b4db-686b-7070-bbb2-b163fd385b85";
+    store.index_document(
+        "material",
+        id,
+        "Notes de régularisation",
+        "Régularisation L2 pénalise les coefficients du modèle.",
+    )?;
+
+    let hits = store.search_documents("REGULARISATION L2", 10)?;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, id);
+    assert_eq!(hits[0].title, "Notes de régularisation");
+    assert!(hits[0].snippet.contains("[Régularisation]"));
+
+    store.index_document(
+        "material",
+        id,
+        "Notes mises à jour",
+        "Validation croisée et surapprentissage.",
+    )?;
+    assert!(store.search_documents("regularisation", 10)?.is_empty());
+    let updated_hits = store.search_documents("validation", 10)?;
+    assert_eq!(updated_hits.len(), 1);
+    assert_eq!(updated_hits[0].title, "Notes mises à jour");
+    assert_eq!(store.rebuild_search_index()?, 1);
+    assert_eq!(store.search_documents("surapprentissage", 10)?.len(), 1);
+    assert!(store.search_documents("!!! ???", 10).is_err());
+    Ok(())
+}
+
+#[test]
+fn migration_v1_rebuilds_existing_search_documents() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    {
+        let connection = rusqlite::Connection::open(&path)?;
+        connection.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
+        )?;
+        connection.execute_batch(super::MIGRATION_1)?;
+        connection.execute(
+            "INSERT INTO schema_migrations(version,applied_at) VALUES (1,'2026-11-07T00:00:00Z')",
+            [],
+        )?;
+        connection.execute(
+            "INSERT INTO search_documents(id,target_type,target_id,content,updated_at)
+             VALUES ('material:legacy','material','legacy-id','Réseaux distribués et régularisation','2026-11-07T00:00:00Z')",
+            [],
+        )?;
+    }
+    let store = SqliteStore::open(&path)?;
+    assert_eq!(store.migration_version()?, 9);
+    assert_eq!(store.search_documents("reseaux regularisation", 10)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn academic_entities_and_current_context_round_trip() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    store.set_active_year(year.id)?;
+    assert_eq!(store.current_context()?.academic_year_id, Some(year.id));
+    let course =
+        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    store.create_course(&course)?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 6).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+    })?;
+    let session = Session::new(course.id, date, None)?;
+    store.create_session(&session)?;
+    store.set_current_session(session.id)?;
+    store.record_selection(SelectedReference::Session(session.id))?;
+    assert_eq!(store.active_year()?.map(|item| item.id), Some(year.id));
+    assert_eq!(store.get_course(course.id)?.map(|item| item.name), Some(course.name));
+    assert_eq!(store.get_session(session.id)?.map(|item| item.title), Some(session.title));
+    assert_eq!(store.current_context()?.session_id, Some(session.id));
+    assert_eq!(store.recent_selections(1)?, vec![SelectedReference::Session(session.id)]);
+    Ok(())
+}
+
+#[test]
+fn selecting_course_or_session_also_activates_its_academic_year()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let first_year = AcademicYear::new("2025-2026", None, None, "Africa/Porto-Novo")?;
+    let second_year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&first_year)?;
+    store.create_year(&second_year)?;
+    store.set_active_year(first_year.id)?;
+
+    let course = Course::new(second_year.id, "Réseaux", "reseaux")?;
+    store.create_course(&course)?;
+    store.set_current_course(course.id)?;
+    assert_eq!(store.active_year()?.map(|year| year.id), Some(second_year.id));
+    assert_eq!(store.current_context()?.academic_year_id, Some(second_year.id));
+
+    let date = NaiveDate::from_ymd_opt(2026, 11, 11).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+    })?;
+    let session = Session::new(course.id, date, None)?;
+    store.create_session(&session)?;
+    store.set_active_year(first_year.id)?;
+    store.set_current_session(session.id)?;
+    assert_eq!(store.active_year()?.map(|year| year.id), Some(second_year.id));
+    assert_eq!(store.current_context()?.session_id, Some(session.id));
+    Ok(())
+}
+
+#[test]
+fn clearing_current_context_keeps_recent_selection_history()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    store.set_active_year(year.id)?;
+    let course = Course::new(year.id, "Réseaux", "reseaux")?;
+    store.create_course(&course)?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 11).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+    })?;
+    let session = Session::new(course.id, date, None)?;
+    store.create_session(&session)?;
+    store.set_current_session(session.id)?;
+    store.record_selection(SelectedReference::Session(session.id))?;
+
+    store.clear_current_context()?;
+
+    assert_eq!(store.current_context()?, CurrentContext::default());
+    assert_eq!(store.recent_selections(1)?, vec![SelectedReference::Session(session.id)]);
+    Ok(())
+}
+
+#[test]
+fn material_registration_deduplicates_and_links_many_to_many()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course = Course::new(year.id, "Réseaux", "reseaux")?;
+    store.create_course(&course)?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+    })?;
+    let first_session = Session::new(course.id, date, None)?;
+    let second_session = Session::new(course.id, date, Some("Deuxième séance".to_owned()))?;
+    store.create_session(&first_session)?;
+    store.create_session(&second_session)?;
+
+    let material = Material::new(
+        course.id,
+        SourceKind::ProfessorMaterial,
+        MediaKind::Pdf,
+        "support.pdf",
+        "academic-years/2026-2027/courses/reseaux/materials/id/original.pdf",
+        "a".repeat(64),
+        12,
+        serde_json::json!({"detected_mime_type":"application/pdf"}),
+    )?;
+    let first = store.register_material(&material, Some(first_session.id))?;
+    assert!(first.created);
+    assert!(first.session_linked);
+    assert_eq!(store.list_session_materials(first_session.id)?.len(), 1);
+
+    let duplicate = Material::new(
+        course.id,
+        SourceKind::Other,
+        MediaKind::Other,
+        "renamed.bin",
+        "academic-years/2026-2027/courses/reseaux/materials/another/original.bin",
+        "a".repeat(64),
+        12,
+        serde_json::json!({}),
+    )?;
+    let second = store.register_material(&duplicate, Some(second_session.id))?;
+    assert!(!second.created);
+    assert!(second.session_linked);
+    assert_eq!(second.material.id, material.id);
+    assert_eq!(store.list_materials(Some(course.id))?.len(), 1);
+    assert_eq!(store.list_session_materials(second_session.id)?.len(), 1);
+    assert_eq!(store.link_material_to_sessions(material.id, &[second_session.id])?, 0);
+    store.unlink_material_from_session(material.id, first_session.id)?;
+    assert!(store.list_session_materials(first_session.id)?.is_empty());
+    assert_eq!(store.integrity_check()?, "ok");
+    assert_eq!(store.foreign_key_violations()?, 0);
+    Ok(())
+}
+
+#[test]
+fn batch_link_is_atomic_when_a_later_session_is_invalid()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course_a = Course::new(year.id, "Analyse", "analyse")?;
+    let course_b = Course::new(year.id, "Statistiques", "statistiques")?;
+    store.create_course(&course_a)?;
+    store.create_course(&course_b)?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+    })?;
+    let valid_session = Session::new(course_a.id, date, None)?;
+    let invalid_session = Session::new(course_b.id, date, None)?;
+    store.create_session(&valid_session)?;
+    store.create_session(&invalid_session)?;
+    let material = Material::new(
+        course_a.id,
+        SourceKind::PersonalNote,
+        MediaKind::Text,
+        "notes.txt",
+        "academic-years/2026-2027/courses/analyse/materials/id/original.txt",
+        "c".repeat(64),
+        5,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, None)?;
+
+    let result =
+        store.link_material_to_sessions(material.id, &[valid_session.id, invalid_session.id]);
+    assert!(matches!(result, Err(nemo_core::CoreError::Conflict(_))));
+    assert!(store.list_session_materials(valid_session.id)?.is_empty());
+    assert!(store.list_session_materials(invalid_session.id)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn archived_course_cannot_receive_new_material_links() -> Result<(), Box<dyn std::error::Error>>
+{
+    use nemo_domain::CourseStatus;
+
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let mut course = Course::new(year.id, "Analyse", "analyse")?;
+    store.create_course(&course)?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+    })?;
+    let session = Session::new(course.id, date, None)?;
+    store.create_session(&session)?;
+    let material = Material::new(
+        course.id,
+        SourceKind::PersonalNote,
+        MediaKind::Text,
+        "notes.txt",
+        "academic-years/2026-2027/courses/analyse/materials/id/original.txt",
+        "d".repeat(64),
+        5,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, None)?;
+    course.status = CourseStatus::Archived;
+    store.update_course(&course)?;
+
+    let result = store.link_material_to_sessions(material.id, &[session.id]);
+    assert!(matches!(result, Err(nemo_core::CoreError::Conflict(_))));
+    assert!(store.list_session_materials(session.id)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn material_cannot_be_linked_to_a_session_from_another_course()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course_a = Course::new(year.id, "Analyse", "analyse")?;
+    let course_b = Course::new(year.id, "Statistiques", "statistiques")?;
+    store.create_course(&course_a)?;
+    store.create_course(&course_b)?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+    })?;
+    let session_b = Session::new(course_b.id, date, None)?;
+    store.create_session(&session_b)?;
+    let material = Material::new(
+        course_a.id,
+        SourceKind::PersonalNote,
+        MediaKind::Text,
+        "notes.txt",
+        "academic-years/2026-2027/courses/analyse/materials/id/original.txt",
+        "b".repeat(64),
+        5,
+        serde_json::json!({}),
+    )?;
+    let result = store.register_material(&material, Some(session_b.id));
+    assert!(matches!(result, Err(nemo_core::CoreError::Conflict(_))));
+    assert!(store.list_materials(Some(course_a.id))?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn topic_suggestion_acceptance_is_atomic_and_preserves_manual_association()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course =
+        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    store.create_course(&course)?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 13).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+    })?;
+    let session = Session::new(course.id, date, None)?;
+    let other_session = Session::new(course.id, date, Some("Autre séance".to_owned()))?;
+    store.create_session(&session)?;
+    store.create_session(&other_session)?;
+    let material = Material::new(
+        course.id,
+        SourceKind::ProfessorMaterial,
+        MediaKind::Text,
+        "support.txt",
+        "academic-years/2026-2027/courses/ml/materials/support/original.txt",
+        "f".repeat(64),
+        48,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, Some(session.id))?;
+    let topic =
+        Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
+    store.create_topic(&topic)?;
+
+    let run_id = uuid::Uuid::now_v7().to_string();
+    let created_at = chrono::Utc::now().to_rfc3339();
+    let suggestion = TopicSuggestion::new(
+        session.id,
+        Some(topic.id),
+        None,
+        0.94,
+        vec![TopicSuggestionEvidence {
+            resource_id: material.id.to_string(),
+            session_id: Some(session.id.to_string()),
+            page_number: None,
+            start_ms: None,
+            end_ms: None,
+            quote_or_excerpt: Some("régularisation L2".to_owned()),
+        }],
+        "La source décrit explicitement cette notion.",
+        run_id.clone(),
+    )?;
+    store.create_topic_suggestion_run(
+        &run_id,
+        "openai_compatible",
+        "test-model",
+        ".nemo/assistance/topic-suggestions/input.json",
+        Some(".nemo/assistance/topic-suggestions/suggestions.json"),
+        "valid",
+        &created_at,
+        std::slice::from_ref(&suggestion),
+    )?;
+    assert_eq!(
+        store
+            .list_topic_suggestions(Some(course.id), Some(TopicSuggestionState::Pending))?
+            .len(),
+        1
+    );
+
+    // L'association manuelle est créée avant la décision assistant. L'acceptation ne doit
+    // ni changer sa provenance ni injecter le score de confiance IA.
+    store.attach_topic_to_session(topic.id, session.id)?;
+    let accepted = store.accept_topic_suggestion(suggestion.id, None)?;
+    assert_eq!(accepted.state, TopicSuggestionState::Accepted);
+    assert_eq!(accepted.suggested_topic_id, Some(topic.id));
+    assert!(store.accept_topic_suggestion(suggestion.id, None).is_err());
+    let connection =
+        store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
+    let (origin, confidence): (String, Option<f64>) = connection.query_row(
+        "SELECT origin,confidence FROM session_topics WHERE session_id=?1 AND topic_id=?2",
+        rusqlite::params![session.id.to_string(), topic.id.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!(origin, "manual");
+    assert_eq!(confidence, None);
+    drop(connection);
+
+    let invalid_run_id = uuid::Uuid::now_v7().to_string();
+    let mut invalid = TopicSuggestion::new(
+        session.id,
+        Some(topic.id),
+        None,
+        0.7,
+        vec![TopicSuggestionEvidence {
+            resource_id: material.id.to_string(),
+            session_id: None,
+            page_number: None,
+            start_ms: None,
+            end_ms: None,
+            quote_or_excerpt: Some("citation".to_owned()),
+        }],
+        "Preuve volontairement incohérente.",
+        invalid_run_id.clone(),
+    )?;
+    // Simule un appel direct au port qui contourne le constructeur métier.
+    invalid.evidence[0].session_id = Some(other_session.id.to_string());
+    assert!(
+        store
+            .create_topic_suggestion_run(
+                &invalid_run_id,
+                "openai_compatible",
+                "test-model",
+                ".nemo/assistance/topic-suggestions/invalid/input.json",
+                None,
+                "valid",
+                &created_at,
+                &[invalid],
+            )
+            .is_err()
+    );
+    let connection =
+        store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
+    let failed_run_count: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM assistance_runs WHERE id=?1",
+        rusqlite::params![invalid_run_id],
+        |row| row.get(0),
+    )?;
+    assert_eq!(failed_run_count, 0);
+    drop(connection);
+    assert_eq!(store.integrity_check()?, "ok");
+    assert_eq!(store.foreign_key_violations()?, 0);
+    Ok(())
+}
+
+#[test]
+fn topics_round_trip_associations_relations_and_merge_atomically()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course =
+        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    store.create_course(&course)?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 13).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+    })?;
+    let session = Session::new(course.id, date, None)?;
+    store.create_session(&session)?;
+    let second_session = Session::new(course.id, date, None)?;
+    store.create_session(&second_session)?;
+    let material = Material::new(
+        course.id,
+        SourceKind::PersonalNote,
+        MediaKind::Text,
+        "notes.txt",
+        "academic-years/2026-2027/courses/ml/materials/notes/original.txt",
+        "e".repeat(64),
+        12,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, None)?;
+
+    let root = Topic::new(
+        course.id,
+        "Régularisation",
+        "regularisation",
+        None,
+        vec!["penalty".to_owned()],
+        None,
+    )?;
+    let child = Topic::new(
+        course.id,
+        "Régularisation L2",
+        "regularisation-l2",
+        Some(root.id),
+        Vec::new(),
+        None,
+    )?;
+    let sibling = Topic::new(course.id, "Validation", "validation", None, Vec::new(), None)?;
+    store.create_topic(&root)?;
+    store.create_topic(&child)?;
+    store.create_topic(&sibling)?;
+    assert_eq!(store.list_topics(course.id)?.len(), 3);
+    assert_eq!(store.get_topic(root.id)?, Some(root.clone()));
+    let alias_collision =
+        Topic::new(course.id, "Pénalité", "penalite", None, vec!["PENALTY".to_owned()], None)?;
+    assert!(store.create_topic(&alias_collision).is_err());
+
+    {
+        let connection =
+            store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
+        connection.execute(
+            "INSERT INTO session_topics(session_id,topic_id,origin,confidence) VALUES (?1,?2,'assistant',0.72)",
+            rusqlite::params![session.id.to_string(), root.id.to_string()],
+        )?;
+        connection.execute(
+            "INSERT INTO material_topics(material_id,topic_id,origin,confidence) VALUES (?1,?2,'assistant',0.68)",
+            rusqlite::params![material.id.to_string(), root.id.to_string()],
+        )?;
+        // L'autre sens de fusion doit également préserver une association manuelle
+        // déjà présente sur la cible, sans lui attribuer la confiance IA de la source.
+        connection.execute(
+            "INSERT INTO session_topics(session_id,topic_id,origin,confidence) VALUES (?1,?2,'manual',NULL)",
+            rusqlite::params![second_session.id.to_string(), root.id.to_string()],
+        )?;
+        connection.execute(
+            "INSERT INTO session_topics(session_id,topic_id,origin,confidence) VALUES (?1,?2,'assistant',0.91)",
+            rusqlite::params![second_session.id.to_string(), child.id.to_string()],
+        )?;
+    }
+    store.attach_topic_to_session(child.id, session.id)?;
+    store.attach_topic_to_material(child.id, material.id)?;
+    let relation = TopicRelation::new(
+        child.id,
+        sibling.id,
+        TopicRelationKind::RelatedTo,
+        TopicRelationOrigin::Manual,
+        None,
+    )?;
+    store.create_topic_relation(&relation)?;
+    assert!(store.create_topic_relation(&relation).is_err());
+    {
+        let connection =
+            store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
+        let assistant_relation_id = nemo_domain::TopicRelationId::new().to_string();
+        connection.execute(
+            "INSERT INTO topic_relations(id,source_topic_id,target_topic_id,relation_kind,origin,confidence,approved_at)
+             VALUES (?1,?2,?3,'related_to','assistant',0.81,NULL)",
+            rusqlite::params![assistant_relation_id, root.id.to_string(), sibling.id.to_string()],
+        )?;
+        connection.execute(
+            "INSERT INTO quiz_questions(id,course_id,question_type,created_at) VALUES ('question-1',?1,'single_choice','now')",
+            rusqlite::params![course.id.to_string()],
+        )?;
+        connection.execute(
+            "INSERT INTO question_topics(question_id,topic_id) VALUES ('question-1',?1)",
+            rusqlite::params![child.id.to_string()],
+        )?;
+        connection.execute(
+            "INSERT INTO tag_suggestions(id,target_type,target_id,suggested_label,canonical_topic_id,confidence,created_at)
+             VALUES ('suggestion-1','material',?1,'Ridge',?2,0.76,'now')",
+            rusqlite::params![material.id.to_string(), child.id.to_string()],
+        )?;
+    }
+    assert_eq!(store.list_topic_relations(child.id)?.len(), 1);
+
+    let merged = store.merge_topics(child.id, root.id)?;
+    assert_eq!(merged.id, root.id);
+    assert!(merged.aliases.iter().any(|alias| alias == "Régularisation L2"));
+    assert!(store.get_topic(child.id)?.is_none());
+    assert_eq!(store.list_topics(course.id)?.len(), 2);
+    let redirected_relations = store.list_topic_relations(root.id)?;
+    assert_eq!(redirected_relations.len(), 1);
+    assert_eq!(redirected_relations[0].source_topic_id, root.id);
+    assert_eq!(redirected_relations[0].origin, TopicRelationOrigin::Manual);
+
+    let connection =
+        store.lock_store().map_err(|_| std::io::Error::other("SQLite lock poisoned"))?;
+    let session_links: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM session_topics WHERE session_id=?1 AND topic_id=?2",
+        rusqlite::params![session.id.to_string(), root.id.to_string()],
+        |row| row.get(0),
+    )?;
+    let material_links: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM material_topics WHERE material_id=?1 AND topic_id=?2",
+        rusqlite::params![material.id.to_string(), root.id.to_string()],
+        |row| row.get(0),
+    )?;
+    assert_eq!(session_links, 1);
+    assert_eq!(material_links, 1);
+    let session_origin: String = connection.query_row(
+        "SELECT origin FROM session_topics WHERE session_id=?1 AND topic_id=?2",
+        rusqlite::params![session.id.to_string(), root.id.to_string()],
+        |row| row.get(0),
+    )?;
+    let material_origin: String = connection.query_row(
+        "SELECT origin FROM material_topics WHERE material_id=?1 AND topic_id=?2",
+        rusqlite::params![material.id.to_string(), root.id.to_string()],
+        |row| row.get(0),
+    )?;
+    let question_topic: String = connection.query_row(
+        "SELECT topic_id FROM question_topics WHERE question_id='question-1'",
+        [],
+        |row| row.get(0),
+    )?;
+    let suggestion_topic: String = connection.query_row(
+        "SELECT canonical_topic_id FROM tag_suggestions WHERE id='suggestion-1'",
+        [],
+        |row| row.get(0),
+    )?;
+    let (second_session_origin, second_session_confidence): (String, Option<f64>) = connection
+        .query_row(
+            "SELECT origin,confidence FROM session_topics WHERE session_id=?1 AND topic_id=?2",
+            rusqlite::params![second_session.id.to_string(), root.id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+    assert_eq!(session_origin, "manual");
+    assert_eq!(material_origin, "manual");
+    assert_eq!(second_session_origin, "manual");
+    assert_eq!(second_session_confidence, None);
+    assert_eq!(question_topic, root.id.to_string());
+    assert_eq!(suggestion_topic, root.id.to_string());
+    Ok(())
+}
+
+#[test]
+fn topic_hierarchy_rejects_cycles_and_direct_child_merge_preserves_description()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course =
+        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    store.create_course(&course)?;
+    let root = Topic::new(
+        course.id,
+        "Modèles",
+        "modeles",
+        None,
+        Vec::new(),
+        Some("Famille de modèles".to_owned()),
+    )?;
+    let middle =
+        Topic::new(course.id, "Régression", "regression", Some(root.id), Vec::new(), None)?;
+    let leaf = Topic::new(course.id, "Ridge", "ridge", Some(middle.id), Vec::new(), None)?;
+    store.create_topic(&root)?;
+    store.create_topic(&middle)?;
+    store.create_topic(&leaf)?;
+
+    let mut cyclic = root.clone();
+    cyclic.parent_id = Some(leaf.id);
+    assert!(store.update_topic(&cyclic).is_err());
+    assert!(store.merge_topics(root.id, leaf.id).is_err());
+    assert_eq!(store.list_topics(course.id)?.len(), 3);
+
+    let merged = store.merge_topics(root.id, middle.id)?;
+    assert_eq!(merged.id, middle.id);
+    assert_eq!(merged.description.as_deref(), Some("Famille de modèles"));
+    assert_eq!(store.list_topics(course.id)?.len(), 2);
+    let remaining_leaf = store.get_topic(leaf.id)?.ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "topic enfant absent")
+    })?;
+    assert_eq!(remaining_leaf.parent_id, Some(middle.id));
+    Ok(())
+}
+
+#[test]
+fn archived_course_topic_taxonomy_is_read_only() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let mut course = Course::new(year.id, "Analyse", "analyse")?;
+    store.create_course(&course)?;
+    let topic = Topic::new(course.id, "Régression", "regression", None, Vec::new(), None)?;
+    store.create_topic(&topic)?;
+    course.status = nemo_domain::CourseStatus::Archived;
+    store.update_course(&course)?;
+    let second =
+        Topic::new(course.id, "Classification", "classification", None, Vec::new(), None)?;
+    assert!(store.create_topic(&second).is_err());
+    let mut renamed = topic;
+    renamed.rename("Régression linéaire", "regression-lineaire")?;
+    assert!(store.update_topic(&renamed).is_err());
+    Ok(())
+}
+
+#[test]
+fn topic_links_and_relations_cannot_cross_course_boundaries()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course_a = Course::new(year.id, "Analyse", "analyse")?;
+    let course_b = Course::new(year.id, "Statistiques", "statistiques")?;
+    store.create_course(&course_a)?;
+    store.create_course(&course_b)?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 13).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+    })?;
+    let session_b = Session::new(course_b.id, date, None)?;
+    store.create_session(&session_b)?;
+    let material_b = Material::new(
+        course_b.id,
+        SourceKind::PersonalNote,
+        MediaKind::Text,
+        "b.txt",
+        "courses/b/materials/b.txt",
+        "f".repeat(64),
+        1,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material_b, None)?;
+    let topic_a = Topic::new(course_a.id, "Régression", "regression", None, Vec::new(), None)?;
+    let topic_b =
+        Topic::new(course_b.id, "Probabilité", "probabilite", None, Vec::new(), None)?;
+    store.create_topic(&topic_a)?;
+    store.create_topic(&topic_b)?;
+    let invalid_child = Topic::new(
+        course_b.id,
+        "Sous-notion",
+        "sous-notion",
+        Some(topic_a.id),
+        Vec::new(),
+        None,
+    )?;
+    assert!(store.create_topic(&invalid_child).is_err());
+    assert!(store.attach_topic_to_session(topic_a.id, session_b.id).is_err());
+    assert!(store.attach_topic_to_material(topic_a.id, material_b.id).is_err());
+    let cross_relation = TopicRelation::new(
+        topic_a.id,
+        topic_b.id,
+        TopicRelationKind::RelatedTo,
+        TopicRelationOrigin::Manual,
+        None,
+    )?;
+    assert!(store.create_topic_relation(&cross_relation).is_err());
+    assert!(store.merge_topics(topic_a.id, topic_b.id).is_err());
+    assert_eq!(store.list_topics(course_a.id)?.len(), 1);
+    assert_eq!(store.list_topics(course_b.id)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn question_drafts_and_versions_are_persisted_immutably()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course =
+        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    store.create_course(&course)?;
+    let topic =
+        Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
+    store.create_topic(&topic)?;
+    let material = Material::new(
+        course.id,
+        SourceKind::ProfessorMaterial,
+        MediaKind::Pdf,
+        "support.pdf",
+        "courses/apprentissage-automatique/materials/support.pdf",
+        "c".repeat(64),
+        128,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, None)?;
+    let payload = QuestionPayload::new(
+        QuestionType::SingleChoice,
+        "Quel est l'effet de la régularisation L2 ?",
+        vec![
+            QuestionOption::new("a", "Réduire l'amplitude des coefficients", true)?,
+            QuestionOption::new("b", "Augmenter le nombre de paramètres", false)?,
+            QuestionOption::new("c", "Supprimer la validation", false)?,
+        ],
+        "La pénalité L2 décourage les coefficients de grande amplitude.",
+        vec![topic.id],
+        vec![QuestionEvidence::new(
+            material.id,
+            Some(4),
+            None,
+            None,
+            Some("pénalité quadratique".to_owned()),
+        )?],
+    )?;
+    let (question, first_version) = store.create_question_draft(course.id, &payload)?;
+    assert_eq!(question.state, QuestionState::Draft);
+    assert_eq!(question.active_version_id, None);
+    assert_eq!(first_version.version_no, 1);
+    assert_eq!(first_version.state, QuestionVersionState::Draft);
+    assert_eq!(store.get_question(question.id)?.as_ref(), Some(&question));
+    assert_eq!(store.get_question_version(first_version.id)?.as_ref(), Some(&first_version));
+    assert_eq!(store.list_questions(Some(course.id), Some(QuestionState::Draft), 20)?.len(), 1);
+    assert_eq!(store.list_question_versions(question.id)?.len(), 1);
+
+    let connection = rusqlite::Connection::open(store.path())?;
+    let normalized_options: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM quiz_options WHERE question_version_id=?1",
+        rusqlite::params![first_version.id.to_string()],
+        |row| row.get(0),
+    )?;
+    let normalized_topics: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM question_topics WHERE question_id=?1",
+        rusqlite::params![question.id.to_string()],
+        |row| row.get(0),
+    )?;
+    let normalized_evidence: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM question_evidence WHERE question_id=?1",
+        rusqlite::params![question.id.to_string()],
+        |row| row.get(0),
+    )?;
+    assert_eq!(normalized_options, 3);
+    assert_eq!(normalized_topics, 1);
+    assert_eq!(normalized_evidence, 1);
+    assert!(
+        connection
+            .execute(
+                "UPDATE question_versions SET payload_json='{}' WHERE id=?1",
+                rusqlite::params![first_version.id.to_string()],
+            )
+            .is_err(),
+        "le contenu d'une version doit être immuable"
+    );
+    drop(connection);
+
+    let mut submitted = store
+        .transition_question_version(first_version.id, QuestionVersionState::PendingReview)?;
+    assert_eq!(submitted.state, QuestionVersionState::PendingReview);
+    let approved =
+        store.transition_question_version(first_version.id, QuestionVersionState::Approved)?;
+    assert_eq!(approved.state, QuestionVersionState::Approved);
+    assert!(approved.approved_at.is_some());
+    let active =
+        store.get_question(question.id)?.ok_or("question absente après approbation")?;
+    assert_eq!(active.state, QuestionState::Active);
+    assert_eq!(active.active_version_id, Some(first_version.id));
+
+    let revised_payload = QuestionPayload::new(
+        QuestionType::SingleChoice,
+        "Quel est l'effet principal de la pénalité L2 ?",
+        vec![
+            QuestionOption::new("a", "Réduire les coefficients", true)?,
+            QuestionOption::new("b", "Supprimer les données", false)?,
+        ],
+        "La pénalité réduit les amplitudes des coefficients.",
+        vec![topic.id],
+        vec![QuestionEvidence::new(material.id, Some(5), None, None, None)?],
+    )?;
+    let second_version = store.create_question_revision(question.id, &revised_payload)?;
+    assert_eq!(second_version.version_no, 2);
+    assert_eq!(second_version.state, QuestionVersionState::Draft);
+    assert_eq!(store.get_question_version(first_version.id)?.as_ref(), Some(&approved));
+    submitted = store
+        .transition_question_version(second_version.id, QuestionVersionState::PendingReview)?;
+    assert_eq!(submitted.state, QuestionVersionState::PendingReview);
+    let second_approved =
+        store.transition_question_version(second_version.id, QuestionVersionState::Approved)?;
+    assert_eq!(second_approved.version_no, 2);
+    let active_after_revision =
+        store.get_question(question.id)?.ok_or("question absente après révision")?;
+    assert_eq!(active_after_revision.active_version_id, Some(second_version.id));
+    assert_eq!(store.list_question_versions(question.id)?.len(), 2);
+    let archived_question = store.archive_question(question.id)?;
+    assert_eq!(archived_question.state, QuestionState::Archived);
+    assert_eq!(archived_question.active_version_id, None);
+    let archived_versions = store.list_question_versions(question.id)?;
+    assert!(
+        archived_versions.iter().all(|version| version.state == QuestionVersionState::Archived)
+    );
+    assert!(archived_versions.iter().all(|version| {
+        if version.version_no == 1 || version.version_no == 2 {
+            version.approved_at.is_some()
+        } else {
+            true
+        }
+    }));
+    assert_eq!(store.archive_question(question.id)?, archived_question);
+    assert_eq!(store.integrity_check()?, "ok");
+    assert_eq!(store.foreign_key_violations()?, 0);
+    Ok(())
+}
+
+#[test]
+fn quiz_plans_sessions_answers_and_history_are_persisted_with_exact_versions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course =
+        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    store.create_course(&course)?;
+    let topic =
+        Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
+    store.create_topic(&topic)?;
+    let material = Material::new(
+        course.id,
+        SourceKind::ProfessorMaterial,
+        MediaKind::Pdf,
+        "support.pdf",
+        "courses/apprentissage-automatique/materials/support.pdf",
+        "f".repeat(64),
+        128,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, None)?;
+    let payload = QuestionPayload::new(
+        QuestionType::SingleChoice,
+        "Quel est l'effet de la régularisation L2 ?",
+        vec![
+            QuestionOption::new("a", "Réduire l'amplitude des coefficients", true)?,
+            QuestionOption::new("b", "Supprimer les données", false)?,
+        ],
+        "La pénalité L2 décourage les coefficients de grande amplitude.",
+        vec![topic.id],
+        vec![QuestionEvidence::new(material.id, Some(4), None, None, None)?],
+    )?;
+    let (draft_question, draft_version) = store.create_question_draft(course.id, &payload)?;
+    store.transition_question_version(draft_version.id, QuestionVersionState::PendingReview)?;
+    let approved =
+        store.transition_question_version(draft_version.id, QuestionVersionState::Approved)?;
+    let question = store.get_question(draft_question.id)?.ok_or("question absente")?;
+    let selected_at = Utc::now();
+    let request = QuizSelectionRequest::new(course.id, vec![topic.id], 1, 0, None)?;
+    let candidate = QuizCandidate::new(question, approved.clone());
+    let plan =
+        build_deterministic_plan(&request, &[candidate], &Default::default(), selected_at)?;
+    let plan_record = QuizPlanRecord::new(plan, Utc::now())?;
+    store.create_quiz_plan(&plan_record)?;
+    // La répétition du même identifiant et du même snapshot ne crée pas un doublon.
+    store.create_quiz_plan(&plan_record)?;
+    assert_eq!(store.get_quiz_plan(plan_record.id)?.as_ref(), Some(&plan_record));
+
+    let session = QuizSession::new(plan_record.id, &plan_record.plan, Utc::now())?;
+    let mut details = store.create_quiz_session(&session)?;
+    assert_eq!(details.session, session);
+    assert!(details.answers.is_empty());
+    assert_eq!(store.create_quiz_session(&session)?, details);
+
+    // Une révision ultérieure ne change pas la version figée dans la session.
+    let revision = store.create_question_revision(draft_question.id, &payload)?;
+    store.transition_question_version(revision.id, QuestionVersionState::PendingReview)?;
+    store.transition_question_version(revision.id, QuestionVersionState::Approved)?;
+    let answer = QuizAnswer {
+        question_id: draft_question.id,
+        version_id: approved.id,
+        selected_option_ids: vec!["a".to_owned()],
+        elapsed_ms: Some(1_250),
+        answered_at: Utc::now(),
+    };
+    let graded = store.record_quiz_answer(session.id, &answer)?;
+    assert!(graded.is_correct);
+    assert_eq!(graded.version_id, approved.id);
+    assert_eq!(
+        store.record_quiz_answer(session.id, &answer)?,
+        graded,
+        "répéter la même réponse est idempotent"
+    );
+    let conflicting_answer =
+        QuizAnswer { selected_option_ids: vec!["b".to_owned()], ..answer.clone() };
+    assert!(
+        store.record_quiz_answer(session.id, &conflicting_answer).is_err(),
+        "une réponse différente ne peut pas écraser la première"
+    );
+    details = store.get_quiz_session(session.id)?.ok_or("session absente")?;
+    assert_eq!(details.answers.as_slice(), std::slice::from_ref(&answer));
+    assert_eq!(details.session.state, QuizSessionState::InProgress);
+    assert!(
+        store.quiz_history(course.id)?.questions.is_empty(),
+        "une session incomplète n'alimente pas l'historique"
+    );
+
+    let completed = store.complete_quiz_session(session.id)?;
+    assert_eq!(completed.session.state, QuizSessionState::Completed);
+    let grade = completed.session.grade.as_ref().ok_or("correction absente")?;
+    assert_eq!(grade.correct_count, 1);
+    assert_eq!(grade.total_count, 1);
+    assert_eq!(grade.score_basis_points, 10_000);
+    assert_eq!(
+        store.complete_quiz_session(session.id)?,
+        completed,
+        "la finalisation répétée est idempotente"
+    );
+    assert_eq!(
+        store.record_quiz_answer(session.id, &answer)?,
+        graded,
+        "répéter la même réponse après finalisation retourne la correction persistée"
+    );
+    assert_eq!(
+        store.create_quiz_session(&session)?,
+        completed,
+        "rejouer la création retrouve la même session même après sa fin"
+    );
+
+    let history = store.quiz_history(course.id)?;
+    assert_eq!(history.questions.len(), 1);
+    assert_eq!(history.questions[0].question_id, draft_question.id);
+    assert_eq!(history.questions[0].version_id, approved.id);
+    assert_eq!(history.questions[0].attempts, 1);
+    assert_eq!(history.questions[0].correct_answers, 1);
+    assert_eq!(history.topics.len(), 1);
+    assert_eq!(history.topics[0].topic_id, topic.id);
+    assert_eq!(history.topics[0].attempts, 1);
+    assert_eq!(history.topics[0].correct_answers, 1);
+
+    let second_session = QuizSession::new(plan_record.id, &plan_record.plan, Utc::now())?;
+    {
+        let connection = rusqlite::Connection::open(store.path())?;
+        connection.execute(
+            "INSERT INTO question_reports(id,question_id,reason,details,state,created_at)
+             VALUES (?1,?2,'uncertain_answer',NULL,'pending',?3)",
+            rusqlite::params![
+                "00000000-0000-7000-8000-000000000099",
+                draft_question.id.to_string(),
+                Utc::now().to_rfc3339(),
+            ],
+        )?;
+    }
+    assert!(
+        store.create_quiz_session(&second_session).is_err(),
+        "une question signalée doit être retirée avant le démarrage d'un nouveau quiz"
+    );
+    {
+        let connection = rusqlite::Connection::open(store.path())?;
+        connection.execute(
+            "UPDATE question_reports SET state='reviewed' WHERE id=?1",
+            rusqlite::params!["00000000-0000-7000-8000-000000000099"],
+        )?;
+    }
+    store.create_quiz_session(&second_session)?;
+    let wrong_answer = QuizAnswer {
+        question_id: draft_question.id,
+        version_id: approved.id,
+        selected_option_ids: vec!["b".to_owned()],
+        elapsed_ms: Some(2_000),
+        answered_at: Utc::now(),
+    };
+    assert!(!store.record_quiz_answer(second_session.id, &wrong_answer)?.is_correct);
+    assert_eq!(store.quiz_history(course.id)?.questions[0].attempts, 1);
+    let abandoned = store.abandon_quiz_session(second_session.id)?;
+    assert_eq!(abandoned.state, QuizSessionState::Abandoned);
+    assert_eq!(store.quiz_history(course.id)?.questions[0].attempts, 1);
+    assert_eq!(store.list_quiz_sessions(Some(course.id), 10)?.len(), 2);
+
+    let connection = rusqlite::Connection::open(store.path())?;
+    assert!(
+        connection
+            .execute(
+                "UPDATE quiz_plans SET plan_json='{}' WHERE id=?1",
+                rusqlite::params![plan_record.id.to_string()],
+            )
+            .is_err(),
+        "un plan enregistré doit être immuable"
+    );
+    assert!(connection.execute(
+        "INSERT INTO quiz_plan_questions(quiz_plan_id,question_id,question_version_id,position,selection_reason)
+         VALUES (?1,?2,?3,2,'{}')",
+        rusqlite::params![plan_record.id.to_string(), draft_question.id.to_string(), approved.id.to_string()],
+    ).is_err(), "aucune question ne peut être ajoutée après le scellement du plan");
+    assert!(
+        connection
+            .execute(
+                "UPDATE quiz_answers SET is_correct=0 WHERE quiz_session_id=?1",
+                rusqlite::params![session.id.to_string()],
+            )
+            .is_err(),
+        "une réponse persistée doit être immuable"
+    );
+    drop(connection);
+    assert_eq!(store.integrity_check()?, "ok");
+    assert_eq!(store.foreign_key_violations()?, 0);
+    Ok(())
+}
+
+#[test]
+fn quiz_persistence_migration_keeps_legacy_sessions_unresumable()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("legacy.sqlite3");
+    // Ces identifiants sont également vérifiés après la réouverture et la migration.
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    let course = Course::new(year.id, "Cours historique", "cours-historique")?;
+    let question_id = QuestionId::new();
+    let version_id = QuestionVersionId::new();
+    let incomplete_session_id = QuizSessionId::new();
+    let topic_id = TopicId::new();
+    {
+        let connection = rusqlite::Connection::open(&path)?;
+        connection.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
+        )?;
+        for (version, sql) in [
+            (1, super::MIGRATION_1),
+            (2, super::MIGRATION_2),
+            (3, super::MIGRATION_3),
+            (4, super::MIGRATION_4),
+            (5, super::MIGRATION_5),
+            (6, super::MIGRATION_6),
+            (7, super::MIGRATION_7),
+        ] {
+            connection.execute_batch(sql)?;
+            connection.execute(
+                "INSERT INTO schema_migrations(version,applied_at) VALUES (?1,'2026-11-07T00:00:00Z')",
+                rusqlite::params![version],
+            )?;
+        }
+        let material = Material::new(
+            course.id,
+            SourceKind::ProfessorMaterial,
+            MediaKind::Pdf,
+            "support.pdf",
+            "courses/cours-historique/materials/support.pdf",
+            "d".repeat(64),
+            12,
+            serde_json::json!({}),
+        )?;
+        let payload = QuestionPayload::new(
+            QuestionType::SingleChoice,
+            "Quelle option est correcte ?",
+            vec![
+                QuestionOption::new("a", "Option correcte", true)?,
+                QuestionOption::new("b", "Option incorrecte", false)?,
+            ],
+            "La première option correspond à la clé historique.",
+            vec![topic_id],
+            vec![QuestionEvidence::new(material.id, Some(1), None, None, None)?],
+        )?;
+        let completed_session_id = QuizSessionId::new();
+        let created_at = Utc::now();
+        let legacy_started_at = created_at + chrono::Duration::seconds(1);
+        let legacy_answered_at = legacy_started_at + chrono::Duration::seconds(30);
+        let legacy_finished_at = legacy_started_at + chrono::Duration::seconds(60);
+        connection.execute(
+            "INSERT INTO academic_years(id,label,start_date,end_date,timezone,is_active,created_at)
+             VALUES (?1,?2,NULL,NULL,?3,0,?4)",
+            rusqlite::params![year.id.to_string(), year.label, year.timezone, year.created_at.to_rfc3339()],
+        )?;
+        connection.execute(
+            "INSERT INTO courses(id,academic_year_id,name,slug,status,created_at,updated_at)
+             VALUES (?1,?2,?3,?4,'active',?5,?5)",
+            rusqlite::params![
+                course.id.to_string(),
+                year.id.to_string(),
+                course.name,
+                course.slug,
+                course.created_at.to_rfc3339()
+            ],
+        )?;
+        connection.execute(
+            "INSERT INTO topics(id,course_id,name,slug) VALUES (?1,?2,'Notions générales','notions-generales')",
+            rusqlite::params![topic_id.to_string(), course.id.to_string()],
+        )?;
+        connection.execute(
+            "INSERT INTO materials(id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            rusqlite::params![material.id.to_string(), material.course_id.to_string(), material.source_kind.as_str(),
+                material.media_kind.as_str(), material.original_name, material.stored_path, material.sha256,
+                i64::try_from(material.size_bytes)?, serde_json::to_string(&material.metadata)?, material.created_at.to_rfc3339()],
+        )?;
+        connection.execute(
+            "INSERT INTO quiz_questions(id,course_id,question_type,active_version_id,active_state,created_at)
+             VALUES (?1,?2,'single_choice',NULL,'draft',?3)",
+            rusqlite::params![question_id.to_string(), course.id.to_string(), created_at.to_rfc3339()],
+        )?;
+        connection.execute(
+            "INSERT INTO question_topics(question_id,topic_id) VALUES (?1,?2)",
+            rusqlite::params![question_id.to_string(), topic_id.to_string()],
+        )?;
+        connection.execute(
+            "INSERT INTO question_versions(id,question_id,version_no,payload_json,state,created_at,approved_at)
+             VALUES (?1,?2,1,?3,'approved',?4,?4)",
+            rusqlite::params![version_id.to_string(), question_id.to_string(), serde_json::to_string(&payload)?, created_at.to_rfc3339()],
+        )?;
+        connection.execute(
+            "UPDATE quiz_questions SET active_version_id=?1,active_state='active' WHERE id=?2",
+            rusqlite::params![version_id.to_string(), question_id.to_string()],
+        )?;
+        connection.execute(
+            "INSERT INTO quiz_sessions(id,course_id,selected_topics_json,question_count,started_at,finished_at)
+             VALUES (?1,?2,'[]',1,?3,?4)",
+            rusqlite::params![completed_session_id.to_string(), course.id.to_string(),
+                legacy_started_at.to_rfc3339(), legacy_finished_at.to_rfc3339()],
+        )?;
+        connection.execute(
+            "INSERT INTO quiz_answers(id,quiz_session_id,question_id,question_version,selected_options_json,is_correct,elapsed_ms,answered_at)
+             VALUES ('legacy-completed-answer',?1,?2,1,'[\"a\"]',1,1000,?3)",
+            rusqlite::params![completed_session_id.to_string(), question_id.to_string(), legacy_answered_at.to_rfc3339()],
+        )?;
+        connection.execute(
+            "INSERT INTO quiz_sessions(id,course_id,selected_topics_json,question_count,started_at,finished_at)
+             VALUES (?1,?2,'[]',1,?3,NULL)",
+            rusqlite::params![incomplete_session_id.to_string(), course.id.to_string(), legacy_started_at.to_rfc3339()],
+        )?;
+        connection.execute(
+            "INSERT INTO quiz_answers(id,quiz_session_id,question_id,question_version,selected_options_json,is_correct,elapsed_ms,answered_at)
+             VALUES ('legacy-incomplete-answer',?1,?2,1,'[\"b\"]',0,1000,?3)",
+            rusqlite::params![incomplete_session_id.to_string(), question_id.to_string(), legacy_answered_at.to_rfc3339()],
+        )?;
+    }
+    let store = SqliteStore::open(&path)?;
+    assert_eq!(store.migration_version()?, 9);
+    let connection = rusqlite::Connection::open(&path)?;
+    let state: String = connection.query_row(
+        "SELECT state FROM quiz_sessions WHERE id=?1",
+        rusqlite::params![incomplete_session_id.to_string()],
+        |row| row.get(0),
+    )?;
+    assert_eq!(state, "abandoned");
+    let exact_version: String = connection.query_row(
+        "SELECT question_version_id FROM quiz_answers WHERE id='legacy-completed-answer'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(exact_version, version_id.to_string());
+    let plan_column_exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('quiz_sessions') WHERE name='quiz_plan_id')",
+        [], |row| row.get(0),
+    )?;
+    assert!(plan_column_exists);
+    let history = store.quiz_history(course.id)?;
+    assert_eq!(history.questions.len(), 1);
+    assert_eq!(history.questions[0].question_id, question_id);
+    assert_eq!(history.questions[0].version_id, version_id);
+    assert_eq!(
+        history.questions[0].attempts, 1,
+        "la réponse terminée historique est conservée"
+    );
+    assert_eq!(history.questions[0].correct_answers, 1);
+    assert_eq!(history.topics.len(), 1);
+    assert_eq!(history.topics[0].topic_id, topic_id);
+    assert_eq!(history.topics[0].attempts, 1);
+    assert_eq!(history.topics[0].correct_answers, 1);
+    assert_eq!(store.integrity_check()?, "ok");
+    assert_eq!(store.foreign_key_violations()?, 0);
+    Ok(())
+}
+
+#[test]
+fn question_review_actions_are_atomic_and_reject_stale_versions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course =
+        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    store.create_course(&course)?;
+    let topic =
+        Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
+    store.create_topic(&topic)?;
+    let material = Material::new(
+        course.id,
+        SourceKind::ProfessorMaterial,
+        MediaKind::Pdf,
+        "support.pdf",
+        "courses/apprentissage-automatique/materials/support.pdf",
+        "e".repeat(64),
+        128,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, None)?;
+    let payload = QuestionPayload::new(
+        QuestionType::SingleChoice,
+        "Quel est l'effet de la régularisation L2 ?",
+        vec![
+            QuestionOption::new("a", "Réduire l'amplitude des coefficients", true)?,
+            QuestionOption::new("b", "Supprimer les données", false)?,
+        ],
+        "La pénalité L2 décourage les coefficients de grande amplitude.",
+        vec![topic.id],
+        vec![QuestionEvidence::new(material.id, Some(2), None, None, None)?],
+    )?;
+
+    let (approved_question, approved_draft) =
+        store.create_question_draft(course.id, &payload)?;
+    let (rejected_question, rejected_draft) =
+        store.create_question_draft(course.id, &payload)?;
+    let (stale_question, stale_draft) = store.create_question_draft(course.id, &payload)?;
+    let newer_draft = store.create_question_revision(stale_question.id, &payload)?;
+
+    let failed_batch = [
+        QuestionVersionReviewAction {
+            version_id: approved_draft.id,
+            action: QuestionVersionReviewActionKind::Approve,
+        },
+        QuestionVersionReviewAction {
+            version_id: stale_draft.id,
+            action: QuestionVersionReviewActionKind::Approve,
+        },
+    ];
+    assert!(store.apply_question_version_review_actions(&failed_batch).is_err());
+    assert_eq!(
+        store.get_question_version(approved_draft.id)?.map(|version| version.state),
+        Some(QuestionVersionState::Draft),
+        "une décision précédente du lot doit être annulée si une version plus récente est détectée",
+    );
+    assert_eq!(
+        store
+            .get_question(approved_question.id)?
+            .and_then(|question| question.active_version_id),
+        None,
+    );
+
+    let decisions = [
+        QuestionVersionReviewAction {
+            version_id: approved_draft.id,
+            action: QuestionVersionReviewActionKind::Approve,
+        },
+        QuestionVersionReviewAction {
+            version_id: rejected_draft.id,
+            action: QuestionVersionReviewActionKind::Reject,
+        },
+    ];
+    let reviewed = store.apply_question_version_review_actions(&decisions)?;
+    assert_eq!(reviewed.len(), 2);
+    assert_eq!(reviewed[0].state, QuestionVersionState::Approved);
+    assert!(reviewed[0].approved_at.is_some());
+    assert_eq!(reviewed[1].state, QuestionVersionState::Rejected);
+    assert_eq!(reviewed[1].approved_at, None);
+
+    let active =
+        store.get_question(approved_question.id)?.ok_or("question approuvée absente")?;
+    assert_eq!(active.state, QuestionState::Active);
+    assert_eq!(active.active_version_id, Some(approved_draft.id));
+    let rejected =
+        store.get_question(rejected_question.id)?.ok_or("question rejetée absente")?;
+    assert_eq!(rejected.state, QuestionState::Draft);
+    assert_eq!(rejected.active_version_id, None);
+
+    // Rejeter une nouvelle version ne doit pas désactiver une ancienne version approuvée.
+    let rejected_revision = store.create_question_revision(approved_question.id, &payload)?;
+    let revision_decisions = [QuestionVersionReviewAction {
+        version_id: rejected_revision.id,
+        action: QuestionVersionReviewActionKind::Reject,
+    }];
+    let revision_result = store.apply_question_version_review_actions(&revision_decisions)?;
+    assert_eq!(revision_result[0].state, QuestionVersionState::Rejected);
+    let still_active =
+        store.get_question(approved_question.id)?.ok_or("question active absente")?;
+    assert_eq!(still_active.state, QuestionState::Active);
+    assert_eq!(still_active.active_version_id, Some(approved_draft.id));
+
+    let newest_revision = store.create_question_revision(approved_question.id, &payload)?;
+    let newest_decision = [QuestionVersionReviewAction {
+        version_id: newest_revision.id,
+        action: QuestionVersionReviewActionKind::Approve,
+    }];
+    store.apply_question_version_review_actions(&newest_decision)?;
+    assert_eq!(
+        store
+            .get_question(approved_question.id)?
+            .and_then(|question| question.active_version_id),
+        Some(newest_revision.id),
+    );
+    // La reprise de l'ancienne approbation ne doit pas réactiver une version obsolète.
+    let retry_old_approval = [QuestionVersionReviewAction {
+        version_id: approved_draft.id,
+        action: QuestionVersionReviewActionKind::Approve,
+    }];
+    store.apply_question_version_review_actions(&retry_old_approval)?;
+    assert_eq!(
+        store
+            .get_question(approved_question.id)?
+            .and_then(|question| question.active_version_id),
+        Some(newest_revision.id),
+    );
+
+    assert_eq!(
+        store.get_question_version(newer_draft.id)?.map(|version| version.version_no),
+        Some(2),
+    );
+    assert_eq!(store.integrity_check()?, "ok");
+    assert_eq!(store.foreign_key_violations()?, 0);
+    Ok(())
+}
+
+#[test]
+fn question_evidence_and_topics_must_belong_to_question_course()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course_a = Course::new(year.id, "Analyse", "analyse")?;
+    let course_b = Course::new(year.id, "Statistiques", "statistiques")?;
+    store.create_course(&course_a)?;
+    store.create_course(&course_b)?;
+    let topic_b =
+        Topic::new(course_b.id, "Probabilité", "probabilite", None, Vec::new(), None)?;
+    store.create_topic(&topic_b)?;
+    let material_b = Material::new(
+        course_b.id,
+        SourceKind::ProfessorMaterial,
+        MediaKind::Pdf,
+        "b.pdf",
+        "courses/statistiques/materials/b.pdf",
+        "d".repeat(64),
+        128,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material_b, None)?;
+    let invalid_topic_payload = QuestionPayload::new(
+        QuestionType::SingleChoice,
+        "Question ?",
+        vec![QuestionOption::new("a", "A", true)?, QuestionOption::new("b", "B", false)?],
+        "Explication.",
+        vec![topic_b.id],
+        vec![QuestionEvidence::new(material_b.id, Some(1), None, None, None)?],
+    )?;
+    assert!(store.create_question_draft(course_a.id, &invalid_topic_payload).is_err());
+
+    let valid_topic = Topic::new(course_a.id, "Modèles", "modeles", None, Vec::new(), None)?;
+    store.create_topic(&valid_topic)?;
+    let invalid_evidence_payload = QuestionPayload::new(
+        QuestionType::SingleChoice,
+        "Question ?",
+        vec![QuestionOption::new("a", "A", true)?, QuestionOption::new("b", "B", false)?],
+        "Explication.",
+        vec![valid_topic.id],
+        vec![QuestionEvidence::new(material_b.id, Some(1), None, None, None)?],
+    )?;
+    assert!(store.create_question_draft(course_a.id, &invalid_evidence_payload).is_err());
+    Ok(())
+}
+
+#[test]
+fn review_iteration_persists_choices_cursor_and_enforces_single_open_iteration()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let make_item = |reference: &str| {
+        ReviewIterationItem::new(
+            reference,
+            "generated_topic",
+            format!("Proposition {reference}"),
+            "Élément proposé par le modèle.",
+            serde_json::json!({"evidence": ["source-1"]}),
+            vec![
+                ReviewOption::new("accept", "Accepter", None, true)?,
+                ReviewOption::new("reject", "Rejeter", None, false)?,
+            ],
+        )
+    };
+    let mut iteration = ReviewIteration::new(
+        "topic_suggestions",
+        "course",
+        "course-1",
+        "Revue des notions",
+        vec![make_item("item-1")?, make_item("item-2")?],
+    )?;
+    store.create_review_iteration(&iteration)?;
+    assert_eq!(
+        store.current_review_iteration()?.as_ref().map(|value| value.id),
+        Some(iteration.id)
+    );
+    let competing = ReviewIteration::new(
+        "digest_items",
+        "run",
+        "run-2",
+        "Autre revue",
+        vec![make_item("item-3")?],
+    )?;
+    assert!(store.create_review_iteration(&competing).is_err());
+
+    iteration.choose("item-1", "accept", None)?;
+    let saved = store.save_review_iteration(&iteration)?;
+    assert_eq!(saved.revision, 1);
+    assert_eq!(saved.cursor, 1);
+    let loaded = store.get_review_iteration(iteration.id)?.ok_or("itération absente")?;
+    assert_eq!(loaded.items[0].selected_option.as_deref(), Some("accept"));
+    assert_eq!(loaded.state, ReviewIterationState::InProgress);
+
+    let mut stale = loaded.clone();
+    iteration = loaded;
+    iteration.suspend()?;
+    let suspended = store.save_review_iteration(&iteration)?;
+    assert_eq!(suspended.state, ReviewIterationState::Suspended);
+    assert_eq!(
+        store.current_review_iteration()?.as_ref().map(|value| value.state),
+        Some(ReviewIterationState::Suspended)
+    );
+    let competing_after_suspend = ReviewIteration::new(
+        "digest_items",
+        "run",
+        "run-3",
+        "Revue concurrente",
+        vec![make_item("item-4")?],
+    )?;
+    assert!(
+        store.create_review_iteration(&competing_after_suspend).is_err(),
+        "une itération suspendue doit rester l'unique itération courante"
+    );
+    stale.choose("item-2", "reject", None)?;
+    assert!(
+        store.save_review_iteration(&stale).is_err(),
+        "une révision périmée ne doit pas écraser le curseur courant"
+    );
+
+    let mut resumed = store.current_review_iteration()?.ok_or("itération courante absente")?;
+    resumed.resume()?;
+    let resumed = store.save_review_iteration(&resumed)?;
+    assert_eq!(resumed.cursor, 1);
+    assert_eq!(resumed.items[0].selected_option.as_deref(), Some("accept"));
+    assert_eq!(
+        store.list_review_iterations(10)?.len(),
+        1,
+        "les itérations suspendues ou actives restent consultables dans l'historique"
+    );
+    assert_eq!(store.integrity_check()?, "ok");
+    assert_eq!(store.foreign_key_violations()?, 0);
+    Ok(())
+}
+
+#[test]
+fn sqlite_backup_is_consistent_and_never_overwrites_existing_files()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let source_path = directory.path().join("source.sqlite3");
+    let backup_path = directory.path().join("backups").join("snapshot.sqlite3");
+    let store = SqliteStore::open(&source_path)?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+
+    store.backup_to(&backup_path)?;
+    assert!(backup_path.is_file());
+
+    let restored = SqliteStore::open(&backup_path)?;
+    let years = restored.list_years()?;
+    assert_eq!(years.len(), 1);
+    assert_eq!(years[0].id, year.id);
+    assert_eq!(restored.integrity_check()?, "ok");
+    assert_eq!(restored.foreign_key_violations()?, 0);
+
+    let original_bytes = fs::read(&backup_path)?;
+    assert!(store.backup_to(&backup_path).is_err());
+    assert_eq!(fs::read(&backup_path)?, original_bytes);
+    Ok(())
+}

@@ -28,6 +28,31 @@ nemo-cli ───────▶ nemo-app ───────▶ nemo-core �
 
 Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, mais les opérations métier s'appuient sur les ports de `nemo-core`. Les crates `nemo-media`, `nemo-asr`, `nemo-docs`, `nemo-llm`, `nemo-export` et `nemo-web` portent les intégrations spécialisées livrées : capture/traitement audio, transcription locale, extraction/OCR, fournisseurs IA, export Typst/PDF et quiz web. Le débruitage dédié et les autres intégrations non présentes restent hors du périmètre livré.
 
+Les interfaces CLI utilisent `nemo-app` pour les opérations académiques, les lectures enrichies et les ressources audio. Le contexte actif est distinct des defaults configurés : `nemo use set` modifie uniquement le contexte courant, tandis que `nemo config defaults` modifie les préférences persistées. `nemo discover` est généré depuis les définitions Clap réelles du binaire et ne maintient pas une liste manuelle de commande.
+
+## Fondations applicatives ajoutées
+
+- `nemo-core::application` porte les résultats applicatifs structurés, suggestions de commandes, événements d'opération et actions utilisateur typées.
+- `nemo-app::ai_operations` conserve les opérations IA, réponses brutes, tentatives, résultats intermédiaires, corrections et erreurs sous `operations/<operation-id>/`.
+- `nemo ai list|show|retry|repair` utilise l'API commune de reprise locale ; ces commandes ne rappellent pas automatiquement le fournisseur si une réponse locale peut être reparsée ou revalidée.
+- `nemo-app::resource_lifecycle` fournit une détection déterministe des doublons exacts normalisés et des similarités par jetons. Elle signale les ressemblances sans supprimer les formulations existantes.
+- La suite de tests CLI est isolée dans `crates/nemo-cli/src/tests.rs` et la découverte dans `crates/nemo-cli/src/discovery.rs`. Les suites volumineuses de `nemo-app` sont isolées des implémentations dans `src/service/tests.rs` et `src/service/digest_context_tests.rs`.
+
+
+## Organisation interne de `nemo-app`
+
+Les opérations de `NemoApp` sont réparties par responsabilité dans `crates/nemo-app/src/service/` :
+- `lifecycle` : ouverture/initialisation du vault et sauvegardes ;
+- `academic`, `sessions`, `topics`, `questions`, `quiz` : cas d'utilisation académiques ;
+- `ingest`, `materials`, `audio_capture`, `audio`, `processing` : ingestion et traitements locaux ;
+- `digest_context`, `digest_generation`, `digest_resume`, `digest_review`, `digest_artifacts` : étapes du cycle de vie Digest ;
+- `ai` : façade applicative des opérations IA persistantes ;
+- `diagnostics`, `resolvers` : diagnostics et résolution des références.
+
+`service/mod.rs` conserve la composition de `NemoApp`, les types de résultats partagés et les fonctions transversales. Les sous-modules étendent le même type `NemoApp` ; cette séparation est organisationnelle et ne doit pas créer de chemins métier concurrents. Les méthodes publiques restent accessibles par l'API `nemo_app` existante.
+
+Cette première modularisation vise à rendre les changements localisés et révisables. Les types partagés et certains helpers restent centralisés à ce stade ; leur extraction ultérieure devra être guidée par les dépendances réelles et accompagnée de tests, sans déplacer mécaniquement des éléments au seul motif de réduire le nombre de lignes.
+
 ## Modèle métier et ingestion Phase 1
 
 - `AcademicYear` : période, libellé, fuseau et activation explicite.

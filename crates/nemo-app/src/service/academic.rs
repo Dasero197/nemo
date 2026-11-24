@@ -1,0 +1,120 @@
+//! Gestion des années académiques et des cours.
+
+use super::*;
+
+impl NemoApp {
+    /// Crée une année académique sans l'activer implicitement.
+    pub fn create_year(
+        &self,
+        label: &str,
+        start_date: Option<NaiveDate>,
+        end_date: Option<NaiveDate>,
+        timezone: Option<&str>,
+    ) -> Result<AcademicYear, AppError> {
+        let timezone = timezone.unwrap_or(&self.vault.config().timezone);
+        Vault::validate_timezone(timezone)?;
+        let year = AcademicYear::new(label, start_date, end_date, timezone)?;
+        self.repository.create_year(&year)?;
+        Ok(year)
+    }
+
+    /// Liste les années.
+    pub fn list_years(&self) -> Result<Vec<AcademicYear>, AppError> {
+        Ok(self.repository.list_years()?)
+    }
+
+    /// Résout une année par libellé ou référence UUID (complète ou préfixe unique).
+    pub fn show_year(&self, reference: &str) -> Result<AcademicYear, AppError> {
+        self.resolve_year(reference)
+    }
+
+    /// Active une année explicitement.
+    pub fn use_year(&self, reference: &str) -> Result<AcademicYear, AppError> {
+        let year = self.resolve_year(reference)?;
+        self.repository.set_active_year(year.id)?;
+        self.repository.get_year(year.id)?.ok_or_else(|| {
+            CoreError::NotFound { entity: "année académique", reference: reference.to_owned() }
+                .into()
+        })
+    }
+
+    /// Renomme une année académique sans modifier ses dates, son timezone ou son identifiant.
+    pub fn rename_year(&self, reference: &str, label: &str) -> Result<AcademicYear, AppError> {
+        let mut year = self.resolve_year(reference)?;
+        year.rename(label)?;
+        self.repository.update_year(&year)?;
+        Ok(year)
+    }
+
+    /// Archive une année en la retirant de la sélection active.
+    /// Les cours, séances, documents et autres ressources associés restent conservés.
+    pub fn archive_year(&self, reference: &str) -> Result<AcademicYear, AppError> {
+        let mut year = self.resolve_year(reference)?;
+        year.is_active = false;
+        self.repository.update_year(&year)?;
+        let context = self.repository.current_context()?;
+        if context.academic_year_id == Some(year.id) {
+            self.repository.clear_current_context()?;
+        }
+        Ok(year)
+    }
+
+    /// Crée un cours dans l'année ciblée ou l'année active.
+    pub fn create_course(
+        &self,
+        name: &str,
+        year_reference: Option<&str>,
+    ) -> Result<Course, AppError> {
+        let year = match year_reference {
+            Some(reference) => self.resolve_year(reference)?,
+            None => self.repository.active_year()?.ok_or_else(|| CoreError::NotFound {
+                entity: "année académique active",
+                reference: "aucune année active ; exécute `nemo year use <ref>`".to_owned(),
+            })?,
+        };
+        let course = Course::new(year.id, name, slugify(name))?;
+        self.repository.create_course(&course)?;
+        Ok(course)
+    }
+
+    /// Liste les cours, éventuellement filtrés par année.
+    pub fn list_courses(&self, year_reference: Option<&str>) -> Result<Vec<Course>, AppError> {
+        let year_id =
+            year_reference.map(|value| self.resolve_year(value).map(|year| year.id)).transpose()?;
+        Ok(self.repository.list_courses(year_id)?)
+    }
+
+    /// Résout un cours sans ambiguïté.
+    pub fn show_course(&self, reference: &str) -> Result<Course, AppError> {
+        self.resolve_course(reference)
+    }
+
+    /// Retourne les données réelles d'un cours et le nombre de ses séances actives.
+    pub fn show_course_details(&self, reference: &str) -> Result<CourseDetails, AppError> {
+        let course = self.resolve_course(reference)?;
+        let active_session_count = self
+            .repository
+            .list_sessions(Some(course.id))?
+            .into_iter()
+            .filter(|session| session.status != SessionStatus::Archived)
+            .count();
+        Ok(CourseDetails { course, active_session_count })
+    }
+
+    /// Renomme un cours sans changer son UUID.
+    pub fn rename_course(&self, reference: &str, name: &str) -> Result<Course, AppError> {
+        let mut course = self.resolve_course(reference)?;
+        course.rename(name, slugify(name))?;
+        self.repository.update_course(&course)?;
+        Ok(course)
+    }
+
+    /// Archive un cours sans supprimer son historique.
+    pub fn archive_course(&self, reference: &str) -> Result<Course, AppError> {
+        let mut course = self.resolve_course(reference)?;
+        course.status = CourseStatus::Archived;
+        course.updated_at = Utc::now();
+        self.repository.update_course(&course)?;
+        Ok(course)
+    }
+}

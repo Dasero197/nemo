@@ -1,0 +1,598 @@
+use super::{BackupError, BackupOptions, create_backup, verify_backup};
+use chrono::NaiveDate;
+use nemo_core::{AcademicRepository, SearchRepository};
+use nemo_domain::AcademicYear;
+use nemo_store::SqliteStore;
+use nemo_vault::Vault;
+use std::fs;
+
+fn fixture() -> Result<(tempfile::TempDir, Vault, SqliteStore), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let vault = Vault::initialize(directory.path().join("vault"), "Africa/Porto-Novo")?;
+    let store = SqliteStore::open(vault.database_path())?;
+    let year = AcademicYear::new(
+        "2026-2027",
+        Some(NaiveDate::from_ymd_opt(2026, 9, 1).ok_or("date invalide")?),
+        Some(NaiveDate::from_ymd_opt(2027, 7, 31).ok_or("date invalide")?),
+        "Africa/Porto-Novo",
+    )?;
+    store.create_year(&year)?;
+    Ok((directory, vault, store))
+}
+
+#[test]
+fn backup_space_estimate_accounts_for_file_overhead_and_safety_margin() {
+    assert_eq!(super::estimated_space_with_overhead(100, 2).ok(), Some(8_297));
+    assert!(super::estimated_space_with_overhead(u64::MAX, 1).is_err());
+}
+
+#[test]
+fn full_backup_contains_sqlite_and_all_vault_resources()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, vault, store) = fixture()?;
+    fs::create_dir_all(
+        vault.root().join("academic-years/2026-2027/courses/course/materials/one"),
+    )?;
+    fs::write(
+        vault.root().join("academic-years/2026-2027/courses/course/materials/one/original.pdf"),
+        b"PDF source",
+    )?;
+    fs::write(
+        vault.root().join("academic-years/2026-2027/courses/course/notes.md"),
+        b"Notes approuvees",
+    )?;
+
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let payload = summary.path.join("payload");
+    assert!(payload.join("nemo-vault.toml").is_file());
+    assert_eq!(
+        fs::read(
+            payload.join("academic-years/2026-2027/courses/course/materials/one/original.pdf")
+        )?,
+        b"PDF source"
+    );
+    assert_eq!(
+        fs::read(payload.join("academic-years/2026-2027/courses/course/notes.md"))?,
+        b"Notes approuvees"
+    );
+
+    let verification = verify_backup(&summary.path)?;
+    assert_eq!(verification.files_checked, summary.files_count);
+    let restored_store = SqliteStore::open(payload.join(".nemo/state.sqlite3"))?;
+    let years = restored_store.list_years()?;
+    assert_eq!(years.len(), 1);
+    assert_eq!(years[0].label, "2026-2027");
+
+    assert!(verification.database_present);
+    assert_eq!(verification.backup_id, summary.backup_id);
+    Ok(())
+}
+
+#[test]
+fn exclude_media_keeps_text_and_omits_originals_and_audio_derivations()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, vault, store) = fixture()?;
+    let material = vault.root().join("academic-years/year/courses/course/materials/one");
+    fs::create_dir_all(material.join("derived/audio"))?;
+    fs::create_dir_all(material.join("extracted"))?;
+    fs::write(material.join("original.pdf"), b"PDF")?;
+    fs::write(material.join("derived/audio/normalized.wav"), b"WAV")?;
+    fs::write(material.join("extracted/content.md"), b"Texte extrait")?;
+    fs::write(vault.root().join("notes.md"), b"Notes")?;
+
+    let summary = create_backup(&vault, &store, BackupOptions { exclude_media: true }, &[])?;
+    let payload = summary.path.join("payload");
+    assert!(
+        !payload.join("academic-years/year/courses/course/materials/one/original.pdf").exists()
+    );
+    assert!(
+        !payload
+            .join(
+                "academic-years/year/courses/course/materials/one/derived/audio/normalized.wav"
+            )
+            .exists()
+    );
+    assert_eq!(
+        fs::read(
+            payload
+                .join("academic-years/year/courses/course/materials/one/extracted/content.md")
+        )?,
+        b"Texte extrait"
+    );
+    assert_eq!(fs::read(payload.join("notes.md"))?, b"Notes");
+    assert_eq!(summary.excluded_media_count, 2);
+    assert!(!summary.media_included);
+    verify_backup(&summary.path)?;
+    Ok(())
+}
+
+#[test]
+fn backup_refuses_active_jobs_before_creating_a_snapshot()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, vault, store) = fixture()?;
+    let error =
+        create_backup(&vault, &store, BackupOptions::default(), &["job-123".to_owned()]);
+    assert!(matches!(error, Err(BackupError::ActiveJobs(_))));
+    assert!(!vault.root().join(".nemo/backups").exists());
+    Ok(())
+}
+
+#[test]
+fn backup_refuses_partial_files_and_cleans_the_incomplete_snapshot()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, vault, store) = fixture()?;
+    fs::write(vault.root().join("audio.capture.partial"), b"partial")?;
+    assert!(matches!(
+        create_backup(&vault, &store, BackupOptions::default(), &[]),
+        Err(BackupError::IncompleteFile(_))
+    ));
+    let backups = vault.root().join(".nemo/backups");
+    assert!(!backups.exists());
+    Ok(())
+}
+
+#[test]
+fn verification_detects_tampering_and_unlisted_files() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (_directory, vault, store) = fixture()?;
+    fs::write(vault.root().join("notes.md"), b"Notes originales")?;
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let payload_file = summary.path.join("payload/notes.md");
+    fs::write(&payload_file, b"Notes modifiees")?;
+    assert!(matches!(verify_backup(&summary.path), Err(BackupError::IntegrityMismatch(_))));
+
+    fs::write(&payload_file, b"Notes originales")?;
+    fs::write(summary.path.join("payload/extra.txt"), b"extra")?;
+    assert!(matches!(verify_backup(&summary.path), Err(BackupError::InvalidManifest(_))));
+    Ok(())
+}
+
+#[test]
+fn verification_rejects_unlisted_entries_outside_the_payload()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, vault, store) = fixture()?;
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    fs::write(summary.path.join("unexpected.txt"), b"not covered by manifest")?;
+    assert!(matches!(verify_backup(&summary.path), Err(BackupError::InvalidManifest(_))));
+    Ok(())
+}
+
+#[test]
+fn manifest_paths_reject_traversal_absolute_and_platform_separators() {
+    assert!(super::parse_manifest_path("../outside").is_err());
+    assert!(super::parse_manifest_path("/etc/passwd").is_err());
+    assert!(super::parse_manifest_path("C:\\windows\\system.ini").is_err());
+    assert_eq!(
+        super::parse_manifest_path(".nemo/state.sqlite3").ok(),
+        Some(std::path::PathBuf::from(".nemo/state.sqlite3"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_refuses_a_symlinked_backup_destination() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::symlink;
+    let (directory, vault, store) = fixture()?;
+    let outside = directory.path().join("outside-backups");
+    fs::create_dir(&outside)?;
+    symlink(&outside, vault.root().join(".nemo/backups"))?;
+    assert!(matches!(
+        create_backup(&vault, &store, BackupOptions::default(), &[]),
+        Err(BackupError::UnsafeEntry(_))
+    ));
+    assert!(fs::read_dir(outside)?.next().is_none());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_refuses_symlinks_in_the_vault() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::symlink;
+    let (_directory, vault, store) = fixture()?;
+    let outside = vault.root().parent().ok_or("parent absent")?.join("outside.txt");
+    fs::write(&outside, b"outside")?;
+    symlink(&outside, vault.root().join("linked.txt"))?;
+    assert!(matches!(
+        create_backup(&vault, &store, BackupOptions::default(), &[]),
+        Err(BackupError::UnsafeEntry(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn backup_catalogue_lists_manifests_without_claiming_payload_integrity()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::{BackupManifestStatus, list_backups};
+
+    let (_directory, vault, store) = fixture()?;
+    fs::write(vault.root().join("notes.md"), b"Notes")?;
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    fs::write(summary.path.join("payload/notes.md"), "altération".as_bytes())?;
+
+    let entries = list_backups(&vault)?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].backup_id, summary.backup_id);
+    assert_eq!(entries[0].manifest_status, BackupManifestStatus::Valid);
+    assert_eq!(entries[0].files_count, Some(summary.files_count));
+    assert!(entries[0].issue.is_none());
+    assert!(matches!(verify_backup(&summary.path), Err(BackupError::IntegrityMismatch(_))));
+    Ok(())
+}
+
+#[test]
+fn backup_catalogue_keeps_invalid_manifests_visible() -> Result<(), Box<dyn std::error::Error>>
+{
+    use super::{BackupManifestStatus, list_backups};
+
+    let (_directory, vault, store) = fixture()?;
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    fs::write(summary.path.join("manifest.json"), b"not-json")?;
+
+    let entries = list_backups(&vault)?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].manifest_status, BackupManifestStatus::Invalid);
+    assert!(entries[0].issue.as_deref().is_some_and(|issue| issue.contains("manifest")));
+    Ok(())
+}
+
+#[test]
+fn backup_reference_verification_accepts_unique_prefix_and_rejects_paths()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::resolve_backup_reference;
+
+    let (_directory, vault, store) = fixture()?;
+    let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let prefix = &summary.backup_id[..8];
+    let resolved = resolve_backup_reference(&vault, prefix)?;
+    assert_eq!(resolved, summary.path);
+    assert_eq!(verify_backup(&resolved)?.backup_id, summary.backup_id);
+
+    assert!(matches!(
+        resolve_backup_reference(&vault, "../outside"),
+        Err(BackupError::InvalidReference(_))
+    ));
+    assert!(matches!(
+        resolve_backup_reference(&vault, "ffffffff"),
+        Err(BackupError::BackupNotFound(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn backup_reference_rejects_ambiguous_prefixes() -> Result<(), Box<dyn std::error::Error>> {
+    use super::{BackupError, resolve_backup_reference};
+
+    let (_directory, vault, _store) = fixture()?;
+    let backups = vault.root().join(".nemo/backups");
+    fs::create_dir(&backups)?;
+    let first = "12345678-0000-7000-8000-000000000001";
+    let second = "12345678-0000-7000-8000-000000000002";
+    fs::create_dir(backups.join(first))?;
+    fs::create_dir(backups.join(second))?;
+
+    assert!(matches!(
+        resolve_backup_reference(&vault, "12345678"),
+        Err(BackupError::AmbiguousReference { .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn backup_catalogue_sorts_snapshots_by_manifest_date_descending()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::list_backups;
+
+    let (_directory, vault, store) = fixture()?;
+    let older = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let newer = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+
+    for (path, timestamp) in [
+        (older.path.join("manifest.json"), "2026-01-01T00:00:00Z"),
+        (newer.path.join("manifest.json"), "2026-02-01T00:00:00Z"),
+    ] {
+        let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        manifest["created_at"] = serde_json::Value::String(timestamp.to_owned());
+        fs::write(path, serde_json::to_vec_pretty(&manifest)?)?;
+    }
+
+    let entries = list_backups(&vault)?;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].backup_id, newer.backup_id);
+    assert_eq!(entries[1].backup_id, older.backup_id);
+    Ok(())
+}
+
+#[test]
+fn backup_catalogue_returns_empty_when_no_snapshot_exists()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::list_backups;
+
+    let (_directory, vault, _store) = fixture()?;
+    assert!(list_backups(&vault)?.is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_catalogue_marks_symlinked_snapshots_unsafe_without_following_them()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::{BackupManifestStatus, list_backups};
+    use std::os::unix::fs::symlink;
+
+    let (directory, vault, _store) = fixture()?;
+    let backups = vault.root().join(".nemo/backups");
+    fs::create_dir(&backups)?;
+    let outside = directory.path().join("outside-snapshot");
+    fs::create_dir(&outside)?;
+    fs::write(outside.join("secret.txt"), b"secret")?;
+    symlink(&outside, backups.join("linked-backup"))?;
+
+    let entries = list_backups(&vault)?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].manifest_status, BackupManifestStatus::Unsafe);
+    assert_eq!(fs::read(outside.join("secret.txt"))?, b"secret");
+    Ok(())
+}
+
+#[test]
+fn restore_dry_run_validates_snapshot_without_creating_destination()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::restore_backup;
+
+    let (directory, vault, store) = fixture()?;
+    store.index_document(
+        "note",
+        "note-1",
+        "Notes de restauration",
+        "contenu restaurationunique",
+    )?;
+    fs::write(vault.root().join("notes.md"), b"document restaure")?;
+    let snapshot = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let destination = directory.path().join("restore-dry-run");
+
+    let report = restore_backup(&snapshot.path, &destination, true)?;
+    assert!(report.dry_run);
+    assert_eq!(report.backup_id, snapshot.backup_id);
+    assert!(report.search_documents_reindexed >= 1);
+    assert!(!destination.exists());
+    assert!(snapshot.path.join("payload/notes.md").is_file());
+    Ok(())
+}
+
+#[test]
+fn restore_copies_vault_migrates_sqlite_and_rebuilds_fts_index()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::restore_backup;
+    use nemo_vault::Vault as RestoredVault;
+
+    let (directory, vault, store) = fixture()?;
+    store.index_document(
+        "note",
+        "note-restore-1",
+        "Titre restauré",
+        "terme restaurationunique",
+    )?;
+    fs::create_dir_all(vault.root().join("academic-years/2026-2027/courses/course"))?;
+    fs::write(
+        vault.root().join("academic-years/2026-2027/courses/course/notes.md"),
+        "Cours à restaurer".as_bytes(),
+    )?;
+    let snapshot = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let destination = directory.path().join("restored-vault");
+
+    let report = restore_backup(&snapshot.path, &destination, false)?;
+    assert!(!report.dry_run);
+    assert_eq!(report.backup_id, snapshot.backup_id);
+    assert!(destination.join("nemo-vault.toml").is_file());
+    assert_eq!(
+        fs::read(destination.join("academic-years/2026-2027/courses/course/notes.md"))?,
+        "Cours à restaurer".as_bytes()
+    );
+    assert!(!destination.join(".nemo-restore-in-progress").exists());
+
+    let restored_vault = RestoredVault::open(&destination)?;
+    let restored_store = SqliteStore::open(restored_vault.database_path())?;
+    let years = restored_store.list_years()?;
+    assert_eq!(years.len(), 1);
+    let hits = restored_store.search_documents("restaurationunique", 10)?;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, "note-restore-1");
+    assert_eq!(restored_store.integrity_check()?, "ok");
+    assert_eq!(restored_store.foreign_key_violations()?, 0);
+    Ok(())
+}
+
+#[test]
+fn restore_refuses_existing_destination_without_modifying_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::{BackupError, restore_backup};
+
+    let (directory, vault, store) = fixture()?;
+    let snapshot = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let destination = directory.path().join("already-exists");
+    fs::create_dir(&destination)?;
+    fs::write(destination.join("sentinel.txt"), b"keep this")?;
+
+    assert!(matches!(
+        restore_backup(&snapshot.path, &destination, false),
+        Err(BackupError::DestinationExists(_))
+    ));
+    assert_eq!(fs::read(destination.join("sentinel.txt"))?, b"keep this");
+    Ok(())
+}
+
+#[test]
+fn restore_refuses_corrupted_payload_before_creating_destination()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::{BackupError, restore_backup};
+
+    let (directory, vault, store) = fixture()?;
+    fs::write(vault.root().join("notes.md"), b"original")?;
+    let snapshot = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    fs::write(snapshot.path.join("payload/notes.md"), b"tampered")?;
+    let destination = directory.path().join("must-not-exist");
+
+    assert!(matches!(
+        restore_backup(&snapshot.path, &destination, false),
+        Err(BackupError::IntegrityMismatch(_))
+    ));
+    assert!(!destination.exists());
+    Ok(())
+}
+
+#[test]
+fn restore_rejects_sqlite_payload_that_is_hash_consistent_but_not_a_database()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::restore_backup;
+    use sha2::{Digest, Sha256};
+
+    let (directory, vault, store) = fixture()?;
+    let snapshot = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let database = snapshot.path.join("payload/.nemo/state.sqlite3");
+    fs::write(&database, b"not a sqlite database")?;
+    let manifest_path = snapshot.path.join("manifest.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&manifest_path)?)?;
+    let database_entry = manifest["files"]
+        .as_array_mut()
+        .ok_or("manifest files absent")?
+        .iter_mut()
+        .find(|entry| entry["path"] == ".nemo/state.sqlite3")
+        .ok_or("entrée SQLite absente")?;
+    let bytes = fs::read(&database)?;
+    database_entry["size_bytes"] = serde_json::Value::from(bytes.len() as u64);
+    database_entry["sha256"] = serde_json::Value::String(hex::encode(Sha256::digest(&bytes)));
+    let total_bytes = manifest["files"]
+        .as_array()
+        .ok_or("manifest files absent")?
+        .iter()
+        .map(|entry| entry["size_bytes"].as_u64().unwrap_or(0))
+        .sum::<u64>();
+    manifest["total_bytes"] = serde_json::Value::from(total_bytes);
+    fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+
+    let destination = directory.path().join("invalid-db-restore");
+    assert!(restore_backup(&snapshot.path, &destination, true).is_err());
+    assert!(!destination.exists());
+    Ok(())
+}
+
+#[test]
+fn restore_rejects_manifest_vault_identity_mismatch() -> Result<(), Box<dyn std::error::Error>>
+{
+    use super::{BackupError, restore_backup};
+
+    let (directory, vault, store) = fixture()?;
+    let snapshot = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let manifest_path = snapshot.path.join("manifest.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&manifest_path)?)?;
+    manifest["vault_id"] = serde_json::Value::String("different-vault-identity".to_owned());
+    fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+
+    let destination = directory.path().join("wrong-identity-restore");
+    assert!(matches!(
+        restore_backup(&snapshot.path, &destination, true),
+        Err(BackupError::VaultIdentityMismatch)
+    ));
+    assert!(!destination.exists());
+    Ok(())
+}
+
+#[test]
+fn restore_rejects_a_missing_destination_parent_without_creating_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::{BackupError, restore_backup};
+
+    let (directory, vault, store) = fixture()?;
+    let snapshot = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let missing_parent = directory.path().join("missing-parent");
+    let destination = missing_parent.join("restored-vault");
+    assert!(matches!(
+        restore_backup(&snapshot.path, &destination, true),
+        Err(BackupError::InvalidDestinationParent(_))
+    ));
+    assert!(!missing_parent.exists());
+    Ok(())
+}
+
+#[test]
+fn restore_rejects_destination_inside_the_source_snapshot()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::{BackupError, restore_backup};
+
+    let (_directory, vault, store) = fixture()?;
+    let snapshot = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let nested_parent = snapshot.path.join("payload");
+    let destination = nested_parent.join("nested-restore");
+    assert!(matches!(
+        restore_backup(&snapshot.path, &destination, true),
+        Err(BackupError::DestinationInsideBackup(_))
+    ));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_refuses_symlink_destination_without_following_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::{BackupError, restore_backup};
+    use std::os::unix::fs::symlink;
+
+    let (directory, vault, store) = fixture()?;
+    let snapshot = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let outside = directory.path().join("outside-restore");
+    fs::create_dir(&outside)?;
+    fs::write(outside.join("sentinel.txt"), b"untouched")?;
+    let destination = directory.path().join("restore-link");
+    symlink(&outside, &destination)?;
+
+    assert!(matches!(
+        restore_backup(&snapshot.path, &destination, false),
+        Err(BackupError::DestinationExists(_))
+    ));
+    assert_eq!(fs::read(outside.join("sentinel.txt"))?, b"untouched");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_refuses_symlink_in_snapshot_payload() -> Result<(), Box<dyn std::error::Error>> {
+    use super::{BackupError, restore_backup};
+    use std::os::unix::fs::symlink;
+
+    let (directory, vault, store) = fixture()?;
+    let snapshot = create_backup(&vault, &store, BackupOptions::default(), &[])?;
+    let external = directory.path().join("external-secret.txt");
+    fs::write(&external, b"secret")?;
+    symlink(&external, snapshot.path.join("payload/linked.txt"))?;
+    let destination = directory.path().join("symlink-payload-restore");
+
+    assert!(matches!(
+        restore_backup(&snapshot.path, &destination, true),
+        Err(BackupError::UnsafeEntry(_))
+    ));
+    assert!(!destination.exists());
+    assert_eq!(fs::read(&external)?, b"secret");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_reference_never_follows_a_symlinked_snapshot()
+-> Result<(), Box<dyn std::error::Error>> {
+    use super::{BackupError, resolve_backup_reference};
+    use std::os::unix::fs::symlink;
+
+    let (directory, vault, _store) = fixture()?;
+    let backups = vault.root().join(".nemo/backups");
+    fs::create_dir(&backups)?;
+    let outside = directory.path().join("outside-snapshot");
+    fs::create_dir(&outside)?;
+    let linked_id = "12345678-0000-7000-8000-000000000001";
+    symlink(&outside, backups.join(linked_id))?;
+
+    assert!(matches!(
+        resolve_backup_reference(&vault, "12345678"),
+        Err(BackupError::BackupNotFound(_))
+    ));
+    Ok(())
+}

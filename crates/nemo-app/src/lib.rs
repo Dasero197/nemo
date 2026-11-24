@@ -5,6 +5,13 @@ mod backup;
 mod digest;
 mod error;
 mod service;
+mod ai_operations;
+mod resource_lifecycle;
+pub use ai_operations::{
+    AiOperationError, AiOperationInspection, AiOperationRecord, AiOperationState,
+    AiOperationAttempt,
+};
+pub use resource_lifecycle::{ResourceSimilarity, compare_resource_text};
 
 pub use backup::{
     BackupError, BackupListEntry, BackupManifestStatus, BackupOptions, BackupRestoreReport,
@@ -34,6 +41,7 @@ pub use nemo_quiz::{
 };
 pub use service::{
     ActiveAudioCapture, AnkiExportCard, AudioCaptureOutcome, AudioCaptureRecoveryCandidate,
+    AudioResourceSummary, CourseDetails,
     AudioCaptureRecoveryIssue, AudioCaptureRecoveryOutcome, AudioCaptureRecoveryReport,
     AudioCaptureStarted, AudioInspectOutcome, AudioNormalizationOutcome, CheckStatus,
     default_timezone, DigestContextChunk, DigestEvidenceCountDelta, DigestExportCatalog,
