@@ -24,6 +24,14 @@ where
     F: FnOnce(&mut ProgressCallback<'_>) -> Result<T, AppError>,
 {
     let operation_id = operation_id.into();
+    let span = tracing::info_span!(
+        "operation",
+        operation_id = %operation_id,
+        run_id = run_id.as_deref().unwrap_or("none")
+    );
+    let _enter = span.enter();
+
+    tracing::info!("démarrage de l'opération");
     callback(OperationEvent {
         operation_id: operation_id.clone(),
         run_id: run_id.clone(),
@@ -32,6 +40,11 @@ where
 
     let result = {
         let mut report_progress = |progress: ExecutionProgress| {
+            tracing::debug!(
+                percent = ?progress.percent,
+                message = %progress.message,
+                "progression de l'opération"
+            );
             callback(OperationEvent {
                 operation_id: operation_id.clone(),
                 run_id: run_id.clone(),
@@ -46,6 +59,7 @@ where
 
     match result {
         Ok(data) => {
+            tracing::info!("opération terminée avec succès");
             callback(OperationEvent {
                 operation_id,
                 run_id,
@@ -55,6 +69,11 @@ where
         }
         Err(error) => {
             let failure = error.application_failure();
+            tracing::warn!(
+                code = %failure.code,
+                message = %failure.message,
+                "échec de l'opération"
+            );
             callback(OperationEvent {
                 operation_id,
                 run_id,

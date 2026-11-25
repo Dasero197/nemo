@@ -33,17 +33,31 @@ pub use digest::{
 pub use error::AppError;
 pub use operations::run_with_events;
 pub use use_cases::{
+    // Listes / consultations
     ArchiveQuestionInput, CreateQuestionDraftInput, DecideTopicSuggestionInput,
     DigestReviewAction, DiffDigestRunsInput, EditDigestItemInput, ListCoursesInput,
     ListQuestionsInput, ListQuizSessionsInput, ListSessionsInput,
     ListTopicSuggestionsInput, ListTopicsInput, ListYearsInput, LoadDigestReviewInput,
     ReviewDigestItemInput, ReviseQuestionInput, TopicSuggestionDecision,
+    // Quiz — mutations
+    AbandonQuizInput, AnswerQuizInput, FinishQuizInput, ShowQuizSessionInput, StartQuizInput,
+    // Itérations de revue
+    ChooseAllReviewItemsInput, ChooseReviewItemInput, CorrectReviewItemInput,
+    ReopenReviewIterationInput, RespondReviewItemInput,
+    StartDigestReviewIterationInput, StartTopicSuggestionReviewInput,
+    // Topics — mutations
+    AttachTopicToMaterialInput, AttachTopicToSessionInput, CreateTopicInput,
+    DetachTopicFromMaterialInput, DetachTopicFromSessionInput,
+    MergeTopicsInput, RelateTopicsInput, RenameTopicInput,
+    // Ressources — mutations
+    LinkMaterialInput, RemoveMaterialInput, UnlinkMaterialInput,
 };
 pub use nemo_core::{AudioInputConfiguration, AudioInputDevice};
 pub use nemo_domain::{
     JobState, QuestionEvidence, QuestionOption, QuestionPayload, QuestionState, QuestionType,
     QuestionVersion, QuestionVersionState, QuizQuestion, ReviewIteration, ReviewIterationItem,
-    ReviewIterationState, ReviewOption, TopicSuggestionState, short_ref_from_str,
+    ReviewIterationState, ReviewOption, TopicRelation, TopicRelationKind, TopicSuggestionState,
+    short_ref_from_str,
 };
 pub use nemo_quiz::{
     GradedAnswer, QuizAnswer, QuizGrade, QuizHistorySnapshot, QuizSession, QuizSessionDetails,

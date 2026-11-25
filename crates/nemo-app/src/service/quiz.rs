@@ -150,6 +150,75 @@ impl NemoApp {
             .map(ApplicationResult::ok)
     }
 
+    /// Cas d'usage typé de démarrage d'une session de quiz.
+    pub fn start_quiz_use_case(
+        &self,
+        input: &crate::StartQuizInput,
+    ) -> Result<ApplicationResult<QuizSessionDetails>, AppError> {
+        self.start_quiz(
+            input.course_reference.as_deref(),
+            &input.topic_references,
+            input.count,
+            input.minimum_repeat_interval_days,
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de consultation d'une session de quiz.
+    pub fn show_quiz_session_use_case(
+        &self,
+        input: &crate::ShowQuizSessionInput,
+    ) -> Result<ApplicationResult<QuizSessionDetails>, AppError> {
+        self.show_quiz_session(&input.session_reference).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé d'enregistrement d'une réponse dans une session de quiz.
+    ///
+    /// La résolution de la session par référence est effectuée ici ; le repository reçoit
+    /// l'ID stable afin de garantir l'atomicité de l'enregistrement.
+    pub fn answer_quiz_use_case(
+        &self,
+        input: &crate::AnswerQuizInput,
+    ) -> Result<ApplicationResult<GradedAnswer>, AppError> {
+        let session_details = self.show_quiz_session(&input.session_reference)?;
+        let answer = QuizAnswer {
+            question_id: input.question_id.parse().map_err(|_| {
+                nemo_core::CoreError::Conflict(format!(
+                    "référence de question invalide : {}",
+                    input.question_id
+                ))
+            })?,
+            version_id: input.version_id.parse().map_err(|_| {
+                nemo_core::CoreError::Conflict(format!(
+                    "référence de version invalide : {}",
+                    input.version_id
+                ))
+            })?,
+            selected_option_ids: input.selected_option_ids.clone(),
+            elapsed_ms: input.elapsed_ms,
+            answered_at: chrono::Utc::now(),
+        };
+        self.answer_quiz(session_details.session.id, &answer).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de terminaison d'une session de quiz.
+    pub fn finish_quiz_use_case(
+        &self,
+        input: &crate::FinishQuizInput,
+    ) -> Result<ApplicationResult<QuizSessionDetails>, AppError> {
+        let session_details = self.show_quiz_session(&input.session_reference)?;
+        self.finish_quiz(session_details.session.id).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé d'abandon d'une session de quiz.
+    pub fn abandon_quiz_use_case(
+        &self,
+        input: &crate::AbandonQuizInput,
+    ) -> Result<ApplicationResult<QuizSession>, AppError> {
+        let session_details = self.show_quiz_session(&input.session_reference)?;
+        self.abandon_quiz(session_details.session.id).map(ApplicationResult::ok)
+    }
+
     /// Calcule les statistiques question/thème et joint l'historique des sessions.
     pub fn quiz_statistics(
         &self,

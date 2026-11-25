@@ -450,6 +450,13 @@ use super::*;
             app.start_quiz(Some(&course.id.short_ref()), &["regularisation".to_owned()], 1, 0)?;
         assert_eq!(details.plan.question_count(), 1);
         assert_eq!(details.plan.ordered_questions[0].question_id, question.id);
+
+        let show_input = crate::ShowQuizSessionInput {
+            session_reference: details.session.id.to_string(),
+        };
+        let typed_show = app.show_quiz_session_use_case(&show_input)?;
+        assert_eq!(typed_show.data.session.id, details.session.id);
+
         let answer = QuizAnswer {
             question_id: question.id,
             version_id: version.id,
@@ -462,11 +469,23 @@ use super::*;
         assert_eq!(completed.session.state.as_str(), "completed");
         assert_eq!(completed.session.grade.as_ref().map(|grade| grade.correct_count), Some(1));
 
+        let typed_start = app.start_quiz_use_case(&crate::StartQuizInput {
+            course_reference: Some(course.id.short_ref()),
+            topic_references: vec!["regularisation".to_owned()],
+            count: 1,
+            minimum_repeat_interval_days: 0,
+        })?;
+        assert_eq!(typed_start.data.plan.question_count(), 1);
+        let typed_abandon = app.abandon_quiz_use_case(&crate::AbandonQuizInput {
+            session_reference: typed_start.data.session.id.to_string(),
+        })?;
+        assert_eq!(typed_abandon.data.state.as_str(), "abandoned");
+
         let statistics = app.quiz_statistics(Some(&course.id.short_ref()), &[])?;
         assert_eq!(statistics.history.questions.len(), 1);
         assert_eq!(statistics.history.questions[0].attempts, 1);
         assert_eq!(statistics.history.topics[0].attempts, 1);
-        assert_eq!(statistics.sessions.len(), 1);
+        assert_eq!(statistics.sessions.len(), 2);
         let quiz_sessions_input = crate::ListQuizSessionsInput {
             course_reference: Some(course.id.short_ref()),
             limit: 100,
@@ -1606,5 +1625,33 @@ use super::*;
                 if message.contains("core_error")
                     && !message.contains("secret-path-or-provider-token")
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn correlation_and_secret_redaction_prevent_token_leakage_in_logs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::{mask_credential, redact_secrets, CorrelationContext, Redacted};
+
+        let ctx = CorrelationContext::new("ai_digest").with_target("session-42");
+        assert_eq!(ctx.operation, "ai_digest");
+        assert_eq!(ctx.target.as_deref(), Some("session-42"));
+        assert!(!ctx.correlation_id.is_empty());
+
+        let raw_api_key = "sk-live-abcdef1234567890secret";
+        let masked = mask_credential(raw_api_key);
+        assert_eq!(masked, "sk-***ret");
+
+        let log_sample = format!(
+            "Appel LLM avec Bearer {raw_api_key} et header x-api-key: {raw_api_key} vers le endpoint"
+        );
+        let cleaned = redact_secrets(&log_sample);
+        assert!(!cleaned.contains(raw_api_key));
+        assert!(cleaned.contains("Bearer sk-***ret"));
+        assert!(cleaned.contains("x-api-key: sk-***ret"));
+
+        let protected = Redacted(raw_api_key);
+        assert_eq!(format!("{protected}"), "sk-***ret");
+        assert_eq!(format!("{protected:?}"), "sk-***ret");
         Ok(())
     }

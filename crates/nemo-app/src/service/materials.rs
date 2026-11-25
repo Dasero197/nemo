@@ -327,4 +327,32 @@ impl NemoApp {
         }
         Ok(material)
     }
+
+    // ─── Wrappers typés — ressources ─────────────────────────────────────────
+
+    /// Cas d'usage typé de liaison d'une ressource à une ou plusieurs séances.
+    pub fn link_material_use_case(
+        &self,
+        input: &crate::LinkMaterialInput,
+    ) -> Result<ApplicationResult<usize>, AppError> {
+        self.link_material(&input.material_reference, &input.session_references)
+            .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de retrait d'une association ressource ↔ séance.
+    pub fn unlink_material_use_case(
+        &self,
+        input: &crate::UnlinkMaterialInput,
+    ) -> Result<ApplicationResult<()>, AppError> {
+        self.unlink_material(&input.material_reference, &input.session_reference)
+            .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de suppression définitive d'une ressource.
+    pub fn remove_material_use_case(
+        &self,
+        input: &crate::RemoveMaterialInput,
+    ) -> Result<ApplicationResult<Material>, AppError> {
+        self.remove_material(&input.material_reference).map(ApplicationResult::ok)
+    }
 }

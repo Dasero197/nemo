@@ -9,7 +9,9 @@ nemo-config.workspace = true
 nemo-domain = { path = "../nemo-domain" }
 nemo-quiz = { path = "../nemo-quiz" }
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

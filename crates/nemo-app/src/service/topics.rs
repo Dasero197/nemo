@@ -441,6 +441,106 @@ impl NemoApp {
         Ok(ApplicationResult::ok(suggestion))
     }
 
+    /// Cas d'usage typé de démarrage d'une itération de revue pour les suggestions de topics.
+    pub fn start_topic_suggestion_review_use_case(
+        &self,
+        input: &crate::StartTopicSuggestionReviewInput,
+    ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
+        self.start_topic_suggestion_review_iteration(
+            input.session_reference.as_deref(),
+            input.course_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de démarrage d'une itération de revue pour les éléments d'un Digest.
+    pub fn start_digest_review_iteration_use_case(
+        &self,
+        input: &crate::StartDigestReviewIterationInput,
+    ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
+        self.start_digest_review_iteration(&input.run_reference).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de choix provisoire sur un élément d'une itération de revue.
+    pub fn choose_review_item_use_case(
+        &self,
+        input: &crate::ChooseReviewItemInput,
+    ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
+        self.choose_review_iteration_item(
+            &input.item_reference,
+            &input.option_key,
+            input.payload.clone(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de réponse libre sur un élément d'une itération de revue.
+    pub fn respond_review_item_use_case(
+        &self,
+        input: &crate::RespondReviewItemInput,
+    ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
+        self.respond_review_iteration_item(&input.item_reference, &input.response)
+            .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de correction structurée d'un élément de revue.
+    pub fn correct_review_item_use_case(
+        &self,
+        input: &crate::CorrectReviewItemInput,
+    ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
+        self.correct_review_iteration_item(
+            &input.item_reference,
+            input.content.as_deref(),
+            input.latex.as_deref(),
+            input.explanation.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé d'application du même choix à tous les éléments.
+    pub fn choose_all_review_items_use_case(
+        &self,
+        input: &crate::ChooseAllReviewItemsInput,
+    ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
+        self.choose_all_review_iteration_items(&input.option_key).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de réouverture d'une itération en récapitulatif.
+    pub fn reopen_review_iteration_use_case(
+        &self,
+        input: &crate::ReopenReviewIterationInput,
+    ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
+        self.reopen_review_iteration(input.item_reference.as_deref()).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de suspension de l'itération courante.
+    pub fn suspend_review_iteration_use_case(
+        &self,
+    ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
+        self.suspend_review_iteration().map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de reprise de l'itération suspendue.
+    pub fn resume_review_iteration_use_case(
+        &self,
+    ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
+        self.resume_review_iteration().map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé d'annulation de l'itération ouverte.
+    pub fn cancel_review_iteration_use_case(
+        &self,
+    ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
+        self.cancel_review_iteration().map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de confirmation du récapitulatif et délégation des actions métier.
+    pub fn confirm_review_iteration_use_case(
+        &self,
+    ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
+        self.confirm_review_iteration().map(ApplicationResult::ok)
+    }
+
     /// Accepte une suggestion et matérialise son rattachement dans une transaction SQLite.
     pub fn accept_topic_suggestion(&self, reference: &str) -> Result<TopicSuggestion, AppError> {
         let suggestion = self.resolve_topic_suggestion(reference)?;
@@ -1324,5 +1424,98 @@ impl NemoApp {
         let topic = self.resolve_topic_for_course(material.course_id, topic_reference)?;
         self.repository.detach_topic_from_material(topic.id, material.id)?;
         Ok(topic)
+    }
+
+    // ─── Wrappers typés — mutations topics ───────────────────────────────────
+
+    /// Cas d'usage typé de création d'une notion dans la taxonomie d'un cours.
+    pub fn create_topic_use_case(
+        &self,
+        input: &crate::CreateTopicInput,
+    ) -> Result<ApplicationResult<Topic>, AppError> {
+        self.create_topic(
+            &input.name,
+            input.course_reference.as_deref(),
+            input.parent_reference.as_deref(),
+            input.aliases.clone(),
+            input.description.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de renommage d'une notion.
+    pub fn rename_topic_use_case(
+        &self,
+        input: &crate::RenameTopicInput,
+    ) -> Result<ApplicationResult<Topic>, AppError> {
+        self.rename_topic(
+            &input.topic_reference,
+            &input.name,
+            input.course_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de fusion de deux notions.
+    pub fn merge_topics_use_case(
+        &self,
+        input: &crate::MergeTopicsInput,
+    ) -> Result<ApplicationResult<Topic>, AppError> {
+        self.merge_topics(
+            &input.source_reference,
+            &input.target_reference,
+            input.course_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de création d'une relation entre deux notions.
+    pub fn relate_topics_use_case(
+        &self,
+        input: &crate::RelateTopicsInput,
+    ) -> Result<ApplicationResult<TopicRelation>, AppError> {
+        self.relate_topics(
+            &input.source_reference,
+            &input.target_reference,
+            input.relation_kind.as_str(),
+            input.course_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé d'association d'une notion à une séance.
+    pub fn attach_topic_to_session_use_case(
+        &self,
+        input: &crate::AttachTopicToSessionInput,
+    ) -> Result<ApplicationResult<Topic>, AppError> {
+        self.attach_topic_to_session(&input.topic_reference, &input.session_reference)
+            .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de retrait de l'association notion ↔ séance.
+    pub fn detach_topic_from_session_use_case(
+        &self,
+        input: &crate::DetachTopicFromSessionInput,
+    ) -> Result<ApplicationResult<Topic>, AppError> {
+        self.detach_topic_from_session(&input.topic_reference, &input.session_reference)
+            .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé d'association d'une notion à une ressource.
+    pub fn attach_topic_to_material_use_case(
+        &self,
+        input: &crate::AttachTopicToMaterialInput,
+    ) -> Result<ApplicationResult<Topic>, AppError> {
+        self.attach_topic_to_material(&input.topic_reference, &input.material_reference)
+            .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de retrait de l'association notion ↔ ressource.
+    pub fn detach_topic_from_material_use_case(
+        &self,
+        input: &crate::DetachTopicFromMaterialInput,
+    ) -> Result<ApplicationResult<Topic>, AppError> {
+        self.detach_topic_from_material(&input.topic_reference, &input.material_reference)
+            .map(ApplicationResult::ok)
     }
 }

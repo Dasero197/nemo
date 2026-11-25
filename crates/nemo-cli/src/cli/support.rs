@@ -219,3 +219,19 @@ pub(super) fn emit<T: Serialize>(json: bool, value: &T) -> Result<()> {
     }
     Ok(())
 }
+
+/// Émet directement un modèle de présentation structuré via le renderer Pretty ou JSON.
+#[allow(dead_code)]
+pub(super) fn emit_presentation(json: bool, model: &nemo_core::PresentationModel) -> Result<()> {
+    if json {
+        let renderer = nemo_core::JsonRenderer::new(true);
+        let output = nemo_core::PresentationRenderer::render(&renderer, model)?;
+        println!("{output}");
+    } else {
+        let renderer = nemo_core::PrettyRenderer::new(io::stdout().is_terminal());
+        let output = nemo_core::PresentationRenderer::render(&renderer, model)
+            .map_err(|e| anyhow::anyhow!("erreur de rendu présentation: {e:?}"))?;
+        print!("{output}");
+    }
+    Ok(())
+}

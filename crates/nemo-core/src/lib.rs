@@ -1,11 +1,13 @@
 //! Ports et contrats indépendants des adaptateurs d'infrastructure.
 #![forbid(unsafe_code)]
 
+mod application;
 mod audio;
 mod audio_capture;
-mod application;
 mod error;
+pub mod logging;
 mod ports;
+pub mod presentation;
 mod progress;
 mod transcription;
 
@@ -22,11 +24,17 @@ pub use application::{
     OperationEvent, OperationEventKind, OperationEventCallback,
 };
 pub use error::{CoreError, CoreResult};
+pub use logging::{mask_credential, redact_secrets, CorrelationContext, Redacted};
 pub use ports::{
     AcademicRepository, ContextRepository, CurrentContext, MaterialRegistration,
     MaterialRepository, NemoRepository, ProcessingJobRepository, QuestionRepository,
     QuizRepository, ReviewIterationRepository, SearchHit, SearchRepository, SelectedReference,
     TopicRepository,
+};
+pub use presentation::{
+    BadgeTone, JsonRenderer, KeyValueGroup, KeyValuePair, PresentationBadge, PresentationList,
+    PresentationModel, PresentationPanel, PresentationRenderer, PresentationSection,
+    PresentationTable, PresentationTree, PrettyRenderer, TreeNode,
 };
 pub use progress::{ExecutionProgress, ProgressCallback};
 pub use transcription::{
