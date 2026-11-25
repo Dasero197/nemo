@@ -10,6 +10,14 @@ impl NemoApp {
         Ok(self.repository.list_topics(course.id)?)
     }
 
+    /// Cas d'usage typé de consultation des notions canoniques.
+    pub fn list_topics_use_case(
+        &self,
+        input: &crate::ListTopicsInput,
+    ) -> Result<ApplicationResult<Vec<Topic>>, AppError> {
+        self.list_topics(input.course_reference.as_deref()).map(ApplicationResult::ok)
+    }
+
     /// Compare les formulations de topics sans modifier la taxonomie.
     pub fn compare_topic_formulations(
         &self,
@@ -403,6 +411,34 @@ impl NemoApp {
     ) -> Result<Vec<TopicSuggestion>, AppError> {
         let course = self.resolve_course_for_context(course_reference)?;
         Ok(self.repository.list_topic_suggestions(Some(course.id), state)?)
+    }
+
+    /// Cas d'usage typé de consultation des suggestions de rattachement.
+    pub fn list_topic_suggestions_use_case(
+        &self,
+        input: &crate::ListTopicSuggestionsInput,
+    ) -> Result<ApplicationResult<Vec<TopicSuggestion>>, AppError> {
+        self.list_topic_suggestions(
+            input.course_reference.as_deref(),
+            input.state,
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de décision sur une suggestion de topic.
+    pub fn decide_topic_suggestion_use_case(
+        &self,
+        input: &crate::DecideTopicSuggestionInput,
+    ) -> Result<ApplicationResult<TopicSuggestion>, AppError> {
+        let suggestion = match input.decision {
+            crate::TopicSuggestionDecision::Accept => {
+                self.accept_topic_suggestion(&input.suggestion_reference)?
+            }
+            crate::TopicSuggestionDecision::Reject => {
+                self.reject_topic_suggestion(&input.suggestion_reference)?
+            }
+        };
+        Ok(ApplicationResult::ok(suggestion))
     }
 
     /// Accepte une suggestion et matérialise son rattachement dans une transaction SQLite.

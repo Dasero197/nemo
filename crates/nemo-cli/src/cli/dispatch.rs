@@ -245,7 +245,10 @@ pub(super) fn run() -> Result<ExitCode> {
                         app.use_year(&year.id.to_string())?;
                         emit(cli.json, &year)?;
                     }
-                    YearCommand::List => emit(cli.json, &app.list_years()?)?,
+                    YearCommand::List => {
+                        let result = app.list_years_use_case(&ListYearsInput {})?;
+                        emit(cli.json, &result.data)?;
+                    }
                     YearCommand::Use { reference } => emit(cli.json, &app.use_year(&reference)?)?,
                     YearCommand::Show { reference } => emit(cli.json, &app.show_year(&reference)?)?,
                     YearCommand::Rename { reference, label } => {
@@ -262,7 +265,10 @@ pub(super) fn run() -> Result<ExitCode> {
                         emit(cli.json, &course)?;
                     }
                     CourseCommand::List { year } => {
-                        emit(cli.json, &app.list_courses(year.as_deref())?)?
+                        let input = ListCoursesInput { year_reference: year };
+                        let result = app.list_courses_use_case(&input)?;
+                        // Le contrat applicatif est partagé ; la CLI conserve son format historique.
+                        emit(cli.json, &result.data)?;
                     }
                     CourseCommand::Show { reference } => {
                         emit(cli.json, &app.show_course_details(&reference)?)?
@@ -282,7 +288,9 @@ pub(super) fn run() -> Result<ExitCode> {
                         emit(cli.json, &session)?;
                     }
                     SessionCommand::List { course } => {
-                        emit(cli.json, &app.list_sessions(course.as_deref())?)?
+                        let input = ListSessionsInput { course_reference: course };
+                        let result = app.list_sessions_use_case(&input)?;
+                        emit(cli.json, &result.data)?;
                     }
                     SessionCommand::Show { reference } => {
                         emit(cli.json, &app.show_session(&reference)?)?
@@ -1997,7 +2005,11 @@ pub(super) fn run() -> Result<ExitCode> {
                 }
                 Command::Review(args) => match args.action {
                     None => {
-                        let review = app.load_digest_review(&args.run_reference)?;
+                        let review = app
+                            .load_digest_review_use_case(&LoadDigestReviewInput {
+                                run_reference: args.run_reference.clone(),
+                            })?
+                            .data;
                         app.use_reference(&review.session_id)?;
                         if cli.json {
                             emit(true, &review)?;
@@ -2006,33 +2018,39 @@ pub(super) fn run() -> Result<ExitCode> {
                         }
                     }
                     Some(ReviewAction::Approve { item_id }) => {
-                        let outcome = app.review_digest_item(
-                            &args.run_reference,
-                            &item_id,
-                            DigestReviewDecision::Approve,
-                            None,
-                        )?;
+                        let outcome = app
+                            .review_digest_item_use_case(&ReviewDigestItemInput {
+                                run_reference: args.run_reference.clone(),
+                                item_id,
+                                decision: DigestReviewAction::Approve,
+                                reason: None,
+                            })?
+                            .data;
                         app.use_reference(&outcome.session_id)?;
                         emit(cli.json, &outcome)?;
                     }
                     Some(ReviewAction::Reject { item_id, reason }) => {
-                        let outcome = app.review_digest_item(
-                            &args.run_reference,
-                            &item_id,
-                            DigestReviewDecision::Reject,
-                            reason.as_deref(),
-                        )?;
+                        let outcome = app
+                            .review_digest_item_use_case(&ReviewDigestItemInput {
+                                run_reference: args.run_reference.clone(),
+                                item_id,
+                                decision: DigestReviewAction::Reject,
+                                reason,
+                            })?
+                            .data;
                         app.use_reference(&outcome.session_id)?;
                         emit(cli.json, &outcome)?;
                     }
                     Some(ReviewAction::Edit { item_id, content, latex, explanation }) => {
-                        let outcome = app.edit_digest_item_fields(
-                            &args.run_reference,
-                            &item_id,
-                            content.as_deref(),
-                            latex.as_deref(),
-                            explanation.as_deref(),
-                        )?;
+                        let outcome = app
+                            .edit_digest_item_use_case(&EditDigestItemInput {
+                                run_reference: args.run_reference.clone(),
+                                item_id,
+                                content,
+                                latex,
+                                explanation,
+                            })?
+                            .data;
                         app.use_reference(&outcome.session_id)?;
                         emit(cli.json, &outcome)?;
                     }
@@ -2054,7 +2072,11 @@ pub(super) fn run() -> Result<ExitCode> {
                     }
                 },
                 Command::Runs { command: RunsCommand::Diff { reference } } => {
-                    let diff = app.diff_digest_runs(&reference)?;
+                    let diff = app
+                        .diff_digest_runs_use_case(&DiffDigestRunsInput {
+                            run_reference: reference.clone(),
+                        })?
+                        .data;
                     if cli.json {
                         emit(true, &diff)?;
                     } else {
@@ -2063,7 +2085,10 @@ pub(super) fn run() -> Result<ExitCode> {
                 }
                 Command::Topics { command } => match command {
                     TopicsCommand::List { course } => {
-                        emit(cli.json, &app.list_topics(course.as_deref())?)?
+                        let result = app.list_topics_use_case(&ListTopicsInput {
+                            course_reference: course,
+                        })?;
+                        emit(cli.json, &result.data)?;
                     }
                     TopicsCommand::Compare { course } => {
                         emit(cli.json, &app.compare_topic_formulations(course.as_deref())?)?
@@ -2225,15 +2250,30 @@ pub(super) fn run() -> Result<ExitCode> {
                     TopicsCommand::Suggestions { course, state } => {
                         let state = state.map(|value| value.parse::<TopicSuggestionState>()).transpose()
                             .context("état de suggestion invalide ; valeurs : pending, accepted, rejected")?;
-                        let suggestions = app.list_topic_suggestions(course.as_deref(), state)?;
+                        let suggestions = app
+                            .list_topic_suggestions_use_case(&ListTopicSuggestionsInput {
+                                course_reference: course,
+                                state,
+                            })?
+                            .data;
                         emit(cli.json, &suggestions)?;
                     }
                     TopicsCommand::Accept { reference } => {
-                        let suggestion = app.accept_topic_suggestion(&reference)?;
+                        let suggestion = app
+                            .decide_topic_suggestion_use_case(&DecideTopicSuggestionInput {
+                                suggestion_reference: reference,
+                                decision: TopicSuggestionDecision::Accept,
+                            })?
+                            .data;
                         emit(cli.json, &suggestion)?;
                     }
                     TopicsCommand::Reject { reference } => {
-                        let suggestion = app.reject_topic_suggestion(&reference)?;
+                        let suggestion = app
+                            .decide_topic_suggestion_use_case(&DecideTopicSuggestionInput {
+                                suggestion_reference: reference,
+                                decision: TopicSuggestionDecision::Reject,
+                            })?
+                            .data;
                         emit(cli.json, &suggestion)?;
                     }
                 },
@@ -2334,7 +2374,12 @@ pub(super) fn run() -> Result<ExitCode> {
                         if !(1..=500).contains(&limit) {
                             bail!("--limit doit être compris entre 1 et 500");
                         }
-                        let sessions = app.list_quiz_sessions(course.as_deref(), limit)?;
+                        let sessions = app
+                            .list_quiz_sessions_use_case(&ListQuizSessionsInput {
+                                course_reference: course,
+                                limit,
+                            })?
+                            .data;
                         if cli.json {
                             emit(true, &sessions)?;
                         } else if sessions.is_empty() {
@@ -2595,8 +2640,12 @@ pub(super) fn run() -> Result<ExitCode> {
                     }
                     QuestionsCommand::New(args) => {
                         let payload = read_question_payload(&args.input)?;
-                        let (question, version) =
-                            app.create_question_draft(payload, args.course.as_deref())?;
+                        let (question, version) = app
+                            .create_question_draft_use_case(&CreateQuestionDraftInput {
+                                payload,
+                                course_reference: args.course,
+                            })?
+                            .data;
                         if cli.json {
                             emit(
                                 true,
@@ -2638,8 +2687,13 @@ pub(super) fn run() -> Result<ExitCode> {
                         }
                         let state = args.state.as_deref().map(str::parse::<QuestionState>).transpose()
                             .context("état de question invalide ; valeurs : draft, active, disabled, archived")?;
-                        let questions =
-                            app.list_questions(args.course.as_deref(), state, args.limit)?;
+                        let questions = app
+                            .list_questions_use_case(&ListQuestionsInput {
+                                course_reference: args.course.clone(),
+                                state,
+                                limit: args.limit,
+                            })?
+                            .data;
                         if cli.json {
                             emit(true, &questions)?;
                         } else if questions.is_empty() {
@@ -2708,8 +2762,13 @@ pub(super) fn run() -> Result<ExitCode> {
                     }
                     QuestionsCommand::Revise(args) => {
                         let payload = read_question_payload(&args.input)?;
-                        let version =
-                            app.revise_question(&args.reference, payload, args.course.as_deref())?;
+                        let version = app
+                            .revise_question_use_case(&ReviseQuestionInput {
+                                question_reference: args.reference,
+                                payload,
+                                course_reference: args.course,
+                            })?
+                            .data;
                         if cli.json {
                             emit(true, &version)?;
                         } else {
@@ -2743,12 +2802,21 @@ pub(super) fn run() -> Result<ExitCode> {
                                     )
                                 );
                             } else {
-                                let question =
-                                    app.archive_question(&reference, course.as_deref())?;
+                                let question = app
+                                    .archive_question_use_case(&ArchiveQuestionInput {
+                                        question_reference: reference,
+                                        course_reference: course,
+                                    })?
+                                    .data;
                                 emit(false, &question)?;
                             }
                         } else {
-                            let question = app.archive_question(&reference, course.as_deref())?;
+                            let question = app
+                                .archive_question_use_case(&ArchiveQuestionInput {
+                                    question_reference: reference,
+                                    course_reference: course,
+                                })?
+                                .data;
                             emit(cli.json, &question)?;
                         }
                     }

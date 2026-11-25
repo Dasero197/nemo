@@ -20,7 +20,11 @@ use anyhow::{Context, Result, bail};
 use chrono::{NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use nemo_app::{
-    BackupOptions, DigestDetailLevel, DigestReviewDecision, JobState,
+    ArchiveQuestionInput, BackupOptions, CreateQuestionDraftInput, DecideTopicSuggestionInput,
+    DigestDetailLevel, DigestReviewAction, EditDigestItemInput, JobState, ListCoursesInput,
+    ListQuestionsInput, ListQuizSessionsInput, ListSessionsInput, ListTopicSuggestionsInput,
+    ListTopicsInput, ListYearsInput, LoadDigestReviewInput, ReviewDigestItemInput,
+    ReviseQuestionInput, TopicSuggestionDecision, DiffDigestRunsInput,
     MAX_FORCED_DIGEST_JOB_ATTEMPTS, NemoApp, QuestionEvidence, QuestionOption, QuestionPayload,
     QuestionState, QuestionType, QuizAnswer, TopicSuggestionState, TranscriptionOutcome,
     short_ref_from_str,

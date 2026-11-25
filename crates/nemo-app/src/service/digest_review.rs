@@ -3,6 +3,14 @@
 use super::*;
 
 impl NemoApp {
+    /// Cas d'usage typé de comparaison de deux runs Digest consécutifs d'une séance.
+    pub fn diff_digest_runs_use_case(
+        &self,
+        input: &crate::DiffDigestRunsInput,
+    ) -> Result<ApplicationResult<DigestRunDiffOutcome>, AppError> {
+        self.diff_digest_runs(&input.run_reference).map(ApplicationResult::ok)
+    }
+
     /// Compare un run digest à son précédent run réussi de la même séance.
     ///
     /// Les éléments sont rapprochés uniquement par leur ID stable. Cette règle
@@ -33,6 +41,14 @@ impl NemoApp {
             unchanged_items,
             source_coverage,
         })
+    }
+
+    /// Cas d'usage typé de lecture d'une revue Digest.
+    pub fn load_digest_review_use_case(
+        &self,
+        input: &crate::LoadDigestReviewInput,
+    ) -> Result<ApplicationResult<DigestReviewDraft>, AppError> {
+        self.load_digest_review(&input.run_reference).map(ApplicationResult::ok)
     }
 
     /// Charge un digest validé et son historique de revue, sans modifier le run IA.
@@ -152,6 +168,24 @@ impl NemoApp {
         Ok(document)
     }
 
+    /// Cas d'usage typé d'une décision humaine sur un élément de digest.
+    pub fn review_digest_item_use_case(
+        &self,
+        input: &crate::ReviewDigestItemInput,
+    ) -> Result<ApplicationResult<DigestReviewOutcome>, AppError> {
+        let decision = match input.decision {
+            crate::DigestReviewAction::Approve => DigestReviewDecision::Approve,
+            crate::DigestReviewAction::Reject => DigestReviewDecision::Reject,
+        };
+        self.review_digest_item(
+            &input.run_reference,
+            &input.item_id,
+            decision,
+            input.reason.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
     /// Approuve ou rejette un élément avec une nouvelle révision immuable de revue.
     pub fn review_digest_item(
         &self,
@@ -224,6 +258,21 @@ impl NemoApp {
             review_revision: saved.snapshot.revision,
             snapshot_path: saved.relative_path,
         })
+    }
+
+    /// Cas d'usage typé de correction versionnée d'un élément de digest.
+    pub fn edit_digest_item_use_case(
+        &self,
+        input: &crate::EditDigestItemInput,
+    ) -> Result<ApplicationResult<DigestReviewOutcome>, AppError> {
+        self.edit_digest_item_fields(
+            &input.run_reference,
+            &input.item_id,
+            input.content.as_deref(),
+            input.latex.as_deref(),
+            input.explanation.as_deref(),
+        )
+        .map(ApplicationResult::ok)
     }
 
     /// Corrige le contenu, le LaTeX et/ou l'explication ; toute correction repasse en revue.

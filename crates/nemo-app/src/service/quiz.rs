@@ -141,6 +141,15 @@ impl NemoApp {
         Ok(self.repository.list_quiz_sessions(course_id, limit)?)
     }
 
+    /// Cas d'usage typé de consultation de l'historique des quiz.
+    pub fn list_quiz_sessions_use_case(
+        &self,
+        input: &crate::ListQuizSessionsInput,
+    ) -> Result<ApplicationResult<Vec<QuizSession>>, AppError> {
+        self.list_quiz_sessions(input.course_reference.as_deref(), input.limit)
+            .map(ApplicationResult::ok)
+    }
+
     /// Calcule les statistiques question/thème et joint l'historique des sessions.
     pub fn quiz_statistics(
         &self,

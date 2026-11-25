@@ -142,6 +142,14 @@ impl NemoApp {
         Ok(self.repository.list_sessions(course_id)?)
     }
 
+    /// Cas d'usage typé ; la sémantique du contexte actif reste celle de l'API historique.
+    pub fn list_sessions_use_case(
+        &self,
+        input: &crate::ListSessionsInput,
+    ) -> Result<ApplicationResult<Vec<Session>>, AppError> {
+        self.list_sessions(input.course_reference.as_deref()).map(ApplicationResult::ok)
+    }
+
     /// Résout une séance sans ambiguïté.
     pub fn show_session(&self, reference: &str) -> Result<Session, AppError> {
         self.resolve_session(reference)

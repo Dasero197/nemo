@@ -23,6 +23,14 @@ impl NemoApp {
         Ok(self.repository.list_years()?)
     }
 
+    /// Cas d'usage typé de consultation des années académiques.
+    pub fn list_years_use_case(
+        &self,
+        _input: &crate::ListYearsInput,
+    ) -> Result<ApplicationResult<Vec<AcademicYear>>, AppError> {
+        self.list_years().map(ApplicationResult::ok)
+    }
+
     /// Résout une année par libellé ou référence UUID (complète ou préfixe unique).
     pub fn show_year(&self, reference: &str) -> Result<AcademicYear, AppError> {
         self.resolve_year(reference)
@@ -82,6 +90,14 @@ impl NemoApp {
         let year_id =
             year_reference.map(|value| self.resolve_year(value).map(|year| year.id)).transpose()?;
         Ok(self.repository.list_courses(year_id)?)
+    }
+
+    /// Cas d'usage typé utilisé par les adaptateurs CLI et les futures interfaces graphiques.
+    pub fn list_courses_use_case(
+        &self,
+        input: &crate::ListCoursesInput,
+    ) -> Result<ApplicationResult<Vec<Course>>, AppError> {
+        self.list_courses(input.year_reference.as_deref()).map(ApplicationResult::ok)
     }
 
     /// Résout un cours sans ambiguïté.

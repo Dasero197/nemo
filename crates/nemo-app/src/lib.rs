@@ -7,6 +7,8 @@ mod error;
 mod service;
 mod ai_operations;
 mod resource_lifecycle;
+mod operations;
+mod use_cases;
 pub use ai_operations::{
     AiOperationError, AiOperationInspection, AiOperationRecord, AiOperationState,
     AiOperationAttempt,
@@ -29,6 +31,14 @@ pub use digest::{
     execute_digest_reduce_unit, finalize_digest_fragments,
 };
 pub use error::AppError;
+pub use operations::run_with_events;
+pub use use_cases::{
+    ArchiveQuestionInput, CreateQuestionDraftInput, DecideTopicSuggestionInput,
+    DigestReviewAction, DiffDigestRunsInput, EditDigestItemInput, ListCoursesInput,
+    ListQuestionsInput, ListQuizSessionsInput, ListSessionsInput,
+    ListTopicSuggestionsInput, ListTopicsInput, ListYearsInput, LoadDigestReviewInput,
+    ReviewDigestItemInput, ReviseQuestionInput, TopicSuggestionDecision,
+};
 pub use nemo_core::{AudioInputConfiguration, AudioInputDevice};
 pub use nemo_domain::{
     JobState, QuestionEvidence, QuestionOption, QuestionPayload, QuestionState, QuestionType,

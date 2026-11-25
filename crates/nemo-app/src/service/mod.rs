@@ -15,7 +15,7 @@ use nemo_asr::WhisperCliEngine;
 use nemo_core::{
     AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession, AudioEngine,
     AudioInputDevice, AudioInspection, AudioNormalizationOptions, AudioNormalizationResult,
-    AudioToolchainVersion, CoreError, CurrentContext, ExecutionProgress, MaterialRegistration,
+    ApplicationResult, AudioToolchainVersion, CoreError, CurrentContext, ExecutionProgress, MaterialRegistration,
     NemoRepository, ProgressCallback, SelectedReference, TranscriptionEngine, TranscriptionOptions,
     TranscriptionOutput, TranscriptionSegment,
 };

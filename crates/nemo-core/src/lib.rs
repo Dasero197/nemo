@@ -18,7 +18,7 @@ pub use audio_capture::{
     AudioInputConfiguration, AudioInputDevice,
 };
 pub use application::{
-    ApplicationResult, CommandSuggestion, InteractionKind, InteractionRequest, OperationAction,
+    ApplicationFailure, ApplicationResult, CommandSuggestion, InteractionKind, InteractionRequest, OperationAction,
     OperationEvent, OperationEventKind, OperationEventCallback,
 };
 pub use error::{CoreError, CoreResult};

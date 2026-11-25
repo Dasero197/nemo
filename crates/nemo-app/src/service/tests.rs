@@ -302,8 +302,12 @@ use super::*;
             )?],
         )?;
 
-        let (question, first_version) =
-            app.create_question_draft(payload.clone(), Some(&course.id.short_ref()))?;
+        let (question, first_version) = app
+            .create_question_draft_use_case(&crate::CreateQuestionDraftInput {
+                payload: payload.clone(),
+                course_reference: Some(course.id.short_ref()),
+            })?
+            .data;
         assert_eq!(question.state, QuestionState::Draft);
         assert_eq!(first_version.version_no, 1);
         assert_eq!(first_version.state, QuestionVersionState::Draft);
@@ -311,8 +315,13 @@ use super::*;
         assert_eq!(details.versions.len(), 1);
         assert_eq!(details.versions[0].id, first_version.id);
 
-        let second_version =
-            app.revise_question(&question.id.short_ref(), payload, Some(&course.id.short_ref()))?;
+        let second_version = app
+            .revise_question_use_case(&crate::ReviseQuestionInput {
+                question_reference: question.id.short_ref(),
+                payload,
+                course_reference: Some(course.id.short_ref()),
+            })?
+            .data;
         assert_eq!(second_version.version_no, 2);
         assert_eq!(second_version.state, QuestionVersionState::Draft);
         assert_eq!(
@@ -326,8 +335,38 @@ use super::*;
         assert_eq!(listed[0].latest_version_no, Some(2));
         assert_eq!(listed[0].latest_version_state, Some(QuestionVersionState::Draft));
 
-        let archived =
-            app.archive_question(&question.id.short_ref(), Some(&course.id.short_ref()))?;
+        let topic_input = crate::ListTopicsInput {
+            course_reference: Some(course.id.short_ref()),
+        };
+        let typed_topics = app.list_topics_use_case(&topic_input)?;
+        assert_eq!(typed_topics.data, app.list_topics(topic_input.course_reference.as_deref())?);
+
+        let suggestion_input = crate::ListTopicSuggestionsInput {
+            course_reference: Some(course.id.short_ref()),
+            state: None,
+        };
+        let typed_suggestions = app.list_topic_suggestions_use_case(&suggestion_input)?;
+        assert_eq!(
+            typed_suggestions.data,
+            app.list_topic_suggestions(suggestion_input.course_reference.as_deref(), None)?
+        );
+
+        let question_input = crate::ListQuestionsInput {
+            course_reference: Some(course.id.short_ref()),
+            state: Some(QuestionState::Draft),
+            limit: 10,
+        };
+        let typed_questions = app.list_questions_use_case(&question_input)?;
+        assert_eq!(typed_questions.data.len(), listed.len());
+        assert_eq!(typed_questions.data[0].question.id, listed[0].question.id);
+        assert_eq!(typed_questions.data[0].latest_version_no, listed[0].latest_version_no);
+
+        let archived = app
+            .archive_question_use_case(&crate::ArchiveQuestionInput {
+                question_reference: question.id.short_ref(),
+                course_reference: Some(course.id.short_ref()),
+            })?
+            .data;
         assert_eq!(archived.state, QuestionState::Archived);
         assert_eq!(archived.active_version_id, None);
         let archived_versions =
@@ -428,6 +467,19 @@ use super::*;
         assert_eq!(statistics.history.questions[0].attempts, 1);
         assert_eq!(statistics.history.topics[0].attempts, 1);
         assert_eq!(statistics.sessions.len(), 1);
+        let quiz_sessions_input = crate::ListQuizSessionsInput {
+            course_reference: Some(course.id.short_ref()),
+            limit: 100,
+        };
+        let typed_quiz_sessions = app.list_quiz_sessions_use_case(&quiz_sessions_input)?;
+        assert_eq!(typed_quiz_sessions.data, statistics.sessions);
+        assert_eq!(
+            typed_quiz_sessions.data,
+            app.list_quiz_sessions(
+                quiz_sessions_input.course_reference.as_deref(),
+                quiz_sessions_input.limit,
+            )?
+        );
         let filtered_statistics =
             app.quiz_statistics(Some(&course.id.short_ref()), &["regularisation".to_owned()])?;
         assert_eq!(filtered_statistics.topics.len(), 1);
@@ -1441,5 +1493,118 @@ use super::*;
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn typed_course_use_case_matches_the_legacy_application_method()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        app.create_course("Anatomie", None)?;
+        app.create_course("Physiologie", None)?;
+
+        let legacy = app.list_courses(None)?;
+        let contract = app.list_courses_use_case(&crate::ListCoursesInput::default())?;
+
+        assert_eq!(contract.data, legacy);
+        assert!(contract.warnings.is_empty());
+        assert!(contract.suggestions.is_empty());
+        assert!(contract.partial_errors.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn typed_year_and_session_use_cases_match_legacy_methods()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Anatomie", None)?;
+        app.use_reference(&course.id.short_ref())?;
+        app.create_session(&course.id.short_ref(), None, Some("Introduction".to_owned()))?;
+
+        let years = app.list_years()?;
+        let years_result = app.list_years_use_case(&crate::ListYearsInput {})?;
+        assert_eq!(years_result.data, years);
+
+        let explicit_sessions = app.list_sessions(Some(&course.id.short_ref()))?;
+        let explicit_result = app.list_sessions_use_case(&crate::ListSessionsInput {
+            course_reference: Some(course.id.short_ref()),
+        })?;
+        assert_eq!(explicit_result.data, explicit_sessions);
+
+        let contextual_sessions = app.list_sessions(None)?;
+        let contextual_result = app.list_sessions_use_case(&crate::ListSessionsInput::default())?;
+        assert_eq!(contextual_result.data, contextual_sessions);
+        assert!(years_result.warnings.is_empty());
+        assert!(explicit_result.partial_errors.is_empty());
+        assert!(contextual_result.suggestions.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn operation_runner_emits_started_progress_and_completed_events()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::{ExecutionProgress, OperationEventKind, ProgressCallback};
+
+        let mut events = Vec::new();
+        let mut callback = |event| events.push(event);
+        let result = crate::run_with_events(
+            "operation-test",
+            Some("run-test".to_owned()),
+            &mut callback,
+            |progress: &mut ProgressCallback<'_>| {
+                progress(ExecutionProgress::percentage(42, "étape 1"));
+                Ok::<_, AppError>("résultat")
+            },
+        )?;
+
+        assert_eq!(result.data, "résultat");
+        assert_eq!(events.len(), 3);
+        assert!(matches!(&events[0].kind, OperationEventKind::Started));
+        assert!(matches!(
+            &events[1].kind,
+            OperationEventKind::Progress { percent: Some(42), .. }
+        ));
+        assert!(matches!(&events[2].kind, OperationEventKind::Completed));
+        assert!(events.iter().all(|event| event.operation_id == "operation-test"));
+        assert!(events.iter().all(|event| event.run_id.as_deref() == Some("run-test")));
+        Ok(())
+    }
+
+    #[test]
+    fn operation_runner_normalizes_errors_without_exposing_internal_details()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::OperationEventKind;
+
+        let mut events = Vec::new();
+        let mut callback = |event| events.push(event);
+        let result = crate::run_with_events(
+            "operation-failure",
+            None,
+            &mut callback,
+            |_progress| {
+                Err::<(), AppError>(AppError::Core(CoreError::Conflict(
+                    "secret-path-or-provider-token".to_owned(),
+                )))
+            },
+        );
+
+        let failure = result.err().ok_or_else(|| {
+            std::io::Error::other("un échec était attendu")
+        })?;
+        assert_eq!(failure.code, "core_error");
+        assert!(!failure.message.contains("secret-path-or-provider-token"));
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            &events[1].kind,
+            OperationEventKind::Error { message }
+                if message.contains("core_error")
+                    && !message.contains("secret-path-or-provider-token")
+        ));
         Ok(())
     }

@@ -21,6 +21,15 @@ impl NemoApp {
         Ok(self.repository.create_question_draft(course.id, &payload)?)
     }
 
+    /// Cas d'usage typé de création d'une question brouillon.
+    pub fn create_question_draft_use_case(
+        &self,
+        input: &crate::CreateQuestionDraftInput,
+    ) -> Result<ApplicationResult<(QuizQuestion, QuestionVersion)>, AppError> {
+        self.create_question_draft(input.payload.clone(), input.course_reference.as_deref())
+            .map(ApplicationResult::ok)
+    }
+
     /// Génère une question au plus par concept approuvé, uniquement depuis les
     /// preuves du digest et les topics acceptés pour sa séance.
     pub fn generate_question_drafts_for_digest(
@@ -495,6 +504,19 @@ impl NemoApp {
             .collect()
     }
 
+    /// Cas d'usage typé de consultation de la banque de questions.
+    pub fn list_questions_use_case(
+        &self,
+        input: &crate::ListQuestionsInput,
+    ) -> Result<ApplicationResult<Vec<QuestionListEntry>>, AppError> {
+        self.list_questions(
+            input.course_reference.as_deref(),
+            input.state,
+            input.limit,
+        )
+        .map(ApplicationResult::ok)
+    }
+
     /// Compare les formulations de questions du cours sans supprimer ni fusionner les ressources.
     pub fn compare_question_formulations(
         &self,
@@ -557,6 +579,19 @@ impl NemoApp {
         Ok(self.repository.create_question_revision(question.id, &payload)?)
     }
 
+    /// Cas d'usage typé de création d'une nouvelle version brouillon.
+    pub fn revise_question_use_case(
+        &self,
+        input: &crate::ReviseQuestionInput,
+    ) -> Result<ApplicationResult<QuestionVersion>, AppError> {
+        self.revise_question(
+            &input.question_reference,
+            input.payload.clone(),
+            input.course_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
     /// Archive une question et toutes ses versions sans effacer son historique.
     pub fn archive_question(
         &self,
@@ -566,6 +601,18 @@ impl NemoApp {
         let course = self.resolve_course_for_context(course_reference)?;
         let question = self.resolve_question_for_course(course.id, reference)?;
         Ok(self.repository.archive_question(question.id)?)
+    }
+
+    /// Cas d'usage typé d'archivage d'une question sans suppression d'historique.
+    pub fn archive_question_use_case(
+        &self,
+        input: &crate::ArchiveQuestionInput,
+    ) -> Result<ApplicationResult<QuizQuestion>, AppError> {
+        self.archive_question(
+            &input.question_reference,
+            input.course_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
     }
 
     /// Liste les versions immuables d'une question.

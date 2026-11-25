@@ -30,6 +30,41 @@ Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, ma
 
 Les interfaces CLI utilisent `nemo-app` pour les opérations académiques, les lectures enrichies et les ressources audio. Le contexte actif est distinct des defaults configurés : `nemo use set` modifie uniquement le contexte courant, tandis que `nemo config defaults` modifie les préférences persistées. `nemo discover` est généré depuis les définitions Clap réelles du binaire et ne maintient pas une liste manuelle de commande.
 
+## Contrat applicatif commun (phase 5, première tranche)
+
+Les cas d'usage peuvent progressivement exposer une entrée sérialisable et un résultat
+`nemo_core::ApplicationResult<T>`, sans retirer immédiatement les méthodes historiques.
+`ListCoursesInput`, `ListYearsInput`, `ListSessionsInput`, `ListTopicsInput`,
+`ListTopicSuggestionsInput`, `ListQuestionsInput`, `ListQuizSessionsInput`,
+`LoadDigestReviewInput` et `DiffDigestRunsInput` exposent des entrées sérialisables
+strictes. Les cas d'usage de lecture correspondants retournent `ApplicationResult<T>` ;
+la CLI consomme ces cas
+d'usage mais ne sérialise que `data` afin de préserver le format de sortie existant.
+Les listes de topics, suggestions, questions et sessions de quiz ainsi que la lecture et
+la comparaison des revues Digest suivent maintenant le même contrat.
+Les tests comparent les résultats typés aux méthodes historiques, y compris la résolution
+des séances depuis le contexte actif. Les méthodes historiques restent disponibles pendant
+la migration progressive des autres commandes.
+
+L'incrément 5.4 ajoute des entrées typées pour les mutations désormais pilotées depuis
+la CLI : décision d'acceptation/rejet d'une suggestion de topic, création/révision/
+archivage d'une question, décision de revue d'un élément Digest et correction versionnée
+de cet élément. Chaque façade renvoie `ApplicationResult<T>` et délègue à la méthode
+historique correspondante ; les règles de validation, transactions et artefacts ne sont
+pas dupliqués. Les entrées sont strictes à la désérialisation et distinguent les actions
+au moyen d'énumérations sérialisables plutôt que de chaînes libres.
+
+`nemo_app::run_with_events` adapte les callbacks `ExecutionProgress` vers un flux
+`OperationEvent` indépendant du terminal. Les erreurs internes `AppError` peuvent être
+converties en `ApplicationFailure` avec un code stable et un message générique ; les
+messages détaillés restent disponibles à l'adaptateur natif et ne sont pas recopiés dans
+les événements destinés aux interfaces. Les réponses d'interaction sont désérialisables
+et `InteractionRequest::accepts_action` vérifie l'identifiant, le type et les choix permis.
+
+Cette étape établit le contrat, mais ne signifie pas que toutes les commandes utilisent
+déjà `ApplicationResult` ou `OperationEvent`. La migration des autres cas d'usage est
+incrémentale et doit conserver la compatibilité CLI jusqu'à la finalisation des renderers.
+
 ## Fondations applicatives ajoutées
 
 - `nemo-core::application` porte les résultats applicatifs structurés, suggestions de commandes, événements d'opération et actions utilisateur typées.
