@@ -198,6 +198,33 @@ pub(crate) fn validate_default_value(key: &str, value: &str, registry: &Provider
                 "digest.model est obsolète : renseigne le modèle directement dans `nemo config providers add` ; chaque modèle doit partager son profil avec ses propres capacités et ratios"
             );
         }
+        "digest.detail_level" => {
+            if !matches!(value, "concise" | "standard" | "detailed") {
+                bail!("digest.detail_level doit valoir concise, standard ou detailed");
+            }
+        }
+        "question_generation.max_questions" => {
+            let count = value
+                .parse::<usize>()
+                .context("question_generation.max_questions doit être un entier")?;
+            if !(1..=500).contains(&count) {
+                bail!("question_generation.max_questions doit être compris entre 1 et 500");
+            }
+        }
+        "quiz.count" => {
+            let count = value.parse::<usize>().context("quiz.count doit être un entier")?;
+            if !(1..=100).contains(&count) {
+                bail!("quiz.count doit être compris entre 1 et 100");
+            }
+        }
+        "quiz.repeat_after_days" => {
+            let days = value
+                .parse::<u32>()
+                .context("quiz.repeat_after_days doit être un entier")?;
+            if days > 365 {
+                bail!("quiz.repeat_after_days doit être compris entre 0 et 365");
+            }
+        }
         "transcription.model" => {
             if value.trim().is_empty() || value.chars().any(char::is_control) {
                 bail!("la référence de modèle est invalide");
@@ -285,11 +312,89 @@ pub(crate) fn resolve_boolean_option(
 }
 
 pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
+    if matches!(command, DefaultsCommand::List) {
+        let registry = load_provider_registry(&provider_config_path()?)?;
+        let provider_ids = registry
+            .providers
+            .iter()
+            .map(|profile| profile.id.as_str())
+            .collect::<Vec<_>>();
+        let fields = serde_json::json!([
+            {"key":"vault.path","type":"chemin","accepted":"chemin absolu"},
+            {"key":"digest.provider","type":"identifiant","accepted":provider_ids,"constraint":"ID d'un profil configuré"},
+            {"key":"digest.detail_level","type":"enum","accepted":["concise","standard","detailed"]},
+            {"key":"digest.temperature","type":"nombre","accepted":"nombre fini entre 0 et 2"},
+            {"key":"digest.timeout_seconds","type":"entier","accepted":"1 à 600"},
+            {"key":"question_generation.max_questions","type":"entier","accepted":"1 à 500"},
+            {"key":"quiz.count","type":"entier","accepted":"1 à 100"},
+            {"key":"quiz.repeat_after_days","type":"entier","accepted":"0 à 365"},
+            {"key":"transcription.model","type":"texte","accepted":"référence non vide sans caractère de contrôle"},
+            {"key":"transcription.language","type":"code de langue","accepted":"auto ou code alphanumérique de 2 à 16 caractères avec tirets"},
+            {"key":"transcription.threads","type":"entier","accepted":"1 à 64"},
+            {"key":"extract.ocr","type":"booléen","accepted":["true","false"]},
+            {"key":"extract.ocr_languages","type":"enum","accepted":["fra","eng","fra+eng"]},
+            {"key":"digest.model","type":"obsolète","accepted":"non modifiable ; configurer le modèle dans le profil fournisseur"},
+            {"key":"digest.max_output_tokens","type":"obsolète","accepted":"non modifiable ; configurer les capacités dans le profil fournisseur"}
+        ]);
+        if json {
+            emit(true, &fields)?;
+        } else {
+            let rows = fields
+                .as_array()
+                .context("catalogue des defaults invalide")?
+                .iter()
+                .map(|field| {
+                    let accepted = field
+                        .get("accepted")
+                        .context("valeur acceptée absente")?;
+                    let accepted = match accepted {
+                        serde_json::Value::Array(values) => values
+                            .iter()
+                            .map(|value| {
+                                value
+                                    .as_str()
+                                    .map_or_else(|| value.to_string(), str::to_owned)
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        serde_json::Value::String(value) => value.clone(),
+                        value => value.to_string(),
+                    };
+                    let constraint = field
+                        .get("constraint")
+                        .and_then(serde_json::Value::as_str)
+                        .map_or_else(String::new, |value| format!(" ({value})"));
+                    let key = field
+                        .get("key")
+                        .and_then(serde_json::Value::as_str)
+                        .context("clé de default absente")?;
+                    let value_type = field
+                        .get("type")
+                        .and_then(serde_json::Value::as_str)
+                        .context("type de default absent")?;
+                    Ok(vec![
+                        key.to_owned(),
+                        value_type.to_owned(),
+                        format!("{accepted}{constraint}"),
+                    ])
+                })
+                .collect::<Result<Vec<_>>>()?;
+            print!("{}", pretty::heading("Defaults configurables"));
+            for row in rows {
+                print!(
+                    "{}",
+                    pretty::label_value(&format!("{} · {}", row[0], row[1]), &row[2])
+                );
+            }
+        }
+        return Ok(());
+    }
     let defaults_path = defaults_config_path()?;
     let providers_path = provider_config_path()?;
     let registry = load_provider_registry(&providers_path)?;
     let mut defaults = load_defaults(&defaults_path)?;
     match command {
+        DefaultsCommand::List => bail!("la liste des defaults n'a pas été traitée"),
         DefaultsCommand::Show => {
             let digest_detail_level = effective_default_value(&defaults, "digest.detail_level")?;
             let question_generation_max_questions =

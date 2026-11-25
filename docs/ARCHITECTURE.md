@@ -28,7 +28,7 @@ nemo-cli ───────▶ nemo-app ───────▶ nemo-core �
 
 Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, mais les opérations métier s'appuient sur les ports de `nemo-core`. Les crates `nemo-media`, `nemo-asr`, `nemo-docs`, `nemo-llm`, `nemo-export` et `nemo-web` portent les intégrations spécialisées livrées : capture/traitement audio, transcription locale, extraction/OCR, fournisseurs IA, export Typst/PDF et quiz web. Le débruitage dédié et les autres intégrations non présentes restent hors du périmètre livré.
 
-Les interfaces CLI utilisent `nemo-app` pour les opérations académiques, les lectures enrichies et les ressources audio. Le contexte actif est distinct des defaults configurés : `nemo use set` modifie uniquement le contexte courant, tandis que `nemo config defaults` modifie les préférences persistées. `nemo discover` est généré depuis les définitions Clap réelles du binaire et ne maintient pas une liste manuelle de commande.
+Les interfaces CLI utilisent `nemo-app` pour les opérations académiques, les lectures enrichies et les ressources audio. Le contexte actif est distinct des defaults configurés : `nemo context set` modifie uniquement le contexte courant, tandis que `nemo config defaults` modifie les préférences persistées. `nemo discover` est généré depuis les définitions Clap réelles du binaire et ne maintient pas une liste manuelle de commande.
 
 ## Contrat applicatif commun (phase 5, première tranche)
 

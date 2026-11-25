@@ -48,9 +48,7 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: SessionCommand,
     },
-    /// Sélectionne une année, un cours ou une séance courante.
-    Use(UseArgs),
-    /// Affiche ou efface le contexte académique courant.
+    /// Consulte et gère le contexte académique courant.
     Context {
         #[command(subcommand)]
         command: ContextCommand,
@@ -123,8 +121,14 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: TranscriptCommand,
     },
-    /// Affiche le catalogue PDF ou compile un document.
-    Build(PdfBuildArgs),
+    /// Compile un document PDF ou consulte le catalogue de construction.
+    #[command(subcommand_precedence_over_arg = true)]
+    Build {
+        #[command(subcommand)]
+        command: Option<PdfBuildCommand>,
+        #[command(flatten)]
+        args: PdfBuildArgs,
+    },
     /// Gère les thèmes PDF Typst.
     Pdf {
         #[command(subcommand)]
@@ -146,14 +150,15 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    /// Ouvre un fichier avec l'application système associée.
-    Open { path: PathBuf },
+    /// Ouvre une ressource Nemo par identifiant ou un chemin (syntaxe historique).
+    Open {
+        /// Identifiant court/complet d'une ressource Nemo ou chemin existant.
+        target: String,
+    },
     /// Diagnostique l'environnement et le vault.
     Doctor(DoctorArgs),
     /// Vue locale de la journée.
     Today,
-    /// Affiche le contexte courant et son état.
-    Status(StatusArgs),
 }
 
 #[derive(Debug, Args)]
@@ -376,9 +381,6 @@ pub(crate) struct ExtractArgs {
 pub(crate) struct PdfBuildArgs {
     /// Référence d'une séance ; sinon contexte courant ou séance unique du contexte.
     pub(crate) session: Option<String>,
-    /// Référence d'un cours, requise avec --list-builds.
-    #[arg(long, requires = "list_builds")]
-    pub(crate) course: Option<String>,
     /// Format demandé : pdf pour compiler, typst pour écrire la source.
     #[arg(long, value_enum, default_value = nemo_config::defaults().cli.pdf_build_format.as_str())]
     pub(crate) format: PdfBuildFormat,
@@ -394,12 +396,6 @@ pub(crate) struct PdfBuildArgs {
     /// Variante de contenu à sélectionner sans modifier le contenu canonique.
     #[arg(long, value_enum, default_value = nemo_config::defaults().cli.pdf_detail_level.as_str())]
     pub(crate) detail_level: PdfBuildDetailLevel,
-    /// Affiche le catalogue dynamique sans lancer de rendu.
-    #[arg(long)]
-    pub(crate) list_elements: bool,
-    /// Liste les fichiers déjà construits et enregistrés pour un cours.
-    #[arg(long)]
-    pub(crate) list_builds: bool,
     /// Ouvre le fichier produit avec l'application système associée.
     #[arg(long)]
     pub(crate) open: bool,
@@ -412,6 +408,33 @@ pub(crate) struct PdfBuildArgs {
     /// Charge un thème TOML local sans template personnalisé.
     #[arg(long, requires = "format", conflicts_with = "theme")]
     pub(crate) theme_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum PdfBuildCommand {
+    /// Liste les fichiers déjà construits et enregistrés pour un cours.
+    ListBuilds {
+        /// Référence du cours à inspecter.
+        #[arg(long)]
+        course: String,
+    },
+    /// Affiche le catalogue PDF d'une séance sans lancer de rendu.
+    ListElements {
+        /// Référence d'une séance ; sinon contexte courant ou séance unique du contexte.
+        session: Option<String>,
+        /// Profil pédagogique utilisé pour présenter la sélection.
+        #[arg(long, value_enum)]
+        profile: Option<PdfBuildProfile>,
+        /// Catégories à inclure à la place du profil.
+        #[arg(long, conflicts_with = "exclude")]
+        include: Option<String>,
+        /// Catégories à retirer du profil.
+        #[arg(long, conflicts_with = "include")]
+        exclude: Option<String>,
+        /// Variante de contenu à sélectionner sans modifier le contenu canonique.
+        #[arg(long, value_enum)]
+        detail_level: Option<PdfBuildDetailLevel>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -804,7 +827,7 @@ pub(crate) enum TopicsCommand {
 pub(crate) enum QuestionsCommand {
     /// Génère des questions brouillon depuis les éléments approuvés d'un digest.
     Generate(QuestionGenerateArgs),
-    /// Crée une question en brouillon depuis un fichier JSON validé.
+    /// Crée une question en brouillon depuis un fichier JSON validé ou affiche un exemple.
     New(QuestionCreateArgs),
     /// Liste les questions du cours courant ou de --course.
     List(QuestionListArgs),
@@ -827,7 +850,7 @@ pub(crate) enum QuestionsCommand {
         #[arg(long)]
         course: Option<String>,
     },
-    /// Crée une nouvelle version brouillon sans modifier l'historique.
+    /// Crée une nouvelle version brouillon ou affiche un exemple de fichier.
     Revise(QuestionReviseArgs),
     /// Archive une question et toutes ses versions sans les supprimer.
     Archive {
@@ -922,9 +945,12 @@ pub(crate) struct StatsArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct QuestionCreateArgs {
-    /// Fichier JSON UTF-8 décrivant le contenu de la question.
+    /// Fichier JSON UTF-8 décrivant le contenu de la question (requis sauf avec --example).
+    #[arg(long, required_unless_present = "example")]
+    pub(crate) input: Option<PathBuf>,
+    /// Affiche des exemples valides pour chaque type de question.
     #[arg(long)]
-    pub(crate) input: PathBuf,
+    pub(crate) example: bool,
     /// Cours propriétaire ; à défaut, cours courant ou cours unique du contexte.
     #[arg(long)]
     pub(crate) course: Option<String>,
@@ -951,11 +977,15 @@ pub(crate) struct QuestionGenerateArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct QuestionReviseArgs {
-    /// Référence de la question dont une nouvelle version doit être créée.
-    pub(crate) reference: String,
-    /// Fichier JSON UTF-8 contenant le nouveau contenu complet.
+    /// Référence de la question (requise sauf avec --example).
+    #[arg(required_unless_present = "example")]
+    pub(crate) reference: Option<String>,
+    /// Fichier JSON UTF-8 contenant le nouveau contenu complet (requis sauf avec --example).
+    #[arg(long, required_unless_present = "example")]
+    pub(crate) input: Option<PathBuf>,
+    /// Affiche des exemples valides pour chaque type de question.
     #[arg(long)]
-    pub(crate) input: PathBuf,
+    pub(crate) example: bool,
     /// Cours propriétaire ; à défaut, cours courant ou cours unique du contexte.
     #[arg(long)]
     pub(crate) course: Option<String>,
@@ -1114,6 +1144,8 @@ pub(crate) enum ConfigCommand {
 pub(crate) enum DefaultsCommand {
     /// Affiche les valeurs configurées et le fournisseur effectif (ou l'ambiguïté).
     Show,
+    /// Liste les clés prises en charge, leurs types et leurs contraintes.
+    List,
     /// Définit un default ; pour digest.provider, VALUE est un identifiant de profil.
     Set { key: String, value: String },
     /// Efface un default ; sans clé, efface toute la table.
@@ -1122,35 +1154,25 @@ pub(crate) enum DefaultsCommand {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum ContextCommand {
-    /// Affiche l'année, le cours et la séance actuellement sélectionnés.
-    Show,
+    /// Affiche le contexte courant et l'état de la journée.
+    Show(StatusArgs),
+    /// Sélectionne un cours ou une séance par référence.
+    Use { reference: String },
+    /// Configure une ou plusieurs dimensions du contexte actif.
+    Set(ContextSetArgs),
     /// Efface le contexte actif sans supprimer l'historique des sélections récentes.
     Clear,
 }
 
 #[derive(Debug, Args)]
-pub(crate) struct UseArgs {
-    /// Référence historique acceptée directement : nemo use <référence>.
-    #[arg(value_name = "RÉFÉRENCE")]
-    pub(crate) reference: Option<String>,
-    #[command(subcommand)]
-    pub(crate) command: Option<UseCommand>,
-}
-
-#[derive(Debug, Subcommand)]
-pub(crate) enum UseCommand {
-    /// Configure une ou plusieurs dimensions du contexte actif.
-    Set(UseSetArgs),
-    /// Efface le contexte actif.
-    Clear,
-}
-
-#[derive(Debug, Args)]
-pub(crate) struct UseSetArgs {
+pub(crate) struct ContextSetArgs {
+    /// Année académique à sélectionner.
     #[arg(long)]
     pub(crate) year: Option<String>,
+    /// Cours à sélectionner.
     #[arg(long)]
     pub(crate) course: Option<String>,
+    /// Séance à sélectionner.
     #[arg(long)]
     pub(crate) session: Option<String>,
 }
@@ -1435,6 +1457,20 @@ pub(crate) struct IngestRecordArgs {
 }
 
 #[derive(Debug, Args)]
+pub(crate) struct IngestRecordCommandArgs {
+    #[command(subcommand)]
+    pub(crate) command: Option<IngestRecordCommand>,
+    #[command(flatten)]
+    pub(crate) args: IngestRecordArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum IngestRecordCommand {
+    /// Liste les périphériques d'entrée audio locaux.
+    Devices,
+}
+
+#[derive(Debug, Args)]
 pub(crate) struct IngestRecoverArgs {
     /// Filtre les captures sur une séance.
     #[arg(long, value_name = "SESSION")]
@@ -1449,7 +1485,7 @@ pub(crate) enum IngestCommand {
     /// Importe un fichier et calcule signature, SHA-256 et taille.
     Add(IngestAddArgs),
     /// Enregistre le microphone dans une séance avec contrôles interactifs p/r/s.
-    Record(IngestRecordArgs),
+    Record(IngestRecordCommandArgs),
     /// Liste les captures récupérables ; l'import nécessite une sélection explicite.
     Recover(IngestRecoverArgs),
     /// Supprime une capture récupérable encore présente en staging.

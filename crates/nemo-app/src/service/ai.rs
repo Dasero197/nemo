@@ -30,6 +30,16 @@ impl NemoApp {
         store.persist_raw_response(operation_id, raw_response, provider, model)
     }
 
+    pub fn start_ai_operation_attempt(
+        &self,
+        operation_id: &str,
+        provider: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<AiOperationRecord, AppError> {
+        let mut store = AiOperationStore::open(&self.vault);
+        store.start_attempt(operation_id, provider, model)
+    }
+
     pub fn inspect_ai_operation(
         &self,
         operation_id: &str,
@@ -91,8 +101,25 @@ impl NemoApp {
         &self,
         operation_id: &str,
     ) -> Result<AiOperationInspection, AppError> {
-        let mut store = AiOperationStore::open(&self.vault);
-        store.retry_local(operation_id)
+        let inspection = self.inspect_ai_operation(operation_id)?;
+        match inspection.record.operation_type.as_str() {
+            "question_drafts" => self.retry_question_draft_operation(operation_id),
+            "topic_suggestions" => self.retry_topic_suggestion_operation(operation_id),
+            "digest_single_shot" => self.retry_digest_single_shot_operation(operation_id),
+            operation_type
+                if operation_type.starts_with("digest_map:")
+                    || operation_type.starts_with("digest_reduce:") =>
+            {
+                Err(CoreError::Conflict(
+                    "la revalidation locale d'une unité Map/Reduce doit être effectuée par son pipeline Digest".to_owned(),
+                )
+                .into())
+            }
+            operation_type => Err(CoreError::Conflict(format!(
+                "la reprise locale avec validation métier n'est pas prise en charge pour `{operation_type}`"
+            ))
+            .into()),
+        }
     }
 
     pub fn inspect_digest_plan(

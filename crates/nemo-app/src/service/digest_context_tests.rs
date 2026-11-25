@@ -1062,6 +1062,15 @@
 
         assert_eq!(outcome.review_state, "needs_review");
         assert!(outcome.item_count > 1);
+        let ai_operations = app
+            .list_ai_operations()?
+            .into_iter()
+            .filter(|operation| operation.run_id.as_deref() == Some(outcome.run_id.as_str()))
+            .collect::<Vec<_>>();
+        assert!(!ai_operations.is_empty());
+        assert!(ai_operations.iter().all(|operation| {
+            operation.state == crate::AiOperationState::Completed
+        }));
         let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(
             app.vault().resolve_relative(&outcome.manifest_path)?,
         )?)?;
@@ -1176,6 +1185,15 @@
             "le grand document doit être réparti en plusieurs unités, obtenu {map_unit_count}"
         );
         assert!(manifest["reduce_level_count"].as_u64().is_some_and(|count| count >= 1));
+        let ai_operations = app
+            .list_ai_operations()?
+            .into_iter()
+            .filter(|operation| operation.run_id.as_deref() == Some(outcome.run_id.as_str()))
+            .collect::<Vec<_>>();
+        assert!(ai_operations.len() >= usize::try_from(map_unit_count).unwrap_or(usize::MAX));
+        assert!(ai_operations.iter().all(|operation| {
+            operation.state == crate::AiOperationState::Completed
+        }));
 
         let pipeline_relative = PathBuf::from(".nemo/digests/runs")
             .join(&outcome.session_id)
@@ -1501,6 +1519,21 @@
         );
         assert_eq!(first.review_state, "needs_review");
         assert_eq!(first.item_count, 1);
+        let ai_operations = app
+            .list_ai_operations()?
+            .into_iter()
+            .filter(|operation| operation.run_id.as_deref() == Some(first.run_id.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(ai_operations.len(), 1);
+        let ai_operation = app.inspect_ai_operation(&ai_operations[0].operation_id)?;
+        assert_eq!(
+            ai_operation.record.operation_type,
+            "digest_single_shot"
+        );
+        assert_eq!(ai_operation.record.state, crate::AiOperationState::Completed);
+        assert!(ai_operation.raw_response.is_some());
+        assert!(ai_operation.parsed_result.is_some());
+        assert!(ai_operation.validated_result.is_some());
         for path in [
             &first.digest_path,
             &first.raw_response_path,
@@ -2072,7 +2105,7 @@
         let session = app.create_session(&course.id.short_ref(), None, None)?;
         let source_path = directory.path().join("support.txt");
         std::fs::write(&source_path, "Source présente.")?;
-        app.ingest_add(
+        let material = app.ingest_add(
             &source_path,
             "professor_material",
             Some(&course.id.short_ref()),
@@ -2114,9 +2147,42 @@
         assert_eq!(failed_jobs.len(), 1);
         let details = app.show_processing_job(&failed_jobs[0].id.short_ref())?;
         assert_eq!(details.runs.len(), 1);
+        let run_id = details.runs[0].id.to_string();
+        let ai_operation = app
+            .list_ai_operations()?
+            .into_iter()
+            .find(|operation| operation.run_id.as_deref() == Some(run_id.as_str()))
+            .ok_or("single-shot AI operation not found")?;
+        let corrected_digest = serde_json::json!({
+            "schema_version": 2,
+            "items": [{
+                "id": "source-summary",
+                "kind": "summary",
+                "content": "La source présente un élément à réviser.",
+                "review_state": "needs_review",
+                "topic_ids": [],
+                "evidence": [{
+                    "resource_id": material.material.id.to_string(),
+                    "session_id": session.id.to_string(),
+                    "quote_or_excerpt": "Source présente."
+                }],
+                "latex": null,
+                "explanation": null,
+                "purposes": ["understand", "revise"],
+                "importance": "essential",
+                "presentation": {
+                    "compact": "Un élément à réviser.",
+                    "detailed": null
+                }
+            }]
+        });
+        app.correct_ai_operation(&ai_operation.operation_id, &corrected_digest)?;
+        let revalidated = app.retry_ai_operation_locally(&ai_operation.operation_id)?;
+        assert_eq!(revalidated.record.state, crate::AiOperationState::Completed);
+        assert!(revalidated.validated_result.is_some());
         let run_directory = std::path::PathBuf::from(".nemo/digests/runs")
             .join(session.id.to_string())
-            .join(format!("run-{}", details.runs[0].id));
+            .join(format!("run-{run_id}"));
         assert!(app.vault().resolve_relative(run_directory.join("raw-response.json"))?.is_file());
         assert!(app.vault().resolve_relative(run_directory.join("manifest.json"))?.is_file());
         assert!(!app.vault().resolve_relative(run_directory.join("digest.json"))?.exists());
@@ -2284,7 +2350,7 @@
             }]
         })
         .to_string();
-        let provider = StaticDigestProvider { output: first_output };
+        let provider = StaticDigestProvider { output: first_output.clone() };
         let mut profile = ProviderProfile::new(
             "topic-review-compatible".to_owned(),
             ProviderKind::OpenAiCompatible,
@@ -2298,10 +2364,53 @@
             app.suggest_topics_for_session(&session.id.short_ref(), &profile, &provider)?;
         assert_eq!(outcome.suggestion_count, 1);
         assert_eq!(outcome.validation_state, "valid");
+        let ai_operations = app.list_ai_operations()?;
+        assert_eq!(ai_operations.len(), 1);
+        let ai_operation = app.inspect_ai_operation(&ai_operations[0].operation_id)?;
+        assert_eq!(ai_operation.record.run_id.as_deref(), Some(outcome.run_id.as_str()));
+        assert_eq!(ai_operation.record.state, crate::AiOperationState::Completed);
+        assert!(ai_operation.raw_response.is_some());
+        assert!(ai_operation.parsed_result.is_some());
+        assert!(ai_operation.validated_result.is_some());
         assert!(app.vault().resolve_relative(&outcome.input_manifest_path)?.is_file());
         assert!(app.vault().resolve_relative(&outcome.output_path)?.is_file());
         assert!(app.vault().resolve_relative(&outcome.raw_response_path)?.is_file());
         assert!(app.vault().resolve_relative(&outcome.manifest_path)?.is_file());
+        let local_operation = app.create_ai_operation(
+            "topic_suggestions",
+            Some(&outcome.run_id),
+            Some("test-provider"),
+            Some("test-model"),
+        )?;
+        app.mark_ai_operation_state(
+            &local_operation.operation_id,
+            crate::AiOperationState::Preparing,
+        )?;
+        app.mark_ai_operation_state(
+            &local_operation.operation_id,
+            crate::AiOperationState::Generating,
+        )?;
+        app.start_ai_operation_attempt(
+            &local_operation.operation_id,
+            Some("test-provider"),
+            Some("test-model"),
+        )?;
+        app.persist_ai_raw_response(
+            &local_operation.operation_id,
+            &serde_json::to_vec(&serde_json::json!({"output_text": first_output}))?,
+            Some("test-provider"),
+            Some("test-model"),
+        )?;
+        let locally_revalidated = app.retry_ai_operation_locally(&local_operation.operation_id)?;
+        assert_eq!(locally_revalidated.record.state, crate::AiOperationState::Completed);
+        assert_eq!(
+            locally_revalidated
+                .validated_result
+                .as_ref()
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
         assert_eq!(app.current_context()?, context_before);
         // Une génération ne crée ni topic canonique ni association avant décision humaine.
         assert!(app.list_topics(Some(&course.id.short_ref()))?.is_empty());

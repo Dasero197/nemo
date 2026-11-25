@@ -1121,6 +1121,12 @@ fn question_drafts_and_versions_are_persisted_immutably()
     assert_eq!(store.get_question(question.id)?.as_ref(), Some(&question));
     assert_eq!(store.get_question_version(first_version.id)?.as_ref(), Some(&first_version));
     assert_eq!(store.list_questions(Some(course.id), Some(QuestionState::Draft), 20)?.len(), 1);
+    store.create_question_draft(course.id, &payload)?;
+    let first_page = store.list_questions_page(Some(course.id), None, 0, 1)?;
+    let second_page = store.list_questions_page(Some(course.id), None, 1, 1)?;
+    assert_eq!(first_page.len(), 1);
+    assert_eq!(second_page.len(), 1);
+    assert_ne!(first_page[0].id, second_page[0].id);
     assert_eq!(store.list_question_versions(question.id)?.len(), 1);
 
     let connection = rusqlite::Connection::open(store.path())?;

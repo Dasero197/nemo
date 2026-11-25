@@ -31,12 +31,14 @@ pub(super) fn run() -> Result<ExitCode> {
                 print_discovery_pretty(&discovery);
             }
         }
-        Command::Open { path } => {
+        Command::Open { target } => {
+            let (path, resource_id) = resolve_open_target(&target, vault_path.as_deref())?;
             let opened_path = open_in_system_app(&path)?;
             emit(
                 cli.json,
                 &serde_json::json!({
                     "status": "opened",
+                    "resource": resource_id,
                     "path": opened_path.display().to_string(),
                 }),
             )?;
@@ -207,6 +209,18 @@ pub(super) fn run() -> Result<ExitCode> {
                 anyhow::bail!("doctor a détecté au moins une erreur bloquante");
             }
         }
+        Command::Questions { command: QuestionsCommand::New(args) } if args.example => {
+            if args.input.is_some() || args.course.is_some() {
+                bail!("--example ne s'utilise pas avec --input ou --course");
+            }
+            println!("{}", serde_json::to_string_pretty(&question_input_examples())?);
+        }
+        Command::Questions { command: QuestionsCommand::Revise(args) } if args.example => {
+            if args.input.is_some() || args.reference.is_some() || args.course.is_some() {
+                bail!("--example ne s'utilise pas avec une référence, --input ou --course");
+            }
+            println!("{}", serde_json::to_string_pretty(&question_input_examples())?);
+        }
         Command::Config { command: ConfigCommand::Providers { command } } => {
             run_provider_config(command, cli.json)?;
         }
@@ -312,7 +326,21 @@ pub(super) fn run() -> Result<ExitCode> {
                         print_ingest_next_actions(&app, &result.material);
                     }
                 }
-                Command::Ingest { command: IngestCommand::Record(args) } => {
+                Command::Ingest { command: IngestCommand::Record(record) } => {
+                    let args = match record.command {
+                        Some(IngestRecordCommand::Devices) => {
+                            if record.args.session.is_some()
+                                || record.args.source.is_some()
+                                || record.args.device.is_some()
+                            {
+                                bail!("`ingest record devices` ne prend pas les options de capture");
+                            }
+                            let devices = app.list_audio_input_devices()?;
+                            emit(cli.json, &devices)?;
+                            return Ok(ExitCode::SUCCESS);
+                        }
+                        None => record.args,
+                    };
                     if cli.json
                         || cli.no_interactive
                         || !io::stdin().is_terminal()
@@ -702,20 +730,21 @@ pub(super) fn run() -> Result<ExitCode> {
                         )?;
                     }
                 },
-                Command::Use(args) => match args.command {
-                    Some(UseCommand::Clear) => {
+                Command::Context { command } => match command {
+                    ContextCommand::Clear => {
                         app.clear_current_context()?;
                         emit(
                             cli.json,
                             &serde_json::json!({
                                 "status":"cleared",
+                                "history_preserved": true,
                                 "context":app.current_context()?,
                             }),
                         )?;
                     }
-                    Some(UseCommand::Set(set)) => {
+                    ContextCommand::Set(set) => {
                         if set.year.is_none() && set.course.is_none() && set.session.is_none() {
-                            bail!("nemo use set exige au moins --year, --course ou --session");
+                            bail!("nemo context set exige au moins --year, --course ou --session");
                         }
                         if let Some(reference) = set.year.as_deref() {
                             app.use_year(reference)?;
@@ -734,11 +763,8 @@ pub(super) fn run() -> Result<ExitCode> {
                             }),
                         )?;
                     }
-                    None => {
-                        let reference = args.reference.as_deref().context(
-                            "indique une référence ou utilise `nemo use set --year/--course/--session`",
-                        )?;
-                        let selected = app.use_reference(reference)?;
+                    ContextCommand::Use { reference } => {
+                        let selected = app.use_reference(&reference)?;
                         let result = match selected {
                             SelectedReference::Course(id) => {
                                 serde_json::json!({"type":"course", "id":id})
@@ -748,6 +774,42 @@ pub(super) fn run() -> Result<ExitCode> {
                             }
                         };
                         emit(cli.json, &result)?;
+                    }
+                    ContextCommand::Show(args) => {
+                        let today = app.today()?;
+                        let course_filter = args.course.is_some();
+                        let result = if let Some(reference) = args.course {
+                            let course = app.show_course(&reference)?;
+                            serde_json::json!({
+                                "date": today.date,
+                                "context": today.current_context,
+                                "active_year": today.active_year,
+                                "course": course
+                            })
+                        } else {
+                            serde_json::to_value(&today)?
+                        };
+                        if cli.json {
+                            emit(true, &result)?;
+                        } else if course_filter {
+                            emit(false, &result)?;
+                        } else {
+                            print!("{}", pretty::heading("Contexte courant"));
+                            print!("{}", pretty::label_value("Date", &today.date.to_string()));
+                            print!("{}", pretty::label_value(
+                                "Année",
+                                today.active_year.as_deref().unwrap_or("—"),
+                            ));
+                            print!("{}", pretty::label_value(
+                                "Cours",
+                                today.current_course.as_deref().unwrap_or("—"),
+                            ));
+                            print!("{}", pretty::label_value(
+                                "Séance",
+                                today.current_session.as_deref().unwrap_or("—"),
+                            ));
+                            println!("Utilise `nemo context use <référence>` pour changer le contexte ou `nemo context clear` pour l'effacer.");
+                        }
                     }
                 },
                 Command::Ai { command } => match command {
@@ -1061,58 +1123,74 @@ pub(super) fn run() -> Result<ExitCode> {
                         }
                     }
                 }
-                Command::Build(args) => {
-                    if args.list_builds {
-                        if args.session.is_some()
-                            || args.open
-                            || args.list_elements
-                            || args.output.is_some()
-                            || args.theme.is_some()
-                            || args.theme_file.is_some()
-                            || args.include.is_some()
-                            || args.exclude.is_some()
-                        {
-                            bail!(
-                                "--list-builds s'utilise seul, avec --course et éventuellement --json"
-                            );
+                Command::Build { command, mut args } => {
+                    let list_elements = match command {
+                        Some(PdfBuildCommand::ListBuilds { course }) => {
+                            if args.session.is_some()
+                                || args.open
+                                || args.output.is_some()
+                                || args.theme.is_some()
+                                || args.theme_file.is_some()
+                                || args.include.is_some()
+                                || args.exclude.is_some()
+                            {
+                                bail!(
+                                    "`build list-builds` n'accepte que --course et les options globales"
+                                );
+                            }
+                            let course = app.show_course(&course)?;
+                            let records = list_pdf_builds(&app, &course.id.to_string())?;
+                            if cli.json {
+                                let builds = records
+                                    .iter()
+                                    .map(|record| {
+                                        let mut value = serde_json::to_value(record)?;
+                                        value["available"] = serde_json::Value::Bool(
+                                            build_file_exists(&record.output_path)?,
+                                        );
+                                        value["open_command"] = serde_json::Value::String(
+                                            open_command(Path::new(&record.output_path)),
+                                        );
+                                        Ok(value)
+                                    })
+                                    .collect::<Result<Vec<_>>>()?;
+                                emit(
+                                    true,
+                                    &serde_json::json!({
+                                        "status": "builds_listed",
+                                        "course_id": course.id.to_string(),
+                                        "course_title": course.name,
+                                        "count": builds.len(),
+                                        "builds": builds,
+                                    }),
+                                )?;
+                            } else {
+                                print_pdf_builds(&course.name, &records)?;
+                            }
+                            return Ok(ExitCode::SUCCESS);
                         }
-                        let course_reference = args
-                            .course
-                            .as_deref()
-                            .context("--course est requis avec --list-builds")?;
-                        let course = app.show_course(course_reference)?;
-                        let records = list_pdf_builds(&app, &course.id.to_string())?;
-                        if cli.json {
-                            let builds = records
-                                .iter()
-                                .map(|record| {
-                                    let mut value = serde_json::to_value(record)?;
-                                    value["available"] = serde_json::Value::Bool(
-                                        build_file_exists(&record.output_path)?,
-                                    );
-                                    value["open_command"] = serde_json::Value::String(
-                                        open_command(Path::new(&record.output_path)),
-                                    );
-                                    Ok(value)
-                                })
-                                .collect::<Result<Vec<_>>>()?;
-                            emit(
-                                true,
-                                &serde_json::json!({
-                                    "status": "builds_listed",
-                                    "course_id": course.id.to_string(),
-                                    "course_title": course.name,
-                                    "count": builds.len(),
-                                    "builds": builds,
-                                }),
-                            )?;
-                        } else {
-                            print_pdf_builds(&course.name, &records)?;
+                        Some(PdfBuildCommand::ListElements {
+                            session,
+                            profile,
+                            include,
+                            exclude,
+                            detail_level,
+                        }) => {
+                            args.session = session;
+                            if let Some(profile) = profile {
+                                args.profile = profile;
+                            }
+                            args.include = include.or(args.include);
+                            args.exclude = exclude.or(args.exclude);
+                            if let Some(detail_level) = detail_level {
+                                args.detail_level = detail_level;
+                            }
+                            true
                         }
-                        return Ok(ExitCode::SUCCESS);
-                    }
-                    if args.open && args.list_elements {
-                        bail!("--open ne s'utilise pas avec --list-elements");
+                        None => false,
+                    };
+                    if args.open && list_elements {
+                        bail!("--open ne s'utilise pas avec `build list-elements`");
                     }
                     let options = SelectionOptions::parse(
                         args.profile.into(),
@@ -1131,14 +1209,14 @@ pub(super) fn run() -> Result<ExitCode> {
                     };
                     match args.format {
                         PdfBuildFormat::Pdf => {
-                            if args.list_elements {
+                            if list_elements {
                                 if args.output.is_some()
                                     || args.open
                                     || args.theme.is_some()
                                     || args.theme_file.is_some()
                                 {
                                     bail!(
-                                        "--output et les options de thème ne s'utilisent pas avec --list-elements"
+                                        "--output et les options de thème ne s'utilisent pas avec `build list-elements`"
                                     );
                                 }
                                 let catalog =
@@ -1283,8 +1361,8 @@ pub(super) fn run() -> Result<ExitCode> {
                             }
                         }
                         PdfBuildFormat::Typst => {
-                            if args.list_elements {
-                                bail!("--list-elements est réservé au format pdf");
+                            if list_elements {
+                                bail!("`build list-elements` est réservé au format pdf");
                             }
                             if args.theme.is_some() {
                                 bail!(
@@ -2639,7 +2717,8 @@ pub(super) fn run() -> Result<ExitCode> {
                         )?
                     }
                     QuestionsCommand::New(args) => {
-                        let payload = read_question_payload(&args.input)?;
+                        let input = args.input.as_deref().context("--input est requis")?;
+                        let payload = read_question_payload(input)?;
                         let (question, version) = app
                             .create_question_draft_use_case(&CreateQuestionDraftInput {
                                 payload,
@@ -2761,10 +2840,13 @@ pub(super) fn run() -> Result<ExitCode> {
                         }
                     }
                     QuestionsCommand::Revise(args) => {
-                        let payload = read_question_payload(&args.input)?;
+                        let reference =
+                            args.reference.as_deref().context("référence requise")?;
+                        let input = args.input.as_deref().context("--input est requis")?;
+                        let payload = read_question_payload(input)?;
                         let version = app
                             .revise_question_use_case(&ReviseQuestionInput {
-                                question_reference: args.reference,
+                                question_reference: reference.to_owned(),
                                 payload,
                                 course_reference: args.course,
                             })?
@@ -3339,94 +3421,6 @@ pub(super) fn run() -> Result<ExitCode> {
                     }
                 },
                 Command::Today => emit(cli.json, &app.today()?)?,
-                Command::Context { command: ContextCommand::Show } => {
-                    let today = app.today()?;
-                    if cli.json {
-                        emit(
-                            true,
-                            &serde_json::json!({
-                                "context": today.current_context,
-                                "active_year": today.active_year,
-                                "course": today.current_course,
-                                "session": today.current_session,
-                            }),
-                        )?;
-                    } else {
-                        print!("{}", pretty::heading("Contexte courant"));
-                        print!(
-                            "{}",
-                            pretty::label_value(
-                                "Année",
-                                &format!(
-                                    "{}{}",
-                                    today.active_year.as_deref().unwrap_or("—"),
-                                    today
-                                        .current_context
-                                        .academic_year_id
-                                        .map(|id| format!(" ({})", id.short_ref()))
-                                        .unwrap_or_default()
-                                ),
-                            )
-                        );
-                        print!(
-                            "{}",
-                            pretty::label_value(
-                                "Cours",
-                                &format!(
-                                    "{}{}",
-                                    today.current_course.as_deref().unwrap_or("—"),
-                                    today
-                                        .current_context
-                                        .course_id
-                                        .map(|id| format!(" ({})", id.short_ref()))
-                                        .unwrap_or_default()
-                                ),
-                            )
-                        );
-                        print!(
-                            "{}",
-                            pretty::label_value(
-                                "Séance",
-                                &format!(
-                                    "{}{}",
-                                    today.current_session.as_deref().unwrap_or("—"),
-                                    today
-                                        .current_context
-                                        .session_id
-                                        .map(|id| format!(" ({})", id.short_ref()))
-                                        .unwrap_or_default()
-                                ),
-                            )
-                        );
-                        println!(
-                            "Ce contexte sert à résoudre les prochaines commandes sans référence explicite."
-                        );
-                        println!(
-                            "Utilise `nemo use <ref>` pour le changer ou `nemo context clear` pour l'effacer (l'historique récent est conservé)."
-                        );
-                    }
-                }
-                Command::Context { command: ContextCommand::Clear } => {
-                    app.clear_current_context()?;
-                    emit(
-                        cli.json,
-                        &serde_json::json!({
-                            "status": "cleared",
-                            "history_preserved": true,
-                            "context": app.current_context()?,
-                        }),
-                    )?;
-                }
-                Command::Status(args) => {
-                    let today = app.today()?;
-                    let result = if let Some(reference) = args.course {
-                        let course = app.show_course(&reference)?;
-                        serde_json::json!({"date":today.date, "context":today.current_context, "active_year":today.active_year, "course":course})
-                    } else {
-                        serde_json::to_value(today)?
-                    };
-                    emit(cli.json, &result)?;
-                }
                 Command::Setup(_)
                 | Command::Init(_)
                 | Command::Open { .. }

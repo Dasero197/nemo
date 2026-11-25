@@ -31,6 +31,12 @@ Exemple (remplacer les UUID par ceux renvoyés par `nemo topics list` et `nemo d
 
 `correct_option_ids` ne fait volontairement pas partie du fichier d'entrée : Nemo le calcule depuis `options[].is_correct`, puis revalide les règles métier. Une preuve doit désigner soit une page PDF (`page_number`), soit un intervalle audio (`start_ms` + `end_ms`). Les identifiants dans le JSON sont des UUID complets afin d'éviter toute ambiguïté ; `--course` accepte une référence courte ou complète.
 
+Pour afficher des modèles complets sans créer de ressource, utilise
+`nemo questions new --example` ou `nemo questions revise --example`. Les deux
+commandes présentent un exemple par type (`single_choice`, `multi_select`,
+`true_false`), les valeurs fixes, les formes de preuves et les limites de champs.
+Remplace les UUID d'exemple par ceux de ton vault avant de soumettre le fichier.
+
 ## Commandes
 
 ```bash
@@ -45,6 +51,7 @@ nemo iter start questions --course <course-ref>
 
 # Créer une question v1 en brouillon
 nemo questions new --input question.json --course <course-ref>
+nemo questions new --example
 
 # Lister les questions du cours courant ou d'un cours explicite
 nemo questions list --course <course-ref> --state draft --limit 50
@@ -55,6 +62,7 @@ nemo questions versions <question-ref>
 
 # Corriger : crée une version suivante sans toucher aux versions précédentes
 nemo questions revise <question-ref> --input question-corrigee.json
+nemo questions revise --example
 
 # Archiver une question et toutes ses versions (confirmation requise)
 nemo questions archive <question-ref>

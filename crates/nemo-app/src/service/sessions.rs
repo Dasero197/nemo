@@ -59,7 +59,7 @@ impl NemoApp {
                 }
                 [] => Err(CoreError::NotFound {
                     entity: "cours courant",
-                    reference: "utilise `nemo use <cours>` ou passe --course".to_owned(),
+                    reference: "utilise `nemo context use <cours>` ou passe --course".to_owned(),
                 }
                 .into()),
                 _ => Err(CoreError::AmbiguousReference {
@@ -118,7 +118,7 @@ impl NemoApp {
         match sessions.len() {
             0 => Err(CoreError::NotFound {
                 entity: "séance cible",
-                reference: "aucune séance dans le contexte courant ; utilise `nemo use <séance>` ou passe une référence".to_owned(),
+                reference: "aucune séance dans le contexte courant ; utilise `nemo context use <séance>` ou passe une référence".to_owned(),
             }.into()),
             _ => Err(CoreError::AmbiguousReference {
                 reference: "séance dans le contexte courant".to_owned(),

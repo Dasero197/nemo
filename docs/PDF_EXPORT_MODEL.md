@@ -71,7 +71,7 @@ Le modèle refuse plus de 500 éléments, des IDs dupliqués, des métadonnées 
 
 ## Intégration CLI — patch 063
 
-`nemo build [séance] --format pdf --list-elements` charge le dernier run réussi de la séance et affiche le catalogue calculé depuis sa révision de revue courante. Les options `--profile`, `--include`, `--exclude` et `--detail-level` résolvent et affichent la sélection sans produire de fichier. La sortie JSON expose le même catalogue et les catégories sélectionnées.
+`nemo build list-elements [séance]` charge le dernier run réussi de la séance et affiche le catalogue calculé depuis sa révision de revue courante. Les options `--profile`, `--include`, `--exclude` et `--detail-level` résolvent et affichent la sélection sans produire de fichier. La sortie JSON expose le même catalogue et les catégories sélectionnées.
 
 ## Thème et source Typst — patch 064
 
@@ -91,4 +91,4 @@ Chaque PDF est accompagné d'un manifeste JSON sidecar nommé `support.pdf.manif
 
 Le manifeste versionné conserve les métadonnées du digest et de la revue, le profil, le niveau de détail, les catégories sélectionnées, les identifiants et titres de ressources cités, le thème et son empreinte SHA-256, le type et l'empreinte du template personnalisé, la version de Typst, ainsi que l'empreinte SHA-256 et la taille du PDF. Chaque asset de thème est listé par chemin relatif, taille et empreinte. `nemo-app` enrichit les preuves depuis les ressources du cours sans modifier leur identifiant source. Les tests visuels et le durcissement PDF restent des incréments ultérieurs. La gestion académique reste reportée.
 
-Chaque sortie PDF ou source Typst produite par `nemo build` est aussi inscrite dans `.nemo/exports/builds/<identifiant-du-cours>/` dans le vault. `nemo build --list-builds --course <cours>` liste les fichiers, leur disponibilité et la commande pour les ouvrir. Les exports antérieurs à ce catalogue ne sont pas indexés automatiquement.
+Chaque sortie PDF ou source Typst produite par `nemo build` est aussi inscrite dans `.nemo/exports/builds/<identifiant-du-cours>/` dans le vault. `nemo build list-builds --course <cours>` liste les fichiers, leur disponibilité et la commande pour les ouvrir. Les exports antérieurs à ce catalogue ne sont pas indexés automatiquement.

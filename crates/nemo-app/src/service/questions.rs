@@ -2,6 +2,8 @@
 
 use super::*;
 
+const QUESTION_SCAN_PAGE_SIZE: usize = 500;
+
 impl NemoApp {
     /// Crée une question en brouillon dans le cours explicite ou le contexte courant.
     /// Les IDs de topics et de ressources sont revalidés par le repository contre ce cours.
@@ -154,20 +156,8 @@ impl NemoApp {
         }
         let allowed_topic_ids = topics_by_id.keys().cloned().collect::<Vec<_>>();
 
-        let existing_questions =
-            self.repository.list_questions(Some(location.course.id), None, 500)?;
-        let mut existing_prompts = Vec::new();
-        let mut existing_prompt_keys = HashSet::new();
-        for question in existing_questions {
-            if let Some(version) =
-                self.repository.list_question_versions(question.id)?.into_iter().next()
-            {
-                existing_prompt_keys.insert(normalize_question_prompt(&version.payload.prompt));
-                if existing_prompts.len() < 100 {
-                    existing_prompts.push(version.payload.prompt);
-                }
-            }
-        }
+        let (mut existing_prompt_keys, existing_prompts) =
+            self.load_question_prompt_history(location.course.id)?;
 
         let generation_id = Uuid::now_v7().to_string();
         let run_directory = PathBuf::from(".nemo/assistance/question-drafts").join(&generation_id);
@@ -266,22 +256,57 @@ impl NemoApp {
             })?,
         )?;
 
+        let ai_operation = self.create_ai_operation(
+            "question_drafts",
+            Some(&generation_id),
+            Some(provider.id()),
+            Some(&provider_profile.model),
+        )?;
+        self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Preparing)?;
+        self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Generating)?;
+        self.start_ai_operation_attempt(
+            &ai_operation.operation_id,
+            Some(provider.id()),
+            Some(&provider_profile.model),
+        )?;
+        let record_operation_error =
+            |state, step: &str, error: &dyn std::fmt::Display| -> Result<(), AppError> {
+                self.record_ai_operation_error(
+                    &ai_operation.operation_id,
+                    state,
+                    AiOperationError {
+                        step: step.to_owned(),
+                        kind: match state {
+                            AiOperationState::ValidationFailed => "validation_error",
+                            AiOperationState::Interrupted => "interrupted",
+                            _ => "operation_error",
+                        }
+                        .to_owned(),
+                        message: nemo_core::redact_secrets(&error.to_string()),
+                        fields: Vec::new(),
+                    },
+                )?;
+                Ok(())
+            };
+
         let response = match provider.generate_structured(&request) {
             Ok(response) => response,
             Err(error) => {
+                record_operation_error(AiOperationState::Failed, "generation", &error)?;
                 write_json(
                     &manifest_relative,
                     &serde_json::json!({
                         "schema_version": 1,
                         "artifact_kind": "question_draft_generation",
                         "generation_id": generation_id,
+                        "ai_operation_id": ai_operation.operation_id,
                         "digest_run_reference": location.run_id.short_ref(),
                         "provider_profile_id": provider_profile.id,
                         "provider_kind": provider_profile.kind.as_str(),
                         "model": provider_profile.model,
                         "prompt_version": QUESTION_DRAFT_GENERATION_PROMPT_VERSION,
                         "status": "failed",
-                        "failure": truncate_failure_message(&error.to_string()),
+                        "failure": truncate_failure_message(&nemo_core::redact_secrets(&error.to_string())),
                         "files": {"input": input_path, "request": request_path},
                         "created_at": created_at,
                     }),
@@ -289,26 +314,43 @@ impl NemoApp {
                 return Err(error.into());
             }
         };
+        let raw_response = serde_json::to_value(&response).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation de la réponse questions : {error}"))
+        })?;
+        let raw_response_bytes = serde_json::to_vec_pretty(&raw_response).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation brute de la réponse questions : {error}"))
+        })?;
+        self.persist_ai_raw_response(
+            &ai_operation.operation_id,
+            &raw_response_bytes,
+            Some(provider.id()),
+            Some(&provider_profile.model),
+        )?;
+        self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Parsing)?;
         write_json(
             &raw_relative,
-            &serde_json::to_value(&response).map_err(|error| {
-                CoreError::Persistence(format!("sérialisation de la réponse questions : {error}"))
-            })?,
+            &raw_response,
         )?;
         if let Err(error) = response.validate_for(provider.id(), &provider_profile.model) {
+            record_operation_error(
+                AiOperationState::ValidationFailed,
+                "provider_response_validation",
+                &error,
+            )?;
             write_json(
                 &manifest_relative,
                 &serde_json::json!({
                     "schema_version": 1,
                     "artifact_kind": "question_draft_generation",
                     "generation_id": generation_id,
+                    "ai_operation_id": ai_operation.operation_id,
                     "digest_run_reference": location.run_id.short_ref(),
                     "provider_profile_id": provider_profile.id,
                     "provider_kind": provider_profile.kind.as_str(),
                     "model": provider_profile.model,
                     "prompt_version": QUESTION_DRAFT_GENERATION_PROMPT_VERSION,
                     "status": "invalid",
-                    "failure": truncate_failure_message(&error.to_string()),
+                    "failure": truncate_failure_message(&nemo_core::redact_secrets(&error.to_string())),
                     "files": {"input": input_path, "request": request_path, "raw_response": raw_response_path},
                     "created_at": created_at,
                 }),
@@ -326,12 +368,18 @@ impl NemoApp {
         ) {
             Ok(batch) => batch,
             Err(error) => {
+                record_operation_error(
+                    AiOperationState::ValidationFailed,
+                    "draft_validation",
+                    &error,
+                )?;
                 write_json(
                     &manifest_relative,
                     &serde_json::json!({
                         "schema_version": 1,
                         "artifact_kind": "question_draft_generation",
                         "generation_id": generation_id,
+                        "ai_operation_id": ai_operation.operation_id,
                         "digest_run_reference": location.run_id.short_ref(),
                         "provider_profile_id": provider_profile.id,
                         "provider_kind": provider_profile.kind.as_str(),
@@ -339,7 +387,7 @@ impl NemoApp {
                         "max_questions": max_questions,
                         "prompt_version": QUESTION_DRAFT_GENERATION_PROMPT_VERSION,
                         "status": "invalid",
-                        "failure": truncate_failure_message(&error.to_string()),
+                        "failure": truncate_failure_message(&nemo_core::redact_secrets(&error.to_string())),
                         "files": {"input": input_path, "request": request_path, "raw_response": raw_response_path},
                         "created_at": created_at,
                     }),
@@ -350,54 +398,32 @@ impl NemoApp {
                 .into());
             }
         };
+        let parsed_batch = serde_json::to_value(&batch).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation des questions parsées : {error}"))
+        })?;
+        self.persist_ai_parsed(&ai_operation.operation_id, &parsed_batch)?;
+        self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Validating)?;
         write_json(
             &output_relative,
-            &serde_json::to_value(&batch).map_err(|error| {
-                CoreError::Persistence(format!("sérialisation des questions candidates : {error}"))
-            })?,
+            &parsed_batch,
         )?;
 
-        let mut payloads = Vec::new();
-        let mut duplicate_count = 0_usize;
-        for proposal in batch.questions {
-            let normalized_prompt = normalize_question_prompt(&proposal.prompt);
-            if !existing_prompt_keys.insert(normalized_prompt) {
-                duplicate_count = duplicate_count.saturating_add(1);
-                continue;
+        let (payloads, duplicate_count) =
+            match build_question_payloads(batch, &mut existing_prompt_keys) {
+            Ok(result) => result,
+            Err(error) => {
+                record_operation_error(
+                    AiOperationState::ValidationFailed,
+                    "question_payload_validation",
+                    &error,
+                )?;
+                return Err(error);
             }
-            let question_type = QuestionType::from_str(&proposal.question_type)?;
-            let options = proposal
-                .options
-                .into_iter()
-                .map(|option| QuestionOption::new(option.key, option.text, option.is_correct))
-                .collect::<Result<Vec<_>, _>>()?;
-            let topic_ids = proposal
-                .topic_ids
-                .iter()
-                .map(|topic_id| topic_id.parse())
-                .collect::<Result<Vec<nemo_domain::TopicId>, _>>()?;
-            let evidence = proposal
-                .evidence
-                .into_iter()
-                .map(|proof| {
-                    QuestionEvidence::new(
-                        proof.resource_id.parse::<MaterialId>()?,
-                        proof.page_number,
-                        proof.start_ms,
-                        proof.end_ms,
-                        proof.quote_or_excerpt,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            payloads.push(QuestionPayload::new(
-                question_type,
-                proposal.prompt,
-                options,
-                proposal.explanation,
-                topic_ids,
-                evidence,
-            )?);
-        }
+        };
+        let validated_payloads = serde_json::to_value(&payloads).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation des questions validées : {error}"))
+        })?;
+        self.persist_ai_validated(&ai_operation.operation_id, &validated_payloads)?;
 
         let mut summaries = Vec::with_capacity(payloads.len());
         for payload in payloads {
@@ -407,12 +433,14 @@ impl NemoApp {
             {
                 Ok(created) => created,
                 Err(error) => {
+                    record_operation_error(AiOperationState::Failed, "persistence", &error)?;
                     write_json(
                         &manifest_relative,
                         &serde_json::json!({
                             "schema_version": 1,
                             "artifact_kind": "question_draft_generation",
                             "generation_id": generation_id,
+                            "ai_operation_id": ai_operation.operation_id,
                             "digest_run_reference": location.run_id.short_ref(),
                             "provider_profile_id": provider_profile.id,
                             "provider_kind": provider_profile.kind.as_str(),
@@ -420,7 +448,7 @@ impl NemoApp {
                             "prompt_version": QUESTION_DRAFT_GENERATION_PROMPT_VERSION,
                             "status": "partial_failure",
                             "persisted_count": summaries.len(),
-                            "failure": truncate_failure_message(&error.to_string()),
+                            "failure": truncate_failure_message(&nemo_core::redact_secrets(&error.to_string())),
                             "files": {"input": input_path, "request": request_path, "raw_response": raw_response_path, "drafts": output_path},
                             "created_at": created_at,
                         }),
@@ -446,6 +474,7 @@ impl NemoApp {
                 "schema_version": 1,
                 "artifact_kind": "question_draft_generation",
                 "generation_id": generation_id,
+                "ai_operation_id": ai_operation.operation_id,
                 "digest_run_reference": location.run_id.short_ref(),
                 "session_id": location.session_id,
                 "course_id": location.course.id.to_string(),
@@ -462,6 +491,7 @@ impl NemoApp {
                 "created_at": created_at,
             }),
         )?;
+        self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Completed)?;
 
         Ok(QuestionDraftGenerationOutcome {
             generation_id,
@@ -478,6 +508,237 @@ impl NemoApp {
             questions: summaries,
             manifest_path,
         })
+    }
+
+    pub(super) fn retry_question_draft_operation(
+        &self,
+        operation_id: &str,
+    ) -> Result<AiOperationInspection, AppError> {
+        let inspection = self.inspect_ai_operation(operation_id)?;
+        let generation_id = inspection
+            .record
+            .run_id
+            .as_deref()
+            .ok_or_else(|| CoreError::Conflict("run_id absent pour les questions".to_owned()))?;
+        let generation_id = Uuid::parse_str(generation_id).map_err(|error| {
+            CoreError::Conflict(format!("identifiant de génération questions invalide : {error}"))
+        })?;
+        let input_relative = PathBuf::from(".nemo/assistance/question-drafts")
+            .join(generation_id.to_string())
+            .join("input.json");
+        let input_path = self.vault.resolve_relative(&input_relative)?;
+        let input_bytes = std::fs::read(&input_path).map_err(|error| {
+            CoreError::Persistence(format!(
+                "lecture du contexte de reprise questions {} : {error}",
+                input_path.display()
+            ))
+        })?;
+        let input_manifest: serde_json::Value = serde_json::from_slice(&input_bytes).map_err(
+            |error| {
+                CoreError::Persistence(format!(
+                    "lecture JSON du contexte de reprise questions {} : {error}",
+                    input_path.display()
+                ))
+            },
+        )?;
+        let input = input_manifest.get("input").ok_or_else(|| {
+            CoreError::Persistence("champ input absent du contexte de reprise questions".to_owned())
+        })?;
+        let digest_items = serde_json::from_value::<Vec<nemo_llm::DigestItem>>(
+            input
+                .get("approved_digest_items")
+                .cloned()
+                .ok_or_else(|| {
+                    CoreError::Persistence(
+                        "éléments approuvés absents du contexte de reprise questions".to_owned(),
+                    )
+                })?,
+        )
+        .map_err(|error| {
+            CoreError::Persistence(format!("éléments approuvés de reprise invalides : {error}"))
+        })?;
+        let topic_values = input
+            .get("topics")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| {
+                CoreError::Persistence("topics absents du contexte de reprise questions".to_owned())
+            })?;
+        let allowed_topic_ids = topic_values
+            .iter()
+            .map(|topic| {
+                topic
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        CoreError::Persistence("identifiant de topic invalide en reprise".to_owned())
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let max_questions = input
+            .get("max_questions")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or_else(|| {
+                CoreError::Persistence("max_questions invalide en reprise".to_owned())
+            })?;
+        let existing_prompts = input
+            .get("existing_questions")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| {
+                CoreError::Persistence(
+                    "questions existantes absentes du contexte de reprise".to_owned(),
+                )
+            })?
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        CoreError::Persistence(
+                            "question existante invalide dans le contexte".to_owned(),
+                        )
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let course_reference = input
+            .get("course_id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                CoreError::Persistence("course_id absent du contexte questions".to_owned())
+            })?;
+        let course_id = course_reference.parse::<CourseId>().map_err(|error| {
+            CoreError::Persistence(format!("course_id invalide dans le contexte questions : {error}"))
+        })?;
+        let (mut existing_prompt_keys, _) = self.load_question_prompt_history(course_id)?;
+        existing_prompt_keys.extend(
+            existing_prompts
+                .iter()
+                .map(|prompt| normalize_question_prompt(prompt)),
+        );
+
+        let correction = inspection.correction.as_ref();
+        let (base, merge_correction) = if let Some(parsed) = inspection.parsed_result.as_ref() {
+            (parsed.clone(), true)
+        } else if let Some(raw_text) = inspection
+            .raw_response
+            .as_ref()
+            .and_then(|response| response.get("output_text"))
+            .and_then(serde_json::Value::as_str)
+        {
+            match serde_json::from_str::<serde_json::Value>(raw_text) {
+                Ok(parsed) => (parsed, true),
+                Err(error) => {
+                    if let Some(correction) = correction {
+                        (correction.clone(), false)
+                    } else {
+                        return Err(nemo_llm::LlmError::InvalidResponse(format!(
+                            "la réponse brute des questions n'est pas un JSON réparable : {error}"
+                        ))
+                        .into());
+                    }
+                }
+            }
+        } else if let Some(correction) = correction {
+            (correction.clone(), false)
+        } else {
+            return Err(CoreError::Conflict(
+                "aucun résultat parsé ni correction locale disponible".to_owned(),
+            )
+            .into());
+        };
+        let candidate = if merge_correction {
+            correction.map_or(base.clone(), |value| crate::ai_operations::merge_json(&base, value))
+        } else {
+            base
+        };
+        let candidate_text = serde_json::to_string(&candidate).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation du candidat de reprise : {error}"))
+        })?;
+
+        self.mark_ai_operation_state(operation_id, AiOperationState::RetryPending)?;
+        self.mark_ai_operation_state(operation_id, AiOperationState::Parsing)?;
+        self.persist_ai_parsed(operation_id, &candidate)?;
+        self.mark_ai_operation_state(operation_id, AiOperationState::Validating)?;
+        let batch = match QuestionDraftBatch::parse_and_validate(
+            &candidate_text,
+            &digest_items,
+            &allowed_topic_ids,
+            max_questions,
+        ) {
+            Ok(batch) => batch,
+            Err(error) => {
+                self.record_ai_operation_error(
+                    operation_id,
+                    AiOperationState::ValidationFailed,
+                    AiOperationError {
+                        step: "local_question_validation".to_owned(),
+                        kind: "validation_error".to_owned(),
+                        message: nemo_core::redact_secrets(&error.to_string()),
+                        fields: Vec::new(),
+                    },
+                )?;
+                return Err(error.into());
+            }
+        };
+        let (payloads, _) = match build_question_payloads(batch, &mut existing_prompt_keys) {
+            Ok(result) => result,
+            Err(error) => {
+                self.record_ai_operation_error(
+                    operation_id,
+                    AiOperationState::ValidationFailed,
+                    AiOperationError {
+                        step: "local_question_payload_validation".to_owned(),
+                        kind: "validation_error".to_owned(),
+                        message: nemo_core::redact_secrets(&error.to_string()),
+                        fields: Vec::new(),
+                    },
+                )?;
+                return Err(error);
+            }
+        };
+        let validated_payloads = serde_json::to_value(payloads).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation des questions revalidées : {error}"))
+        })?;
+        self.persist_ai_validated(operation_id, &validated_payloads)?;
+        self.mark_ai_operation_state(operation_id, AiOperationState::Completed)?;
+        self.inspect_ai_operation(operation_id)
+    }
+
+    fn load_question_prompt_history(
+        &self,
+        course_id: CourseId,
+    ) -> Result<(HashSet<String>, Vec<String>), AppError> {
+        let mut prompt_keys = HashSet::new();
+        let mut prompt_examples = Vec::new();
+        let mut offset = 0_usize;
+        loop {
+            let questions = self.repository.list_questions_page(
+                Some(course_id),
+                None,
+                offset,
+                QUESTION_SCAN_PAGE_SIZE,
+            )?;
+            let page_len = questions.len();
+            for question in questions {
+                if let Some(version) =
+                    self.repository.list_question_versions(question.id)?.into_iter().next()
+                {
+                    prompt_keys.insert(normalize_question_prompt(&version.payload.prompt));
+                    if prompt_examples.len() < 100 {
+                        prompt_examples.push(version.payload.prompt);
+                    }
+                }
+            }
+            if page_len < QUESTION_SCAN_PAGE_SIZE {
+                break;
+            }
+            offset = offset.checked_add(page_len).ok_or_else(|| {
+                CoreError::Conflict("historique de questions trop volumineux".to_owned())
+            })?;
+        }
+        Ok((prompt_keys, prompt_examples))
     }
 
     /// Liste les questions du cours ciblé, avec un aperçu de leur version la plus récente.
@@ -745,5 +1006,238 @@ impl NemoApp {
         )?;
         self.repository.create_review_iteration(&iteration)?;
         Ok(iteration)
+    }
+}
+
+fn build_question_payloads(
+    batch: QuestionDraftBatch,
+    existing_prompt_keys: &mut HashSet<String>,
+) -> Result<(Vec<QuestionPayload>, usize), AppError> {
+    let mut payloads = Vec::new();
+    let mut duplicate_count = 0_usize;
+    for proposal in batch.questions {
+        let normalized_prompt = normalize_question_prompt(&proposal.prompt);
+        if !existing_prompt_keys.insert(normalized_prompt) {
+            duplicate_count = duplicate_count.saturating_add(1);
+            continue;
+        }
+        let question_type = QuestionType::from_str(&proposal.question_type)?;
+        let options = proposal
+            .options
+            .into_iter()
+            .map(|option| QuestionOption::new(option.key, option.text, option.is_correct))
+            .collect::<Result<Vec<_>, _>>()?;
+        let topic_ids = proposal
+            .topic_ids
+            .iter()
+            .map(|topic_id| topic_id.parse())
+            .collect::<Result<Vec<nemo_domain::TopicId>, _>>()?;
+        let evidence = proposal
+            .evidence
+            .into_iter()
+            .map(|proof| {
+                QuestionEvidence::new(
+                    proof.resource_id.parse::<MaterialId>()?,
+                    proof.page_number,
+                    proof.start_ms,
+                    proof.end_ms,
+                    proof.quote_or_excerpt,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        payloads.push(QuestionPayload::new(
+            question_type,
+            proposal.prompt,
+            options,
+            proposal.explanation,
+            topic_ids,
+            evidence,
+        )?);
+    }
+    Ok((payloads, duplicate_count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn local_retry_revalidates_question_corrections_without_a_provider_call()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let generation_id = Uuid::now_v7().to_string();
+        let topic_id = Uuid::now_v7().to_string();
+        let material_id = Uuid::now_v7().to_string();
+        let session_id = Uuid::now_v7().to_string();
+        let course_id = Uuid::now_v7().to_string();
+        let evidence = json!({
+            "resource_id": material_id,
+            "session_id": session_id,
+            "page_number": 1
+        });
+        let input = json!({
+            "schema_version": 1,
+            "artifact_kind": "question_draft_generation_input",
+            "generation_id": generation_id,
+            "input": {
+                "approved_digest_items": [{
+                    "id": "definition-1",
+                    "kind": "definition",
+                    "content": "Une base répartit ses données entre plusieurs sites.",
+                    "review_state": "needs_review",
+                    "topic_ids": [],
+                    "evidence": [evidence]
+                }],
+                "topics": [{"id": topic_id}],
+                "course_id": course_id,
+                "existing_questions": [],
+                "max_questions": 1
+            }
+        });
+        let input_path = PathBuf::from(".nemo/assistance/question-drafts")
+            .join(&generation_id)
+            .join("input.json");
+        app.vault().write_atomic(&input_path, &serde_json::to_vec(&input)?)?;
+
+        let operation = app.create_ai_operation(
+            "question_drafts",
+            Some(&generation_id),
+            Some("test-provider"),
+            Some("test-model"),
+        )?;
+        app.mark_ai_operation_state(&operation.operation_id, AiOperationState::Preparing)?;
+        app.mark_ai_operation_state(&operation.operation_id, AiOperationState::Generating)?;
+        app.start_ai_operation_attempt(
+            &operation.operation_id,
+            Some("test-provider"),
+            Some("test-model"),
+        )?;
+        app.persist_ai_raw_response(
+            &operation.operation_id,
+            br#"{"output_text":"{}"}"#,
+            Some("test-provider"),
+            Some("test-model"),
+        )?;
+        app.mark_ai_operation_state(&operation.operation_id, AiOperationState::Parsing)?;
+        app.record_ai_operation_error(
+            &operation.operation_id,
+            AiOperationState::ValidationFailed,
+            AiOperationError {
+                step: "draft_validation".to_owned(),
+                kind: "validation_error".to_owned(),
+                message: "sortie invalide".to_owned(),
+                fields: vec!["questions".to_owned()],
+            },
+        )?;
+
+        let valid_batch = |topic_id: &str| {
+            json!({
+                "schema_version": 1,
+                "questions": [{
+                    "source_item_ids": ["definition-1"],
+                    "question_type": "single_choice",
+                    "prompt": "Où les données sont-elles réparties ?",
+                    "options": [
+                        {"key": "a", "text": "Entre plusieurs sites", "is_correct": true},
+                        {"key": "b", "text": "Dans un seul fichier", "is_correct": false}
+                    ],
+                    "explanation": "Le digest précise que plusieurs sites sont utilisés.",
+                    "topic_ids": [topic_id],
+                    "evidence": [evidence]
+                }]
+            })
+        };
+        let invalid_batch = valid_batch("topic-inconnu");
+        app.correct_ai_operation(&operation.operation_id, &invalid_batch)?;
+        assert!(app.retry_ai_operation_locally(&operation.operation_id).is_err());
+        assert_eq!(
+            app.inspect_ai_operation(&operation.operation_id)?.record.state,
+            AiOperationState::ValidationFailed
+        );
+
+        app.correct_ai_operation(&operation.operation_id, &valid_batch(&topic_id))?;
+        let inspected = app.retry_ai_operation_locally(&operation.operation_id)?;
+        assert_eq!(inspected.record.state, AiOperationState::Completed);
+        assert_eq!(inspected.record.attempts.len(), 1);
+        assert_eq!(inspected.record.correction_paths.len(), 2);
+        assert_eq!(
+            inspected.validated_result.as_ref()
+                .and_then(|value| value.as_array())
+                .and_then(|payloads| payloads.first())
+                .and_then(|payload| payload["prompt"].as_str()),
+            Some("Où les données sont-elles réparties ?")
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn question_batches_from_multiple_runs_deduplicate_exact_prompts_but_keep_distinct_formulations()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let topic_id = Uuid::now_v7().to_string();
+        let material_id = Uuid::now_v7().to_string();
+        let make_batch = |prompt: &str, quote: &str| {
+            serde_json::from_value::<QuestionDraftBatch>(json!({
+                "schema_version": 1,
+                "questions": [{
+                    "source_item_ids": ["item-1"],
+                    "question_type": "single_choice",
+                    "prompt": prompt,
+                    "options": [
+                        {"key": "a", "text": "La réponse exacte", "is_correct": true},
+                        {"key": "b", "text": "Une réponse incorrecte", "is_correct": false}
+                    ],
+                    "explanation": "La source justifie cette réponse.",
+                    "topic_ids": [topic_id],
+                    "evidence": [{
+                        "resource_id": material_id,
+                        "page_number": 3,
+                        "quote_or_excerpt": quote
+                    }]
+                }]
+            }))
+        };
+        let mut prompt_history = HashSet::new();
+        let (first_run, first_duplicates) = build_question_payloads(
+            make_batch("Quel est l'effet de la régularisation L2 ?", "preuve du premier run")?,
+            &mut prompt_history,
+        )?;
+        assert_eq!(first_run.len(), 1);
+        assert_eq!(first_duplicates, 0);
+
+        let (second_run, second_duplicates) = build_question_payloads(
+            make_batch(
+                " QUEL est l'effet de la régularisation L2 ? ",
+                "preuve d'un doublon du second run",
+            )?,
+            &mut prompt_history,
+        )?;
+        assert!(second_run.is_empty());
+        assert_eq!(second_duplicates, 1);
+
+        let (third_run, third_duplicates) = build_question_payloads(
+            make_batch(
+                "Pourquoi la pénalisation L2 limite-t-elle l'amplitude des coefficients ?",
+                "preuve d'une autre formulation",
+            )?,
+            &mut prompt_history,
+        )?;
+        assert_eq!(third_run.len(), 1);
+        assert_eq!(third_duplicates, 0);
+        assert_ne!(first_run[0].prompt, third_run[0].prompt);
+        assert_eq!(first_run[0].evidence[0].page_number, Some(3));
+        assert_eq!(third_run[0].evidence[0].page_number, Some(3));
+        assert_eq!(
+            first_run[0].evidence[0].quote_or_excerpt.as_deref(),
+            Some("preuve du premier run")
+        );
+        assert_eq!(
+            third_run[0].evidence[0].quote_or_excerpt.as_deref(),
+            Some("preuve d'une autre formulation")
+        );
+
+        Ok(())
     }
 }

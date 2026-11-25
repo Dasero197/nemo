@@ -281,6 +281,7 @@ impl NemoApp {
                     )).into());
                 }
             }
+
             // La segmentation, les IDs et les plages source restent ceux du run
             // original, même si max_output_tokens ou le budget de contexte évoluent.
             generation_plan = source_plan;
@@ -474,6 +475,19 @@ impl NemoApp {
         let manifest_path = manifest_relative.to_string_lossy().replace('\\', "/");
         let created_at = Utc::now().to_rfc3339();
         let mut single_shot_usage_paths = Vec::<String>::new();
+        let single_shot_operation_id = if generation_mode == DigestGenerationMode::SingleShot {
+            Some(
+                self.create_ai_operation(
+                    "digest_single_shot",
+                    Some(&run_id),
+                    Some(provider.id()),
+                    Some(&provider_profile.model),
+                )?
+                .operation_id,
+            )
+        } else {
+            None
+        };
 
         let generation = (|| -> Result<DigestGenerationResult, AppError> {
             progress(ExecutionProgress::activity(match generation_mode {
@@ -517,6 +531,30 @@ impl NemoApp {
                                 &job_reference,
                                 ProcessingStage::Generate,
                                 0.25,
+                            )?;
+                            let ai_operation_id = single_shot_operation_id.as_deref().ok_or_else(
+                                || {
+                                    CoreError::Conflict(
+                                        "opération IA one-shot absente".to_owned(),
+                                    )
+                                },
+                            )?;
+                            if self.inspect_ai_operation(ai_operation_id)?.record.state
+                                == AiOperationState::Created
+                            {
+                                self.mark_ai_operation_state(
+                                    ai_operation_id,
+                                    AiOperationState::Preparing,
+                                )?;
+                            }
+                            self.mark_ai_operation_state(
+                                ai_operation_id,
+                                AiOperationState::Generating,
+                            )?;
+                            self.start_ai_operation_attempt(
+                                ai_operation_id,
+                                Some(provider.id()),
+                                Some(&provider_profile.model),
                             )?;
                             let request_accounting = account_structured_request(
                                 &request,
@@ -582,10 +620,22 @@ impl NemoApp {
                             let response = match response_result {
                                 Ok(response) => response,
                                 Err(error) => {
+                                    self.record_ai_operation_error(
+                                        ai_operation_id,
+                                        AiOperationState::Failed,
+                                        AiOperationError {
+                                            step: "generation".to_owned(),
+                                            kind: "operation_error".to_owned(),
+                                            message: nemo_core::redact_secrets(
+                                                &error.to_string(),
+                                            ),
+                                            fields: Vec::new(),
+                                        },
+                                    )?;
                                     let failure = serde_json::json!({
                                         "attempt": attempt_number,
                                         "max_output_tokens": output_budget,
-                                        "error": error.to_string(),
+                                        "error": nemo_core::redact_secrets(&error.to_string()),
                                     });
                                     self.write_new_digest_artifact(
                                         &attempt_directory.join("failure.json"),
@@ -607,6 +657,10 @@ impl NemoApp {
                                             output_budget,
                                         )).into());
                                     }
+                                    self.mark_ai_operation_state(
+                                        ai_operation_id,
+                                        AiOperationState::RetryPending,
+                                    )?;
                                     output_budget = next_budget;
                                     continue;
                                 }
@@ -617,6 +671,16 @@ impl NemoApp {
                                         "sérialisation de la réponse brute one-shot : {error}"
                                     ))
                                 })?;
+                            self.persist_ai_raw_response(
+                                ai_operation_id,
+                                &raw_response_bytes,
+                                Some(provider.id()),
+                                Some(&provider_profile.model),
+                            )?;
+                            self.mark_ai_operation_state(
+                                ai_operation_id,
+                                AiOperationState::Parsing,
+                            )?;
                             self.write_new_digest_artifact(
                                 &attempt_directory.join("raw-response.json"),
                                 &raw_response_bytes,
@@ -628,17 +692,42 @@ impl NemoApp {
                                 &raw_response_relative,
                                 &raw_response_bytes,
                             )?;
-                            provider.validate_response(&response, &request.model)?;
+                            if let Err(error) = provider.validate_response(&response, &request.model)
+                            {
+                                self.record_ai_operation_error(
+                                    ai_operation_id,
+                                    AiOperationState::ValidationFailed,
+                                    AiOperationError {
+                                        step: "provider_response_validation".to_owned(),
+                                        kind: "validation_error".to_owned(),
+                                        message: nemo_core::redact_secrets(&error.to_string()),
+                                        fields: Vec::new(),
+                                    },
+                                )?;
+                                return Err(error.into());
+                            }
                             let draft = match DigestDraft::parse_and_validate(
                                 &response.output_text,
                                 &evidence_sources,
                             ) {
                                 Ok(draft) => draft,
                                 Err(error) => {
+                                    self.record_ai_operation_error(
+                                        ai_operation_id,
+                                        AiOperationState::ValidationFailed,
+                                        AiOperationError {
+                                            step: "draft_validation".to_owned(),
+                                            kind: "validation_error".to_owned(),
+                                            message: nemo_core::redact_secrets(
+                                                &error.to_string(),
+                                            ),
+                                            fields: Vec::new(),
+                                        },
+                                    )?;
                                     let failure = serde_json::json!({
                                         "attempt": attempt_number,
                                         "max_output_tokens": output_budget,
-                                        "error": error.to_string(),
+                                        "error": nemo_core::redact_secrets(&error.to_string()),
                                     });
                                     self.write_new_digest_artifact(
                                         &attempt_directory.join("validation-failure.json"),
@@ -660,10 +749,44 @@ impl NemoApp {
                                             output_budget,
                                         )).into());
                                     }
+                                    self.mark_ai_operation_state(
+                                        ai_operation_id,
+                                        AiOperationState::RetryPending,
+                                    )?;
                                     output_budget = next_budget;
                                     continue;
                                 }
                             };
+                            let parsed = serde_json::to_value(&draft).map_err(|error| {
+                                CoreError::Persistence(format!(
+                                    "sérialisation du digest parsé : {error}"
+                                ))
+                            })?;
+                            self.persist_ai_parsed(ai_operation_id, &parsed)?;
+                            self.mark_ai_operation_state(
+                                ai_operation_id,
+                                AiOperationState::Validating,
+                            )?;
+                            if let Err(error) = validate_digest_topics(&draft) {
+                                self.record_ai_operation_error(
+                                    ai_operation_id,
+                                    AiOperationState::ValidationFailed,
+                                    AiOperationError {
+                                        step: "digest_validation".to_owned(),
+                                        kind: "validation_error".to_owned(),
+                                        message: nemo_core::redact_secrets(
+                                            &error.to_string(),
+                                        ),
+                                        fields: Vec::new(),
+                                    },
+                                )?;
+                                return Err(error.into());
+                            }
+                            self.persist_ai_validated(ai_operation_id, &parsed)?;
+                            self.mark_ai_operation_state(
+                                ai_operation_id,
+                                AiOperationState::Completed,
+                            )?;
                             break (request, response, draft);
                         };
                         self.write_new_digest_artifact(
@@ -703,6 +826,7 @@ impl NemoApp {
                             vault: &self.vault,
                             run_directory: &run_directory,
                             packet: &packet,
+                            run_id: &run_id,
                             plan: generation_plan.clone(),
                             evidence_sources: &evidence_sources,
                             provider_profile,
@@ -807,6 +931,7 @@ impl NemoApp {
                         "schema_version": 1,
                         "artifact_kind": "digest_run_manifest",
                         "run_id": run_id,
+                        "ai_operation_id": single_shot_operation_id,
                         "job_id": job.id.to_string(),
                         "packet_id": packet.packet_id,
                         "packet_path": packet_path,
@@ -871,6 +996,10 @@ impl NemoApp {
             manifest.insert("schema_version".to_owned(), serde_json::json!(1));
             manifest.insert("artifact_kind".to_owned(), serde_json::json!("digest_run_manifest"));
             manifest.insert("run_id".to_owned(), serde_json::json!(run_id));
+            manifest.insert(
+                "ai_operation_id".to_owned(),
+                serde_json::json!(single_shot_operation_id),
+            );
             manifest.insert("run_reference".to_owned(), serde_json::json!(run_reference));
             manifest.insert("job_id".to_owned(), serde_json::json!(job.id.to_string()));
             manifest.insert("attempt_number".to_owned(), serde_json::json!(run.attempt_number));
@@ -1037,5 +1166,214 @@ impl NemoApp {
             request_path,
             manifest_path,
         })
+    }
+}
+
+impl NemoApp {
+    pub(super) fn retry_digest_single_shot_operation(
+        &self,
+        operation_id: &str,
+    ) -> Result<AiOperationInspection, AppError> {
+        let inspection = self.inspect_ai_operation(operation_id)?;
+        let run_id = inspection
+            .record
+            .run_id
+            .as_deref()
+            .ok_or_else(|| CoreError::Conflict("run_id absent pour le digest".to_owned()))?
+            .parse::<RunId>()
+            .map_err(|error| CoreError::Conflict(format!("run_id digest invalide : {error}")))?;
+        let runs_root = self.vault.resolve_relative(Path::new(".nemo/digests/runs"))?;
+        let root_metadata = fs::symlink_metadata(&runs_root).map_err(|error| {
+            CoreError::Persistence(format!("inspection du dossier des runs Digest : {error}"))
+        })?;
+        if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
+            return Err(CoreError::Conflict(
+                "le dossier des runs Digest doit être un répertoire réel".to_owned(),
+            )
+            .into());
+        }
+        let mut matches = Vec::new();
+        let mut scanned = 0_usize;
+        for session_entry in fs::read_dir(&runs_root).map_err(|error| {
+            CoreError::Persistence(format!("lecture des séances Digest : {error}"))
+        })? {
+            scanned = scanned.saturating_add(1);
+            if scanned > MAX_DIGEST_RUN_DIRECTORIES {
+                return Err(CoreError::Conflict(format!(
+                    "plus de {MAX_DIGEST_RUN_DIRECTORIES} dossiers de séances Digest"
+                ))
+                .into());
+            }
+            let session_entry = session_entry.map_err(|error| {
+                CoreError::Persistence(format!("lecture d'une séance Digest : {error}"))
+            })?;
+            let session_type = session_entry.file_type().map_err(|error| {
+                CoreError::Persistence(format!("inspection d'une séance Digest : {error}"))
+            })?;
+            if session_type.is_symlink() {
+                return Err(CoreError::Conflict(
+                    "un lien symbolique est interdit dans les runs Digest".to_owned(),
+                )
+                .into());
+            }
+            if !session_type.is_dir() {
+                continue;
+            }
+            let session_id = session_entry.file_name().to_string_lossy().into_owned();
+            if session_id.parse::<SessionId>().is_err() {
+                continue;
+            }
+            let run_directory = session_entry.path().join(format!("run-{run_id}"));
+            match fs::symlink_metadata(&run_directory) {
+                Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+                    matches.push((session_id, run_directory));
+                }
+                Ok(_) => {
+                    return Err(CoreError::Conflict(
+                        "le dossier du run Digest n'est pas un répertoire sûr".to_owned(),
+                    )
+                    .into());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(CoreError::Persistence(format!(
+                        "inspection du run Digest {run_id} : {error}"
+                    ))
+                    .into());
+                }
+            }
+        }
+        let (session_id, run_directory) = match matches.as_slice() {
+            [one] => one.clone(),
+            [] => {
+                return Err(CoreError::NotFound {
+                    entity: "run Digest à reprendre",
+                    reference: run_id.to_string(),
+                }
+                .into());
+            }
+            _ => {
+                return Err(CoreError::AmbiguousReference {
+                    reference: run_id.to_string(),
+                    matches: matches.iter().map(|(session_id, _)| session_id.clone()).collect(),
+                }
+                .into());
+            }
+        };
+        let manifest_path = run_directory.join("manifest.json");
+        let manifest_bytes = read_regular_file_limited(
+            &manifest_path,
+            MAX_DIGEST_REVIEW_ARTIFACT_BYTES,
+        )?;
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes).map_err(|error| {
+            CoreError::Persistence(format!("manifeste du run Digest invalide : {error}"))
+        })?;
+        if manifest.get("artifact_kind").and_then(serde_json::Value::as_str)
+            != Some("digest_run_manifest")
+            || manifest.get("run_id").and_then(serde_json::Value::as_str)
+                != Some(run_id.to_string().as_str())
+            || manifest.get("ai_operation_id").and_then(serde_json::Value::as_str)
+                != Some(operation_id)
+            || manifest.get("status").and_then(serde_json::Value::as_str) != Some("failed")
+        {
+            return Err(CoreError::Conflict(
+                "le manifeste ne correspond pas à un run Digest en échec".to_owned(),
+            )
+            .into());
+        }
+        let packet_path = manifest
+            .get("packet_path")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| CoreError::Persistence("packet_path absent du manifeste Digest".to_owned()))?;
+        let packet_absolute = self.vault.resolve_relative(Path::new(packet_path))?;
+        let packet_bytes = read_regular_file_limited(&packet_absolute, MAX_DIGEST_REVIEW_ARTIFACT_BYTES)?;
+        let packet_sha256 = Vault::fingerprint_file(&packet_absolute)?.sha256;
+        if manifest.get("packet_sha256").and_then(serde_json::Value::as_str)
+            != Some(packet_sha256.as_str())
+        {
+            return Err(CoreError::Conflict(
+                "le paquet source du run Digest a été modifié".to_owned(),
+            )
+            .into());
+        }
+        let packet: DigestPreparedPacket = serde_json::from_slice(&packet_bytes).map_err(|error| {
+            CoreError::Persistence(format!("paquet source du run Digest invalide : {error}"))
+        })?;
+        if packet.packet_id
+            != manifest
+                .get("packet_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+            || packet.session_id != session_id
+        {
+            return Err(CoreError::Conflict(
+                "le paquet ne correspond pas au contexte du run Digest".to_owned(),
+            )
+            .into());
+        }
+        let evidence_sources = digest_evidence_sources(&packet)?;
+        let correction = inspection.correction.as_ref();
+        let candidate = if let Some(parsed) = inspection.parsed_result.as_ref() {
+            correction.map_or(parsed.clone(), |value| crate::ai_operations::merge_json(parsed, value))
+        } else if let Some(raw_text) = inspection
+            .raw_response
+            .as_ref()
+            .and_then(|response| response.get("output_text"))
+            .and_then(serde_json::Value::as_str)
+        {
+            match serde_json::from_str::<serde_json::Value>(raw_text) {
+                Ok(parsed) => correction.map_or(parsed.clone(), |value| crate::ai_operations::merge_json(&parsed, value)),
+                Err(error) => correction.cloned().ok_or_else(|| {
+                    nemo_llm::LlmError::InvalidResponse(format!(
+                        "la réponse brute du digest n'est pas un JSON réparable : {error}"
+                    ))
+                })?,
+            }
+        } else {
+            correction.cloned().ok_or_else(|| {
+                CoreError::Conflict("aucun résultat parsé ni correction locale disponible".to_owned())
+            })?
+        };
+        let candidate_text = serde_json::to_string(&candidate).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation du candidat de reprise Digest : {error}"))
+        })?;
+        self.mark_ai_operation_state(operation_id, AiOperationState::RetryPending)?;
+        self.mark_ai_operation_state(operation_id, AiOperationState::Parsing)?;
+        self.persist_ai_parsed(operation_id, &candidate)?;
+        self.mark_ai_operation_state(operation_id, AiOperationState::Validating)?;
+        let draft = match DigestDraft::parse_and_validate(&candidate_text, &evidence_sources) {
+            Ok(draft) => draft,
+            Err(error) => {
+                self.record_ai_operation_error(
+                    operation_id,
+                    AiOperationState::ValidationFailed,
+                    AiOperationError {
+                        step: "local_digest_validation".to_owned(),
+                        kind: "validation_error".to_owned(),
+                        message: nemo_core::redact_secrets(&error.to_string()),
+                        fields: Vec::new(),
+                    },
+                )?;
+                return Err(error.into());
+            }
+        };
+        if let Err(error) = validate_digest_topics(&draft) {
+            self.record_ai_operation_error(
+                operation_id,
+                AiOperationState::ValidationFailed,
+                AiOperationError {
+                    step: "local_digest_topic_validation".to_owned(),
+                    kind: "validation_error".to_owned(),
+                    message: nemo_core::redact_secrets(&error.to_string()),
+                    fields: Vec::new(),
+                },
+            )?;
+            return Err(error.into());
+        }
+        self.persist_ai_validated(operation_id, &serde_json::to_value(&draft).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation du digest revalidé : {error}"))
+        })?)?;
+        self.mark_ai_operation_state(operation_id, AiOperationState::Completed)?;
+        self.inspect_ai_operation(operation_id)
     }
 }

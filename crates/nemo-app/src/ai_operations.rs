@@ -8,6 +8,12 @@ use uuid::Uuid;
 
 use crate::AppError;
 
+const AI_OPERATION_SCHEMA_VERSION: u32 = 2;
+
+fn legacy_ai_operation_schema_version() -> u32 {
+    1
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiOperationState {
@@ -24,6 +30,42 @@ pub enum AiOperationState {
     RepairPending,
     RetryPending,
     Failed,
+}
+
+impl AiOperationState {
+    fn can_transition_to(self, next: Self) -> bool {
+        use AiOperationState::{
+            Completed, Created, Failed, Generated, Generating, Interrupted, Parsing, Preparing,
+            RepairPending, RetryPending, Validated, ValidationFailed, Validating,
+        };
+
+        matches!(
+            (self, next),
+            (Created, Preparing | Failed | Interrupted)
+                | (Preparing, Generating | Failed | Interrupted)
+                | (Generating, Generated | Failed | Interrupted)
+                | (Generated, Parsing | RetryPending | Failed | Interrupted)
+                | (Parsing, Validating | ValidationFailed | Failed | Interrupted)
+                | (Validating, Validated | ValidationFailed | Failed | Interrupted)
+                | (Validated, Completed | RepairPending | RetryPending | Failed)
+                | (ValidationFailed, RepairPending | RetryPending | Failed | Interrupted)
+                | (Interrupted, Preparing | RetryPending | Failed)
+                | (RepairPending, RetryPending | Failed)
+                | (RetryPending, Preparing | Generating | Parsing | Validating | Failed | Interrupted)
+                | (Failed, RetryPending)
+        )
+    }
+
+    fn transition_to(self, next: Self) -> Result<Self, AppError> {
+        if self == next || self.can_transition_to(next) {
+            Ok(next)
+        } else {
+            Err(nemo_core::CoreError::Conflict(format!(
+                "transition d'état d'opération IA interdite : {self:?} -> {next:?}"
+            ))
+            .into())
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,6 +90,8 @@ pub struct AiOperationError {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiOperationRecord {
+    #[serde(default = "legacy_ai_operation_schema_version")]
+    pub schema_version: u32,
     pub operation_id: String,
     pub run_id: Option<String>,
     pub operation_type: String,
@@ -60,6 +104,8 @@ pub struct AiOperationRecord {
     pub parsed_result_path: Option<String>,
     pub validated_result_path: Option<String>,
     pub correction_path: Option<String>,
+    #[serde(default)]
+    pub correction_paths: Vec<String>,
     pub attempts: Vec<AiOperationAttempt>,
 }
 
@@ -126,6 +172,7 @@ impl AiOperationStore {
         let operation_id = Uuid::now_v7().to_string();
         let now = Utc::now();
         let record = AiOperationRecord {
+            schema_version: AI_OPERATION_SCHEMA_VERSION,
             operation_id: operation_id.clone(),
             run_id: run_id.map(str::to_owned),
             operation_type: operation_type.into(),
@@ -138,6 +185,7 @@ impl AiOperationStore {
             parsed_result_path: None,
             validated_result_path: None,
             correction_path: None,
+            correction_paths: Vec::new(),
             attempts: Vec::new(),
         };
         fs::create_dir_all(self.operation_dir(&operation_id)).map_err(|error| {
@@ -163,10 +211,22 @@ impl AiOperationStore {
         model: Option<&str>,
     ) -> Result<AiOperationRecord, AppError> {
         let mut record = self.load(operation_id)?;
+        let attempt = record.attempts.last().ok_or_else(|| {
+            nemo_core::CoreError::Conflict(
+                "aucune tentative IA active pour conserver la réponse brute".to_owned(),
+            )
+        })?;
+        if attempt.completed_at.is_some() {
+            return Err(nemo_core::CoreError::Conflict(
+                "la tentative IA est déjà terminée".to_owned(),
+            )
+            .into());
+        }
+        let next_state = record.state.transition_to(AiOperationState::Generated)?;
         fs::create_dir_all(self.operation_dir(operation_id)).map_err(|error| {
             nemo_core::CoreError::Persistence(format!("dossier réponse brute: {error}"))
         })?;
-        let attempt_number = record.attempts.len() as u32 + 1;
+        let attempt_number = attempt.number;
         let attempt_dir = self.operation_dir(operation_id).join(format!("attempt-{attempt_number}"));
         fs::create_dir_all(&attempt_dir).map_err(|error| {
             nemo_core::CoreError::Persistence(format!("dossier tentative IA: {error}"))
@@ -180,24 +240,61 @@ impl AiOperationStore {
         record.raw_response_path = Some(relative.clone());
         record.provider = provider.map(str::to_owned).or(record.provider.clone());
         record.model = model.map(str::to_owned).or(record.model.clone());
-        record.state = AiOperationState::Generated;
+        record.state = next_state;
         record.updated_at = Utc::now();
-        record.attempts.push(AiOperationAttempt {
-            number: attempt_number,
-            started_at: record.updated_at,
-            completed_at: Some(record.updated_at),
-            provider: record.provider.clone(),
-            model: record.model.clone(),
-            raw_response_path: Some(relative),
-            intermediate_paths: Vec::new(),
-            error: None,
-        });
+        if let Some(attempt) = record.attempts.last_mut() {
+            attempt.completed_at = Some(record.updated_at);
+            attempt.provider = record.provider.clone();
+            attempt.model = record.model.clone();
+            attempt.raw_response_path = Some(relative);
+        }
         self.write_json(&self.record_path(operation_id), &record)?;
         tracing::info!(
             operation_id = %operation_id,
             attempt = attempt_number,
             "réponse IA brute conservée"
         );
+        Ok(record)
+    }
+
+    pub fn start_attempt(
+        &mut self,
+        operation_id: &str,
+        provider: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<AiOperationRecord, AppError> {
+        let mut record = self.load(operation_id)?;
+        if record.state != AiOperationState::Generating {
+            return Err(nemo_core::CoreError::Conflict(format!(
+                "impossible de démarrer une tentative IA depuis l'état {:?}",
+                record.state
+            ))
+            .into());
+        }
+        let number = u32::try_from(record.attempts.len())
+            .ok()
+            .and_then(|count| count.checked_add(1))
+            .ok_or_else(|| {
+                nemo_core::CoreError::Conflict(
+                    "nombre maximal de tentatives IA atteint".to_owned(),
+                )
+            })?;
+        let now = Utc::now();
+        let attempt = AiOperationAttempt {
+            number,
+            started_at: now,
+            completed_at: None,
+            provider: provider.map(str::to_owned),
+            model: model.map(str::to_owned),
+            raw_response_path: None,
+            intermediate_paths: Vec::new(),
+            error: None,
+        };
+        record.provider = provider.map(str::to_owned).or(record.provider);
+        record.model = model.map(str::to_owned).or(record.model);
+        record.attempts.push(attempt);
+        record.updated_at = now;
+        self.write_json(&self.record_path(operation_id), &record)?;
         Ok(record)
     }
 
@@ -209,12 +306,29 @@ impl AiOperationStore {
                 reference: format!("{operation_id}: {error}"),
             }
         })?;
-        let record: AiOperationRecord =
+        let mut record: AiOperationRecord =
             serde_json::from_slice(&bytes).map_err(|error| {
                 nemo_core::CoreError::Persistence(format!(
                     "lecture opération IA {operation_id}: {error}"
                 ))
             })?;
+        if record.schema_version > AI_OPERATION_SCHEMA_VERSION {
+            return Err(nemo_core::CoreError::Persistence(format!(
+                "version de schéma {} non prise en charge pour l'opération IA {operation_id}",
+                record.schema_version
+            ))
+            .into());
+        }
+        if record.schema_version < AI_OPERATION_SCHEMA_VERSION {
+            if record.correction_paths.is_empty()
+                && let Some(correction_path) = record.correction_path.as_ref()
+            {
+                record.correction_paths.push(correction_path.clone());
+            }
+            record.schema_version = AI_OPERATION_SCHEMA_VERSION;
+            record.updated_at = Utc::now();
+            self.write_json(&path, &record)?;
+        }
         Ok(record)
     }
 
@@ -243,8 +357,21 @@ impl AiOperationStore {
 
     pub fn list(&self) -> Result<Vec<AiOperationRecord>, AppError> {
         let root = self.operations_root();
-        if !root.is_dir() {
-            return Ok(Vec::new());
+        let root_type = match fs::symlink_metadata(&root) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(nemo_core::CoreError::Persistence(format!(
+                    "inspection du dossier opérations IA: {error}"
+                ))
+                .into());
+            }
+        };
+        if !root_type.is_dir() || root_type.file_type().is_symlink() {
+            return Err(nemo_core::CoreError::Conflict(
+                "le dossier des opérations IA doit être un répertoire réel".to_owned(),
+            )
+            .into());
         }
         let mut records = Vec::new();
         for entry in fs::read_dir(root).map_err(|error| {
@@ -253,12 +380,23 @@ impl AiOperationStore {
             let entry = entry.map_err(|error| {
                 nemo_core::CoreError::Persistence(format!("entrée opération IA: {error}"))
             })?;
-            if entry.file_type().map(|value| value.is_dir()).unwrap_or(false) {
-                if let Some(name) = entry.file_name().to_str() {
-                    if let Ok(record) = self.load(name) {
-                        records.push(record);
-                    }
-                }
+            let entry_type = entry.file_type().map_err(|error| {
+                nemo_core::CoreError::Persistence(format!("inspection d'une opération IA: {error}"))
+            })?;
+            if entry_type.is_symlink() {
+                return Err(nemo_core::CoreError::Conflict(
+                    "un lien symbolique est interdit dans les opérations IA".to_owned(),
+                )
+                .into());
+            }
+            if entry_type.is_dir() {
+                let name = entry.file_name();
+                let name = name.to_str().ok_or_else(|| {
+                    nemo_core::CoreError::Persistence(
+                        "identifiant d'opération IA non UTF-8".to_owned(),
+                    )
+                })?;
+                records.push(self.load(name)?);
             }
         }
         records.sort_by_key(|left| std::cmp::Reverse(left.updated_at));
@@ -271,7 +409,7 @@ impl AiOperationStore {
         state: AiOperationState,
     ) -> Result<AiOperationRecord, AppError> {
         let mut record = self.load(operation_id)?;
-        record.state = state;
+        record.state = record.state.transition_to(state)?;
         record.updated_at = Utc::now();
         self.write_json(&self.record_path(operation_id), &record)?;
         Ok(record)
@@ -283,11 +421,12 @@ impl AiOperationStore {
         parsed: &Value,
     ) -> Result<AiOperationRecord, AppError> {
         let mut record = self.load(operation_id)?;
+        let next_state = record.state.transition_to(AiOperationState::Parsing)?;
         let path = self.operation_dir(operation_id).join("parsed-result.json");
         self.write_json(&path, parsed)?;
         record.parsed_result_path =
             Some(path.strip_prefix(&self.vault).unwrap_or(&path).to_string_lossy().replace('\\', "/"));
-        record.state = AiOperationState::Parsing;
+        record.state = next_state;
         record.updated_at = Utc::now();
         self.write_json(&self.record_path(operation_id), &record)?;
         Ok(record)
@@ -299,11 +438,12 @@ impl AiOperationStore {
         validated: &Value,
     ) -> Result<AiOperationRecord, AppError> {
         let mut record = self.load(operation_id)?;
+        let next_state = record.state.transition_to(AiOperationState::Validated)?;
         let path = self.operation_dir(operation_id).join("validated-result.json");
         self.write_json(&path, validated)?;
         record.validated_result_path =
             Some(path.strip_prefix(&self.vault).unwrap_or(&path).to_string_lossy().replace('\\', "/"));
-        record.state = AiOperationState::Validated;
+        record.state = next_state;
         record.updated_at = Utc::now();
         self.write_json(&self.record_path(operation_id), &record)?;
         Ok(record)
@@ -316,7 +456,16 @@ impl AiOperationStore {
         error: AiOperationError,
     ) -> Result<AiOperationRecord, AppError> {
         let mut record = self.load(operation_id)?;
-        record.state = state;
+        if !matches!(
+            state,
+            AiOperationState::ValidationFailed | AiOperationState::Interrupted | AiOperationState::Failed
+        ) {
+            return Err(nemo_core::CoreError::Conflict(format!(
+                "l'état {state:?} ne représente pas un échec d'opération IA"
+            ))
+            .into());
+        }
+        record.state = record.state.transition_to(state)?;
         record.updated_at = Utc::now();
         if let Some(attempt) = record.attempts.last_mut() {
             attempt.completed_at = Some(record.updated_at);
@@ -332,47 +481,30 @@ impl AiOperationStore {
         correction: &Value,
     ) -> Result<AiOperationRecord, AppError> {
         let mut record = self.load(operation_id)?;
-        let path = self.operation_dir(operation_id).join("correction.json");
+        let next_state = record.state.transition_to(AiOperationState::RepairPending)?;
+        let mut correction_paths = record.correction_paths.clone();
+        if let Some(previous_path) = record.correction_path.as_ref()
+            && !correction_paths.contains(previous_path)
+        {
+            correction_paths.push(previous_path.clone());
+        }
+        let version = correction_paths.len().checked_add(1).ok_or_else(|| {
+            nemo_core::CoreError::Conflict("nombre maximal de corrections IA atteint".to_owned())
+        })?;
+        let path = self
+            .operation_dir(operation_id)
+            .join(format!("correction-v{version:06}.json"));
         self.write_json(&path, correction)?;
-        record.correction_path =
-            Some(path.strip_prefix(&self.vault).unwrap_or(&path).to_string_lossy().replace('\\', "/"));
-        record.state = AiOperationState::RepairPending;
+        let relative = path.strip_prefix(&self.vault).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        correction_paths.push(relative.clone());
+        record.correction_paths = correction_paths;
+        record.correction_path = Some(relative);
+        record.state = next_state;
         record.updated_at = Utc::now();
         self.write_json(&self.record_path(operation_id), &record)?;
         Ok(record)
     }
 
-    pub fn retry_local(
-        &mut self,
-        operation_id: &str,
-    ) -> Result<AiOperationInspection, AppError> {
-        let mut record = self.load(operation_id)?;
-        record.state = AiOperationState::RetryPending;
-        record.updated_at = Utc::now();
-        self.write_json(&self.record_path(operation_id), &record)?;
-
-        if let Some(parsed_path) = record.parsed_result_path.as_deref() {
-            if let Some(parsed) = read_optional_json(Some(parsed_path), &self.vault)? {
-                record.state = AiOperationState::Validating;
-                record.updated_at = Utc::now();
-                self.write_json(&self.record_path(operation_id), &record)?;
-                let result = if let Some(correction_path) = record.correction_path.as_deref() {
-                    match read_optional_json(Some(correction_path), &self.vault)? {
-                        Some(correction) => merge_json(&parsed, &correction),
-                        None => parsed.clone(),
-                    }
-                } else {
-                    parsed.clone()
-                };
-                self.persist_validated(operation_id, &result)?;
-                record = self.load(operation_id)?;
-                record.state = AiOperationState::Completed;
-                record.updated_at = Utc::now();
-                self.write_json(&self.record_path(operation_id), &record)?;
-            }
-        }
-        self.inspect(operation_id)
-    }
 }
 
 fn read_optional_json(path: Option<&str>, vault: &Path) -> Result<Option<Value>, AppError> {
@@ -395,7 +527,7 @@ fn read_optional_json(path: Option<&str>, vault: &Path) -> Result<Option<Value>,
     Ok(Some(value))
 }
 
-fn merge_json(base: &Value, correction: &Value) -> Value {
+pub(crate) fn merge_json(base: &Value, correction: &Value) -> Value {
     match (base, correction) {
         (Value::Object(base), Value::Object(correction)) => {
             let mut merged = base.clone();
@@ -419,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_response_survives_validation_failure_and_local_retry_revalidates_correction()
+    fn raw_response_and_versioned_corrections_are_preserved_after_validation_failure()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let vault = vault(temp.path())?;
@@ -427,6 +559,13 @@ mod tests {
         let created =
             store.create("digest", Some("run-1"), Some("gemini-main"), Some("gemini-test"))?;
 
+        store.mark_state(&created.operation_id, AiOperationState::Preparing)?;
+        store.mark_state(&created.operation_id, AiOperationState::Generating)?;
+        store.start_attempt(
+            &created.operation_id,
+            Some("gemini-main"),
+            Some("gemini-test"),
+        )?;
         store.persist_raw_response(
             &created.operation_id,
             br#"{"title":"Digest","items":[]}"#,
@@ -437,6 +576,7 @@ mod tests {
             &created.operation_id,
             &json!({"title":"Digest","items":[]}),
         )?;
+        store.mark_state(&created.operation_id, AiOperationState::Validating)?;
         store.record_error(
             &created.operation_id,
             AiOperationState::ValidationFailed,
@@ -451,21 +591,85 @@ mod tests {
             &created.operation_id,
             &json!({"title":"Digest corrigé","items":[{"title":"Élément"}]}),
         )?;
+        store.correct(
+            &created.operation_id,
+            &json!({"title":"Digest final","items":[{"title":"Élément"}]}),
+        )?;
 
-        let inspected = store.retry_local(&created.operation_id)?;
+        let inspected = store.inspect(&created.operation_id)?;
+        assert_eq!(inspected.record.state, AiOperationState::RepairPending);
         assert_eq!(
-            inspected.record.state,
-            AiOperationState::Completed
+            inspected.correction.as_ref().and_then(|value| value["title"].as_str()),
+            Some("Digest final")
         );
-        assert_eq!(
-            inspected.validated_result.as_ref().and_then(|value| value["title"].as_str()),
-            Some("Digest corrigé")
-        );
+        assert_eq!(inspected.record.correction_paths.len(), 2);
+        assert!(inspected.record.correction_paths.iter().all(|path| vault.root().join(path).is_file()));
         assert!(vault.root().join("operations")
             .join(&created.operation_id)
             .join("attempt-1")
             .join("raw-response.json")
             .is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn operation_rejects_skipped_states_without_mutating_the_record()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let vault = vault(temp.path())?;
+        let mut store = AiOperationStore::open(&vault);
+        let created = store.create("digest", None, None, None)?;
+
+        assert!(store.mark_state(&created.operation_id, AiOperationState::Completed).is_err());
+        assert!(store
+            .persist_raw_response(
+                &created.operation_id,
+                br#"{"title":"Digest"}"#,
+                None,
+                None,
+            )
+            .is_err());
+        let inspected = store.inspect(&created.operation_id)?;
+        assert_eq!(inspected.record.state, AiOperationState::Created);
+        assert!(inspected.record.attempts.is_empty());
+        assert!(inspected.raw_response.is_none());
+
+        Ok(())
+    }
+
+    #[test]
+    fn failed_provider_attempt_is_retained_without_a_raw_response()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let vault = vault(temp.path())?;
+        let mut store = AiOperationStore::open(&vault);
+        let created = store.create("questions", None, Some("ollama"), Some("qwen"))?;
+        store.mark_state(&created.operation_id, AiOperationState::Preparing)?;
+        store.mark_state(&created.operation_id, AiOperationState::Generating)?;
+        store.start_attempt(&created.operation_id, Some("ollama"), Some("qwen"))?;
+        store.record_error(
+            &created.operation_id,
+            AiOperationState::Failed,
+            AiOperationError {
+                step: "generation".to_owned(),
+                kind: "provider_error".to_owned(),
+                message: "provider indisponible".to_owned(),
+                fields: Vec::new(),
+            },
+        )?;
+
+        let inspected = store.inspect(&created.operation_id)?;
+        let attempt = inspected
+            .record
+            .attempts
+            .first()
+            .ok_or("provider attempt was not retained")?;
+        assert_eq!(attempt.number, 1);
+        assert!(attempt.completed_at.is_some());
+        assert_eq!(attempt.error.as_ref().map(|error| error.kind.as_str()), Some("provider_error"));
+        assert!(attempt.raw_response_path.is_none());
+        assert!(inspected.raw_response.is_none());
+
         Ok(())
     }
 
@@ -487,5 +691,48 @@ mod tests {
         let listed = store.list().unwrap_or_else(|error| panic!("list: {error}"));
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].operation_id, created.operation_id);
+    }
+
+    #[test]
+    fn legacy_operation_records_are_migrated_when_loaded()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let vault = vault(temp.path())?;
+        let store = AiOperationStore::open(&vault);
+        let created = store.create("questions", None, None, None)?;
+        let record_path = store.record_path(&created.operation_id);
+        let mut legacy: Value = serde_json::from_slice(&fs::read(&record_path)?)?;
+        let object = legacy.as_object_mut().ok_or("operation record was not an object")?;
+        object.remove("schema_version");
+        object.remove("correction_paths");
+        object.insert(
+            "correction_path".to_owned(),
+            Value::String("operations/legacy/correction-v000001.json".to_owned()),
+        );
+        fs::write(&record_path, serde_json::to_vec_pretty(&legacy)?)?;
+
+        let migrated = store.inspect(&created.operation_id)?.record;
+        assert_eq!(migrated.schema_version, AI_OPERATION_SCHEMA_VERSION);
+        assert_eq!(
+            migrated.correction_paths,
+            ["operations/legacy/correction-v000001.json"]
+        );
+        let persisted: Value = serde_json::from_slice(&fs::read(record_path)?)?;
+        assert_eq!(persisted["schema_version"], AI_OPERATION_SCHEMA_VERSION);
+
+        Ok(())
+    }
+
+    #[test]
+    fn list_reports_corrupt_operation_records_instead_of_skipping_them()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let vault = vault(temp.path())?;
+        let store = AiOperationStore::open(&vault);
+        let created = store.create("questions", None, None, None)?;
+        fs::write(store.record_path(&created.operation_id), b"{")?;
+
+        assert!(store.list().is_err());
+        Ok(())
     }
 }

@@ -147,7 +147,7 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
     let current_course_filter =
         run_nemo(&vault, &config_home, string_args(&["doc", "list", "--course"]))?;
     assert_eq!(current_course_filter.as_array().map(Vec::len), Some(2));
-    run_nemo(&vault, &config_home, string_args(&["use", course_id]))?;
+    run_nemo(&vault, &config_home, string_args(&["context", "use", course_id]))?;
     let current_course_default = run_nemo(&vault, &config_home, string_args(&["doc", "list"]))?;
     assert_eq!(current_course_default.as_array().map(Vec::len), Some(2));
     assert!(
@@ -165,7 +165,7 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
     );
     let no_context_all = run_nemo(&vault, &config_home, string_args(&["doc", "list", "--all"]))?;
     assert_eq!(no_context_all.as_array().map(Vec::len), Some(2));
-    run_nemo(&vault, &config_home, string_args(&["use", session_id]))?;
+    run_nemo(&vault, &config_home, string_args(&["context", "use", session_id]))?;
     run_nemo(
         &vault,
         &config_home,

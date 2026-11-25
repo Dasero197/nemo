@@ -56,18 +56,34 @@ impl QuestionRepository for SqliteStore {
         state: Option<QuestionState>,
         limit: usize,
     ) -> CoreResult<Vec<QuizQuestion>> {
+        self.list_questions_page(course_id, state, 0, limit)
+    }
+
+    fn list_questions_page(
+        &self,
+        course_id: Option<CourseId>,
+        state: Option<QuestionState>,
+        offset: usize,
+        limit: usize,
+    ) -> CoreResult<Vec<QuizQuestion>> {
         if limit == 0 || limit > 500 {
             return Err(CoreError::Conflict(
                 "la limite de questions doit être comprise entre 1 et 500".to_owned(),
             ));
         }
+        let limit = i64::try_from(limit).map_err(|error| {
+            CoreError::Conflict(format!("limite de questions invalide : {error}"))
+        })?;
+        let offset = i64::try_from(offset).map_err(|error| {
+            CoreError::Conflict(format!("décalage de questions invalide : {error}"))
+        })?;
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let mut statement = connection
             .prepare(
                 "SELECT id,course_id,question_type,active_version_id,active_state,created_at
              FROM quiz_questions
              WHERE (?1 IS NULL OR course_id=?1) AND (?2 IS NULL OR active_state=?2)
-             ORDER BY created_at DESC,id LIMIT ?3",
+             ORDER BY created_at DESC,id LIMIT ?3 OFFSET ?4",
             )
             .map_err(map_sql_error)?;
         collect_rows(
@@ -76,7 +92,8 @@ impl QuestionRepository for SqliteStore {
                     params![
                         course_id.map(|id| id.to_string()),
                         state.map(|value| value.as_str()),
-                        i64::try_from(limit).unwrap_or(500)
+                        limit,
+                        offset,
                     ],
                     row_to_question,
                 )

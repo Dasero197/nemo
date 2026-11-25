@@ -72,8 +72,9 @@ Les mêmes règles de priorité s'appliquent aux autres clés : argument explici
 Le contexte courant est un état de navigation propre à chaque vault, enregistré dans SQLite. Il contient l'année académique, le cours et la séance courants. Il ne choisit jamais un fournisseur, un modèle ou une option de traitement.
 
 ```bash
-nemo use <course-ref>
-nemo use <session-ref>
+nemo context use <course-ref>
+nemo context use <session-ref>
+nemo context set --year <year-ref> --course <course-ref> --session <session-ref>
 nemo context show
 nemo context clear
 ```
@@ -86,7 +87,7 @@ Une commande qui attend une séance résout sa cible selon cet ordre :
 2. séance actuellement sélectionnée ;
 3. si seul un cours est courant, séance unique non archivée de ce cours ;
 4. à défaut, séance unique dans l'année active ou dans le vault ;
-5. en cas d'absence ou d'ambiguïté, Nemo s'arrête et demande une référence explicite ou une sélection avec `nemo use`.
+5. en cas d'absence ou d'ambiguïté, Nemo s'arrête et demande une référence explicite ou une sélection avec `nemo context use`.
 
 Une résolution implicite n'altère pas le contexte. Cela évite qu'une commande de lecture ou de génération change silencieusement ce sur quoi l'utilisateur travaille.
 

@@ -176,15 +176,50 @@ impl NemoApp {
             })?,
         )?;
 
+        let ai_operation = self.create_ai_operation(
+            "topic_suggestions",
+            Some(&run_id),
+            Some(provider.id()),
+            Some(&provider_profile.model),
+        )?;
+        self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Preparing)?;
+        self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Generating)?;
+        self.start_ai_operation_attempt(
+            &ai_operation.operation_id,
+            Some(provider.id()),
+            Some(&provider_profile.model),
+        )?;
+        let record_operation_error =
+            |state, step: &str, error: &dyn std::fmt::Display| -> Result<(), AppError> {
+                self.record_ai_operation_error(
+                    &ai_operation.operation_id,
+                    state,
+                    AiOperationError {
+                        step: step.to_owned(),
+                        kind: match state {
+                            AiOperationState::ValidationFailed => "validation_error",
+                            AiOperationState::Interrupted => "interrupted",
+                            _ => "operation_error",
+                        }
+                        .to_owned(),
+                        message: nemo_core::redact_secrets(&error.to_string()),
+                        fields: Vec::new(),
+                    },
+                )?;
+                Ok(())
+            };
+
         let response = match provider.generate_structured(&request) {
             Ok(response) => response,
             Err(error) => {
+                record_operation_error(AiOperationState::Failed, "generation", &error)?;
                 let failure = serde_json::json!({
                     "schema_version": 1, "artifact_kind": "topic_suggestion_run", "run_id": run_id,
+                    "ai_operation_id": ai_operation.operation_id,
                     "session_id": session.id.to_string(), "provider_profile_id": provider_profile.id,
                     "provider_kind": provider_profile.kind.as_str(), "model": provider_profile.model,
                     "prompt_version": TOPIC_SUGGESTION_PROMPT_VERSION, "status": "failed",
-                    "failure": truncate_failure_message(&error.to_string()), "created_at": created_at,
+                    "failure": truncate_failure_message(&nemo_core::redact_secrets(&error.to_string())), "created_at": created_at,
                 });
                 self.write_new_digest_artifact(
                     &manifest_relative,
@@ -207,21 +242,33 @@ impl NemoApp {
                 return Err(error.into());
             }
         };
+        let raw_response = serde_json::to_vec_pretty(&response).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation de la réponse brute topics : {error}"))
+        })?;
+        self.persist_ai_raw_response(
+            &ai_operation.operation_id,
+            &raw_response,
+            Some(provider.id()),
+            Some(&provider_profile.model),
+        )?;
+        self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Parsing)?;
         self.write_new_digest_artifact(
             &raw_relative,
-            &serde_json::to_vec_pretty(&response).map_err(|error| {
-                CoreError::Persistence(format!(
-                    "sérialisation de la réponse brute topics : {error}"
-                ))
-            })?,
+            &raw_response,
         )?;
         if let Err(error) = response.validate_for(provider.id(), &provider_profile.model) {
+            record_operation_error(
+                AiOperationState::ValidationFailed,
+                "provider_response_validation",
+                &error,
+            )?;
             let failure = serde_json::json!({
                 "schema_version": 1, "artifact_kind": "topic_suggestion_run", "run_id": run_id,
+                "ai_operation_id": ai_operation.operation_id,
                 "session_id": session.id.to_string(), "provider_profile_id": provider_profile.id,
                 "provider_kind": provider_profile.kind.as_str(), "model": provider_profile.model,
                 "prompt_version": TOPIC_SUGGESTION_PROMPT_VERSION, "status": "invalid",
-                "failure": truncate_failure_message(&error.to_string()), "raw_response_path": raw_response_path,
+                "failure": truncate_failure_message(&nemo_core::redact_secrets(&error.to_string())), "raw_response_path": raw_response_path,
                 "created_at": created_at,
             });
             self.write_new_digest_artifact(
@@ -252,12 +299,18 @@ impl NemoApp {
         ) {
             Ok(draft) => draft,
             Err(error) => {
+                record_operation_error(
+                    AiOperationState::ValidationFailed,
+                    "draft_validation",
+                    &error,
+                )?;
                 let failure = serde_json::json!({
                     "schema_version": 1, "artifact_kind": "topic_suggestion_run", "run_id": run_id,
+                    "ai_operation_id": ai_operation.operation_id,
                     "session_id": session.id.to_string(), "provider_profile_id": provider_profile.id,
                     "provider_kind": provider_profile.kind.as_str(), "model": provider_profile.model,
                     "prompt_version": TOPIC_SUGGESTION_PROMPT_VERSION, "status": "invalid",
-                    "failure": truncate_failure_message(&error.to_string()), "raw_response_path": raw_response_path,
+                    "failure": truncate_failure_message(&nemo_core::redact_secrets(&error.to_string())), "raw_response_path": raw_response_path,
                     "created_at": created_at,
                 });
                 self.write_new_digest_artifact(
@@ -281,6 +334,11 @@ impl NemoApp {
                 return Err(error.into());
             }
         };
+        let parsed_draft = serde_json::to_value(&draft).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation du résultat parsé topics : {error}"))
+        })?;
+        self.persist_ai_parsed(&ai_operation.operation_id, &parsed_draft)?;
+        self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Validating)?;
 
         self.write_new_digest_artifact(
             &output_relative,
@@ -328,12 +386,18 @@ impl NemoApp {
         let suggestions = match suggestions_result {
             Ok(suggestions) => suggestions,
             Err(error) => {
+                record_operation_error(
+                    AiOperationState::ValidationFailed,
+                    "suggestion_validation",
+                    &error,
+                )?;
                 let failure = serde_json::json!({
                     "schema_version": 1, "artifact_kind": "topic_suggestion_run", "run_id": &run_id,
+                    "ai_operation_id": &ai_operation.operation_id,
                     "session_id": session.id.to_string(), "provider_profile_id": &provider_profile.id,
                     "provider_kind": provider_profile.kind.as_str(), "model": &provider_profile.model,
                     "prompt_version": TOPIC_SUGGESTION_PROMPT_VERSION, "status": "invalid",
-                    "failure": truncate_failure_message(&error.to_string()),
+                    "failure": truncate_failure_message(&nemo_core::redact_secrets(&error.to_string())),
                     "raw_response_path": &raw_response_path, "output_path": &output_path,
                     "created_at": &created_at,
                 });
@@ -358,8 +422,15 @@ impl NemoApp {
                 return Err(error);
             }
         };
+        let validated_suggestions = serde_json::to_value(&suggestions).map_err(|error| {
+            CoreError::Persistence(format!(
+                "sérialisation du résultat validé topics : {error}"
+            ))
+        })?;
+        self.persist_ai_validated(&ai_operation.operation_id, &validated_suggestions)?;
         let manifest = serde_json::json!({
             "schema_version": 1, "artifact_kind": "topic_suggestion_run", "run_id": run_id,
+            "ai_operation_id": ai_operation.operation_id,
             "session_id": session.id.to_string(), "session_title": session.title,
             "course_id": course.id.to_string(), "packet_id": packet.packet_id,
             "provider_profile_id": provider_profile.id, "provider_kind": provider_profile.kind.as_str(),
@@ -386,6 +457,7 @@ impl NemoApp {
             &created_at,
             &suggestions,
         )?;
+        self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Completed)?;
         Ok(TopicSuggestionRunOutcome {
             run_id,
             session_id: session.id.to_string(),
@@ -1277,6 +1349,223 @@ impl NemoApp {
             self.persist_digest_review_snapshot(&location, latest, states)?;
         }
         Ok(())
+    }
+
+    pub(super) fn retry_topic_suggestion_operation(
+        &self,
+        operation_id: &str,
+    ) -> Result<AiOperationInspection, AppError> {
+        let inspection = self.inspect_ai_operation(operation_id)?;
+        let run_id = inspection
+            .record
+            .run_id
+            .as_deref()
+            .ok_or_else(|| CoreError::Conflict("run_id absent pour les suggestions topics".to_owned()))?;
+        let run_id = Uuid::parse_str(run_id).map_err(|error| {
+            CoreError::Conflict(format!("identifiant de run topics invalide : {error}"))
+        })?;
+        let input_relative = PathBuf::from(".nemo/assistance/topic-suggestions")
+            .join(run_id.to_string())
+            .join("input.json");
+        let input_path = self.vault.resolve_relative(&input_relative)?;
+        let input_bytes = fs::read(&input_path).map_err(|error| {
+            CoreError::Persistence(format!(
+                "lecture du contexte de reprise topics {} : {error}",
+                input_path.display()
+            ))
+        })?;
+        let input: serde_json::Value = serde_json::from_slice(&input_bytes).map_err(|error| {
+            CoreError::Persistence(format!(
+                "lecture JSON du contexte de reprise topics {} : {error}",
+                input_path.display()
+            ))
+        })?;
+        if input.get("artifact_kind").and_then(serde_json::Value::as_str)
+            != Some("topic_suggestion_input")
+            || input.get("run_id").and_then(serde_json::Value::as_str)
+                != Some(run_id.to_string().as_str())
+        {
+            return Err(CoreError::Conflict(
+                "le manifeste d'entrée ne correspond pas au run topics".to_owned(),
+            )
+            .into());
+        }
+        let required_string = |field: &str| -> Result<String, AppError> {
+            input
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    CoreError::Persistence(format!("{field} absent du contexte de reprise topics"))
+                        .into()
+                })
+        };
+        let session_id = required_string("session_id")?.parse::<SessionId>().map_err(|error| {
+            CoreError::Persistence(format!("session_id invalide dans le contexte topics : {error}"))
+        })?;
+        let course_id = required_string("course_id")?.parse::<CourseId>().map_err(|error| {
+            CoreError::Persistence(format!("course_id invalide dans le contexte topics : {error}"))
+        })?;
+        let session = self.repository.get_session(session_id)?.ok_or_else(|| {
+            CoreError::NotFound { entity: "séance de reprise topics", reference: session_id.to_string() }
+        })?;
+        if session.course_id != course_id {
+            return Err(CoreError::Conflict(
+                "la séance et le cours du contexte topics ne correspondent pas".to_owned(),
+            )
+            .into());
+        }
+        let _course = self.repository.get_course(course_id)?.ok_or_else(|| {
+            CoreError::NotFound { entity: "cours de reprise topics", reference: course_id.to_string() }
+        })?;
+        let packet_id = required_string("packet_id")?;
+        let created_at = required_string("created_at")?;
+        let chunks = serde_json::from_value::<Vec<DigestContextChunk>>(
+            input.get("chunks").cloned().ok_or_else(|| {
+                CoreError::Persistence("chunks absents du contexte de reprise topics".to_owned())
+            })?,
+        )
+        .map_err(|error| CoreError::Persistence(format!("chunks topics invalides : {error}")))?;
+        let packet = DigestPreparedPacket {
+            schema_version: 1,
+            packet_id,
+            session_id: session_id.to_string(),
+            session_title: session.title,
+            created_at,
+            chunks,
+            lexicon_terms: Vec::new(),
+            omitted_materials: Vec::new(),
+            status: "ready".to_owned(),
+        };
+        let allowed_topics = input
+            .get("allowed_topics")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| {
+                CoreError::Persistence("allowed_topics absent du contexte topics".to_owned())
+            })?;
+        let allowed_topic_ids = allowed_topics
+            .iter()
+            .map(|topic| {
+                topic
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        CoreError::Persistence("identifiant de topic invalide dans le contexte".to_owned())
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let correction = inspection.correction.as_ref();
+        let candidate = if let Some(parsed) = inspection.parsed_result.as_ref() {
+            correction.map_or(parsed.clone(), |value| crate::ai_operations::merge_json(parsed, value))
+        } else if let Some(raw_text) = inspection
+            .raw_response
+            .as_ref()
+            .and_then(|response| response.get("output_text"))
+            .and_then(serde_json::Value::as_str)
+        {
+            match serde_json::from_str::<serde_json::Value>(raw_text) {
+                Ok(parsed) => correction.map_or(parsed.clone(), |value| crate::ai_operations::merge_json(&parsed, value)),
+                Err(error) => correction.cloned().ok_or_else(|| {
+                    nemo_llm::LlmError::InvalidResponse(format!(
+                        "la réponse brute topics n'est pas un JSON réparable : {error}"
+                    ))
+                })?,
+            }
+        } else {
+            correction.cloned().ok_or_else(|| {
+                CoreError::Conflict("aucun résultat parsé ni correction locale disponible".to_owned())
+            })?
+        };
+        let candidate_text = serde_json::to_string(&candidate).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation du candidat de reprise topics : {error}"))
+        })?;
+        let evidence_sources = digest_evidence_sources(&packet)?;
+        self.mark_ai_operation_state(operation_id, AiOperationState::RetryPending)?;
+        self.mark_ai_operation_state(operation_id, AiOperationState::Parsing)?;
+        self.persist_ai_parsed(operation_id, &candidate)?;
+        self.mark_ai_operation_state(operation_id, AiOperationState::Validating)?;
+        let draft = match TopicSuggestionDraft::parse_and_validate(
+            &candidate_text,
+            &evidence_sources,
+            &allowed_topic_ids,
+        ) {
+            Ok(draft) => draft,
+            Err(error) => {
+                self.record_ai_operation_error(
+                    operation_id,
+                    AiOperationState::ValidationFailed,
+                    AiOperationError {
+                        step: "local_topic_validation".to_owned(),
+                        kind: "validation_error".to_owned(),
+                        message: nemo_core::redact_secrets(&error.to_string()),
+                        fields: Vec::new(),
+                    },
+                )?;
+                return Err(error.into());
+            }
+        };
+        let suggestions = (|| -> Result<Vec<TopicSuggestion>, AppError> {
+            let mut suggestions = Vec::with_capacity(draft.suggestions.len());
+            for proposal in draft.suggestions {
+                let topic_id = proposal
+                    .topic_id
+                    .map(|value| value.parse::<nemo_domain::TopicId>())
+                    .transpose()?;
+                if let Some(topic_id) = topic_id {
+                    self.resolve_topic_for_course(course_id, &topic_id.to_string())?;
+                }
+                if let Some(label) = proposal.new_topic_label.as_deref() {
+                    let candidate = Topic::new(course_id, label, slugify(label), None, Vec::new(), None)?;
+                    self.ensure_topic_terms_unique(&candidate, &[])?;
+                }
+                let evidence = proposal
+                    .evidence
+                    .into_iter()
+                    .map(|proof| TopicSuggestionEvidence {
+                        resource_id: proof.resource_id,
+                        session_id: proof.session_id,
+                        page_number: proof.page_number,
+                        start_ms: proof.start_ms,
+                        end_ms: proof.end_ms,
+                        quote_or_excerpt: proof.quote_or_excerpt,
+                    })
+                    .collect();
+                suggestions.push(TopicSuggestion::new(
+                    session_id,
+                    topic_id,
+                    proposal.new_topic_label,
+                    proposal.confidence,
+                    evidence,
+                    proposal.reason,
+                    run_id.to_string(),
+                )?);
+            }
+            Ok(suggestions)
+        })();
+        let suggestions = match suggestions {
+            Ok(suggestions) => suggestions,
+            Err(error) => {
+                self.record_ai_operation_error(
+                    operation_id,
+                    AiOperationState::ValidationFailed,
+                    AiOperationError {
+                        step: "local_topic_payload_validation".to_owned(),
+                        kind: "validation_error".to_owned(),
+                        message: nemo_core::redact_secrets(&error.to_string()),
+                        fields: Vec::new(),
+                    },
+                )?;
+                return Err(error);
+            }
+        };
+        let validated = serde_json::to_value(suggestions).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation des suggestions revalidées : {error}"))
+        })?;
+        self.persist_ai_validated(operation_id, &validated)?;
+        self.mark_ai_operation_state(operation_id, AiOperationState::Completed)?;
+        self.inspect_ai_operation(operation_id)
     }
 
     /// Crée une notion canonique manuelle et approuvée.

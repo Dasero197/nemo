@@ -15,14 +15,14 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
     let course_reference = match args.course.as_deref() {
         Some(reference) if !reference.trim().is_empty() => Some(reference),
         Some(_) => Some(current_course.as_deref().with_context(
-            || "aucun cours courant ; utilise `nemo use <cours>` ou passe `--course <réf>`",
+            || "aucun cours courant ; utilise `nemo context use <cours>` ou passe `--course <réf>`",
         )?),
         None => None,
     };
     let session_reference = match args.session.as_deref() {
         Some(reference) if !reference.trim().is_empty() => Some(reference),
         Some(_) => Some(current_session.as_deref().with_context(
-            || "aucune séance courante ; utilise `nemo use <séance>` ou passe `--session <réf>`",
+            || "aucune séance courante ; utilise `nemo context use <séance>` ou passe `--session <réf>`",
         )?),
         None => None,
     };
@@ -36,7 +36,7 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
             (None, Some(course)) => app.list_materials(Some(course), None)?,
             (None, None) => {
                 bail!(
-                    "aucun cours ni séance courant ; utilise `nemo use <cours|séance>` ou `nemo doc list --all`"
+                    "aucun cours ni séance courant ; utilise `nemo context use <cours|séance>` ou `nemo doc list --all`"
                 )
             }
         }

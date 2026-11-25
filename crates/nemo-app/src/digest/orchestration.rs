@@ -22,6 +22,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest as Sha2Digest, Sha256};
 
+use crate::ai_operations::{AiOperationError, AiOperationState, AiOperationStore};
 use crate::service::DigestPreparedPacket;
 
 use super::{
@@ -69,6 +70,7 @@ pub struct DigestMapReduceInput<'a, 'progress> {
     pub vault: &'a Vault,
     pub run_directory: &'a Path,
     pub packet: &'a DigestPreparedPacket,
+    pub run_id: &'a str,
     pub plan: DigestGenerationPlan,
     pub evidence_sources: &'a [DigestEvidenceSource],
     pub provider_profile: &'a ProviderProfile,
@@ -80,6 +82,108 @@ pub struct DigestMapReduceInput<'a, 'progress> {
     /// Configuration calculée à partir des budgets provider pour les nouveaux niveaux.
     pub reduce_configuration: DigestReduceConfiguration,
     pub detail_level: DigestDetailLevel,
+}
+
+fn begin_ai_operation_attempt(
+    store: &mut AiOperationStore,
+    operation_id: &str,
+    provider_id: &str,
+    model: &str,
+) -> Result<(), String> {
+    let state = store
+        .inspect(operation_id)
+        .map_err(|error| error.to_string())?
+        .record
+        .state;
+    if state == AiOperationState::Created {
+        store
+            .mark_state(operation_id, AiOperationState::Preparing)
+            .map_err(|error| error.to_string())?;
+    }
+    store
+        .mark_state(operation_id, AiOperationState::Generating)
+        .map_err(|error| error.to_string())?;
+    store
+        .start_attempt(operation_id, Some(provider_id), Some(model))
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn capture_ai_operation_response(
+    store: &mut AiOperationStore,
+    operation_id: &str,
+    response: &nemo_llm::StructuredResponse,
+    provider_id: &str,
+    model: &str,
+) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(response)
+        .map_err(|error| format!("sérialisation de la réponse brute IA : {error}"))?;
+    store
+        .persist_raw_response(operation_id, &bytes, Some(provider_id), Some(model))
+        .map_err(|error| error.to_string())?;
+    store
+        .mark_state(operation_id, AiOperationState::Parsing)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn fail_ai_operation_attempt(
+    store: &mut AiOperationStore,
+    operation_id: &str,
+    error: &dyn std::fmt::Display,
+) -> Result<AiOperationState, String> {
+    let state = store
+        .inspect(operation_id)
+        .map_err(|error| error.to_string())?
+        .record
+        .state;
+    let failure_state = if matches!(
+        state,
+        AiOperationState::Parsing | AiOperationState::Validating
+    ) {
+        AiOperationState::ValidationFailed
+    } else {
+        AiOperationState::Failed
+    };
+    store
+        .record_error(
+            operation_id,
+            failure_state,
+            AiOperationError {
+                step: "digest_generation".to_owned(),
+                kind: if failure_state == AiOperationState::ValidationFailed {
+                    "validation_error"
+                } else {
+                    "operation_error"
+                }
+                .to_owned(),
+                message: nemo_core::redact_secrets(&error.to_string()),
+                fields: Vec::new(),
+            },
+        )
+        .map_err(|persistence_error| persistence_error.to_string())?;
+    Ok(failure_state)
+}
+
+fn complete_ai_operation(
+    store: &mut AiOperationStore,
+    operation_id: &str,
+    parsed: &Value,
+    validated: &Value,
+) -> Result<(), String> {
+    store
+        .persist_parsed(operation_id, parsed)
+        .map_err(|error| error.to_string())?;
+    store
+        .mark_state(operation_id, AiOperationState::Validating)
+        .map_err(|error| error.to_string())?;
+    store
+        .persist_validated(operation_id, validated)
+        .map_err(|error| error.to_string())?;
+    store
+        .mark_state(operation_id, AiOperationState::Completed)
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -123,6 +227,7 @@ pub fn execute_digest_map_reduce(
         vault,
         run_directory,
         packet,
+        run_id,
         plan,
         evidence_sources,
         provider_profile,
@@ -230,6 +335,15 @@ pub fn execute_digest_map_reduce(
             ));
         }
         let mut output_budget = budgets.map_output_tokens;
+        let mut ai_operation_store = AiOperationStore::open(vault);
+        let ai_operation = ai_operation_store
+            .create(
+                format!("digest_map:{}", unit.work_unit_id),
+                Some(run_id),
+                Some(provider.id()),
+                Some(&provider_profile.model),
+            )
+            .map_err(|error| format!("création de l'opération IA Map : {error}"))?;
         let (execution, completed_attempt) = loop {
             progress(ExecutionProgress::activity(format!(
                 "Map {}/{} — appel fournisseur, tentative de sortie à {output_budget} tokens",
@@ -246,6 +360,12 @@ pub fn execute_digest_map_reduce(
                 .join("map")
                 .join(&unit.work_unit_id)
                 .join(format!("attempt-{attempt:06}"));
+            begin_ai_operation_attempt(
+                &mut ai_operation_store,
+                &ai_operation.operation_id,
+                provider.id(),
+                &provider_profile.model,
+            )?;
             match execute_digest_map_unit_with_output_budget_and_capture(
                 packet,
                 unit,
@@ -267,6 +387,13 @@ pub fn execute_digest_map_reduce(
                     let response_sha256 = sha256_hex(&response_bytes);
                     vault.write_atomic(&raw_response_relative, &response_bytes).map_err(
                         |error| format!("persistance de la réponse brute Map : {error}"),
+                    )?;
+                    capture_ai_operation_response(
+                        &mut ai_operation_store,
+                        &ai_operation.operation_id,
+                        response,
+                        provider.id(),
+                        &provider_profile.model,
                     )?;
                     let estimated_input_tokens =
                         request_input_upper_bound_tokens(request, provider_profile)?;
@@ -299,8 +426,25 @@ pub fn execute_digest_map_reduce(
                     persist_partial_response_index(vault, run_directory, &captured_response_entries)
                 },
             ) {
-                Ok(execution) => break (execution, attempt),
+                Ok(execution) => {
+                    let parsed = serde_json::to_value(&execution.artifact.fragment)
+                        .map_err(|error| format!("sérialisation du fragment Map parsé : {error}"))?;
+                    let validated = serde_json::to_value(&execution.artifact)
+                        .map_err(|error| format!("sérialisation du fragment Map validé : {error}"))?;
+                    complete_ai_operation(
+                        &mut ai_operation_store,
+                        &ai_operation.operation_id,
+                        &parsed,
+                        &validated,
+                    )?;
+                    break (execution, attempt);
+                }
                 Err(error) => {
+                    fail_ai_operation_attempt(
+                        &mut ai_operation_store,
+                        &ai_operation.operation_id,
+                        &error,
+                    )?;
                     let finished_at = Utc::now().to_rfc3339();
                     store.record_map_failure(
                         &unit.work_unit_id,
@@ -316,6 +460,9 @@ pub fn execute_digest_map_reduce(
                             unit.work_unit_id
                         ));
                     }
+                    ai_operation_store
+                        .mark_state(&ai_operation.operation_id, AiOperationState::RetryPending)
+                        .map_err(|retry_error| retry_error.to_string())?;
                     let request =
                         super::map::build_digest_map_request_with_output_budget_and_detail_level(
                             packet,
@@ -623,6 +770,15 @@ pub fn execute_digest_map_reduce(
                     ));
                 }
                 let mut output_budget = reduce_initial_output_budget;
+                let mut ai_operation_store = AiOperationStore::open(vault);
+                let ai_operation = ai_operation_store
+                    .create(
+                        format!("digest_reduce:{}:{}", reduce_level_count, unit.work_unit_id),
+                        Some(run_id),
+                        Some(provider.id()),
+                        Some(&provider_profile.model),
+                    )
+                    .map_err(|error| format!("création de l'opération IA Reduce : {error}"))?;
                 let (execution, completed_attempt) = loop {
                     progress(ExecutionProgress::activity(format!(
                         "Reduce niveau {reduce_level_count}, groupe {} — appel fournisseur à {output_budget} tokens de sortie",
@@ -641,6 +797,12 @@ pub fn execute_digest_map_reduce(
                     let attempt_directory = level_directory
                         .join(&unit.work_unit_id)
                         .join(format!("attempt-{attempt:06}"));
+                    begin_ai_operation_attempt(
+                        &mut ai_operation_store,
+                        &ai_operation.operation_id,
+                        provider.id(),
+                        &provider_profile.model,
+                    )?;
                     match execute_digest_reduce_unit_with_output_budget_and_capture(
                         &packet.session_title,
                         unit,
@@ -663,6 +825,13 @@ pub fn execute_digest_map_reduce(
                             let response_sha256 = sha256_hex(&response_bytes);
                             vault.write_atomic(&raw_response_relative, &response_bytes).map_err(
                                 |error| format!("persistance de la réponse brute Reduce : {error}"),
+                            )?;
+                            capture_ai_operation_response(
+                                &mut ai_operation_store,
+                                &ai_operation.operation_id,
+                                response,
+                                provider.id(),
+                                &provider_profile.model,
                             )?;
                             let estimated_input_tokens =
                                 request_input_upper_bound_tokens(request, provider_profile)?;
@@ -700,8 +869,29 @@ pub fn execute_digest_map_reduce(
                             )
                         },
                     ) {
-                        Ok(execution) => break (execution, attempt),
+                        Ok(execution) => {
+                            let parsed = serde_json::to_value(&execution.artifact.fragment)
+                                .map_err(|error| {
+                                    format!("sérialisation du fragment Reduce parsé : {error}")
+                                })?;
+                            let validated = serde_json::to_value(&execution.artifact)
+                                .map_err(|error| {
+                                    format!("sérialisation du fragment Reduce validé : {error}")
+                                })?;
+                            complete_ai_operation(
+                                &mut ai_operation_store,
+                                &ai_operation.operation_id,
+                                &parsed,
+                                &validated,
+                            )?;
+                            break (execution, attempt);
+                        }
                         Err(error) => {
+                            fail_ai_operation_attempt(
+                                &mut ai_operation_store,
+                                &ai_operation.operation_id,
+                                &error,
+                            )?;
                             let finished_at = Utc::now().to_rfc3339();
                             level_store.record_failure(
                                 &unit.work_unit_id,
@@ -717,6 +907,12 @@ pub fn execute_digest_map_reduce(
                                     unit.work_unit_id, reduce_level_count
                                 ));
                             }
+                            ai_operation_store
+                                .mark_state(
+                                    &ai_operation.operation_id,
+                                    AiOperationState::RetryPending,
+                                )
+                                .map_err(|retry_error| retry_error.to_string())?;
                             let request = build_digest_reduce_request_with_detail_level(
                                 &packet.session_title,
                                 unit,

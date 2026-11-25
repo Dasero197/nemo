@@ -12,10 +12,10 @@ use super::*;
     };
 
     #[test]
-    fn use_set_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::Error>> {
+    fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::Error>> {
         let set = Cli::try_parse_from([
             "nemo",
-            "use",
+            "context",
             "set",
             "--year",
             "2026",
@@ -24,10 +24,27 @@ use super::*;
             "--session",
             "cours-1",
         ])?;
-        assert!(matches!(set.command, super::Command::Use(_)));
+        assert!(matches!(
+            set.command,
+            super::Command::Context {
+                command: super::ContextCommand::Set(_)
+            }
+        ));
 
-        let clear = Cli::try_parse_from(["nemo", "use", "clear"])?;
-        assert!(matches!(clear.command, super::Command::Use(_)));
+        let clear = Cli::try_parse_from(["nemo", "context", "clear"])?;
+        assert!(matches!(
+            clear.command,
+            super::Command::Context {
+                command: super::ContextCommand::Clear
+            }
+        ));
+        let use_reference = Cli::try_parse_from(["nemo", "context", "use", "course-ref"])?;
+        assert!(matches!(
+            use_reference.command,
+            super::Command::Context {
+                command: super::ContextCommand::Use { .. }
+            }
+        ));
 
         let rename = Cli::try_parse_from(["nemo", "year", "rename", "2026", "2026-2027"])?;
         assert!(matches!(rename.command, super::Command::Year { .. }));
@@ -171,12 +188,13 @@ use super::*;
     }
 
     #[test]
-    fn open_command_parses_a_single_path() -> Result<(), Box<dyn std::error::Error>> {
+    fn open_command_parses_a_resource_reference_or_legacy_path()
+    -> Result<(), Box<dyn std::error::Error>> {
         let parsed = Cli::try_parse_from(["nemo", "--json", "open", "/tmp/course.pdf"])?;
         assert!(parsed.json);
         assert!(matches!(
             parsed.command,
-            super::Command::Open { path } if path == std::path::Path::new("/tmp/course.pdf")
+            super::Command::Open { target } if target == "/tmp/course.pdf"
         ));
         Ok(())
     }
@@ -845,6 +863,20 @@ use super::*;
     #[test]
     fn defaults_validate_known_option_values() {
         let registry = ProviderRegistry::default();
+        assert!(super::validate_default_value("digest.detail_level", "concise", &registry).is_ok());
+        assert!(super::validate_default_value("digest.detail_level", "verbose", &registry).is_err());
+        assert!(
+            super::validate_default_value("question_generation.max_questions", "500", &registry)
+                .is_ok()
+        );
+        assert!(
+            super::validate_default_value("question_generation.max_questions", "501", &registry)
+                .is_err()
+        );
+        assert!(super::validate_default_value("quiz.count", "100", &registry).is_ok());
+        assert!(super::validate_default_value("quiz.count", "101", &registry).is_err());
+        assert!(super::validate_default_value("quiz.repeat_after_days", "365", &registry).is_ok());
+        assert!(super::validate_default_value("quiz.repeat_after_days", "366", &registry).is_err());
         assert!(super::validate_default_value("extract.ocr", "true", &registry).is_ok());
         assert!(super::validate_default_value("extract.ocr", "yes", &registry).is_err());
         assert!(
@@ -1325,8 +1357,8 @@ use super::*;
         assert!(matches!(
             record.command,
             super::Command::Ingest {
-                command: super::IngestCommand::Record(super::IngestRecordArgs {
-                    source: Some(_),
+                command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
+                    args: super::IngestRecordArgs { source: Some(_), .. },
                     ..
                 })
             }
@@ -1336,15 +1368,28 @@ use super::*;
         assert!(matches!(
             record_without_source.command,
             super::Command::Ingest {
-                command: super::IngestCommand::Record(super::IngestRecordArgs { source: None, .. })
+                command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
+                    args: super::IngestRecordArgs { source: None, .. },
+                    ..
+                })
             }
         ));
         let record_from_context = Cli::try_parse_from(["nemo", "ingest", "record"])?;
         assert!(matches!(
             record_from_context.command,
             super::Command::Ingest {
-                command: super::IngestCommand::Record(super::IngestRecordArgs {
-                    session: None,
+                command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
+                    args: super::IngestRecordArgs { session: None, .. },
+                    ..
+                })
+            }
+        ));
+        let record_devices = Cli::try_parse_from(["nemo", "ingest", "record", "devices"])?;
+        assert!(matches!(
+            record_devices.command,
+            super::Command::Ingest {
+                command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
+                    command: Some(super::IngestRecordCommand::Devices),
                     ..
                 })
             }
@@ -1529,9 +1574,8 @@ use super::*;
             "definition,formula",
             "--detail-level",
             "compact",
-            "--list-elements",
         ])?;
-        let super::Command::Build(args) = parsed.command else {
+        let super::Command::Build { command, args } = parsed.command else {
             return Err("commande build attendue".into());
         };
         assert_eq!(args.session.as_deref(), Some("session-ref"));
@@ -1540,8 +1584,56 @@ use super::*;
         assert_eq!(args.include.as_deref(), Some("definition,formula"));
         assert_eq!(args.exclude, None);
         assert!(matches!(args.detail_level, super::PdfBuildDetailLevel::Compact));
-        assert!(args.list_elements);
         assert!(!args.open);
+        assert!(command.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn pdf_build_listing_commands_parse() -> Result<(), Box<dyn std::error::Error>> {
+        let elements = Cli::try_parse_from(["nemo", "build", "list-elements", "session-ref"])?;
+        assert!(matches!(
+            elements.command,
+            super::Command::Build {
+                command: Some(super::PdfBuildCommand::ListElements {
+                    session: Some(session),
+                    ..
+                }),
+                ..
+            } if session == "session-ref"
+        ));
+        let filtered = Cli::try_parse_from([
+            "nemo",
+            "build",
+            "list-elements",
+            "--profile",
+            "exam",
+            "--include",
+            "definition,formula",
+            "--detail-level",
+            "compact",
+        ])?;
+        assert!(matches!(
+            filtered.command,
+            super::Command::Build {
+                command: Some(super::PdfBuildCommand::ListElements {
+                    profile: Some(super::PdfBuildProfile::Exam),
+                    include: Some(include),
+                    detail_level: Some(super::PdfBuildDetailLevel::Compact),
+                    ..
+                }),
+                ..
+            } if include == "definition,formula"
+        ));
+        let builds =
+            Cli::try_parse_from(["nemo", "build", "list-builds", "--course", "course-ref"])?;
+        assert!(matches!(
+            builds.command,
+            super::Command::Build {
+                command: Some(super::PdfBuildCommand::ListBuilds { course }),
+                ..
+            } if course == "course-ref"
+        ));
         Ok(())
     }
 
@@ -1557,7 +1649,7 @@ use super::*;
             "support.pdf",
             "--open",
         ])?;
-        let super::Command::Build(args) = parsed.command else {
+        let super::Command::Build { args, .. } = parsed.command else {
             return Err("commande build attendue".into());
         };
         assert!(args.open);
@@ -1568,13 +1660,14 @@ use super::*;
     #[test]
     fn pdf_build_parses_course_build_listing() -> Result<(), Box<dyn std::error::Error>> {
         let parsed =
-            Cli::try_parse_from(["nemo", "build", "--list-builds", "--course", "course-ref"])?;
-        let super::Command::Build(args) = parsed.command else {
-            return Err("commande build attendue".into());
-        };
-        assert!(args.list_builds);
-        assert_eq!(args.course.as_deref(), Some("course-ref"));
-        assert!(args.session.is_none());
+            Cli::try_parse_from(["nemo", "build", "list-builds", "--course", "course-ref"])?;
+        assert!(matches!(
+            parsed.command,
+            super::Command::Build {
+                command: Some(super::PdfBuildCommand::ListBuilds { course }),
+                ..
+            } if course == "course-ref"
+        ));
         Ok(())
     }
 
@@ -1633,13 +1726,12 @@ use super::*;
             "--theme-file",
             "theme.toml",
         ])?;
-        let super::Command::Build(args) = parsed.command else {
+        let super::Command::Build { args, .. } = parsed.command else {
             return Err("commande build attendue".into());
         };
         assert!(matches!(args.format, super::PdfBuildFormat::Typst));
         assert_eq!(args.output, Some(std::path::PathBuf::from("support.typ")));
         assert_eq!(args.theme_file, Some(std::path::PathBuf::from("theme.toml")));
-        assert!(!args.list_elements);
         assert!(!args.open);
         Ok(())
     }
@@ -1657,13 +1749,11 @@ use super::*;
             "--output",
             "support.pdf",
         ])?;
-        let super::Command::Build(args) = parsed.command else {
+        let super::Command::Build { args, .. } = parsed.command else {
             return Err("commande build attendue".into());
         };
         assert_eq!(args.theme.as_deref(), Some("academic"));
         assert_eq!(args.output, Some(std::path::PathBuf::from("support.pdf")));
-        assert!(!args.list_elements);
-
         let list = Cli::try_parse_from(["nemo", "pdf", "theme", "list"])?;
         assert!(matches!(
             list.command,
@@ -1744,15 +1834,33 @@ use super::*;
                 }
             }
         ));
+        let list_defaults = Cli::try_parse_from(["nemo", "config", "defaults", "list"])?;
+        assert!(matches!(
+            list_defaults.command,
+            super::Command::Config {
+                command: super::ConfigCommand::Defaults {
+                    command: super::DefaultsCommand::List
+                }
+            }
+        ));
         let show_context = Cli::try_parse_from(["nemo", "context", "show"])?;
         assert!(matches!(
             show_context.command,
-            super::Command::Context { command: super::ContextCommand::Show }
+            super::Command::Context {
+                command: super::ContextCommand::Show(_)
+            }
         ));
         let clear_context = Cli::try_parse_from(["nemo", "context", "clear"])?;
         assert!(matches!(
             clear_context.command,
-            super::Command::Context { command: super::ContextCommand::Clear }
+            super::Command::Context {
+                command: super::ContextCommand::Clear
+            }
+        ));
+        let open_resource = Cli::try_parse_from(["nemo", "open", "short-resource-id"])?;
+        assert!(matches!(
+            open_resource.command,
+            super::Command::Open { target } if target == "short-resource-id"
         ));
         Ok(())
     }
@@ -1949,6 +2057,16 @@ use super::*;
         assert!(matches!(new.command, super::Command::Questions {
             command: super::QuestionsCommand::New(super::QuestionCreateArgs { course: Some(course), .. })
         } if course == "ml"));
+        let new_example = Cli::try_parse_from(["nemo", "questions", "new", "--example"])?;
+        assert!(matches!(
+            new_example.command,
+            super::Command::Questions {
+                command: super::QuestionsCommand::New(super::QuestionCreateArgs {
+                    example: true,
+                    ..
+                })
+            }
+        ));
 
         let list = Cli::try_parse_from([
             "nemo",
@@ -1977,8 +2095,22 @@ use super::*;
             "revised.json",
         ])?;
         assert!(matches!(revise.command, super::Command::Questions {
-            command: super::QuestionsCommand::Revise(super::QuestionReviseArgs { reference, .. })
+            command: super::QuestionsCommand::Revise(super::QuestionReviseArgs {
+                reference: Some(reference),
+                ..
+            })
         } if reference == "question-ref"));
+        let revise_example = Cli::try_parse_from(["nemo", "questions", "revise", "--example"])?;
+        assert!(matches!(
+            revise_example.command,
+            super::Command::Questions {
+                command: super::QuestionsCommand::Revise(super::QuestionReviseArgs {
+                    example: true,
+                    reference: None,
+                    ..
+                })
+            }
+        ));
 
         let archive =
             Cli::try_parse_from(["nemo", "questions", "archive", "question-ref", "--yes"])?;
@@ -2022,6 +2154,60 @@ use super::*;
             std::os::unix::fs::symlink(&path, &link)?;
             assert!(super::read_question_payload(&link).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn question_examples_are_valid_for_every_supported_type()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let examples = super::question_input_examples();
+        let items = examples["examples"].as_array().ok_or("examples must be an array")?;
+        assert_eq!(items.len(), 3);
+        for item in items {
+            let input: super::QuestionInputFile = serde_json::from_value(item.clone())?;
+            input.into_payload()?;
+        }
+        assert_eq!(
+            examples["accepted_values"][0]["values"],
+            serde_json::json!(["single_choice", "multi_select", "true_false"])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn open_target_resolves_resource_ids_and_existing_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault_path = directory.path().join("vault");
+        let app = nemo_app::NemoApp::initialize(&vault_path, None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Cours de test", None)?;
+        let source_path = directory.path().join("support.txt");
+        std::fs::write(&source_path, "contenu de test")?;
+        let material = app.ingest_add(
+            &source_path,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            None,
+        )?;
+
+        let (resolved_short, short_id) =
+            super::resolve_open_target(&material.material.id.short_ref(), Some(&vault_path))?;
+        let (resolved_long, long_id) =
+            super::resolve_open_target(&material.material.id.to_string(), Some(&vault_path))?;
+        let (resolved_path, path_id) =
+            super::resolve_open_target(&source_path.display().to_string(), Some(&vault_path))?;
+        assert_eq!(
+            resolved_short,
+            app.vault().resolve_relative(&material.material.stored_path)?
+        );
+        assert_eq!(resolved_long, resolved_short);
+        let expected_id = material.material.id.to_string();
+        assert_eq!(short_id.as_deref(), Some(expected_id.as_str()));
+        assert_eq!(long_id, short_id);
+        assert_eq!(resolved_path, source_path);
+        assert_eq!(path_id, None);
         Ok(())
     }
 

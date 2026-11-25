@@ -92,14 +92,14 @@ Les règles exactes de sélection seront versionnées et testées. Un profil ne 
 - `--include` remplace le choix initial du profil par la liste explicite des catégories.
 - `--exclude` part du profil choisi (ou du profil par défaut) et retire les catégories indiquées.
 - Sans profil ni filtre, Nemo utilise le profil `understanding` par défaut. Le catalogue est toujours calculé à partir des seuls éléments approuvés.
-- `--list-elements` affiche le catalogue dynamique présent dans le digest approuvé.
+- `nemo build list-elements` affiche le catalogue dynamique présent dans le digest approuvé.
 - Type inconnu, doublon ou type absent du digest : message explicite ; aucune catégorie inconnue n'est ignorée silencieusement.
 - L'export est bloqué si aucune donnée ne reste après sélection.
 
 ### 3.3 CLI cible
 
 ```bash
-nemo build SESSION --format pdf --list-elements
+nemo build list-elements SESSION
 nemo build SESSION --format pdf --profile essential --detail-level compact
 nemo build SESSION --format pdf --profile exam --detail-level detailed --theme academic
 nemo build SESSION --format pdf --include definition,formula,example
@@ -111,7 +111,7 @@ nemo pdf theme validate my-theme
 
 `--include` et `--exclude` ne peuvent pas être employés ensemble. Le profil, la liste retenue et le niveau de détail sont consignés dans le manifeste de génération.
 
-`nemo build --format pdf --list-elements` affiche le catalogue et la sélection. `nemo build --format pdf [--output support.pdf] [--theme academic]` compile le document ; sans sortie explicite, le fichier `nemo-<référence-courte-de-séance>.pdf` est créé dans le répertoire courant. `nemo build --format typst --output support.typ [--theme-file theme.toml]` continue d'écrire uniquement la source.
+`nemo build list-elements [SESSION]` affiche le catalogue et la sélection. `nemo build [SESSION] --format pdf [--output support.pdf] [--theme academic]` compile le document ; sans sortie explicite, le fichier `nemo-<référence-courte-de-séance>.pdf` est créé dans le répertoire courant. `nemo build --format typst --output support.typ [--theme-file theme.toml]` continue d'écrire uniquement la source.
 
 ## 4. Thèmes et templates Typst
 

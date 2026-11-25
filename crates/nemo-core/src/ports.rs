@@ -198,6 +198,14 @@ pub trait QuestionRepository: Send + Sync {
         state: Option<QuestionState>,
         limit: usize,
     ) -> CoreResult<Vec<QuizQuestion>>;
+    /// Lit une page stable de questions pour les traitements devant parcourir tout l'historique.
+    fn list_questions_page(
+        &self,
+        course_id: Option<CourseId>,
+        state: Option<QuestionState>,
+        offset: usize,
+        limit: usize,
+    ) -> CoreResult<Vec<QuizQuestion>>;
     fn get_question_version(&self, id: QuestionVersionId) -> CoreResult<Option<QuestionVersion>>;
     fn list_question_versions(&self, question_id: QuestionId) -> CoreResult<Vec<QuestionVersion>>;
     /// Crée une nouvelle version sans modifier les précédentes.

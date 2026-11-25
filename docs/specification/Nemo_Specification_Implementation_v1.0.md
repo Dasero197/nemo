@@ -159,7 +159,7 @@ Le fait qu'un fichier soit un audio ne signifie pas que sa provenance est « enr
 2. `nemo session new --course <cours> [--date YYYY-MM-DD]` crée une séance.
 3. L'identifiant interne est stable (UUIDv7 ou ULID). L'identifiant court n'est qu'un alias lisible.
 4. Le chemin de séance utilise une date et un identifiant court, par exemple `2026-11-06_k4p9x2`. Le titre peut changer sans renommer l'identifiant ou casser les liens.
-5. `nemo use <ref>` sélectionne le cours/la séance active pour les commandes suivantes.
+5. `nemo context use <ref>` sélectionne le cours/la séance active pour les commandes suivantes.
 
 ### 4.3 Importer un support
 
@@ -272,10 +272,10 @@ nemo models list|install|remove|test
 nemo year list|new|use|show
 nemo course list|new|show|rename|archive
 nemo session list|new|show|rename|archive
-nemo use <course-or-session-ref>
+nemo context use <course-or-session-ref>
 nemo ls [--course REF] [--status STATUS]
 nemo today [--ai]
-nemo status [--course REF]
+nemo context show [--course REF]
 
 nemo ingest add <PATH> --source <SOURCE_KIND> [--session REF]
 nemo ingest record --session REF [--device DEVICE]
@@ -323,8 +323,8 @@ nemo restore <BACKUP_PATH> [--dry-run]
 
 Le CLI doit être agréable à utiliser sans obliger l'utilisateur à mémoriser tous les identifiants :
 
-- `nemo today` ou `nemo status` donne immédiatement la vue d'ensemble et le contexte courant.
-- `nemo use last`, `nemo use @2`, un préfixe d'ID ou un nom unique accélère le ciblage.
+- `nemo today` ou `nemo context show` donne immédiatement la vue d'ensemble et le contexte courant.
+- `nemo context use last`, `nemo context use @2`, un préfixe d'ID ou un nom unique accélère le ciblage.
 - Lors d'un import interactif, Nemo propose la séance courante, les dernières séances du cours, la création d'une séance ou l'import dans la bibliothèque sans liaison immédiate.
 - Les questions de confirmation sont groupées au début de l'opération, pas répétées à chaque fichier d'un lot.
 - `nemo process <session>` peut exécuter les étapes déterministes disponibles (inspection, extraction native, transcription si moteur installé, OCR si demandé) puis s'arrêter avant le digest. `--through digest` demande explicitement le provider IA et déclenche le digest.
@@ -336,7 +336,7 @@ Le CLI doit être agréable à utiliser sans obliger l'utilisateur à mémoriser
 
 ### 5.2 Résolution de la sélection courante
 
-- `nemo use <ref>` met à jour le cours et/ou la séance courante dans la base locale.
+- `nemo context use <ref>` met à jour le cours et/ou la séance courante dans la base locale.
 - Références de confort : `last`, `@2`, préfixe d'ID, ou fragment de nom uniquement s'il est unique.
 - `--course` et `--session` explicites prévalent toujours sur la sélection implicite.
 - Si aucune sélection n'existe, Nemo doit demander une cible ou afficher la liste récente. Il ne choisit jamais une séance arbitraire.
@@ -1231,7 +1231,7 @@ nemo year use 2026-2027
 # Matière et séance
 nemo course new "Apprentissage automatique"
 nemo session new --course <course-ref> --date 2026-11-06
-nemo use <session-ref>
+nemo context use <session-ref>
 nemo today
 
 # Import interactif ou non interactif
