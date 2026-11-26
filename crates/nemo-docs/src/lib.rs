@@ -97,14 +97,14 @@ pub struct ExtractionOutput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ExtractionOptions {
+pub struct ExtractionOptions<'a> {
     /// OCR des images intégrées et des pages dont le texte natif est très faible.
     pub ocr: bool,
     /// Langues Tesseract, par exemple `fra+eng`.
-    pub ocr_languages: &'static str,
+    pub ocr_languages: &'a str,
 }
 
-impl Default for ExtractionOptions {
+impl Default for ExtractionOptions<'static> {
     fn default() -> Self {
         let defaults = &nemo_config::defaults().document_extraction;
         Self { ocr: defaults.ocr, ocr_languages: defaults.ocr_languages.as_str() }
@@ -134,7 +134,7 @@ pub struct PdfExtractor;
 impl PdfExtractor {
     pub fn extract(
         input: &Path,
-        options: ExtractionOptions,
+        options: ExtractionOptions<'_>,
     ) -> Result<ExtractionOutput, DocumentError> {
         validate_pdf(input)?;
         let output = run_command(

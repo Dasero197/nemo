@@ -1,100 +1,95 @@
 use super::*;
 
-pub(crate) fn print_recovery_report(report: &nemo_app::AudioCaptureRecoveryReport) {
+pub(crate) fn emit_recovery_report(report: &nemo_app::AudioCaptureRecoveryReport) -> Result<()> {
+    let mut model = PresentationModel::with_title("Captures récupérables");
     if report.candidates.is_empty() {
-        println!("{}", pretty::status_label("Aucune capture récupérable détectée."));
-    }
-    for candidate in &report.candidates {
-        println!();
-        print!("{}", pretty::heading(&format!("Capture {}", candidate.capture_id)));
-        print!(
-            "{}",
-            pretty::label_value(
-                "Manifeste / artefact",
-                &format!("{} · {}", candidate.manifest_state, candidate.artifact_kind),
-            )
-        );
-        print!(
-            "{}",
-            pretty::label_value(
-                "Séance",
-                &format!("{} · {}", candidate.session_title, candidate.session_id),
-            )
-        );
-        print!(
-            "{}",
-            pretty::label_value(
-                "Démarrée / périphérique",
-                &format!("{} · {}", candidate.started_at, candidate.device_name),
-            )
-        );
-        print!(
-            "{}",
-            pretty::label_value(
-                "Audio récupérable",
-                &format!(
+        model.add_paragraph("Aucune capture récupérable détectée.");
+    } else {
+        let mut table = PresentationTable::new([
+            "Capture",
+            "État",
+            "Séance",
+            "Démarrée / périphérique",
+            "Audio récupérable",
+            "Taille / job",
+            "Import",
+        ]);
+        for candidate in &report.candidates {
+            table.add_row([
+                candidate.capture_id.clone(),
+                format!("{} / {}", candidate.manifest_state, candidate.artifact_kind),
+                format!("{} · {}", candidate.session_title, candidate.session_id),
+                format!("{} · {}", candidate.started_at, candidate.device_name),
+                format!(
                     "{} Hz · {} canal(aux) · {} frames · {} ms",
                     candidate.sample_rate_hz,
                     candidate.channels,
                     candidate.frames_recoverable,
                     candidate.duration_ms
                 ),
-            )
-        );
-        print!(
-            "{}",
-            pretty::label_value(
-                "Taille / job",
-                &format!(
+                format!(
                     "{} octets · {} ({})",
                     candidate.size_bytes,
                     candidate.job_reference,
                     candidate.job_state.as_deref().unwrap_or("introuvable")
                 ),
-            )
-        );
-        print!(
-            "{}",
-            pretty::label_value(
-                "Import",
-                if candidate.recoverable {
-                    "possible après confirmation explicite"
-                } else {
-                    "indisponible"
-                },
-            )
-        );
-        if let Some(warning) = &candidate.warning {
-            print!("{}", pretty::label_value("Attention", warning));
+                if candidate.recoverable { "possible après confirmation" } else { "indisponible" }.to_owned(),
+            ]);
+            if let Some(warning) = &candidate.warning {
+                model.add_paragraph(format!("Capture {} — attention : {warning}", candidate.capture_id));
+            }
         }
+        model.add_table(table);
     }
-    for issue in &report.issues {
-        eprintln!(
-            "{}",
-            pretty::status_label(&format!("Capture {} : {}", issue.capture_id, issue.message))
-        );
+    if !report.issues.is_empty() {
+        model.add_heading("Anomalies détectées");
+        model.add_list(PresentationList::bullet(report.issues.iter().map(|issue| {
+            format!("Capture {} : {}", issue.capture_id, issue.message)
+        })));
     }
+    emit_presentation(false, &model)
 }
 
-pub(crate) fn print_recovery_outcome(outcome: &nemo_app::AudioCaptureRecoveryOutcome) {
-    print!("{}", pretty::heading("Capture récupérée et importée"));
-    print!("{}", pretty::label_value("Capture", &outcome.capture_id));
-    print!(
-        "{}",
-        pretty::label_value(
-            "Origine",
-            if outcome.recovered_from_partial { "partial" } else { "ready" },
-        )
-    );
-    print!(
-        "{}",
-        pretty::label_value(
-            "Frames / durée",
-            &format!("{} · {} ms", outcome.frames_recovered, outcome.duration_ms),
-        )
-    );
-    print!("{}", pretty::label_value("Ressource", &outcome.ingest.material.id.short_ref()));
-    print!("{}", pretty::label_value("Stockage", &outcome.ingest.material.stored_path));
+pub(crate) fn emit_recovery_outcome(outcome: &nemo_app::AudioCaptureRecoveryOutcome) -> Result<()> {
+    let mut model = PresentationModel::with_title("Capture récupérée et importée")
+        .with_badge(PresentationBadge::success("Import terminé"));
+    let mut details = KeyValueGroup::with_title("Résultat");
+    details
+        .add("Capture", outcome.capture_id.clone())
+        .add("Origine", if outcome.recovered_from_partial { "partial" } else { "ready" })
+        .add("Frames / durée", format!("{} · {} ms", outcome.frames_recovered, outcome.duration_ms))
+        .add("Ressource", outcome.ingest.material.id.short_ref())
+        .add("Stockage", outcome.ingest.material.stored_path.clone());
+    model.add_key_values(details);
+    emit_presentation(false, &model)
+}
+
+pub(crate) fn transcript_presentation_model(
+    draft: &nemo_app::TranscriptionEditDraft,
+) -> Result<PresentationModel> {
+    let mut model = presentation_from_data("Transcription NEMO", draft)?;
+    let mut metadata = KeyValueGroup::with_title("Métadonnées");
+    metadata
+        .add("Ressource", draft.material_id.to_string())
+        .add("Job / run", format!("{} / {}", draft.job_reference, draft.run_reference))
+        .add("Langue", draft.detected_language.as_deref().unwrap_or("inconnue"))
+        .add("Segments", draft.segments.len().to_string());
+    model.add_key_values(metadata);
+    if draft.segments.is_empty() {
+        model.add_paragraph("Aucun segment vocal détecté.");
+    } else {
+        let mut table = PresentationTable::new(["Début", "Fin", "Intervenant", "Transcription"]);
+        for segment in &draft.segments {
+            table.add_row([
+                format_transcript_timestamp(segment.start_ms, '.'),
+                format_transcript_timestamp(segment.end_ms, '.'),
+                segment.speaker_label.as_deref().map(clean_transcript_field).filter(|value| !value.is_empty()).unwrap_or_else(|| "—".to_owned()),
+                clean_transcript_field(&segment.text),
+            ]);
+        }
+        model.add_table(table);
+    }
+    Ok(model)
 }
 
 pub(crate) fn render_transcript(
@@ -219,70 +214,68 @@ pub(crate) fn resolve_transcript_references(
     if let Some(run_reference) = legacy_run_reference {
         Ok((reference.to_owned(), run_reference.to_owned()))
     } else {
-        app.resolve_transcription_for_material(reference).map_err(Into::into)
+        app.resolve_transcription_for_material_use_case(&ResolveTranscriptionForMaterialInput {
+            material_reference: reference.to_owned(),
+        })
+        .map(|result| result.data)
+        .map_err(Into::into)
     }
 }
 
-pub(crate) fn print_transcription_summary(outcome: &TranscriptionOutcome) {
+pub(crate) fn emit_transcription_summary(outcome: &TranscriptionOutcome) -> Result<()> {
     let language = outcome.transcription.detected_language.as_deref().unwrap_or("inconnue");
-    print!("{}", pretty::heading("Transcription terminée"));
-    print!("{}", pretty::label_value("Ressource", &outcome.material_id.short_ref()));
-    print!(
-        "{}",
-        pretty::label_value(
-            "Job",
-            &format!("{} · {}", outcome.job.id.short_ref(), outcome.job.state),
-        )
-    );
-    print!(
-        "{}",
-        pretty::label_value(
-            "Run",
-            &format!("{} · {}", outcome.run.id.short_ref(), outcome.run.state),
-        )
-    );
-    print!("{}", pretty::label_value("Langue détectée", language));
-    print!(
-        "{}",
-        pretty::label_value("Segments", &outcome.transcription.segments.len().to_string())
-    );
-    print!("{}", pretty::label_value("Durée audio", &format!("{} ms", outcome.audio_duration_ms)));
-    print!("{}", pretty::label_value("Transcript", &outcome.transcript_path));
-    print!("{}", pretty::label_value("JSON Whisper brut", &outcome.raw_output_path));
-    println!(
+    let mut model = PresentationModel::with_title("Transcription terminée")
+        .with_badge(PresentationBadge::success("Traitement terminé"));
+    let mut details = KeyValueGroup::with_title("Résultat");
+    details
+        .add("Ressource", outcome.material_id.short_ref())
+        .add("Job", format!("{} · {}", outcome.job.id.short_ref(), outcome.job.state))
+        .add("Run", format!("{} · {}", outcome.run.id.short_ref(), outcome.run.state))
+        .add("Langue détectée", language)
+        .add("Segments", outcome.transcription.segments.len().to_string())
+        .add("Durée audio", format!("{} ms", outcome.audio_duration_ms))
+        .add("Transcript", outcome.transcript_path.clone())
+        .add("JSON Whisper brut", outcome.raw_output_path.clone());
+    model.add_key_values(details);
+    model.add_heading("Validation humaine");
+    model.add_paragraph("La transcription est produite mais n'est pas encore approuvée.");
+    model.add_paragraph(format!(
         "Écouter : nemo audio play {} | dérivée : nemo audio play {} --normalized",
         outcome.material_id.short_ref(),
         outcome.material_id.short_ref()
-    );
-    print!("{}", pretty::heading("Validation humaine"));
-    println!("La transcription est produite mais n'est pas encore approuvée.");
-    println!("Prochaine commande : nemo transcript edit {}", outcome.material_id.short_ref());
-    println!(
-        "Après correction, l'action approuve la révision et la rend utilisable par les digests."
-    );
+    ));
+    model.add_paragraph(format!(
+        "Prochaine commande : nemo transcript edit {}",
+        outcome.material_id.short_ref()
+    ));
+    model.add_paragraph("Après correction, l'action approuve la révision et la rend utilisable par les digests.");
+    emit_presentation(false, &model)
 }
 
-pub(crate) fn print_transcription_next_actions(app: &NemoApp, material_id: &nemo_domain::MaterialId) {
-    let context = app.current_context().ok();
-    if let Some(context) = context {
-        if let Some(session_id) = context.session_id {
-            let session_reference = session_id.short_ref();
-            if let Ok(materials) = app.list_materials(None, Some(&session_id.to_string())) {
-                let remaining = materials
-                    .iter()
-                    .filter(|material| material.id != *material_id)
-                    .filter(|material| material.media_kind == MediaKind::Audio)
-                    .collect::<Vec<_>>();
-                if !remaining.is_empty() {
-                    println!("\nAutres audios à transcrire dans la séance {session_reference} :");
-                    for material in remaining.iter().take(5) {
-                        println!("  nemo transcribe {}", material.id.short_ref());
-                    }
-                }
-            }
-            println!(
-                "\nAprès validation, préparer le digest : nemo digest prepare {session_reference}"
-            );
-        }
+pub(crate) fn emit_transcription_next_actions(
+    app: &NemoApp,
+    material_id: &nemo_domain::MaterialId,
+) -> Result<()> {
+    let context = app.current_context_use_case(&CurrentContextInput {})?.data;
+    let Some(session_id) = context.session_id else {
+        return Ok(());
+    };
+    let remaining = app.list_materials_use_case(&ListMaterialsInput {
+        course_reference: None,
+        session_reference: Some(session_id.to_string()),
+    })?.data
+    .into_iter()
+    .filter(|material| material.id != *material_id && material.media_kind == MediaKind::Audio)
+    .map(|material| format!("nemo transcribe {}", material.id.short_ref()))
+    .collect::<Vec<_>>();
+    if remaining.is_empty() {
+        return Ok(());
     }
+    let mut model = PresentationModel::with_title("Autres audios à transcrire");
+    model.add_list(PresentationList::bullet(remaining));
+    model.add_paragraph(format!(
+        "Après validation, préparer le digest : nemo digest prepare {}",
+        session_id.short_ref()
+    ));
+    emit_presentation(false, &model)
 }

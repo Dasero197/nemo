@@ -28,6 +28,28 @@ nemo-cli ───────▶ nemo-app ───────▶ nemo-core �
 
 Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, mais les opérations métier s'appuient sur les ports de `nemo-core`. Les crates `nemo-media`, `nemo-asr`, `nemo-docs`, `nemo-llm`, `nemo-export` et `nemo-web` portent les intégrations spécialisées livrées : capture/traitement audio, transcription locale, extraction/OCR, fournisseurs IA, export Typst/PDF et quiz web. Le débruitage dédié et les autres intégrations non présentes restent hors du périmètre livré.
 
+## Contrat unique de sortie CLI
+
+Toutes les sorties du binaire `nemo` passent par `nemo-cli::cli::output`. Les commandes
+construisent des `PresentationModel` (sections, tables, listes, paires clé/valeur et
+badges) ou délèguent leurs messages courts à cette façade. Seuls `PrettyRenderer` et
+`JsonRenderer` de `nemo-core` effectuent le rendu terminal/JSON. Les macros `nemo_print!`,
+`nemo_println!`, `nemo_eprint!` et `nemo_eprintln!` sont des adaptateurs de sortie vers
+cette façade ; les macros natives `print!`, `println!`, `eprint!` et `eprintln!` sont
+interdites dans `nemo-cli` et contrôlées par `scripts/check-cli-renderer.sh`.
+
+Le JSON CLI est une enveloppe `PresentationModel` unique (`title`, `badge`, `sections`,
+et éventuellement `data`). Aucun renderer ou payload JSON historique n'est maintenu.
+Les prompts et les commandes interactives utilisent la même façade de rendu avant la
+lecture d'entrée. Les caractères de contrôle du curseur utilisés pour remplacer une ligne
+de progression ne transportent aucun contenu métier.
+
+Les logs `tracing` sont un flux technique distinct : par défaut, INFO/DEBUG sont archivés
+dans les journaux rotatifs et seuls WARN/ERROR atteignent le terminal. `--info` ou `--debug`
+active explicitement les niveaux correspondants sur stderr en mode humain. En mode JSON,
+les logs techniques restent dans le fichier pour ne pas polluer stdout ni le canal NDJSON
+de progression.
+
 Les interfaces CLI utilisent `nemo-app` pour les opérations académiques, les lectures enrichies et les ressources audio. Le contexte actif est distinct des defaults configurés : `nemo context set` modifie uniquement le contexte courant, tandis que `nemo config defaults` modifie les préférences persistées. `nemo discover` est généré depuis les définitions Clap réelles du binaire et ne maintient pas une liste manuelle de commande.
 
 ## Contrat applicatif commun (phase 5, première tranche)
@@ -173,3 +195,103 @@ Le build de whisper.cpp et le téléchargement des modèles restent des opérati
 Le patch 007 enrichit les options de transcription avec un contexte initial et un lexique technique facultatifs ; leur composition et leurs limites sont validées dans `nemo-core`, puis les options effectives sont conservées dans l'artefact canonique. Le patch 008 ajoute un contrat de progression commun : les adaptateurs FFmpeg et Whisper publient leurs pourcentages natifs et les autres étapes émettent des événements d'activité sans fabriquer de pourcentage. Le patch 009 permet la correction humaine dans `nemo transcript edit` ; chaque correction est un artefact JSON approuvé, immuable et chaîné, tandis que le transcript brut et les runs antérieurs sont conservés. FTS5 pointe vers la dernière révision approuvée du run.
 
 L’énumération CPAL des périphériques est livrée dans 010-A et le moteur de capture/writer est codé dans 010-B, sous réserve de validation sur l’environnement cible. L’orchestration et la récupération de capture (010-C), le benchmark ASR comparatif et l’évaluation du débruitage restent requis avant la clôture de la Phase 2.
+
+
+## Présentation commune et événements d'opération (mise à jour 25 novembre 2026)
+
+Le helper de sortie générique de la CLI sérialise d'abord le résultat applicatif, enrichit
+les objets d'une référence courte lorsque leur identifiant le permet, puis construit un
+`nemo_core::PresentationModel`. `emit_presentation` délègue au `PrettyRenderer` en mode
+terminal et au `JsonRenderer` en mode automatisation. Le JSON expose directement l'enveloppe
+structurée du modèle (`title`, `badge`, `sections` et `data` facultatif) ; aucun payload de
+compatibilité parallèle n'est conservé. Les tableaux, listes, arbres, panneaux et groupes
+clé-valeur restent des modèles sémantiques ; les renderers ne portent aucune règle métier.
+
+Les opérations longues CLI raccordées publient `Started`, `Progress`, puis `Completed` ou
+`Error` avec un identifiant UUIDv7 et, lorsqu'il est connu, un identifiant de run. La
+progression est masquée via `nemo_core::redact_secrets` avant log et diffusion. L'adaptateur
+local peut conserver l'erreur native pour un diagnostic opérateur ; le contrat événementiel
+n'expose que l'échec normalisé. Les événements sont synchrones dans cette version : un
+transport asynchrone/persisté et une boucle générique de réponse aux interactions restent
+à construire pour un serveur Web ou une GUI.
+
+Les entrées typées de `nemo-app` couvrent désormais les parcours académiques, documents,
+recherche, audio/transcription, jobs, opérations IA, Digest, Topics, Questions, Quiz,
+revues, export et diagnostic. Les méthodes historiques restent volontairement disponibles
+et sont appelées par les façades ; les adaptateurs ne doivent plus les utiliser directement
+lorsqu'un cas d'usage typé existe. Les accès au vault ou aux handles d'exécution locaux
+(restauration, ouverture d'un fichier, contrôle d'une capture active) restent des
+responsabilités d'adaptateur/infra et doivent être isolés avant d'être exposés à une GUI.
+
+
+## Contrats typés de sauvegarde et continuité de présentation (25 novembre 2026)
+
+Les parcours de sauvegarde exposent désormais des entrées applicatives strictes pour le
+catalogue, la création, la vérification par référence/chemin et la prévalidation ou restauration.
+Les commandes CLI appellent ces façades au lieu des méthodes historiques. La restauration
+reste un cas d'usage statique parce qu'elle cible un vault de destination qui n'est pas encore
+ouvert ; ses validations de chemin et d'intégrité restent dans le moteur de sauvegarde.
+
+Le chemin d'export Typst utilise le même cas d'usage de construction du document que l'export
+PDF. Les commandes de sauvegarde et de restauration publient des événements d'opération de
+début et de fin ; les opérations qui exposent déjà un callback continuent de publier leur
+progression réelle, sans inventer de pourcentage lorsqu'il n'est pas disponible.
+
+## Journalisation CLI
+
+Le binaire CLI installe deux couches `tracing` indépendantes. La couche fichier écrit
+les événements INFO par défaut dans `.nemo/logs/` du vault actif (ou dans le dossier
+de données utilisateur avant l'initialisation d'un vault). Les journaux sont quotidiens,
+découpés par segments de 10 Mio et conservés 14 jours. La couche terminale affiche
+WARN/ERROR par défaut ; `--info` active INFO et `--debug` active DEBUG. `RUST_LOG`
+reste disponible pour les filtres avancés. La progression NDJSON demeure sur `stderr`
+et les résultats `--json` sur `stdout`.
+
+## Renderers communs pour les vues métier spécialisées (26 novembre 2026)
+
+Les vues de détail de Digest et des comparaisons de runs, les sessions et statistiques
+Quiz, les détails et versions de Questions, les itérations de revue, les listes de documents,
+le catalogue PDF et le catalogue des builds construisent désormais des `PresentationModel`.
+Elles délèguent ainsi leur affichage Pretty/JSON aux mêmes renderers que les sorties génériques.
+Le JSON suit exclusivement l'enveloppe `PresentationModel` ; le payload historique et les
+rendus JSON particuliers ont été supprimés. Les entrées interactives (prompts, réponses de
+quiz, choix d'itération et menus de périphériques) restent dans l'adaptateur CLI, mais leur
+texte visible est rendu par `cli::output` avant la lecture utilisateur.
+
+Toutes les autres sorties textuelles, y compris les erreurs Clap, les sorties d'outils
+externes capturées et les vues de progression, passent par `cli::output`. Les macros Rust
+natives d'écriture terminal sont interdites et vérifiées par `scripts/check-cli-renderer.sh`.
+Les seuls accès explicites à stdout/stderr sont confinés à l'implémentation du renderer,
+aux adaptateurs qui lui transmettent un handle, aux tests de capacité TTY et au canal
+`tracing` réservé aux journaux techniques explicitement demandés. Les macros `nemo_*`
+sont de simples façades vers `cli::output` : elles ne possèdent aucun formatage métier.
+Les caractères de contrôle du curseur ne servent qu'au remplacement d'une ligne transitoire.
+Le crate `nemo-web` ne possède aucun affichage terminal : il remet les informations de
+démarrage aux callbacks de l'adaptateur CLI, qui les transforme en `PresentationModel`.
+
+## Corrélation des opérations et journalisation applicative (26 novembre 2026)
+
+`ExecutionProgress` peut transporter les identifiants `operation_id`, `ai_operation_id` et
+`run_id`. Le runner enrichit progressivement le même `OperationEvent` dès que les identifiants
+persistants sont connus ; les événements `Progress`, `Completed` et `Error` gardent ainsi la
+corrélation complète même lorsqu'un ProcessingRun ou une opération IA est créé après le début
+du cas d'utilisation. Les identifiants absents sont omis du JSON plutôt que sérialisés comme
+`null`. La CLI conserve ces métadonnées dans les événements NDJSON de progression sur `stderr`.
+
+Le démarrage d'un `ProcessingRun`, ses changements d'état, ses reprises, ses interruptions et
+son annulation émettent des événements `tracing` structurés avec les identifiants du job et du
+run. La création d'une opération IA enregistre son identifiant dans le span courant. Les
+adaptateurs LLM ajoutent des spans de requête, de fallback et de retry, avec les identifiants
+fournisseur/profil/modèle, les compteurs de jetons disponibles, la durée et les codes d'échec
+stables. Les prompts, corps bruts, corrections, valeurs de secrets et messages de transport ne
+sont pas journalisés. Les tailles de réponses peuvent être enregistrées, jamais leur contenu.
+
+Les générations Topics et Questions utilisent leur callback de progression lorsqu'elles sont
+appelées via leur cas d'utilisation typé ; elles publient l'identifiant d'opération IA et leur
+identifiant de run avant l'appel fournisseur. Les API historiques restent compatibles et
+utilisent un callback silencieux lorsqu'aucun adaptateur de progression n'est fourni.
+
+La journalisation fichier rotative reste indépendante des sorties métier : INFO est écrit dans
+le fichier par défaut, le terminal n'affiche que WARN/ERROR sauf activation explicite, et le
+mode JSON réserve `stdout` au résultat et `stderr` à la progression NDJSON. La corrélation
+ajoutée n'autorise donc aucun log technique à être écrit dans les payloads JSON métier.

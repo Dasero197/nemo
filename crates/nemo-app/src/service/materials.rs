@@ -8,15 +8,65 @@ impl NemoApp {
         Ok(self.search_repository.search_documents(query, limit)?)
     }
 
+    /// Cas d'usage typé de recherche dans les ressources indexées.
+    pub fn find_use_case(
+        &self,
+        input: &crate::FindInput,
+    ) -> Result<ApplicationResult<Vec<SearchHit>>, AppError> {
+        self.find(&input.query, input.limit).map(ApplicationResult::ok)
+    }
+
     /// Réindexe les ressources présentes dans le vault, puis reconstruit la projection FTS5.
     /// Cette commande permet aussi d'ajouter à l'index les ressources importées avant la Phase 1.
     pub fn rebuild_search_index(&self) -> Result<usize, AppError> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.rebuild_search_index_with_progress(&mut no_progress)
+    }
+
+    /// Reconstruit l'index en signalant l'avancement sans modifier la sémantique de l'indexation.
+    pub fn rebuild_search_index_with_progress(
+        &self,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<usize, AppError> {
         let materials = self.repository.list_materials(None)?;
-        for material in &materials {
+        let total = materials.len();
+        for (index, material) in materials.iter().enumerate() {
             let stored_path = self.vault.resolve_relative(&material.stored_path)?;
             self.index_material(material, &stored_path)?;
+            let percent = u8::try_from(
+                (index + 1)
+                    .saturating_mul(90)
+                    .checked_div(total)
+                    .unwrap_or(90)
+                    .min(90),
+            )
+            .unwrap_or(90);
+            progress(ExecutionProgress::percentage(
+                percent,
+                format!("Indexation de {} ({}/{})", material.original_name, index + 1, total),
+            ));
         }
-        Ok(self.search_repository.rebuild_search_index()?)
+        let indexed = self.search_repository.rebuild_search_index()?;
+        progress(ExecutionProgress::percentage(100, "Index de recherche reconstruit"));
+        Ok(indexed)
+    }
+
+    /// Cas d'usage typé de reconstruction complète de l'index local.
+    pub fn rebuild_search_index_use_case(
+        &self,
+        _input: &crate::RebuildSearchIndexInput,
+    ) -> Result<ApplicationResult<usize>, AppError> {
+        self.rebuild_search_index().map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de reconstruction avec événements de progression.
+    pub fn rebuild_search_index_use_case_with_progress(
+        &self,
+        _input: &crate::RebuildSearchIndexInput,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<usize>, AppError> {
+        progress(ExecutionProgress::activity("Préparation de l'index de recherche"));
+        self.rebuild_search_index_with_progress(progress).map(ApplicationResult::ok)
     }
 
     pub(super) fn index_material(&self, material: &Material, stored_path: &Path) -> Result<(), AppError> {
@@ -66,29 +116,87 @@ impl NemoApp {
         }
     }
 
+    /// Cas d'usage typé de consultation des ressources.
+    pub fn list_materials_use_case(
+        &self,
+        input: &crate::ListMaterialsInput,
+    ) -> Result<ApplicationResult<Vec<Material>>, AppError> {
+        self.list_materials(
+            input.course_reference.as_deref(),
+            input.session_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
     /// Extrait un PDF et conserve un artefact immuable, un job et un run traçables.
     pub fn extract_pdf(
         &self,
         reference: &str,
         ocr: bool,
-        ocr_languages: &'static str,
+        ocr_languages: &str,
     ) -> Result<PdfExtractionOutcome, AppError> {
-        self.extract_pdf_with(reference, ocr, ocr_languages, |source_path, options| {
-            nemo_docs::PdfExtractor::extract(source_path, options).map_err(AppError::from)
-        })
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.extract_pdf_with_progress(
+            reference,
+            ocr,
+            ocr_languages,
+            &mut no_progress,
+            |source_path, options| {
+                nemo_docs::PdfExtractor::extract(source_path, options).map_err(AppError::from)
+            },
+        )
     }
 
+    /// Cas d'usage typé d'extraction PDF.
+    pub fn extract_pdf_use_case(
+        &self,
+        input: &crate::ExtractPdfInput,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<PdfExtractionOutcome>, AppError> {
+        progress(ExecutionProgress::activity("Validation de la ressource PDF"));
+        let outcome = self.extract_pdf_with_progress(
+            &input.material_reference,
+            input.ocr,
+            &input.ocr_languages,
+            progress,
+            |source_path, options| {
+                nemo_docs::PdfExtractor::extract(source_path, options).map_err(AppError::from)
+            },
+        )?;
+        progress(ExecutionProgress::activity("Extraction PDF terminée et artefact enregistré"));
+        Ok(ApplicationResult::ok(outcome))
+    }
+
+    #[cfg(test)]
     pub(super) fn extract_pdf_with<F>(
         &self,
         reference: &str,
         ocr: bool,
-        ocr_languages: &'static str,
+        ocr_languages: &str,
         extractor: F,
     ) -> Result<PdfExtractionOutcome, AppError>
     where
         F: FnOnce(
             &Path,
-            nemo_docs::ExtractionOptions,
+            nemo_docs::ExtractionOptions<'_>,
+        ) -> Result<nemo_docs::ExtractionOutput, AppError>,
+    {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.extract_pdf_with_progress(reference, ocr, ocr_languages, &mut no_progress, extractor)
+    }
+
+    pub(super) fn extract_pdf_with_progress<F>(
+        &self,
+        reference: &str,
+        ocr: bool,
+        ocr_languages: &str,
+        progress: &mut ProgressCallback<'_>,
+        extractor: F,
+    ) -> Result<PdfExtractionOutcome, AppError>
+    where
+        F: FnOnce(
+            &Path,
+            nemo_docs::ExtractionOptions<'_>,
         ) -> Result<nemo_docs::ExtractionOutput, AppError>,
     {
         let material = self.resolve_material(reference)?;
@@ -131,6 +239,7 @@ impl NemoApp {
         )?;
         let job_reference = job.id.short_ref();
         let run = self.start_processing_attempt(&job_reference, metadata)?;
+        super::processing::report_processing_run_started(&run, progress);
         let run_directory = material_directory
             .join("derived")
             .join("extractions")
@@ -143,6 +252,7 @@ impl NemoApp {
                 self.vault.ensure_directory(&run_directory)?;
                 self.update_processing_progress(&job_reference, ProcessingStage::Extract, 0.10)?;
 
+                progress(ExecutionProgress::activity("Extraction PDF native/OCR en cours"));
                 let mut extraction = extractor(&source_path, options)?;
                 if extraction.pages.is_empty() {
                     return Err(CoreError::Conflict(
@@ -227,6 +337,7 @@ impl NemoApp {
             }
         };
 
+        progress(ExecutionProgress::percentage(100, "Extraction PDF validée et indexée"));
         let completed_job = self.succeed_processing_job(
             &job_reference,
             Some(output_path.clone()),
@@ -255,6 +366,14 @@ impl NemoApp {
     /// Résout une ressource par ID/préfixe ou nom d'origine unique.
     pub fn show_material(&self, reference: &str) -> Result<Material, AppError> {
         self.resolve_material(reference)
+    }
+
+    /// Cas d'usage typé de consultation d'une ressource.
+    pub fn show_material_use_case(
+        &self,
+        input: &crate::ShowMaterialInput,
+    ) -> Result<ApplicationResult<Material>, AppError> {
+        self.show_material(&input.material_reference).map(ApplicationResult::ok)
     }
 
     /// Lie une ressource existante à une ou plusieurs séances de son cours.

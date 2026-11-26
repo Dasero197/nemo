@@ -36,7 +36,8 @@ const SPACE_ESTIMATE_MARGIN_PERCENT: u64 = 5;
 const SPACE_ESTIMATE_PER_FILE_OVERHEAD_BYTES: u64 = 4 * 1024;
 
 /// Options de la sauvegarde d'un vault.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BackupOptions {
     /// Exclut les fichiers médias d'origine et les dérivations audio.
     /// Par défaut, aucune ressource n'est exclue.

@@ -11,12 +11,42 @@ impl NemoApp {
         provider: Option<&str>,
         model: Option<&str>,
     ) -> Result<AiOperationRecord, AppError> {
-        AiOperationStore::open(&self.vault).create(
+        let record = AiOperationStore::open(&self.vault).create(
             operation_type,
             run_id,
             provider,
             model,
-        )
+        )?;
+        let span = tracing::Span::current();
+        span.record("ai_operation_id", tracing::field::display(&record.operation_id));
+        if let Some(run_id) = record.run_id.as_deref() {
+            span.record("run_id", tracing::field::display(run_id));
+        }
+        tracing::info!(
+            ai_operation_id = %record.operation_id,
+            run_id = record.run_id.as_deref().unwrap_or("none"),
+            operation_type = %record.operation_type,
+            provider = record.provider.as_deref().unwrap_or("none"),
+            model = record.model.as_deref().unwrap_or("none"),
+            "opération IA persistée"
+        );
+        Ok(record)
+    }
+
+    /// Cas d'usage typé de consultation de toutes les opérations IA persistées.
+    pub fn list_ai_operations_use_case(
+        &self,
+        _input: &crate::ListAiOperationsInput,
+    ) -> Result<ApplicationResult<Vec<AiOperationRecord>>, AppError> {
+        self.list_ai_operations().map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de consultation d'une opération IA et de ses artefacts.
+    pub fn show_ai_operation_use_case(
+        &self,
+        input: &crate::ShowAiOperationInput,
+    ) -> Result<ApplicationResult<AiOperationInspection>, AppError> {
+        self.inspect_ai_operation(&input.operation_id).map(ApplicationResult::ok)
     }
 
     pub fn persist_ai_raw_response(
@@ -27,7 +57,15 @@ impl NemoApp {
         model: Option<&str>,
     ) -> Result<AiOperationRecord, AppError> {
         let mut store = AiOperationStore::open(&self.vault);
-        store.persist_raw_response(operation_id, raw_response, provider, model)
+        let record = store.persist_raw_response(operation_id, raw_response, provider, model)?;
+        tracing::info!(
+            ai_operation_id = %record.operation_id,
+            response_bytes = raw_response.len(),
+            provider = provider.unwrap_or("none"),
+            model = model.unwrap_or("none"),
+            "réponse brute IA persistée avant validation métier"
+        );
+        Ok(record)
     }
 
     pub fn start_ai_operation_attempt(
@@ -37,7 +75,15 @@ impl NemoApp {
         model: Option<&str>,
     ) -> Result<AiOperationRecord, AppError> {
         let mut store = AiOperationStore::open(&self.vault);
-        store.start_attempt(operation_id, provider, model)
+        let record = store.start_attempt(operation_id, provider, model)?;
+        tracing::info!(
+            ai_operation_id = %record.operation_id,
+            attempt_count = u64::try_from(record.attempts.len()).unwrap_or(u64::MAX),
+            provider = provider.unwrap_or("none"),
+            model = model.unwrap_or("none"),
+            "tentative IA démarrée"
+        );
+        Ok(record)
     }
 
     pub fn inspect_ai_operation(
@@ -57,7 +103,13 @@ impl NemoApp {
         state: AiOperationState,
     ) -> Result<AiOperationRecord, AppError> {
         let mut store = AiOperationStore::open(&self.vault);
-        store.mark_state(operation_id, state)
+        let record = store.mark_state(operation_id, state)?;
+        tracing::info!(
+            ai_operation_id = %record.operation_id,
+            state = ?record.state,
+            "transition d'état IA persistée"
+        );
+        Ok(record)
     }
 
     pub fn persist_ai_parsed(
@@ -66,7 +118,13 @@ impl NemoApp {
         parsed: &serde_json::Value,
     ) -> Result<AiOperationRecord, AppError> {
         let mut store = AiOperationStore::open(&self.vault);
-        store.persist_parsed(operation_id, parsed)
+        let record = store.persist_parsed(operation_id, parsed)?;
+        tracing::info!(
+            ai_operation_id = %record.operation_id,
+            state = ?record.state,
+            "résultat IA parsé persisté"
+        );
+        Ok(record)
     }
 
     pub fn persist_ai_validated(
@@ -75,7 +133,13 @@ impl NemoApp {
         validated: &serde_json::Value,
     ) -> Result<AiOperationRecord, AppError> {
         let mut store = AiOperationStore::open(&self.vault);
-        store.persist_validated(operation_id, validated)
+        let record = store.persist_validated(operation_id, validated)?;
+        tracing::info!(
+            ai_operation_id = %record.operation_id,
+            state = ?record.state,
+            "résultat IA validé persisté"
+        );
+        Ok(record)
     }
 
     pub fn record_ai_operation_error(
@@ -85,7 +149,17 @@ impl NemoApp {
         error: AiOperationError,
     ) -> Result<AiOperationRecord, AppError> {
         let mut store = AiOperationStore::open(&self.vault);
-        store.record_error(operation_id, state, error)
+        let step = error.step.clone();
+        let kind = error.kind.clone();
+        let record = store.record_error(operation_id, state, error)?;
+        tracing::warn!(
+            ai_operation_id = %record.operation_id,
+            state = ?record.state,
+            step = %step,
+            error_kind = %kind,
+            "échec IA persisté"
+        );
+        Ok(record)
     }
 
     pub fn correct_ai_operation(
@@ -94,7 +168,13 @@ impl NemoApp {
         correction: &serde_json::Value,
     ) -> Result<AiOperationRecord, AppError> {
         let mut store = AiOperationStore::open(&self.vault);
-        store.correct(operation_id, correction)
+        let record = store.correct(operation_id, correction)?;
+        tracing::info!(
+            ai_operation_id = %record.operation_id,
+            correction_count = u64::try_from(record.correction_paths.len()).unwrap_or(u64::MAX),
+            "correction humaine IA versionnée"
+        );
+        Ok(record)
     }
 
     pub fn retry_ai_operation_locally(
@@ -102,6 +182,12 @@ impl NemoApp {
         operation_id: &str,
     ) -> Result<AiOperationInspection, AppError> {
         let inspection = self.inspect_ai_operation(operation_id)?;
+        tracing::info!(
+            ai_operation_id = %inspection.record.operation_id,
+            operation_type = %inspection.record.operation_type,
+            state = ?inspection.record.state,
+            "reprise locale IA demandée sans appel fournisseur implicite"
+        );
         match inspection.record.operation_type.as_str() {
             "question_drafts" => self.retry_question_draft_operation(operation_id),
             "topic_suggestions" => self.retry_topic_suggestion_operation(operation_id),
@@ -120,6 +206,37 @@ impl NemoApp {
             ))
             .into()),
         }
+    }
+
+    /// Cas d'usage typé de reprise locale, sans appel au fournisseur IA.
+    pub fn retry_ai_operation_use_case(
+        &self,
+        input: &crate::RetryAiOperationInput,
+    ) -> Result<ApplicationResult<AiOperationInspection>, AppError> {
+        self.retry_ai_operation_locally(&input.operation_id).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé d'enregistrement d'une correction humaine versionnée.
+    pub fn correct_ai_operation_use_case(
+        &self,
+        input: &crate::CorrectAiOperationInput,
+    ) -> Result<ApplicationResult<AiOperationRecord>, AppError> {
+        self.correct_ai_operation(&input.operation_id, &input.correction)
+            .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé d'inspection du plan Digest sans appel fournisseur.
+    pub fn inspect_digest_plan_use_case(
+        &self,
+        input: &crate::InspectDigestPlanInput,
+        provider_profile: &ProviderProfile,
+    ) -> Result<ApplicationResult<DigestPlanningReport>, AppError> {
+        self.inspect_digest_plan(
+            &input.session_reference,
+            input.packet_reference.as_deref(),
+            provider_profile,
+        )
+        .map(ApplicationResult::ok)
     }
 
     pub fn inspect_digest_plan(

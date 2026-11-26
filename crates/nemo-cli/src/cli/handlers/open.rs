@@ -14,7 +14,10 @@ pub(crate) fn resolve_open_target(
     )?;
     let app = NemoApp::open(vault_path)
         .with_context(|| format!("ouverture du vault {}", vault_path.display()))?;
-    let material = app.show_material(target).with_context(|| {
+    let material = app
+        .show_material_use_case(&ShowMaterialInput { material_reference: target.to_owned() })
+        .map(|result| result.data)
+        .with_context(|| {
         format!("aucune ressource Nemo ne correspond à la référence `{target}`")
     })?;
     let path = app.vault().resolve_relative(&material.stored_path)?;
@@ -37,34 +40,29 @@ pub(crate) fn validate_open_target(path: &Path) -> Result<PathBuf> {
 pub(crate) fn open_in_system_app(path: &Path) -> Result<PathBuf> {
     let path = validate_open_target(path)?;
     #[cfg(target_os = "linux")]
-    {
-        let status = ProcessCommand::new("xdg-open")
-            .arg(&path)
-            .status()
-            .context("impossible de lancer xdg-open")?;
-        if !status.success() {
-            bail!("l'application système a refusé l'ouverture de {}", path.display());
-        }
-    }
+    run_system_opener("xdg-open", &path, "l'application système")?;
     #[cfg(target_os = "macos")]
-    {
-        let status =
-            ProcessCommand::new("open").arg(&path).status().context("impossible de lancer open")?;
-        if !status.success() {
-            bail!("l'application système a refusé l'ouverture de {}", path.display());
-        }
-    }
+    run_system_opener("open", &path, "l'application système")?;
     #[cfg(target_os = "windows")]
-    {
-        let status = ProcessCommand::new("explorer.exe")
-            .arg(&path)
-            .status()
-            .context("impossible de lancer l'explorateur de fichiers")?;
-        if !status.success() {
-            bail!("l'application système a refusé l'ouverture de {}", path.display());
-        }
-    }
+    run_system_opener("explorer.exe", &path, "l'explorateur de fichiers")?;
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     bail!("l'ouverture par application système n'est pas prise en charge sur cette plateforme");
     Ok(path)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn run_system_opener(program: &str, path: &Path, label: &str) -> Result<()> {
+    let output = ProcessCommand::new(program)
+        .arg(path)
+        .output()
+        .with_context(|| format!("impossible de lancer {program}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = detail.trim();
+        if detail.is_empty() {
+            bail!("{label} a refusé l'ouverture de {}", path.display());
+        }
+        bail!("{label} a refusé l'ouverture de {} : {detail}", path.display());
+    }
+    Ok(())
 }

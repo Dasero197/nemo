@@ -5,11 +5,32 @@ use super::*;
 impl NemoApp {
     /// Prépare un paquet déterministe de documents, textes et transcriptions approuvées.
     /// Aucun fournisseur LLM n'est appelé et aucun digest de substitution n'est produit.
+    /// Cas d'usage typé de préparation déterministe du paquet Digest.
+    pub fn prepare_digest_context_use_case(
+        &self,
+        input: &crate::PrepareDigestContextInput,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<DigestPreparedPacket>, AppError> {
+        progress(ExecutionProgress::activity("Sélection des ressources de la séance"));
+        let packet = self.prepare_digest_context(
+            &input.session_reference,
+            input.ocr,
+            &input.ocr_languages,
+            &input.excluded_material_references,
+        )?;
+        progress(ExecutionProgress::activity(format!(
+            "Contexte préparé : {} extrait(s), {} terme(s) de lexique",
+            packet.chunks.len(),
+            packet.lexicon_terms.len(),
+        )));
+        Ok(ApplicationResult::ok(packet))
+    }
+
     pub fn prepare_digest_context(
         &self,
         session_reference: &str,
         ocr: bool,
-        ocr_languages: &'static str,
+        ocr_languages: &str,
         excluded_material_references: &[String],
     ) -> Result<DigestPreparedPacket, AppError> {
         let session = self.resolve_session(session_reference)?;

@@ -26,9 +26,11 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
-use chrono::Utc;
 use http_body_util::BodyExt;
-use nemo_app::{NemoApp, QuizAnswer, QuizSessionState};
+use nemo_app::{
+    AnswerQuizInput, FinishQuizInput, NemoApp, QuizSessionState,
+    ShowQuizSessionInput,
+};
 use nemo_domain::{QuestionType, QuizSessionId};
 use qrcode::{Color, QrCode};
 use serde::{Deserialize, Serialize};
@@ -71,6 +73,28 @@ impl WebQuizOptions {
     }
 }
 
+
+/// Informations de démarrage du serveur destinées à l'adaptateur hôte.
+/// `nemo-web` ne formate ni n'écrit directement dans un terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebQuizReady {
+    pub session_reference: String,
+    pub access_url: String,
+    pub lan: bool,
+    pub ttl_minutes: u64,
+    pub qr_code: Option<String>,
+}
+
+/// Informations de disponibilité du serveur d'import temporaire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceUploadReady {
+    pub access_url: String,
+    pub expires_in_seconds: u64,
+    pub max_bytes: u64,
+    pub transport: DeviceUploadTransport,
+    pub qr_code: Option<String>,
+}
+
 #[derive(Debug, Error)]
 pub enum WebQuizError {
     #[error("la durée --ttl doit être comprise entre 1 et 1440 minutes")]
@@ -85,6 +109,8 @@ pub enum WebQuizError {
     Runtime(String),
     #[error("la session demandée n'est pas en cours")]
     SessionNotInProgress,
+    #[error("l'adaptateur hôte n'a pas pu présenter le démarrage du quiz web : {0}")]
+    Presentation(String),
 }
 
 /// Démarre et maintient le serveur jusqu'à la fin du quiz, l'expiration TTL ou Ctrl+C.
@@ -94,7 +120,7 @@ pub fn run_quiz_web(
     app: NemoApp,
     session_reference: &str,
     options: WebQuizOptions,
-    json_output: bool,
+    on_ready: impl FnOnce(WebQuizReady) -> Result<(), String>,
 ) -> Result<(), WebQuizError> {
     let ttl = options.validate()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -104,38 +130,15 @@ pub fn run_quiz_web(
 
     runtime.block_on(async move {
         let server = BoundWebQuizServer::bind(app, session_reference, options, ttl).await?;
-        let qr = render_qr(server.access_url())?;
-        if json_output {
-            println!(
-                "{}",
-                serde_json::json!({
-                    "status": "running",
-                    "url": server.access_url(),
-                    "lan": options.lan,
-                    "ttl_minutes": options.ttl_minutes,
-                    "session": session_reference,
-                })
-            );
-            match qr {
-                Some(qr) => eprintln!("QR code du quiz web :\n{qr}"),
-                None => eprintln!(
-                    "Terminal trop étroit pour afficher le QR ; agrandis la fenêtre ou ouvre l'adresse ci-dessus."
-                ),
-            }
-        } else {
-            println!("Quiz web Nemo — session {session_reference}");
-            println!("Adresse : {}", server.access_url());
-            println!("Expiration : {} minute(s)", options.ttl_minutes);
-            match qr {
-                Some(qr) => println!(
-                    "Scanne ce QR code avec l'iPhone ou ouvre l'adresse ci-dessus :\n{qr}"
-                ),
-                None => println!(
-                    "Terminal trop étroit pour afficher le QR ; agrandis la fenêtre ou ouvre l'adresse ci-dessus."
-                ),
-            }
-            println!("Le serveur s'arrête à la fin du quiz, à l'expiration ou avec Ctrl+C.");
-        }
+        let qr_code = render_qr(server.access_url())?;
+        on_ready(WebQuizReady {
+            session_reference: session_reference.to_owned(),
+            access_url: server.access_url().to_owned(),
+            lan: options.lan,
+            ttl_minutes: options.ttl_minutes,
+            qr_code,
+        })
+        .map_err(WebQuizError::Presentation)?;
         server.serve().await
     })
 }
@@ -188,6 +191,8 @@ pub enum WebUploadError {
     TunnelStart(String),
     #[error("Quick Tunnel Cloudflare n'a fourni aucune URL HTTPS dans le délai imparti")]
     TunnelUrlTimeout,
+    #[error("l'adaptateur hôte n'a pas pu présenter le serveur d'import : {0}")]
+    Presentation(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,8 +203,8 @@ pub enum DeviceUploadTransport {
 
 /// Attend un unique fichier depuis un appareil du réseau local ou via Quick Tunnel, puis arrête le serveur.
 pub fn receive_file_over_lan(
-    json_output: bool,
     transport: DeviceUploadTransport,
+    on_waiting: impl FnOnce(DeviceUploadReady) -> Result<(), String>,
 ) -> Result<UploadedFile, WebUploadError> {
     let temporary_directory =
         tempfile::tempdir().map_err(|error| WebUploadError::Temporary(error.to_string()))?;
@@ -226,42 +231,20 @@ pub fn receive_file_over_lan(
                 Err(error) => return Err(error),
             }
         }
-        let qr = render_qr(server.access_url())
+        let qr_code = render_qr(server.access_url())
             .map_err(|error| WebUploadError::Qr(error.to_string()))?;
-        if json_output {
-            eprintln!("{}", serde_json::json!({
-                "event": "device_upload_waiting",
-                "url": server.access_url(),
-                "expires_in_seconds": upload_ttl.as_secs(),
-                "max_bytes": MAX_DEVICE_UPLOAD_BYTES,
-                "transport": if transport == DeviceUploadTransport::CloudflareQuickTunnel { "cloudflare_quick_tunnel" } else { "lan" },
-            }));
-            match qr {
-                Some(qr) => eprintln!("QR code d'import temporaire :\n{qr}"),
-                None => eprintln!(
-                    "Terminal trop étroit pour afficher le QR ; agrandis la fenêtre ou ouvre l'adresse ci-dessus."
-                ),
+        if let Err(error) = on_waiting(DeviceUploadReady {
+            access_url: server.access_url().to_owned(),
+            expires_in_seconds: upload_ttl.as_secs(),
+            max_bytes: MAX_DEVICE_UPLOAD_BYTES,
+            transport,
+            qr_code,
+        }) {
+            if let Some(mut child) = tunnel.take() {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
             }
-        } else {
-            println!("Import depuis un appareil");
-            if transport == DeviceUploadTransport::CloudflareQuickTunnel {
-                println!("Ouvre ce lien depuis n'importe quel réseau :");
-            } else {
-                println!("Ouvre ce lien sur le téléphone ou l'ordinateur du même réseau :");
-            }
-            println!("{}", server.access_url());
-            match qr {
-                Some(qr) => println!(
-                    "Scanne le QR code. Sélectionne un seul fichier (maximum 512 Mio) :\n{qr}"
-                ),
-                None => println!(
-                    "Terminal trop étroit pour afficher le QR ; agrandis la fenêtre ou ouvre l'adresse ci-dessus."
-                ),
-            }
-            println!(
-                "Le serveur s'arrêtera dès que le transfert sera terminé, ou dans {} minute(s).",
-                upload_ttl.as_secs() / 60
-            );
+            return Err(WebUploadError::Presentation(error));
         }
         let result = server.serve().await;
         if let Some(mut child) = tunnel.take() {
@@ -293,11 +276,15 @@ impl BoundWebQuizServer {
         let app = Arc::new(app);
         let app_for_lookup = Arc::clone(&app);
         let reference = session_reference.to_owned();
-        let details =
-            tokio::task::spawn_blocking(move || app_for_lookup.show_quiz_session(&reference))
-                .await
-                .map_err(|error| WebQuizError::Runtime(error.to_string()))?
-                .map_err(|error| WebQuizError::App(error.to_string()))?;
+        let details = tokio::task::spawn_blocking(move || {
+            app_for_lookup.show_quiz_session_use_case(&ShowQuizSessionInput {
+                session_reference: reference,
+            })
+        })
+        .await
+        .map_err(|error| WebQuizError::Runtime(error.to_string()))?
+        .map_err(|error| WebQuizError::App(error.to_string()))?
+        .data;
         if details.session.state != QuizSessionState::InProgress {
             return Err(WebQuizError::SessionNotInProgress);
         }
@@ -917,29 +904,32 @@ async fn submit_answer(
         return Err(ApiError::invalid_answer());
     }
 
-    let answer = QuizAnswer {
-        question_id: next_question.question_id,
-        version_id: next_question.version_id,
+    let app = Arc::clone(&state.app);
+    let answer_input = AnswerQuizInput {
+        session_reference: state.session_id.to_string(),
+        question_id: next_question.question_id.to_string(),
+        version_id: next_question.version_id.to_string(),
         selected_option_ids: request.option_ids,
         elapsed_ms: request.elapsed_ms,
-        answered_at: Utc::now(),
     };
-    let app = Arc::clone(&state.app);
-    let session_id = state.session_id;
-    let graded = tokio::task::spawn_blocking(move || app.answer_quiz(session_id, &answer))
+    let graded = tokio::task::spawn_blocking(move || app.answer_quiz_use_case(&answer_input))
         .await
         .map_err(|_| ApiError::internal())?
-        .map_err(|_| ApiError::invalid_answer())?;
+        .map_err(|_| ApiError::invalid_answer())?
+        .data;
 
     let updated = load_session_details(&state).await?;
     let completed = updated.answers.len() == updated.plan.ordered_questions.len();
     let final_details = if completed {
         let app = Arc::clone(&state.app);
-        let session_id = state.session_id;
-        let completed_details = tokio::task::spawn_blocking(move || app.finish_quiz(session_id))
-            .await
-            .map_err(|_| ApiError::internal())?
-            .map_err(|_| ApiError::internal())?;
+        let session_reference = state.session_id.to_string();
+        let completed_details = tokio::task::spawn_blocking(move || {
+            app.finish_quiz_use_case(&FinishQuizInput { session_reference })
+        })
+        .await
+        .map_err(|_| ApiError::internal())?
+        .map_err(|_| ApiError::internal())?
+        .data;
         let _ = state.shutdown_sender.send(true);
         Some(completed_details)
     } else {
@@ -964,10 +954,15 @@ async fn submit_answer(
 async fn load_session_details(state: &WebState) -> Result<nemo_app::QuizSessionDetails, ApiError> {
     let app = Arc::clone(&state.app);
     let reference = state.session_id.to_string();
-    tokio::task::spawn_blocking(move || app.show_quiz_session(&reference))
-        .await
-        .map_err(|_| ApiError::internal())?
-        .map_err(|_| ApiError::internal())
+    tokio::task::spawn_blocking(move || {
+        app.show_quiz_session_use_case(&ShowQuizSessionInput {
+            session_reference: reference,
+        })
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
+    .map(|result| result.data)
+    .map_err(|_| ApiError::internal())
 }
 
 fn authorize(state: &WebState, headers: &HeaderMap) -> Result<(), ApiError> {
@@ -1121,6 +1116,8 @@ fn qr_module_is_dark(code: &QrCode, x: usize, y: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
+    use nemo_app::QuizAnswer;
     use axum::http::{Method, Request};
     use std::error::Error;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

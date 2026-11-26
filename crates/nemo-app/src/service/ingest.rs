@@ -3,6 +3,23 @@
 use super::*;
 
 impl NemoApp {
+    /// Cas d'usage typé d'import d'une ressource dans le vault.
+    pub fn ingest_add_use_case(
+        &self,
+        input: &crate::IngestAddInput,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<IngestOutcome>, AppError> {
+        progress(ExecutionProgress::activity("Validation de la ressource à importer"));
+        let outcome = self.ingest_add(
+            &input.source_path,
+            &input.source_kind,
+            input.course_reference.as_deref(),
+            input.session_reference.as_deref(),
+        )?;
+        progress(ExecutionProgress::activity("Ressource importée dans le vault"));
+        Ok(ApplicationResult::ok(outcome))
+    }
+
     /// Importe un fichier dans la bibliothèque d'un cours et l'associe éventuellement à une séance.
     /// La détection du média vient de la signature ; l'original utilisateur reste inchangé.
     pub fn ingest_add(

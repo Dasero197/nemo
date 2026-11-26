@@ -8,7 +8,7 @@ use super::*;
 
     use super::{
         Cli, PdfBuildCatalogRecord, PdfTheme, ProviderKind, ProviderProfile, build_file_exists,
-        format_provider_tokens, list_pdf_builds, render_provider_summary_tables,
+        format_provider_tokens, list_pdf_builds, provider_summary_presentation,
     };
 
     #[test]
@@ -78,7 +78,46 @@ use super::*;
     }
 
     #[test]
-    fn provider_tables_show_calculated_budgets_and_unavailable_capacities() {
+    fn discovery_uses_one_structured_model_for_pretty_and_json() -> Result<()> {
+        let discovery = super::discover_cli_tree(Some("audio"));
+        let model = super::discovery_presentation_model(&discovery);
+        assert_eq!(model.data(), Some(&discovery));
+
+        let pretty = nemo_core::PresentationRenderer::render(
+            &nemo_core::PrettyRenderer::new(false),
+            &model,
+        )?;
+        assert!(pretty.contains("Découverte de la CLI Nemo"));
+        assert!(pretty.contains("audio"));
+        assert!(pretty.contains("Commandes"));
+
+        let json = nemo_core::PresentationRenderer::render(
+            &nemo_core::JsonRenderer::new(false),
+            &model,
+        )?;
+        let payload: serde_json::Value = serde_json::from_str(&json)?;
+        assert_eq!(payload["data"]["name"], "audio");
+        assert!(payload["sections"].as_array().is_some_and(|sections| {
+            sections.iter().any(|section| section["kind"] == "tree")
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_discovery_command_is_a_warning_presentation() -> Result<()> {
+        let discovery = super::discover_cli_tree(Some("commande-inconnue"));
+        let model = super::discovery_presentation_model(&discovery);
+        let rendered = nemo_core::PresentationRenderer::render(
+            &nemo_core::PrettyRenderer::new(false),
+            &model,
+        )?;
+        assert!(rendered.contains("Commande inconnue"));
+        assert!(rendered.contains("commande inconnue"));
+        Ok(())
+    }
+
+    #[test]
+    fn provider_presentation_contains_calculated_budgets_and_unavailable_capacities() {
         let mut configured = ProviderProfile::new(
             "gemini-main".to_owned(),
             ProviderKind::Gemini,
@@ -93,8 +132,13 @@ use super::*;
             "model-x".to_owned(),
         );
 
-        let rendered =
-            render_provider_summary_tables(&[configured, unconfigured], Some("GEMINI-MAIN"));
+        let model =
+            provider_summary_presentation(&[configured, unconfigured], Some("GEMINI-MAIN"));
+        let rendered = nemo_core::PresentationRenderer::render(
+            &nemo_core::JsonRenderer::new(true),
+            &model,
+        )
+        .unwrap_or_default();
 
         assert!(rendered.contains("Budgets Digest calculés"));
         assert!(rendered.contains("Map"));
@@ -184,6 +228,24 @@ use super::*;
         super::save_provider_registry(&providers_path, &loaded)?;
         let persisted = std::fs::read_to_string(&providers_path)?;
         assert!(persisted.contains("tokenizer_file = \"models/tokenizer.json\""));
+        Ok(())
+    }
+
+    #[test]
+    fn logging_verbosity_flags_are_explicit_and_mutually_exclusive()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let info = Cli::try_parse_from(["nemo", "--info", "discover"])?;
+        assert!(info.info);
+        assert!(!info.debug);
+
+        let debug = Cli::try_parse_from(["nemo", "--debug", "discover"])?;
+        assert!(debug.debug);
+
+        let quiet = Cli::try_parse_from(["nemo", "--quiet", "discover"])?;
+        assert!(quiet.quiet);
+
+        assert!(Cli::try_parse_from(["nemo", "--info", "--debug", "discover"]).is_err());
+        assert!(Cli::try_parse_from(["nemo", "--quiet", "--info", "discover"]).is_err());
         Ok(())
     }
 

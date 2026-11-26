@@ -78,4 +78,10 @@ impl NemoApp {
         }
         DoctorReport { version: env!("CARGO_PKG_VERSION").to_owned(), full, checks }
     }
+
+    /// Cas d'usage typé des diagnostics du vault et de l'environnement.
+    pub fn doctor_use_case(&self, input: &crate::DoctorInput) -> ApplicationResult<DoctorReport> {
+        ApplicationResult::ok(self.doctor(input.full))
+    }
+
 }

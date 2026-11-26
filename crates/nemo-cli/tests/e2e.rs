@@ -19,6 +19,9 @@ fn run_nemo(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Result<Val
     let output: Output = Command::new(env!("CARGO_BIN_EXE_nemo"))
         .args(&command_args)
         .env("XDG_CONFIG_HOME", config_home)
+        .env("XDG_DATA_HOME", config_home.join("data"))
+        .env_remove("RUST_LOG")
+        .env_remove("NEMO_LOG_DIR")
         .output()
         .context("lancement du binaire Nemo")?;
     if !output.status.success() {
@@ -34,9 +37,22 @@ fn run_nemo(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Result<Val
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    serde_json::from_slice(&output.stdout).with_context(|| {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains(" INFO operation") || stderr.contains(" DEBUG operation") {
+        bail!("les logs INFO/DEBUG ne doivent pas atteindre stderr sans option explicite : {stderr}");
+    }
+    let envelope: Value = serde_json::from_slice(&output.stdout).with_context(|| {
         format!("sortie JSON Nemo invalide : {}", String::from_utf8_lossy(&output.stdout))
-    })
+    })?;
+    if !envelope.get("sections").is_some_and(Value::is_array)
+        || !envelope.as_object().is_some_and(|fields| fields.contains_key("title"))
+    {
+        bail!("sortie JSON sans enveloppe PresentationModel : {envelope}");
+    }
+    envelope
+        .get("data")
+        .cloned()
+        .context("sortie JSON PresentationModel sans données métier")
 }
 
 fn run_nemo_human(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Result<String> {
@@ -45,6 +61,9 @@ fn run_nemo_human(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Resu
     let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
         .args(&command_args)
         .env("XDG_CONFIG_HOME", config_home)
+        .env("XDG_DATA_HOME", config_home.join("data"))
+        .env_remove("RUST_LOG")
+        .env_remove("NEMO_LOG_DIR")
         .output()
         .context("lancement du binaire Nemo en mode humain")?;
     if !output.status.success() {
@@ -67,6 +86,32 @@ fn required_string<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
     value[field]
         .as_str()
         .with_context(|| format!("champ JSON `{field}` absent ou invalide dans {value}"))
+}
+
+#[test]
+fn clap_help_and_argument_errors_use_the_shared_output_path() -> Result<()> {
+    let help = Command::new(env!("CARGO_BIN_EXE_nemo"))
+        .arg("--help")
+        .env_remove("RUST_LOG")
+        .output()
+        .context("affichage de l'aide Nemo")?;
+    assert!(help.status.success());
+    assert!(help.stderr.is_empty());
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(help_text.starts_with("Nemo"));
+    assert!(help_text.contains("Usage:"));
+
+    let invalid = Command::new(env!("CARGO_BIN_EXE_nemo"))
+        .arg("--option-inconnue")
+        .env_remove("RUST_LOG")
+        .output()
+        .context("validation des arguments Nemo")?;
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+    let error_text = String::from_utf8_lossy(&invalid.stderr);
+    assert!(error_text.contains("Arguments invalides"));
+    assert!(error_text.contains("Usage:"));
+    Ok(())
 }
 
 #[test]
@@ -382,5 +427,76 @@ fn cli_setup_creates_and_reopens_a_vault_and_configures_a_local_provider() -> Re
             .any(|check| check["name"] == "sqlite_integrity" && check["status"] == "ok")),
         "doctor did not report SQLite integrity for the configured vault: {doctor}"
     );
+    Ok(())
+}
+
+
+#[test]
+fn cli_logs_to_rotating_vault_file_and_console_is_opt_in() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+
+    let initialized = Command::new(env!("CARGO_BIN_EXE_nemo"))
+        .args(["--vault"])
+        .arg(&vault)
+        .args(["--json", "init", "--timezone", "UTC"])
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_DATA_HOME", config_home.join("data"))
+        .env_remove("RUST_LOG")
+        .env_remove("NEMO_LOG_DIR")
+        .output()?;
+    assert!(initialized.status.success(), "{}", String::from_utf8_lossy(&initialized.stderr));
+    let _: Value = serde_json::from_slice(&initialized.stdout)?;
+
+    let default_logs = Command::new(env!("CARGO_BIN_EXE_nemo"))
+        .args(["--vault"])
+        .arg(&vault)
+        .args(["--json", "backup", "--verify"])
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_DATA_HOME", config_home.join("data"))
+        .env_remove("RUST_LOG")
+        .env_remove("NEMO_LOG_DIR")
+        .output()?;
+    assert!(default_logs.status.success(), "{}", String::from_utf8_lossy(&default_logs.stderr));
+    let _: Value = serde_json::from_slice(&default_logs.stdout)?;
+    let default_stderr = String::from_utf8_lossy(&default_logs.stderr);
+    assert!(!default_stderr.contains(" INFO operation"));
+    assert!(!default_stderr.contains(" DEBUG operation"));
+
+    let log_directory = vault.join(".nemo/logs");
+    let log_file = fs::read_dir(&log_directory)?
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("nemo-") && name.ends_with(".log")))
+        .context("fichier journal quotidien absent dans .nemo/logs")?;
+    let log_contents = fs::read_to_string(log_file)?;
+    assert!(log_contents.contains("démarrage de l'opération"));
+
+    let json_info = Command::new(env!("CARGO_BIN_EXE_nemo"))
+        .args(["--vault"])
+        .arg(&vault)
+        .args(["--json", "--info", "backup", "--verify"])
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_DATA_HOME", config_home.join("data"))
+        .env_remove("RUST_LOG")
+        .env_remove("NEMO_LOG_DIR")
+        .output()?;
+    assert!(json_info.status.success(), "{}", String::from_utf8_lossy(&json_info.stderr));
+    let _: Value = serde_json::from_slice(&json_info.stdout)?;
+    assert!(!String::from_utf8_lossy(&json_info.stderr).contains(" INFO operation"));
+
+    let explicit_info = Command::new(env!("CARGO_BIN_EXE_nemo"))
+        .args(["--vault"])
+        .arg(&vault)
+        .args(["--info", "backup", "--verify"])
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_DATA_HOME", config_home.join("data"))
+        .env_remove("RUST_LOG")
+        .env_remove("NEMO_LOG_DIR")
+        .output()?;
+    assert!(explicit_info.status.success(), "{}", String::from_utf8_lossy(&explicit_info.stderr));
+    assert!(String::from_utf8_lossy(&explicit_info.stdout).contains("Sauvegarde créée"));
+    assert!(String::from_utf8_lossy(&explicit_info.stderr).contains(" INFO operation"));
     Ok(())
 }

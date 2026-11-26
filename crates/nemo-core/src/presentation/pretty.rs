@@ -90,76 +90,85 @@ impl PrettyRenderer {
     }
 
     fn render_table(&self, table: &PresentationTable, out: &mut String) {
-        if table.headers.is_empty() && table.rows.is_empty() {
+        let column_count = table.headers.len().max(
+            table.rows.iter().map(Vec::len).max().unwrap_or(0),
+        );
+        if column_count == 0 {
             return;
         }
-
-        let num_cols = table.headers.len().max(
-            table.rows.iter().map(|r| r.len()).max().unwrap_or(0)
-        );
-        let mut col_widths = vec![0; num_cols];
-
-        for (i, h) in table.headers.iter().enumerate() {
-            col_widths[i] = col_widths[i].max(h.chars().count());
-        }
+        let widths = (0..column_count)
+            .map(|column| {
+                let header_width = table
+                    .headers
+                    .get(column)
+                    .map(|value| clean_cell(value).chars().count())
+                    .unwrap_or(0);
+                table
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.get(column))
+                    .map(|value| clean_cell(value).chars().count().min(self.max_cell_chars))
+                    .fold(header_width.min(self.max_cell_chars), usize::max)
+            })
+            .collect::<Vec<_>>();
+        let border = table_border(&widths);
+        out.push_str(&border);
+        out.push('\n');
+        let header_cells = (0..column_count)
+            .map(|column| {
+                table.headers.get(column).map(String::as_str).unwrap_or("")
+            })
+            .collect::<Vec<_>>();
+        out.push_str(&self.render_table_row(&header_cells, &widths, &[], true));
+        out.push('\n');
+        out.push_str(&border);
+        out.push('\n');
 
         for row in &table.rows {
-            for (i, cell) in row.iter().enumerate() {
-                if i < num_cols {
-                    col_widths[i] = col_widths[i].max(truncate_cell(cell, self.max_cell_chars).chars().count());
-                }
+            let wrapped = (0..column_count)
+                .map(|column| {
+                    row.get(column)
+                        .map(|value| wrap_cell(value, widths[column].max(1)))
+                        .unwrap_or_else(|| vec![String::new()])
+                })
+                .collect::<Vec<_>>();
+            let row_height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+            for line in 0..row_height {
+                let cells = (0..column_count)
+                    .map(|column| wrapped[column].get(line).map(String::as_str).unwrap_or(""))
+                    .collect::<Vec<_>>();
+                out.push_str(&self.render_table_row(&cells, &widths, &table.status_columns, false));
+                out.push('\n');
             }
         }
+        out.push_str(&border);
+        out.push('\n');
+    }
 
-        // Render header
-        if !table.headers.is_empty() {
-            let mut header_line = String::new();
-            for (i, h) in table.headers.iter().enumerate() {
-                let width = col_widths[i];
-                let pad = " ".repeat(width.saturating_sub(h.chars().count()));
-                let styled = if self.color {
-                    format!("\x1b[1m{h}\x1b[0m")
-                } else {
-                    h.clone()
-                };
-                header_line.push_str(&styled);
-                header_line.push_str(&pad);
-                if i + 1 < table.headers.len() {
-                    header_line.push_str("   ");
-                }
-            }
-            let _ = writeln!(out, "{header_line}");
-
-            let mut sep_line = String::new();
-            for (i, width) in col_widths.iter().enumerate() {
-                sep_line.push_str(&"-".repeat(*width));
-                if i + 1 < col_widths.len() {
-                    sep_line.push_str("   ");
-                }
-            }
-            let _ = writeln!(out, "{sep_line}");
+    fn render_table_row(
+        &self,
+        cells: &[&str],
+        widths: &[usize],
+        status_columns: &[usize],
+        header: bool,
+    ) -> String {
+        let mut output = String::from("|");
+        for (column, width) in widths.iter().enumerate() {
+            let raw = cells.get(column).copied().unwrap_or("");
+            let clean = clean_cell(raw);
+            let visible_width = clean.chars().count();
+            let padding = width.saturating_sub(visible_width);
+            let padded = format!(" {clean}{} |", " ".repeat(padding));
+            let styled = if status_columns.contains(&column) {
+                style_status_word(&padded, raw, self.color)
+            } else if header && self.color {
+                format!("\x1b[1m{padded}\x1b[0m")
+            } else {
+                padded
+            };
+            output.push_str(&styled);
         }
-
-        // Render rows
-        for row in &table.rows {
-            let mut row_line = String::new();
-            for (i, width) in col_widths.iter().enumerate().take(num_cols) {
-                let cell = row.get(i).map(String::as_str).unwrap_or("");
-                let truncated = truncate_cell(cell, self.max_cell_chars);
-                let pad = " ".repeat(width.saturating_sub(truncated.chars().count()));
-                let styled = if self.color && table.status_columns.contains(&i) {
-                    style_status_word(&truncated)
-                } else {
-                    truncated
-                };
-                row_line.push_str(&styled);
-                row_line.push_str(&pad);
-                if i + 1 < num_cols {
-                    row_line.push_str("   ");
-                }
-            }
-            let _ = writeln!(out, "{row_line}");
-        }
+        output
     }
 
     fn render_list(&self, list: &PresentationList, out: &mut String) {
@@ -246,32 +255,115 @@ impl PresentationRenderer for PrettyRenderer {
     }
 }
 
+fn clean_cell(text: &str) -> String {
+    clean_terminal_text(text)
+        .chars()
+        .map(|character| {
+            if character.is_control() || character == '\n' || character == '\t' {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn wrap_cell(text: &str, width: usize) -> Vec<String> {
+    let characters = clean_cell(text).chars().collect::<Vec<_>>();
+    if characters.is_empty() {
+        return vec![String::new()];
+    }
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut start = 0;
+    while start < characters.len() {
+        let mut end = (start + width).min(characters.len());
+        if end < characters.len() {
+            if let Some(space) = characters[start..end]
+                .iter()
+                .rposition(|character| *character == ' ')
+            {
+                if space > 0 {
+                    end = start + space;
+                }
+            }
+        }
+        lines.push(characters[start..end].iter().collect::<String>().trim_end().to_owned());
+        start = end;
+        while start < characters.len() && characters[start] == ' ' {
+            start += 1;
+        }
+    }
+    lines
+}
+
+fn table_border(widths: &[usize]) -> String {
+    let mut border = String::from("+");
+    for width in widths {
+        border.push_str(&"-".repeat(width + 2));
+        border.push('+');
+    }
+    border
+}
+
 fn clean_text(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect()
+    clean_terminal_text(text)
 }
 
-fn truncate_cell(text: &str, max_chars: usize) -> String {
-    let clean = clean_text(text);
-    if clean.chars().count() <= max_chars {
-        clean
-    } else {
-        let mut s: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
-        s.push('…');
-        s
+/// Retire les séquences ANSI avant toute mise en page afin qu'un texte métier ne puisse
+/// ni injecter des styles concurrents ni laisser des fragments tels que `[31m` visibles.
+fn clean_terminal_text(text: &str) -> String {
+    let mut characters = text.chars().peekable();
+    let mut output = String::with_capacity(text.len());
+    while let Some(character) = characters.next() {
+        if character == '\u{1b}' {
+            match characters.next() {
+                Some('[') => {
+                    for code in characters.by_ref() {
+                        if ('@'..='~').contains(&code) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    let mut escaped = false;
+                    for code in characters.by_ref() {
+                        if code == '\u{7}' || (escaped && code == '\\') {
+                            break;
+                        }
+                        escaped = code == '\u{1b}';
+                    }
+                }
+                Some(_) | None => {}
+            }
+            continue;
+        }
+        if character.is_control() && character != '\n' && character != '\t' {
+            continue;
+        }
+        output.push(character);
     }
+    output
 }
 
-fn style_status_word(word: &str) -> String {
-    match word.to_lowercase().as_str() {
-        "ok" | "succès" | "completed" | "active" | "valide" | "approved" | "terminé" => {
-            format!("\x1b[32m{word}\x1b[0m")
-        }
-        "warning" | "pending" | "attente" | "en cours" | "suspended" => {
-            format!("\x1b[33m{word}\x1b[0m")
-        }
-        "error" | "failed" | "abandoned" | "échec" | "rejected" | "archivé" | "invalide" => {
-            format!("\x1b[31m{word}\x1b[0m")
-        }
-        _ => word.to_owned(),
+fn style_status_word(cell: &str, status: &str, color: bool) -> String {
+    if !color {
+        return cell.to_owned();
     }
+
+    let tone = match status.trim().to_lowercase().as_str() {
+        "ok" | "succès" | "completed" | "active" | "valide" | "approved" | "terminé"
+        | "succeeded" => Some("32"),
+        "warning" | "pending" | "attente" | "en cours" | "suspended" | "needs_review"
+        | "in_progress" | "optional_missing" | "attention" | "avertissement"
+        | "running" | "queued" => Some("33"),
+        "error" | "failed" | "abandoned" | "échec" | "rejected" | "archivé" | "invalide"
+        | "invalid" | "unsafe" | "cancelled" | "erreur" | "rejeté" | "incorrect" => {
+            Some("31")
+        }
+        _ => None,
+    };
+    tone.map_or_else(|| cell.to_owned(), |code| format!("\x1b[{code}m{cell}\x1b[0m"))
 }

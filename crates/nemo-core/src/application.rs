@@ -131,14 +131,17 @@ pub enum OperationAction {
 }
 
 /// Événement commun pour les opérations longues et les traitements IA.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OperationEvent {
     pub operation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
     pub kind: OperationEventKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OperationEventKind {
     Started,
@@ -159,7 +162,8 @@ pub type OperationEventCallback<'a> =
 #[cfg(test)]
 mod tests {
     use super::{
-        ApplicationResult, InteractionKind, InteractionRequest, OperationAction,
+        ApplicationResult, InteractionKind, InteractionRequest, OperationAction, OperationEvent,
+        OperationEventKind,
     };
 
     #[test]
@@ -201,6 +205,34 @@ mod tests {
         let encoded = serde_json::to_vec(&action)?;
         let decoded: OperationAction = serde_json::from_slice(&encoded)?;
         assert_eq!(decoded, action);
+        Ok(())
+    }
+
+
+    #[test]
+    fn operation_event_serializes_run_and_ai_correlation_without_null_noise() -> Result<(), serde_json::Error> {
+        let event = OperationEvent {
+            operation_id: "digest.run:operation-1".to_owned(),
+            ai_operation_id: Some("ai-operation-1".to_owned()),
+            run_id: Some("processing-run-1".to_owned()),
+            kind: OperationEventKind::Completed,
+        };
+        let encoded = serde_json::to_value(&event)?;
+        assert_eq!(encoded["operation_id"], "digest.run:operation-1");
+        assert_eq!(encoded["ai_operation_id"], "ai-operation-1");
+        assert_eq!(encoded["run_id"], "processing-run-1");
+        let decoded: OperationEvent = serde_json::from_value(encoded.clone())?;
+        assert_eq!(decoded, event);
+
+        let event_without_correlations = OperationEvent {
+            operation_id: "audio.inspect:operation-2".to_owned(),
+            ai_operation_id: None,
+            run_id: None,
+            kind: OperationEventKind::Started,
+        };
+        let encoded_without_correlations = serde_json::to_value(&event_without_correlations)?;
+        assert!(encoded_without_correlations.get("ai_operation_id").is_none());
+        assert!(encoded_without_correlations.get("run_id").is_none());
         Ok(())
     }
 

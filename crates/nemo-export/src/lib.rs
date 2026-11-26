@@ -339,7 +339,8 @@ impl ElementCatalog {
 }
 
 /// Options de sélection indépendantes du moteur de rendu.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SelectionOptions {
     pub profile: PdfProfile,
     pub include: Option<Vec<ElementCategory>>,

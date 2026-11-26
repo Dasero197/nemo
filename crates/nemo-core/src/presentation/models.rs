@@ -247,6 +247,10 @@ pub struct PresentationModel {
     pub title: Option<String>,
     pub badge: Option<PresentationBadge>,
     pub sections: Vec<PresentationSection>,
+    /// Données métier structurées associées à cette présentation.
+    /// Le renderer Pretty les ignore ; le renderer JSON les expose avec les mêmes sections.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<serde_json::Value>,
 }
 
 impl PresentationModel {
@@ -254,11 +258,24 @@ impl PresentationModel {
         Self::default()
     }
 
+    /// Associe les données métier structurées à la présentation.
+    pub fn with_data(mut self, value: serde_json::Value) -> Self {
+        self.data = Some(value);
+        self
+    }
+
+    /// Retourne les données métier associées, lorsqu'elles sont disponibles.
+    #[must_use]
+    pub fn data(&self) -> Option<&serde_json::Value> {
+        self.data.as_ref()
+    }
+
     pub fn with_title(title: impl Into<String>) -> Self {
         Self {
             title: Some(title.into()),
             badge: None,
             sections: Vec::new(),
+            data: None,
         }
     }
 

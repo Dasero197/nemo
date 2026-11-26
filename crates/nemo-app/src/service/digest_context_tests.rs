@@ -1505,18 +1505,22 @@
         profile.max_supported_output_tokens = Some(4_096);
         profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
 
-        let mut progress_messages = Vec::new();
-        let first = app.run_digest_with_progress(
-            &session.id.short_ref(),
-            Some(&packet.packet_id),
-            &profile,
-            &provider,
-            &mut |event| progress_messages.push(event.message),
-        )?;
-        assert!(progress_messages.iter().any(|message| message == "Génération One-Shot"));
-        assert!(
-            progress_messages.iter().any(|message| message.contains("Validation des éléments"))
-        );
+        let digest_input = crate::RunDigestInput {
+            session_reference: session.id.short_ref(),
+            packet_reference: Some(packet.packet_id.clone()),
+            detail_level: crate::DigestDetailLevel::Detailed,
+        };
+        let mut progress_events = Vec::new();
+        let first = app
+            .run_digest_use_case(
+                &digest_input,
+                &profile,
+                &provider,
+                &mut |event| progress_events.push(event),
+            )?
+            .data;
+        assert!(progress_events.iter().any(|event| event.message == "Génération One-Shot"));
+        assert!(progress_events.iter().any(|event| event.message.contains("Validation des éléments")));
         assert_eq!(first.review_state, "needs_review");
         assert_eq!(first.item_count, 1);
         let ai_operations = app
@@ -1531,6 +1535,10 @@
             "digest_single_shot"
         );
         assert_eq!(ai_operation.record.state, crate::AiOperationState::Completed);
+        assert!(progress_events.iter().any(|event| {
+            event.ai_operation_id.as_deref() == Some(ai_operation.record.operation_id.as_str())
+                && event.run_id.as_deref() == Some(first.run_id.as_str())
+        }), "la progression Digest doit exposer le ProcessingRun et l'opération IA persistés");
         assert!(ai_operation.raw_response.is_some());
         assert!(ai_operation.parsed_result.is_some());
         assert!(ai_operation.validated_result.is_some());
@@ -2360,8 +2368,18 @@
         profile.max_supported_output_tokens = Some(4_096);
         profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
 
-        let outcome =
-            app.suggest_topics_for_session(&session.id.short_ref(), &profile, &provider)?;
+        let topic_input = crate::SuggestTopicsForSessionInput {
+            session_reference: session.id.short_ref(),
+        };
+        let mut topic_progress = Vec::new();
+        let outcome = app
+            .suggest_topics_for_session_use_case(
+                &topic_input,
+                &profile,
+                &provider,
+                &mut |event| topic_progress.push(event),
+            )?
+            .data;
         assert_eq!(outcome.suggestion_count, 1);
         assert_eq!(outcome.validation_state, "valid");
         let ai_operations = app.list_ai_operations()?;
@@ -2369,6 +2387,10 @@
         let ai_operation = app.inspect_ai_operation(&ai_operations[0].operation_id)?;
         assert_eq!(ai_operation.record.run_id.as_deref(), Some(outcome.run_id.as_str()));
         assert_eq!(ai_operation.record.state, crate::AiOperationState::Completed);
+        assert!(topic_progress.iter().any(|event| {
+            event.ai_operation_id.as_deref() == Some(ai_operation.record.operation_id.as_str())
+                && event.run_id.as_deref() == Some(outcome.run_id.as_str())
+        }), "la progression doit exposer ensemble le run et l'opération IA persistés");
         assert!(ai_operation.raw_response.is_some());
         assert!(ai_operation.parsed_result.is_some());
         assert!(ai_operation.validated_result.is_some());

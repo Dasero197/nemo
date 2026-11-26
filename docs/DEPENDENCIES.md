@@ -11,7 +11,7 @@ Les versions sont centralisées dans le `[workspace.dependencies]` du `Cargo.tom
 | `rusqlite` | SQLite | `bundled` et `backup` |
 | `serde`, `serde_json`, `toml` | sérialisation | contrats et configuration |
 | `thiserror`, `anyhow` | erreurs | erreurs typées + contexte CLI |
-| `tracing`, `tracing-subscriber` | logs | configuration par `RUST_LOG` |
+| `tracing`, `tracing-subscriber` | logs structurés et corrélation | fichier journal quotidien rotatif sans dépendance d’appender supplémentaire ; `--info`, `--debug` et `RUST_LOG` contrôlent la sortie terminale |
 | `uuid` | UUIDv7 | fonctionnalité `v7` activée |
 | `tempfile` | tests | fixtures temporaires |
 | `cpal = 0.18.2` | découverte/capture micro locale | dépendance de `nemo-media` ; Linux exige les en-têtes ALSA (`libasound2-dev` sur Ubuntu) |

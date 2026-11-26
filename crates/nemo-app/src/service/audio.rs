@@ -9,6 +9,16 @@ impl NemoApp {
         self.inspect_audio_with_progress(reference, &mut no_progress)
     }
 
+    /// Cas d'usage typé d'inspection audio avec progression.
+    pub fn inspect_audio_use_case(
+        &self,
+        input: &crate::InspectAudioInput,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<AudioInspectOutcome>, AppError> {
+        self.inspect_audio_with_progress(&input.material_reference, progress)
+            .map(ApplicationResult::ok)
+    }
+
     /// Liste les ressources audio persistées avec des filtres académiques optionnels.
     pub fn list_audio_resources(
         &self,
@@ -56,6 +66,27 @@ impl NemoApp {
             summaries.push(AudioResourceSummary { material, session_ids });
         }
         Ok(summaries)
+    }
+
+    /// Cas d'usage typé de liste des ressources audio.
+    pub fn list_audio_resources_use_case(
+        &self,
+        input: &crate::ListAudioResourcesInput,
+    ) -> Result<ApplicationResult<Vec<AudioResourceSummary>>, AppError> {
+        self.list_audio_resources(
+            input.session_reference.as_deref(),
+            input.course_reference.as_deref(),
+            input.year_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de consultation d'une ressource audio.
+    pub fn show_audio_resource_use_case(
+        &self,
+        input: &crate::ShowMaterialInput,
+    ) -> Result<ApplicationResult<AudioInspectOutcome>, AppError> {
+        self.show_audio_resource(&input.material_reference).map(ApplicationResult::ok)
     }
 
     /// Affiche les métadonnées techniques persistées d'une ressource audio.
@@ -125,6 +156,20 @@ impl NemoApp {
             CoreError::Conflict("run de normalisation sans fichier de sortie".to_owned())
         })?;
         Ok(self.vault.resolve_relative(relative)?)
+    }
+
+    /// Cas d'usage typé de normalisation audio avec progression.
+    pub fn normalize_audio_use_case(
+        &self,
+        input: &crate::NormalizeAudioInput,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<AudioNormalizationOutcome>, AppError> {
+        self.normalize_audio_with_options_and_progress(
+            &input.material_reference,
+            input.options,
+            progress,
+        )
+        .map(ApplicationResult::ok)
     }
 
     /// Convertit une ressource audio vers WAV PCM signé 16 kHz mono sans toucher à l'original.
@@ -220,6 +265,7 @@ impl NemoApp {
         )?;
         let job_reference = job.id.short_ref();
         let run = self.start_processing_attempt(&job_reference, metadata)?;
+        super::processing::report_processing_run_started(&run, progress);
         let run_directory = material_directory
             .join("derived")
             .join("audio")
@@ -358,6 +404,21 @@ impl NemoApp {
         })
     }
 
+    /// Cas d'usage typé de transcription ASR avec progression.
+    pub fn transcribe_audio_use_case(
+        &self,
+        input: &crate::TranscribeAudioInput,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<TranscriptionOutcome>, AppError> {
+        self.transcribe_audio_with_progress(
+            &input.material_reference,
+            &input.model_path,
+            input.options.clone(),
+            progress,
+        )
+        .map(ApplicationResult::ok)
+    }
+
     /// Transcrit une ressource audio via l'adaptateur ASR configuré.
     ///
     /// La normalisation et la transcription sont deux jobs distincts : chaque run
@@ -466,6 +527,7 @@ impl NemoApp {
         )?;
         let job_reference = job.id.short_ref();
         let run = self.start_processing_attempt(&job_reference, metadata)?;
+        super::processing::report_processing_run_started(&run, progress);
         let material_directory = Path::new(&material.stored_path)
             .parent()
             .ok_or_else(|| CoreError::Conflict("chemin de ressource audio invalide".to_owned()))?;
@@ -933,4 +995,32 @@ impl NemoApp {
         }
         Ok(material)
     }
+
+    /// Cas d'usage typé de résolution de la dernière transcription d'une ressource.
+    pub fn resolve_transcription_for_material_use_case(
+        &self,
+        input: &crate::ResolveTranscriptionForMaterialInput,
+    ) -> Result<ApplicationResult<(String, String)>, AppError> {
+        self.resolve_transcription_for_material(&input.material_reference)
+            .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de chargement d'un brouillon de correction de transcription.
+    pub fn load_transcription_edit_draft_use_case(
+        &self,
+        input: &crate::LoadTranscriptionEditDraftInput,
+    ) -> Result<ApplicationResult<TranscriptionEditDraft>, AppError> {
+        self.load_transcription_edit_draft(&input.job_reference, &input.run_reference)
+            .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de persistance d'une révision de transcription.
+    pub fn save_transcription_revision_use_case(
+        &self,
+        input: &crate::SaveTranscriptionRevisionInput,
+    ) -> Result<ApplicationResult<TranscriptionRevisionOutcome>, AppError> {
+        self.save_transcription_revision(&input.draft, input.edits.clone())
+            .map(ApplicationResult::ok)
+    }
+
 }

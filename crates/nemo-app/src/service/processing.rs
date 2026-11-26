@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// Publie l'identifiant du run nouvellement persisté sur le contexte de progression et le span
+/// courant. Les logs d'une opération restent ainsi corrélables avec son historique ProcessingRun.
+pub(super) fn report_processing_run_started(
+    run: &ProcessingRun,
+    progress: &mut ProgressCallback<'_>,
+) {
+    let run_id = run.id.to_string();
+    progress(
+        ExecutionProgress::activity(format!(
+            "Tentative {} · {} démarrée",
+            run.attempt_number, run.engine
+        ))
+        .with_run_id(run_id),
+    );
+}
+
 impl NemoApp {
     /// Liste les jobs récents, avec un filtre d'état optionnel.
     pub fn list_processing_jobs(
@@ -19,6 +35,22 @@ impl NemoApp {
         Ok(ProcessingJobDetails { job, runs })
     }
 
+    /// Cas d'usage typé de liste des jobs de traitement.
+    pub fn list_processing_jobs_use_case(
+        &self,
+        input: &crate::ListProcessingJobsInput,
+    ) -> Result<ApplicationResult<Vec<ProcessingJob>>, AppError> {
+        self.list_processing_jobs(input.state, input.limit).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de consultation d'un job et de ses runs.
+    pub fn show_processing_job_use_case(
+        &self,
+        input: &crate::ShowProcessingJobInput,
+    ) -> Result<ApplicationResult<ProcessingJobDetails>, AppError> {
+        self.show_processing_job(&input.reference).map(ApplicationResult::ok)
+    }
+
     /// Démarre une tentative ; l'insert du run et le passage à `running` sont atomiques.
     pub fn start_processing_attempt(
         &self,
@@ -28,6 +60,16 @@ impl NemoApp {
         let mut job = self.resolve_processing_job(reference)?;
         let run = job.start_attempt(metadata)?;
         self.repository.start_processing_attempt(&job, &run)?;
+        let run_id = run.id.to_string();
+        tracing::Span::current().record("run_id", tracing::field::display(&run_id));
+        tracing::info!(
+            processing_job_id = %run.job_id,
+            processing_run_id = %run_id,
+            attempt_number = u64::from(run.attempt_number),
+            engine = %run.engine,
+            model_id = run.model_id.as_deref().unwrap_or("none"),
+            "tentative de traitement persistée"
+        );
         Ok(run)
     }
 
@@ -42,6 +84,12 @@ impl NemoApp {
         let expected_state = job.state;
         job.update_progress(stage, progress)?;
         self.repository.persist_processing_job(&job, expected_state, None)?;
+        tracing::debug!(
+            processing_job_id = %job.id,
+            stage = ?stage,
+            progress_percent = progress * 100.0,
+            "progression du traitement persistée"
+        );
         Ok(job)
     }
 
@@ -58,6 +106,13 @@ impl NemoApp {
         run.mark_succeeded(output_path, validation_state)?;
         job.mark_succeeded()?;
         self.repository.persist_processing_job(&job, expected_state, Some(&run))?;
+        tracing::info!(
+            processing_job_id = %job.id,
+            processing_run_id = %run.id,
+            state = "succeeded",
+            validation_state = ?run.validation_state,
+            "traitement terminé et run persisté"
+        );
         Ok(job)
     }
 
@@ -73,8 +128,14 @@ impl NemoApp {
         let expected_state = job.state;
         let failure = ProcessingFailure::new(code, message)?;
         run.mark_failed(failure.clone())?;
-        job.mark_failed(failure)?;
+        job.mark_failed(failure.clone())?;
         self.repository.persist_processing_job(&job, expected_state, Some(&run))?;
+        tracing::warn!(
+            processing_job_id = %job.id,
+            processing_run_id = %run.id,
+            failure_code = %failure.code,
+            "traitement échoué et run conservé"
+        );
         Ok(job)
     }
 
@@ -114,7 +175,21 @@ impl NemoApp {
         let expected_state = job.state;
         job.retry()?;
         self.repository.persist_processing_job(&job, expected_state, None)?;
+        tracing::info!(
+            processing_job_id = %job.id,
+            previous_state = ?expected_state,
+            attempt_count = u64::from(job.attempt_count),
+            "job de traitement réactivé sans supprimer les runs précédents"
+        );
         Ok(job)
+    }
+
+    /// Cas d'usage typé de relance d'un job, sans effacer les tentatives précédentes.
+    pub fn retry_processing_job_use_case(
+        &self,
+        input: &crate::RetryProcessingJobInput,
+    ) -> Result<ApplicationResult<ProcessingJob>, AppError> {
+        self.retry_processing_job(&input.reference).map(ApplicationResult::ok)
     }
 
     /// Marque comme interrompus un job actif et son run courant.
@@ -129,6 +204,11 @@ impl NemoApp {
         run.mark_interrupted(failure.clone())?;
         job.mark_interrupted(failure)?;
         self.repository.persist_processing_job(&job, expected_state, Some(&run))?;
+        tracing::warn!(
+            processing_job_id = %job.id,
+            processing_run_id = %run.id,
+            "traitement interrompu ; run conservé"
+        );
         Ok(job)
     }
 
@@ -146,7 +226,20 @@ impl NemoApp {
             active_run.mark_cancelled()?;
         }
         self.repository.persist_processing_job(&job, expected_state, run.as_ref())?;
+        tracing::info!(
+            processing_job_id = %job.id,
+            processing_run_id = run.as_ref().map_or_else(|| "none".to_owned(), |active| active.id.to_string()),
+            "traitement annulé"
+        );
         Ok(job)
+    }
+
+    /// Cas d'usage typé d'annulation d'un job et de sa tentative active éventuelle.
+    pub fn cancel_processing_job_use_case(
+        &self,
+        input: &crate::CancelProcessingJobInput,
+    ) -> Result<ApplicationResult<ProcessingJob>, AppError> {
+        self.cancel_processing_job(&input.reference).map(ApplicationResult::ok)
     }
 
     pub(super) fn current_processing_run(&self, job_id: JobId) -> Result<ProcessingRun, AppError> {

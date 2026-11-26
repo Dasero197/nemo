@@ -158,6 +158,119 @@ use super::*;
         }
     }
 
+    #[test]
+    fn academic_lifecycle_use_cases_share_the_same_service_state()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+
+        let year = app
+            .create_year_use_case(&crate::CreateYearInput {
+                label: "2026-2027".to_owned(),
+                start_date: None,
+                end_date: None,
+                timezone: None,
+            })?
+            .data;
+        let active_year = app
+            .use_year_use_case(&crate::UseYearInput {
+                year_reference: year.id.to_string(),
+            })?
+            .data;
+        assert_eq!(active_year.id, year.id);
+
+        let renamed_year = app
+            .rename_year_use_case(&crate::RenameYearInput {
+                year_reference: year.id.to_string(),
+                label: "2026–2027".to_owned(),
+            })?
+            .data;
+        assert_eq!(renamed_year.label, "2026–2027");
+        assert_eq!(
+            app.show_year_use_case(&crate::ShowYearInput {
+                year_reference: year.id.to_string(),
+            })?
+            .data
+            .id,
+            year.id
+        );
+
+        let course = app
+            .create_course_use_case(&crate::CreateCourseInput {
+                name: "Apprentissage automatique".to_owned(),
+                year_reference: None,
+            })?
+            .data;
+        let course_details = app
+            .show_course_details_use_case(&crate::ShowCourseDetailsInput {
+                course_reference: course.id.to_string(),
+            })?
+            .data;
+        assert_eq!(course_details.course.id, course.id);
+        assert_eq!(
+            app.show_course_use_case(&crate::ShowCourseInput {
+                course_reference: course.id.to_string(),
+            })?
+            .data
+            .id,
+            course.id
+        );
+        let renamed_course = app
+            .rename_course_use_case(&crate::RenameCourseInput {
+                course_reference: course.id.to_string(),
+                name: "IA appliquée".to_owned(),
+            })?
+            .data;
+        assert_eq!(renamed_course.name, "IA appliquée");
+        app.use_reference_use_case(&crate::UseReferenceInput {
+            reference: course.id.to_string(),
+        })?;
+
+        let session = app
+            .create_session_use_case(&crate::CreateSessionInput {
+                course_reference: Some(course.id.to_string()),
+                date: None,
+                title: Some("Cours introductif".to_owned()),
+            })?
+            .data;
+        let renamed_session = app
+            .rename_session_use_case(&crate::RenameSessionInput {
+                session_reference: session.id.to_string(),
+                title: "Introduction à l'IA".to_owned(),
+            })?
+            .data;
+        assert_eq!(renamed_session.title, "Introduction à l'IA");
+        app.use_reference_use_case(&crate::UseReferenceInput {
+            reference: session.id.to_string(),
+        })?;
+
+        let today = app.today_use_case(&crate::TodayInput {})?;
+        assert_eq!(today.data.current_context.session_id, Some(session.id));
+        assert_eq!(
+            app.current_context_use_case(&crate::CurrentContextInput {})?
+                .data
+                .session_id,
+            Some(session.id)
+        );
+
+        app.archive_session_use_case(&crate::ArchiveSessionInput {
+            session_reference: session.id.to_string(),
+        })?;
+        app.archive_course_use_case(&crate::ArchiveCourseInput {
+            course_reference: course.id.to_string(),
+        })?;
+        app.archive_year_use_case(&crate::ArchiveYearInput {
+            year_reference: year.id.to_string(),
+        })?;
+        app.clear_current_context_use_case(&crate::ClearCurrentContextInput {})?;
+        assert_eq!(
+            app.current_context_use_case(&crate::CurrentContextInput {})?
+                .data,
+            CurrentContext::default()
+        );
+        Ok(())
+    }
+
     fn tiny_test_wav() -> Vec<u8> {
         let channels = 1_u16;
         let sample_rate = 16_000_u32;

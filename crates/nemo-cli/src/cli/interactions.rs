@@ -8,13 +8,13 @@ pub(crate) fn prompt_line(prompt: &str) -> Result<String> {
     prompt_line_from(&mut input, &mut output, prompt)
 }
 
+/// Émet toute invite via le renderer partagé, puis lit une ligne sur le flux d'entrée fourni.
 pub(crate) fn prompt_line_from<R: BufRead, W: Write>(
     input: &mut R,
     output: &mut W,
     prompt: &str,
 ) -> Result<String> {
-    write!(output, "{prompt}")?;
-    output.flush()?;
+    super::output::render_paragraph_to(output, prompt, false, false)?;
     let mut answer = String::new();
     if input.read_line(&mut answer)? == 0 {
         bail!(
@@ -43,7 +43,12 @@ pub(crate) fn prompt_yes_no_from<R: BufRead, W: Write>(
         match answer.as_str() {
             "o" | "oui" | "y" | "yes" => return Ok(true),
             "" | "n" | "non" | "no" => return Ok(false),
-            _ => writeln!(output, "Répondez par oui ou non.")?,
+            _ => super::output::render_paragraph_to(
+                output,
+                "Répondez par oui ou non.",
+                true,
+                false,
+            )?,
         }
     }
 }

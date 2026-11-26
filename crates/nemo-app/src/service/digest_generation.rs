@@ -23,6 +23,25 @@ impl NemoApp {
         )
     }
 
+    /// Cas d'usage typé de génération Digest avec fournisseur et progression injectés.
+    pub fn run_digest_use_case(
+        &self,
+        input: &crate::RunDigestInput,
+        provider_profile: &ProviderProfile,
+        provider: &dyn LlmProvider,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<DigestRunOutcome>, AppError> {
+        self.run_digest_with_detail_level_and_progress(
+            &input.session_reference,
+            input.packet_reference.as_deref(),
+            provider_profile,
+            provider,
+            input.detail_level,
+            progress,
+        )
+        .map(ApplicationResult::ok)
+    }
+
     /// Génère un digest en publiant les étapes longues à l'appelant.
     pub fn run_digest_with_progress(
         &self,
@@ -389,6 +408,7 @@ impl NemoApp {
             let run = self.start_processing_attempt(&job_reference, metadata)?;
             (job_reference, run, job)
         };
+        super::processing::report_processing_run_started(&run, progress);
         let run_id = run.id.to_string();
         let run_reference = run.id.short_ref();
         let run_directory = PathBuf::from(".nemo/digests/runs")
@@ -476,15 +496,18 @@ impl NemoApp {
         let created_at = Utc::now().to_rfc3339();
         let mut single_shot_usage_paths = Vec::<String>::new();
         let single_shot_operation_id = if generation_mode == DigestGenerationMode::SingleShot {
-            Some(
-                self.create_ai_operation(
-                    "digest_single_shot",
-                    Some(&run_id),
-                    Some(provider.id()),
-                    Some(&provider_profile.model),
-                )?
-                .operation_id,
-            )
+            let operation = self.create_ai_operation(
+                "digest_single_shot",
+                Some(&run_id),
+                Some(provider.id()),
+                Some(&provider_profile.model),
+            )?;
+            progress(
+                ExecutionProgress::activity("Opération IA Digest persistée")
+                    .with_ai_operation_id(operation.operation_id.clone())
+                    .with_run_id(run_id.clone()),
+            );
+            Some(operation.operation_id)
         } else {
             None
         };

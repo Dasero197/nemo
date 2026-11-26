@@ -90,18 +90,18 @@ fn status(vault_root: &Path, json_output: bool) -> Result<ExitCode> {
             .strip_prefix("## ")
             .unwrap_or_default()
             .to_owned();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
+        emit_history_json(
+            "État du dépôt Git",
+            &json!({
                 "branch": branch,
                 "clean": entries.is_empty(),
                 "changes": entries,
-            }))?
-        );
+            }),
+        )?;
     } else if text.trim().is_empty() {
-        println!("Dépôt propre.");
+        crate::nemo_println!("Dépôt propre.");
     } else {
-        print!("{text}");
+        crate::nemo_print!("{text}");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -114,13 +114,13 @@ fn log(vault_root: &Path, limit: usize, json_output: bool) -> Result<ExitCode> {
     )?;
     let commits = parse_log(&output.stdout)?;
     if json_output {
-        println!("{}", serde_json::to_string_pretty(&commits)?);
+        emit_history_json("Historique Git", &commits)?;
     } else if commits.is_empty() {
-        println!("Aucun checkpoint dans l'historique.");
+        crate::nemo_println!("Aucun checkpoint dans l'historique.");
     } else {
-        println!("{:<10}  {:<10}  MESSAGE", "RÉVISION", "DATE");
+        crate::nemo_println!("{:<10}  {:<10}  MESSAGE", "RÉVISION", "DATE");
         for commit in commits {
-            println!(
+            crate::nemo_println!(
                 "{:<10}  {:<10}  {}",
                 commit["short"].as_str().unwrap_or_default(),
                 commit["date"].as_str().unwrap_or_default(),
@@ -145,17 +145,17 @@ fn diff(vault_root: &Path, reference: Option<&str>, json_output: bool) -> Result
     let output = git(vault_root, args, "lecture des différences Git")?;
     let text = output_text(&output.stdout);
     if json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
+        emit_history_json(
+            "Différences Git",
+            &json!({
                 "reference": reference.unwrap_or("HEAD"),
                 "diff": text,
-            }))?
-        );
+            }),
+        )?;
     } else if text.is_empty() {
-        println!("Aucune différence.");
+        crate::nemo_println!("Aucune différence.");
     } else {
-        print!("{text}");
+        crate::nemo_print!("{text}");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -198,17 +198,17 @@ fn checkpoint(
     }
     if candidates.is_empty() {
         if json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
+            emit_history_json(
+                "Checkpoint non créé",
+                &json!({
                     "status": "no_candidates",
                     "versionable": [],
                     "excluded": excluded,
-                }))?
-            );
+                }),
+            )?;
         } else {
-            println!("Aucun changement versionnable éligible au checkpoint.");
-            print_excluded(&excluded);
+            crate::nemo_println!("Aucun changement versionnable éligible au checkpoint.");
+            emit_excluded(&excluded)?;
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -218,42 +218,42 @@ fn checkpoint(
             format!("checkpoint: {}", chrono::Utc::now().format("%Y-%m-%d %H:%M UTC"))
         });
     if json_output && !yes {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
+        emit_history_json(
+            "Confirmation du checkpoint requise",
+            &json!({
                 "status": "confirmation_required",
                 "message": commit_message,
                 "versionable": candidates,
                 "excluded": excluded,
-            }))?
-        );
+            }),
+        )?;
         return Ok(ExitCode::SUCCESS);
     }
     if !json_output {
-        println!("Checkpoint candidat : {commit_message}");
+        crate::nemo_println!("Checkpoint candidat : {commit_message}");
         for path in &candidates {
-            println!("  {path}");
+            crate::nemo_println!("  {path}");
         }
-        print_excluded(&excluded);
+        emit_excluded(&excluded)?;
     }
     if !yes && !can_confirm(no_interactive) {
         if !json_output {
-            println!("Aucune action exécutée : relance avec `--yes` pour confirmer sans terminal.");
+            crate::nemo_println!("Aucune action exécutée : relance avec `--yes` pour confirmer sans terminal.");
         }
         return Ok(ExitCode::SUCCESS);
     }
     if !confirm("Créer ce checkpoint ?", yes)? {
         if json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
+            emit_history_json(
+                "Checkpoint annulé",
+                &json!({
                     "status": "cancelled",
                     "versionable": candidates,
                     "excluded": excluded,
-                }))?
-            );
+                }),
+            )?;
         } else {
-            println!("Checkpoint annulé.");
+            crate::nemo_println!("Checkpoint annulé.");
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -264,18 +264,18 @@ fn checkpoint(
     git(vault_root, ["diff", "--cached", "--check"], "vérification du checkpoint")?;
     git(vault_root, ["commit", "-m", &commit_message], "création du checkpoint Git")?;
     if json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
+        emit_history_json(
+            "Checkpoint créé",
+            &json!({
                 "status": "committed",
                 "message": commit_message,
                 "versionable": candidates,
                 "excluded": excluded,
-            }))?
-        );
+            }),
+        )?;
     } else {
-        println!("Checkpoint créé : {commit_message}");
-        print_excluded(&excluded);
+        crate::nemo_println!("Checkpoint créé : {commit_message}");
+        emit_excluded(&excluded)?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -341,40 +341,40 @@ fn sync(vault_root: &Path, json_output: bool, no_interactive: bool, yes: bool) -
     let commits = parse_log(&log_output.stdout)?;
     if ahead_count == 0 {
         if json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
+            emit_history_json(
+                "Synchronisation Git",
+                &json!({
                     "status": "up_to_date",
                     "remote": remote,
                     "upstream": upstream_display,
                     "commits": [],
-                }))?
-            );
+                }),
+            )?;
         } else {
-            println!("Déjà synchronisé avec {upstream_display}.");
+            crate::nemo_println!("Déjà synchronisé avec {upstream_display}.");
         }
         return Ok(ExitCode::SUCCESS);
     }
     if json_output && !yes {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
+        emit_history_json(
+            "Confirmation de synchronisation requise",
+            &json!({
                 "status": "confirmation_required",
                 "remote": remote,
                 "upstream": upstream_display,
                 "ahead_count": ahead_count,
                 "commits": commits,
                 "truncated": ahead_count > commits.len(),
-            }))?
-        );
+            }),
+        )?;
         return Ok(ExitCode::SUCCESS);
     }
     if !json_output {
-        print_sync_preview(&remote, &upstream_display, &commits, ahead_count);
+        emit_sync_preview(&remote, &upstream_display, &commits, ahead_count)?;
     }
     if !yes && !can_confirm(no_interactive) {
         if !json_output {
-            println!(
+            crate::nemo_println!(
                 "Aucune action exécutée : relance avec `--yes` pour synchroniser sans terminal."
             );
         }
@@ -382,18 +382,18 @@ fn sync(vault_root: &Path, json_output: bool, no_interactive: bool, yes: bool) -
     }
     if !confirm("Pousser ces commits ?", yes)? {
         if json_output {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
+            emit_history_json(
+                "Synchronisation annulée",
+                &json!({
                     "status": "cancelled",
                     "remote": remote,
                     "upstream": upstream_display,
                     "ahead_count": ahead_count,
                     "commits": commits,
-                }))?
-            );
+                }),
+            )?;
         } else {
-            println!("Synchronisation annulée.");
+            crate::nemo_println!("Synchronisation annulée.");
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -404,13 +404,13 @@ fn sync(vault_root: &Path, json_output: bool, no_interactive: bool, yes: bool) -
         .output()
         .context("impossible de lancer `git push`")?;
     if !push.status.success() {
-        print_output_stderr(&push);
+        render_captured_stderr(&push)?;
         bail!("`git push` a échoué avec le code {}", push.status.code().unwrap_or(1));
     }
     if json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
+        emit_history_json(
+            "Synchronisation terminée",
+            &json!({
                 "status": "pushed",
                 "remote": remote,
                 "upstream": upstream_display,
@@ -418,12 +418,12 @@ fn sync(vault_root: &Path, json_output: bool, no_interactive: bool, yes: bool) -
                 "commits": commits,
                 "output": output_text(&push.stdout),
                 "stderr": output_text(&push.stderr),
-            }))?
-        );
+            }),
+        )?;
     } else {
-        print_output_stdout(&push);
-        print_output_stderr(&push);
-        println!("Synchronisation terminée vers {upstream_display}.");
+        render_captured_stdout(&push)?;
+        render_captured_stderr(&push)?;
+        crate::nemo_println!("Synchronisation terminée vers {upstream_display}.");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -484,20 +484,24 @@ fn restore(
         .with_context(|| format!("publication sans écrasement vers {}", destination.display()))?;
 
     if json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
+        emit_history_json(
+            "Artefact restauré",
+            &json!({
                 "status": "restored",
                 "reference": commit,
                 "source": versioned_path,
                 "destination": destination,
                 "bytes": content.len(),
-            }))?
-        );
+            }),
+        )?;
     } else {
-        println!("Artefact restauré sans écrasement : {}", destination.display());
+        crate::nemo_println!("Artefact restauré sans écrasement : {}", destination.display());
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn emit_history_json<T: serde::Serialize + ?Sized>(title: &str, value: &T) -> Result<()> {
+    crate::cli::output::emit_data(true, title, value)
 }
 
 fn ensure_repository(vault_root: &Path) -> Result<()> {
@@ -534,7 +538,7 @@ where
         .output()
         .with_context(|| format!("impossible de lancer Git pour {action}"))?;
     if !output.status.success() {
-        print_output_stderr(&output);
+        render_captured_stderr(&output)?;
         bail!("Git a échoué pendant {action} (code {})", output.status.code().unwrap_or(1));
     }
     Ok(output)
@@ -687,48 +691,78 @@ fn confirm(question: &str, yes: bool) -> Result<bool> {
     if yes {
         return Ok(true);
     }
-    print!("{question} [o/N] ");
-    io::stdout().flush()?;
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    Ok(matches!(answer.trim().to_ascii_lowercase().as_str(), "o" | "oui" | "y" | "yes"))
+    let answer = crate::cli::prompt_line(&format!("{question} [o/N] "))?;
+    Ok(matches!(answer.to_ascii_lowercase().as_str(), "o" | "oui" | "y" | "yes"))
 }
 
-fn print_sync_preview(remote: &str, upstream: &str, commits: &[Value], ahead_count: usize) {
-    println!("Destination : {remote} ({upstream})");
-    println!("Commits à envoyer : {ahead_count}");
+fn emit_sync_preview(
+    remote: &str,
+    upstream: &str,
+    commits: &[Value],
+    ahead_count: usize,
+) -> Result<()> {
+    let mut model = nemo_core::PresentationModel::with_title("Prévisualisation de synchronisation");
+    let mut details = nemo_core::KeyValueGroup::with_title("Destination");
+    details
+        .add("Remote", remote)
+        .add("Branche distante", upstream)
+        .add("Commits à envoyer", ahead_count.to_string());
+    model.add_key_values(details);
+    let mut table = nemo_core::PresentationTable::new(["Révision", "Message"]);
     for commit in commits {
-        println!(
-            "  {}  {}",
-            commit["short"].as_str().unwrap_or_default(),
-            commit["subject"].as_str().unwrap_or_default()
-        );
+        table.add_row([
+            commit["short"].as_str().unwrap_or_default().to_owned(),
+            commit["subject"].as_str().unwrap_or_default().to_owned(),
+        ]);
+    }
+    if !commits.is_empty() {
+        model.add_table(table);
     }
     if ahead_count > commits.len() {
-        println!("  … aperçu limité à {} commits", commits.len());
+        model.add_paragraph(format!("Aperçu limité à {} commits.", commits.len()));
     }
+    crate::cli::output::emit_model(false, &model)
 }
 
-fn print_excluded(paths: &[String]) {
-    if !paths.is_empty() {
-        println!("Exclus par la politique de versionnement : {}", paths.join(", "));
+fn emit_excluded(paths: &[String]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
     }
+    let mut model = nemo_core::PresentationModel::with_title(
+        "Chemins exclus par la politique de versionnement",
+    );
+    model.add_list(nemo_core::PresentationList::bullet(paths.iter().cloned()));
+    crate::cli::output::emit_model(false, &model)
 }
 
 fn output_text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn print_output_stderr(output: &Output) {
+fn render_captured_stderr(output: &Output) -> Result<()> {
     if !output.stderr.is_empty() {
-        let _ = io::stderr().write_all(&output.stderr);
+        let stderr = io::stderr();
+        crate::cli::output::render_paragraph_to(
+            &mut stderr.lock(),
+            &String::from_utf8_lossy(&output.stderr),
+            false,
+            stderr.is_terminal(),
+        )?;
     }
+    Ok(())
 }
 
-fn print_output_stdout(output: &Output) {
+fn render_captured_stdout(output: &Output) -> Result<()> {
     if !output.stdout.is_empty() {
-        let _ = io::stdout().write_all(&output.stdout);
+        let stdout = io::stdout();
+        crate::cli::output::render_paragraph_to(
+            &mut stdout.lock(),
+            &String::from_utf8_lossy(&output.stdout),
+            false,
+            stdout.is_terminal(),
+        )?;
     }
+    Ok(())
 }
 
 #[cfg(test)]

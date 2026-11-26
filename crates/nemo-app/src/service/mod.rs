@@ -411,7 +411,7 @@ pub struct TranscriptionSegmentEdit {
 }
 
 /// Brouillon chargé depuis le run brut ou sa dernière révision approuvée.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptionEditDraft {
     pub job_reference: String,
     pub run_reference: String,

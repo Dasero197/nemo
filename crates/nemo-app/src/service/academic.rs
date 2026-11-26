@@ -3,6 +3,92 @@
 use super::*;
 
 impl NemoApp {
+    /// Cas d'usage typé de création d'une année académique.
+    pub fn create_year_use_case(
+        &self,
+        input: &crate::CreateYearInput,
+    ) -> Result<ApplicationResult<AcademicYear>, AppError> {
+        self.create_year(
+            &input.label,
+            input.start_date,
+            input.end_date,
+            input.timezone.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé d'activation d'une année académique.
+    pub fn use_year_use_case(
+        &self,
+        input: &crate::UseYearInput,
+    ) -> Result<ApplicationResult<AcademicYear>, AppError> {
+        self.use_year(&input.year_reference).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de consultation d'une année académique.
+    pub fn show_year_use_case(
+        &self,
+        input: &crate::ShowYearInput,
+    ) -> Result<ApplicationResult<AcademicYear>, AppError> {
+        self.show_year(&input.year_reference).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de renommage d'une année académique.
+    pub fn rename_year_use_case(
+        &self,
+        input: &crate::RenameYearInput,
+    ) -> Result<ApplicationResult<AcademicYear>, AppError> {
+        self.rename_year(&input.year_reference, &input.label).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé d'archivage d'une année académique.
+    pub fn archive_year_use_case(
+        &self,
+        input: &crate::ArchiveYearInput,
+    ) -> Result<ApplicationResult<AcademicYear>, AppError> {
+        self.archive_year(&input.year_reference).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de création d'un cours.
+    pub fn create_course_use_case(
+        &self,
+        input: &crate::CreateCourseInput,
+    ) -> Result<ApplicationResult<Course>, AppError> {
+        self.create_course(&input.name, input.year_reference.as_deref()).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de résolution d'un cours sans charger ses statistiques.
+    pub fn show_course_use_case(
+        &self,
+        input: &crate::ShowCourseInput,
+    ) -> Result<ApplicationResult<Course>, AppError> {
+        self.show_course(&input.course_reference).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de consultation détaillée d'un cours.
+    pub fn show_course_details_use_case(
+        &self,
+        input: &crate::ShowCourseDetailsInput,
+    ) -> Result<ApplicationResult<CourseDetails>, AppError> {
+        self.show_course_details(&input.course_reference).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de renommage d'un cours.
+    pub fn rename_course_use_case(
+        &self,
+        input: &crate::RenameCourseInput,
+    ) -> Result<ApplicationResult<Course>, AppError> {
+        self.rename_course(&input.course_reference, &input.name).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé d'archivage d'un cours.
+    pub fn archive_course_use_case(
+        &self,
+        input: &crate::ArchiveCourseInput,
+    ) -> Result<ApplicationResult<Course>, AppError> {
+        self.archive_course(&input.course_reference).map(ApplicationResult::ok)
+    }
+
     /// Crée une année académique sans l'activer implicitement.
     pub fn create_year(
         &self,

@@ -361,8 +361,35 @@ impl LlmProvider for ProviderAdapter {
                 "le modèle de la requête ne correspond pas au profil sélectionné".to_owned(),
             ));
         }
-        let (raw, value) = self.send(request)?;
-        self.parse_response(raw, &value, request.max_output_tokens)
+        let span = tracing::info_span!(
+            "llm_provider_request",
+            provider = self.profile.kind.as_str(),
+            profile_id = %self.profile.id,
+            model = %request.model,
+            prompt_version = %request.prompt_version,
+            max_output_tokens = request.max_output_tokens,
+        );
+        let _entered = span.enter();
+        tracing::info!("requête structurée fournisseur démarrée");
+
+        let request_started = std::time::Instant::now();
+        let result = self
+            .send(request)
+            .and_then(|(raw, value)| self.parse_response(raw, &value, request.max_output_tokens));
+        let duration_ms = u64::try_from(request_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match &result {
+            Ok(response) => tracing::info!(
+                input_tokens = ?response.usage.and_then(|usage| usage.input_tokens),
+                output_tokens = ?response.usage.and_then(|usage| usage.output_tokens),
+                total_tokens = ?response.usage.and_then(|usage| usage.total_tokens),
+                output_bytes = u64::try_from(response.output_text.len()).unwrap_or(u64::MAX),
+                duration_ms,
+                finish_reason = response.finish_reason.as_deref().unwrap_or("none"),
+                "réponse structurée fournisseur reçue"
+            ),
+            Err(_) => tracing::warn!(duration_ms, "échec d'une requête structurée fournisseur"),
+        }
+        result
     }
 }
 

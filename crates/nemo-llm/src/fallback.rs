@@ -215,9 +215,23 @@ impl LlmProvider for FallbackProvider {
             ));
         }
 
+        let span = tracing::info_span!(
+            "llm_fallback_routing",
+            route_count = u64::try_from(self.routes.len()).unwrap_or(u64::MAX),
+            requested_model = %request.model,
+        );
+        let _entered = span.enter();
         let mut failures = Vec::new();
         for (index, route) in self.routes.iter().enumerate() {
+            tracing::info!(
+                route_index = u64::try_from(index + 1).unwrap_or(u64::MAX),
+                profile_id = %route.profile.id,
+                provider = route.profile.kind.as_str(),
+                model = %route.profile.model,
+                "évaluation d'une route fournisseur"
+            );
             let Some(provider) = route.provider.as_deref() else {
+                tracing::warn!(profile_id = %route.profile.id, "profil fournisseur indisponible localement");
                 failures.push(format!("{} (profil indisponible localement)", route.profile.id));
                 if index + 1 < self.routes.len() {
                     self.failovers.fetch_add(1, Ordering::Relaxed);
@@ -258,6 +272,12 @@ impl LlmProvider for FallbackProvider {
                     )?;
                     response.provider_profile_id = Some(route.profile.id.clone());
                     self.remember_profile(&route.profile.id);
+                    tracing::info!(
+                        profile_id = %route.profile.id,
+                        provider = provider.id(),
+                        model = %response.model,
+                        "route fournisseur sélectionnée"
+                    );
                     return Ok(response);
                 }
                 Err(error) if error.is_fallback_eligible() && index + 1 < self.routes.len() => {
@@ -267,6 +287,11 @@ impl LlmProvider for FallbackProvider {
                         &error,
                     );
                     failures.push(format!("{} ({})", route.profile.id, error.safe_failure_code()));
+                    tracing::warn!(
+                        profile_id = %route.profile.id,
+                        failure_code = %error.safe_failure_code(),
+                        "route fournisseur abandonnée, fallback suivant"
+                    );
                     self.failovers.fetch_add(1, Ordering::Relaxed);
                 }
                 Err(error) if error.is_fallback_eligible() => {
@@ -276,11 +301,23 @@ impl LlmProvider for FallbackProvider {
                         &error,
                     );
                     failures.push(format!("{} ({})", route.profile.id, error.safe_failure_code()));
+                    tracing::warn!(
+                        profile_id = %route.profile.id,
+                        failure_code = %error.safe_failure_code(),
+                        "dernière route fournisseur épuisée"
+                    );
                     return Err(LlmError::ProviderFallbackExhausted {
                         summary: failures.join(" → "),
                     });
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    tracing::warn!(
+                        profile_id = %route.profile.id,
+                        failure_code = %error.safe_failure_code(),
+                        "route fournisseur refusée sans fallback"
+                    );
+                    return Err(error);
+                }
             }
         }
 

@@ -103,76 +103,110 @@ pub(crate) fn read_question_payload(path: &Path) -> Result<QuestionPayload> {
     input.into_payload()
 }
 
-pub(crate) fn print_question_details(details: &nemo_app::QuestionDetails) {
+pub(crate) fn emit_question_details(json: bool, details: &nemo_app::QuestionDetails) -> Result<()> {
     let question = &details.question;
-    print!(
-        "{}",
-        pretty::heading(&format!(
+    let mut model = presentation_from_data(
+        format!(
             "Question {} — {}",
             question.id.short_ref(),
             question.question_type
-        ))
-    );
-    print!("{}", pretty::label_value("Cours", &question.course_id.short_ref()));
-    print!("{}", pretty::label_value("État", &question.state.to_string()));
-    if let Some(active_id) = question.active_version_id {
-        print!("{}", pretty::label_value("Version active", &active_id.short_ref()));
-    } else {
-        print!("{}", pretty::label_value("Version active", "aucune"));
-    }
-    print_question_versions(&details.versions);
+        ),
+        details,
+    )?;
+    let mut metadata = presentation::KeyValueGroup::with_title("Question");
+    metadata
+        .add("Cours", question.course_id.short_ref())
+        .add("État", question.state.to_string())
+        .add(
+            "Version active",
+            question
+                .active_version_id
+                .map(|id| id.short_ref())
+                .unwrap_or_else(|| "aucune".to_owned()),
+        );
+    model.add_key_values(metadata);
+    add_question_versions(&mut model, &details.versions);
+    emit_presentation(json, &model)
 }
 
-pub(crate) fn print_question_versions(versions: &[nemo_app::QuestionVersion]) {
+pub(crate) fn emit_question_versions(json: bool, versions: &[nemo_app::QuestionVersion]) -> Result<()> {
+    let mut model = presentation_from_data("Versions de la question", versions)?;
+    add_question_versions(&mut model, versions);
+    emit_presentation(json, &model)
+}
+
+fn add_question_versions(
+    model: &mut presentation::PresentationModel,
+    versions: &[nemo_app::QuestionVersion],
+) {
     if versions.is_empty() {
-        println!("Aucune version enregistrée.");
+        model.add_paragraph("Aucune version enregistrée.");
         return;
     }
+
     for version in versions {
-        println!();
-        print!(
-            "{}",
-            pretty::heading(&format!(
-                "Version v{} — {}",
-                version.version_no,
-                version.id.short_ref(),
-            ))
-        );
-        print!("{}", pretty::label_value("État", &version.state.to_string()));
-        print!("{}", pretty::label_value("Créée le", &version.created_at.to_string()));
+        model.add_heading(format!(
+            "Version v{} — {}",
+            version.version_no,
+            version.id.short_ref(),
+        ));
+        let mut metadata = presentation::KeyValueGroup::new();
+        metadata
+            .add("État", version.state.to_string())
+            .add("Créée le", version.created_at.to_string());
         if let Some(approved_at) = version.approved_at.as_ref() {
-            print!("{}", pretty::label_value("Approuvée le", &approved_at.to_string()));
+            metadata.add("Approuvée le", approved_at.to_string());
         }
-        println!("{}", version.payload.prompt);
-        for option in &version.payload.options {
-            let marker = if option.is_correct { "[correcte]" } else { "" };
-            println!("  {}. {} {}", option.key, option.text, marker);
-        }
-        print!("{}", pretty::label_value("Explication", &version.payload.explanation));
-        print!(
-            "{}",
-            pretty::label_value(
-                "Notions",
-                &version
-                    .payload
-                    .topic_ids
-                    .iter()
-                    .map(|id| id.short_ref())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            )
-        );
-        println!("{}", pretty::heading("Preuves"));
-        for proof in &version.payload.evidence {
-            let location = match (proof.page_number, proof.start_ms, proof.end_ms) {
-                (Some(page), None, None) => format!("page {page}"),
-                (None, Some(start), Some(end)) => format!("{}–{} ms", start, end),
-                _ => "position invalide".to_owned(),
-            };
-            println!("  - {} · ressource {}", location, proof.material_id.short_ref());
-            if let Some(excerpt) = proof.quote_or_excerpt.as_deref() {
-                println!("    « {excerpt} »");
+        model.add_key_values(metadata);
+        model.add_paragraph(version.payload.prompt.clone());
+
+        if !version.payload.options.is_empty() {
+            let mut options = presentation::PresentationTable::new(["Clé", "Choix", "Correction"])
+                .with_status_columns([2]);
+            for option in &version.payload.options {
+                options.add_row([
+                    option.key.clone(),
+                    option.text.clone(),
+                    if option.is_correct { "correcte" } else { "" }.to_owned(),
+                ]);
             }
+            model.add_table(options);
+        }
+
+        let mut details = presentation::KeyValueGroup::new();
+        details.add("Explication", version.payload.explanation.clone());
+        details.add(
+            "Notions",
+            version
+                .payload
+                .topic_ids
+                .iter()
+                .map(|id| id.short_ref())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        model.add_key_values(details);
+
+        if !version.payload.evidence.is_empty() {
+            model.add_heading("Preuves");
+            let mut evidence = presentation::PresentationTable::new([
+                "Position",
+                "Ressource",
+                "Extrait",
+            ]);
+            for proof in &version.payload.evidence {
+                let location = match (proof.page_number, proof.start_ms, proof.end_ms) {
+                    (Some(page), None, None) => format!("page {page}"),
+                    (None, Some(start), Some(end)) => format!("{start}–{end} ms"),
+                    _ => "position invalide".to_owned(),
+                };
+                evidence.add_row([
+                    location,
+                    proof.material_id.short_ref(),
+                    proof.quote_or_excerpt.as_deref().unwrap_or("—").replace('\n', " "),
+                ]);
+            }
+            model.add_table(evidence);
         }
     }
 }

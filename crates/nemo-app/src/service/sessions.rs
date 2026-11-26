@@ -3,6 +3,67 @@
 use super::*;
 
 impl NemoApp {
+    /// Cas d'usage typé de création d'une séance dans le contexte explicite ou actif.
+    pub fn create_session_use_case(
+        &self,
+        input: &crate::CreateSessionInput,
+    ) -> Result<ApplicationResult<Session>, AppError> {
+        self.create_session_in_context(
+            input.course_reference.as_deref(),
+            input.date,
+            input.title.clone(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de renommage d'une séance.
+    pub fn rename_session_use_case(
+        &self,
+        input: &crate::RenameSessionInput,
+    ) -> Result<ApplicationResult<Session>, AppError> {
+        self.rename_session(&input.session_reference, &input.title).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé d'archivage d'une séance.
+    pub fn archive_session_use_case(
+        &self,
+        input: &crate::ArchiveSessionInput,
+    ) -> Result<ApplicationResult<Session>, AppError> {
+        self.archive_session(&input.session_reference).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de sélection d'un cours ou d'une séance.
+    pub fn use_reference_use_case(
+        &self,
+        input: &crate::UseReferenceInput,
+    ) -> Result<ApplicationResult<SelectedReference>, AppError> {
+        self.use_reference(&input.reference).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de lecture du contexte courant.
+    pub fn current_context_use_case(
+        &self,
+        _input: &crate::CurrentContextInput,
+    ) -> Result<ApplicationResult<CurrentContext>, AppError> {
+        self.current_context().map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé d'effacement du contexte courant.
+    pub fn clear_current_context_use_case(
+        &self,
+        _input: &crate::ClearCurrentContextInput,
+    ) -> Result<ApplicationResult<()>, AppError> {
+        self.clear_current_context().map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé du résumé quotidien.
+    pub fn today_use_case(
+        &self,
+        _input: &crate::TodayInput,
+    ) -> Result<ApplicationResult<TodaySummary>, AppError> {
+        self.today().map(ApplicationResult::ok)
+    }
+
     /// Crée une séance dans le cours explicitement référencé.
     pub fn create_session(
         &self,
@@ -76,6 +137,15 @@ impl NemoApp {
 
     /// Résout une séance explicite ou le contexte courant sans modifier ce contexte.
     /// À défaut de séance active, une séance unique dans le cours/année/vault peut être inférée.
+    /// Cas d'usage typé de résolution d'une séance explicite ou du contexte courant.
+    pub fn resolve_session_for_context_use_case(
+        &self,
+        input: &crate::ResolveSessionForContextInput,
+    ) -> Result<ApplicationResult<Session>, AppError> {
+        self.resolve_session_for_context(input.session_reference.as_deref())
+            .map(ApplicationResult::ok)
+    }
+
     pub fn resolve_session_for_context(
         &self,
         reference: Option<&str>,
@@ -153,6 +223,14 @@ impl NemoApp {
     /// Résout une séance sans ambiguïté.
     pub fn show_session(&self, reference: &str) -> Result<Session, AppError> {
         self.resolve_session(reference)
+    }
+
+    /// Cas d'usage typé de consultation d'une séance.
+    pub fn show_session_use_case(
+        &self,
+        input: &crate::ShowSessionInput,
+    ) -> Result<ApplicationResult<Session>, AppError> {
+        self.show_session(&input.session_reference).map(ApplicationResult::ok)
     }
 
     /// Renomme une séance sans changer son UUID.

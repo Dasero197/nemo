@@ -32,6 +32,30 @@ impl NemoApp {
             .map(ApplicationResult::ok)
     }
 
+    /// Cas d'usage typé de génération de brouillons avec fournisseur injecté.
+    pub fn generate_question_drafts_for_digest_use_case(
+        &self,
+        input: &crate::GenerateQuestionDraftsInput,
+        provider_profile: &ProviderProfile,
+        provider: &dyn LlmProvider,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<QuestionDraftGenerationOutcome>, AppError> {
+        progress(ExecutionProgress::activity("Préparation des questions à partir du Digest approuvé"));
+        let outcome = self.generate_question_drafts_for_digest_with_progress(
+            &input.run_reference,
+            &input.topic_references,
+            input.max_questions,
+            provider_profile,
+            provider,
+            progress,
+        )?;
+        progress(ExecutionProgress::activity(format!(
+            "Questions candidates enregistrées : {}",
+            outcome.generated_count,
+        )));
+        Ok(ApplicationResult::ok(outcome))
+    }
+
     /// Génère une question au plus par concept approuvé, uniquement depuis les
     /// preuves du digest et les topics acceptés pour sa séance.
     pub fn generate_question_drafts_for_digest(
@@ -42,6 +66,27 @@ impl NemoApp {
         provider_profile: &ProviderProfile,
         provider: &dyn LlmProvider,
     ) -> Result<QuestionDraftGenerationOutcome, AppError> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.generate_question_drafts_for_digest_with_progress(
+            run_reference,
+            topic_references,
+            max_questions,
+            provider_profile,
+            provider,
+            &mut no_progress,
+        )
+    }
+
+    fn generate_question_drafts_for_digest_with_progress(
+        &self,
+        run_reference: &str,
+        topic_references: &[String],
+        max_questions: usize,
+        provider_profile: &ProviderProfile,
+        provider: &dyn LlmProvider,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<QuestionDraftGenerationOutcome, AppError> {
+        progress(ExecutionProgress::activity("Validation du Digest et des topics approuvés"));
         provider_profile
             .validate()
             .map_err(|error| nemo_llm::LlmError::InvalidRequest(error.to_string()))?;
@@ -269,6 +314,11 @@ impl NemoApp {
             Some(provider.id()),
             Some(&provider_profile.model),
         )?;
+        progress(
+            ExecutionProgress::activity("Génération des questions candidates auprès du fournisseur")
+                .with_ai_operation_id(ai_operation.operation_id.clone())
+                .with_run_id(generation_id.clone()),
+        );
         let record_operation_error =
             |state, step: &str, error: &dyn std::fmt::Display| -> Result<(), AppError> {
                 self.record_ai_operation_error(
@@ -492,6 +542,10 @@ impl NemoApp {
             }),
         )?;
         self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Completed)?;
+        progress(ExecutionProgress::activity(format!(
+            "Questions candidates validées : {}",
+            summaries.len(),
+        )));
 
         Ok(QuestionDraftGenerationOutcome {
             generation_id,
@@ -779,6 +833,15 @@ impl NemoApp {
     }
 
     /// Compare les formulations de questions du cours sans supprimer ni fusionner les ressources.
+    /// Cas d'usage typé de comparaison non destructive des formulations de questions.
+    pub fn compare_question_formulations_use_case(
+        &self,
+        input: &crate::CompareQuestionFormulationsInput,
+    ) -> Result<ApplicationResult<Vec<ResourceSimilarity>>, AppError> {
+        self.compare_question_formulations(input.course_reference.as_deref(), input.limit)
+            .map(ApplicationResult::ok)
+    }
+
     pub fn compare_question_formulations(
         &self,
         course_reference: Option<&str>,
@@ -819,6 +882,18 @@ impl NemoApp {
         let question = self.resolve_question_for_course(course.id, reference)?;
         let versions = self.repository.list_question_versions(question.id)?;
         Ok(QuestionDetails { question, versions })
+    }
+
+    /// Cas d'usage typé de consultation détaillée d'une question.
+    pub fn show_question_use_case(
+        &self,
+        input: &crate::ShowQuestionInput,
+    ) -> Result<ApplicationResult<QuestionDetails>, AppError> {
+        self.show_question(
+            &input.question_reference,
+            input.course_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
     }
 
     /// Crée une nouvelle version brouillon ; les versions antérieures restent immuables.
@@ -885,6 +960,27 @@ impl NemoApp {
         let course = self.resolve_course_for_context(course_reference)?;
         let question = self.resolve_question_for_course(course.id, reference)?;
         Ok(self.repository.list_question_versions(question.id)?)
+    }
+
+    /// Cas d'usage typé de consultation des versions immuables d'une question.
+    pub fn list_question_versions_use_case(
+        &self,
+        input: &crate::ListQuestionVersionsInput,
+    ) -> Result<ApplicationResult<Vec<QuestionVersion>>, AppError> {
+        self.list_question_versions(
+            &input.question_reference,
+            input.course_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de démarrage d'une revue humaine des versions de questions.
+    pub fn start_question_review_iteration_use_case(
+        &self,
+        input: &crate::StartQuestionReviewIterationInput,
+    ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
+        self.start_question_review_iteration(input.course_reference.as_deref())
+            .map(ApplicationResult::ok)
     }
 
     /// Démarre une revue humaine itérative des dernières versions de questions en brouillon.

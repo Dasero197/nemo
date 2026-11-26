@@ -3,6 +3,21 @@
 use super::*;
 
 impl NemoApp {
+    /// Cas d'usage typé de consultation des runs Digest reprenables.
+    pub fn list_resumable_digest_runs_use_case(
+        &self,
+        input: &crate::ListResumableDigestRunsInput,
+    ) -> Result<ApplicationResult<Vec<DigestResumableRunSummary>>, AppError> {
+        self.list_resumable_digest_runs(input.limit).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de consultation des diagnostics d'un run Digest.
+    pub fn digest_run_diagnostics_use_case(
+        &self,
+        input: &crate::DigestRunDiagnosticsInput,
+    ) -> Result<ApplicationResult<serde_json::Value>, AppError> {
+        self.digest_run_diagnostics(&input.run_reference).map(ApplicationResult::ok)
+    }
     /// Liste les derniers runs Map-Reduce disposant de checkpoints inspectables.
     /// Une ligne peut être non reprenable si un autre processus détient le verrou
     /// ou si l'état SQLite et le manifeste ne concordent pas.
@@ -318,6 +333,25 @@ impl NemoApp {
             "request_index": request_index,
             "response_index": response_index,
         }))
+    }
+
+    /// Cas d'usage typé de reprise de Digest avec progression.
+    pub fn resume_digest_run_use_case(
+        &self,
+        input: &crate::ResumeDigestRunInput,
+        provider_profile: &ProviderProfile,
+        provider: &dyn LlmProvider,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<DigestRunOutcome>, AppError> {
+        self.resume_digest_run_with_force_and_detail_level_and_progress(
+            &input.run_reference,
+            provider_profile,
+            provider,
+            input.force,
+            input.detail_level,
+            progress,
+        )
+        .map(ApplicationResult::ok)
     }
 
     pub fn resume_digest_run(

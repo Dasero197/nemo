@@ -80,3 +80,38 @@ au moins le démarrage, des battements de vie et la fin/erreur. Les callbacks so
 synchrones et ne doivent pas bloquer le thread de lecture du sous-processus. Les
 lecteurs de pipes drainent les flux en parallèle, avec des limites de mémoire et
 un timeout explicite.
+
+## Journaux techniques
+
+Les événements `tracing` sont distincts des événements de progression et du résultat métier.
+Par défaut, les niveaux INFO et supérieurs sont conservés dans le journal du vault
+(`.nemo/logs/`) ; les niveaux DEBUG sont ajoutés au fichier lorsque `--debug` ou un
+filtre `RUST_LOG` les active. Les fichiers sont séparés par jour, découpés à 10 Mio et
+les fichiers vieux de plus de 14 jours sont nettoyés au démarrage. Les avertissements
+et erreurs restent visibles sur `stderr`. `--info` affiche les événements INFO sur
+`stderr`, tandis que `--debug` affiche également DEBUG. En mode `--json`, les
+journaux techniques restent dans le fichier même avec ces options afin de réserver
+`stderr` au flux de progression NDJSON.
+
+Le flux JSON métier reste exclusivement sur `stdout`. Avec `--json`, la progression
+NDJSON reste sur `stderr` ; elle ne doit jamais être mélangée aux lignes de journal
+ou à la réponse JSON.
+
+## Corrélation inter-couches
+
+`ExecutionProgress` transporte facultativement `operation_id`, `ai_operation_id` et
+`run_id`. Le runner commun enrichit les événements `OperationEvent` au fur et à mesure
+que les identifiants persistants sont créés ; les événements terminaux gardent les IDs
+même si le run n'existait pas au démarrage. `OperationEvent` est sérialisable et
+désérialisable afin de servir de contrat de transport commun aux adaptateurs CLI, Web
+et GUI. Les champs de corrélation absents sont omis du JSON.
+
+Pour les commandes `--json`, ces identifiants apparaissent dans les événements NDJSON
+sur `stderr`, tandis que le résultat métier reste seul sur `stdout`. Les journaux
+techniques de `tracing` sont routés vers le fichier rotatif du vault ; ils ne sont
+jamais injectés dans les payloads de résultat.
+
+Les générations Topics et Questions publient désormais dans leur callback typé les
+identifiants du run de génération et de l'opération IA persistée avant l'appel au
+fournisseur. Les méthodes historiques conservent leur signature et exécutent le même
+traitement avec un callback silencieux lorsqu'aucun suivi n'est demandé.

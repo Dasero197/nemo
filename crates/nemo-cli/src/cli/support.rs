@@ -9,15 +9,31 @@ pub(super) fn run_git_history_with_binary(
     git_args: &[OsString],
     binary: &OsStr,
 ) -> Result<ExitCode> {
-    let status = std::process::Command::new(binary)
+    let output = std::process::Command::new(binary)
         .args(git_args)
         .current_dir(vault_root)
         .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
+        .output()
         .with_context(|| format!("impossible de lancer Git depuis {}", vault_root.display()))?;
-    let code = status.code().unwrap_or(1);
+    if !output.stdout.is_empty() {
+        let stdout = io::stdout();
+        super::output::render_paragraph_to(
+            &mut stdout.lock(),
+            &String::from_utf8_lossy(&output.stdout),
+            false,
+            stdout.is_terminal(),
+        )?;
+    }
+    if !output.stderr.is_empty() {
+        let stderr = io::stderr();
+        super::output::render_paragraph_to(
+            &mut stderr.lock(),
+            &String::from_utf8_lossy(&output.stderr),
+            false,
+            stderr.is_terminal(),
+        )?;
+    }
+    let code = output.status.code().unwrap_or(1);
     Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
 }
 
@@ -64,13 +80,11 @@ impl DigestProgressReporter {
                         }
                         render_digest_spinner(&current, started_at, &mut tick);
                     }
-                    eprint!("\r\x1b[2K");
-                    eprintln!();
+                    let _ = super::output::finish_transient_stderr();
                     if history.len() > 1 {
-                        eprintln!("Étapes récentes :");
-                        for message in history {
-                            eprintln!("  · {message}");
-                        }
+                        let mut model = nemo_core::PresentationModel::with_title("Étapes récentes");
+                        model.add_list(nemo_core::PresentationList::bullet(history));
+                        let _ = super::output::emit_model_to_stderr(false, &model);
                     }
                 },
             )?;
@@ -97,6 +111,48 @@ impl DigestProgressReporter {
         );
     }
 
+    /// Adapte le flux d'événements applicatifs au reporter de progression historique du Digest.
+    pub(super) fn report_operation_event(&mut self, event: OperationEvent) {
+        let operation_id = event.operation_id;
+        let ai_operation_id = event.ai_operation_id;
+        let run_id = event.run_id;
+        let mut progress = match event.kind {
+            OperationEventKind::Started => {
+                ExecutionProgress::activity("Démarrage de l'opération Digest")
+            }
+            OperationEventKind::StepStarted { step } => ExecutionProgress::activity(step),
+            OperationEventKind::Progress { percent, message } => {
+                ExecutionProgress { percent, message, operation_id: None, ai_operation_id: None, run_id: None }
+            }
+            OperationEventKind::Informational { message } => {
+                ExecutionProgress::activity(message)
+            }
+            OperationEventKind::Warning { message } => {
+                ExecutionProgress::activity(format!("Attention : {message}"))
+            }
+            OperationEventKind::Error { message } => {
+                ExecutionProgress::activity(format!("Échec : {message}"))
+            }
+            OperationEventKind::IntermediateResult { name } => ExecutionProgress::activity(
+                format!("Résultat intermédiaire disponible : {name}"),
+            ),
+            OperationEventKind::InteractionRequested(request) => {
+                ExecutionProgress::activity(format!("Interaction requise : {}", request.prompt))
+            }
+            OperationEventKind::Completed => {
+                ExecutionProgress::activity("Opération Digest terminée")
+            }
+        };
+        progress = progress.with_operation_id(operation_id);
+        if let Some(ai_operation_id) = ai_operation_id {
+            progress = progress.with_ai_operation_id(ai_operation_id);
+        }
+        if let Some(run_id) = run_id {
+            progress = progress.with_run_id(run_id);
+        }
+        self.report(progress);
+    }
+
     pub(super) fn finish(&mut self) -> Result<()> {
         if let Some(sender) = self.sender.take() {
             let _ = sender.send(DigestProgressMessage::Finish);
@@ -117,8 +173,73 @@ fn render_digest_spinner(event: &ExecutionProgress, started_at: Instant, tick: &
     let symbol = SPINNER[*tick % SPINNER.len()];
     *tick = tick.wrapping_add(1);
     let seconds = started_at.elapsed().as_secs();
-    eprint!("\r\x1b[2K{symbol} {} · {:02}:{:02}", event.message, seconds / 60, seconds % 60);
-    let _flush_result = io::stderr().flush();
+    let _render_result = super::output::render_transient_stderr(
+        &format!("{symbol} {} · {:02}:{:02}", event.message, seconds / 60, seconds % 60),
+        true,
+    );
+}
+
+/// Exécute un traitement long derrière le contrat d'événements commun et conserve les
+/// diagnostics natifs pour la CLI. Le renderer historique ne reçoit que la progression utile.
+pub(super) fn run_with_cli_operation_events<T, F>(
+    operation_name: &'static str,
+    json: bool,
+    execute: F,
+) -> Result<T>
+where
+    F: FnOnce(&mut nemo_core::ProgressCallback<'_>) -> Result<T, nemo_app::AppError>,
+{
+    let started_at = Instant::now();
+    let stderr_is_terminal = io::stderr().is_terminal();
+    let mut tick = 0_usize;
+    let mut on_event = |event: OperationEvent| {
+        let operation_id = event.operation_id;
+        let ai_operation_id = event.ai_operation_id;
+        let run_id = event.run_id;
+        let mut progress = match event.kind {
+            OperationEventKind::Started => ExecutionProgress::activity(format!(
+                "Démarrage de {operation_name}"
+            )),
+            OperationEventKind::StepStarted { step } => ExecutionProgress::activity(step),
+            OperationEventKind::Progress { percent, message } => {
+                ExecutionProgress { percent, message, operation_id: None, ai_operation_id: None, run_id: None }
+            }
+            OperationEventKind::Informational { message } => {
+                ExecutionProgress::activity(message)
+            }
+            OperationEventKind::Warning { message } => {
+                ExecutionProgress::activity(format!("Attention : {message}"))
+            }
+            OperationEventKind::Error { message } => {
+                ExecutionProgress::activity(format!("Échec : {message}"))
+            }
+            OperationEventKind::IntermediateResult { name } => ExecutionProgress::activity(
+                format!("Résultat intermédiaire disponible : {name}"),
+            ),
+            OperationEventKind::InteractionRequested(request) => {
+                ExecutionProgress::activity(format!("Interaction requise : {}", request.prompt))
+            }
+            OperationEventKind::Completed => ExecutionProgress::activity("Opération terminée"),
+        };
+        progress = progress.with_operation_id(operation_id);
+        if let Some(ai_operation_id) = ai_operation_id {
+            progress = progress.with_ai_operation_id(ai_operation_id);
+        }
+        if let Some(run_id) = run_id {
+            progress = progress.with_run_id(run_id);
+        }
+        render_progress_event(
+            progress,
+            started_at,
+            &mut tick,
+            json,
+            stderr_is_terminal,
+        );
+    };
+
+    let result = nemo_app::run_with_operation_events(operation_name, None, &mut on_event, execute);
+    finish_progress_line(stderr_is_terminal, json);
+    Ok(result?)
 }
 
 pub(super) fn render_progress_event(
@@ -131,60 +252,63 @@ pub(super) fn render_progress_event(
     let elapsed = started_at.elapsed();
     let elapsed_ms = elapsed.as_millis();
     if json {
-        let value = serde_json::json!({
-            "type": "progress",
+        let data = serde_json::json!({
+            "event": "progress",
             "elapsed_ms": elapsed_ms,
+            "operation_id": event.operation_id,
+            "ai_operation_id": event.ai_operation_id,
+            "run_id": event.run_id,
             "percent": event.percent,
-            "message": event.message,
+            "message": nemo_core::redact_secrets(&event.message),
         });
-        eprintln!("{}", value);
+        let mut model = nemo_core::PresentationModel::with_title("Progression").with_data(data);
+        model.add_paragraph(nemo_core::redact_secrets(&event.message));
+        let _render_result = super::output::emit_model_to_stderr(true, &model);
         return;
     }
 
-    if stderr_is_terminal {
-        const SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
-        let symbol = SPINNER[*tick % SPINNER.len()];
-        *tick = tick.wrapping_add(1);
-        let seconds = elapsed.as_secs();
-        let elapsed_label = format!("{:02}:{:02}", seconds / 60, seconds % 60);
-        match event.percent {
-            Some(percent) => {
-                let filled = ((percent as usize * 24) / 100).min(24);
-                let bar = format!("{}{}", "━".repeat(filled), "─".repeat(24 - filled));
-                let eta = if percent > 0 {
-                    let remaining_ms = elapsed_ms
-                        .saturating_mul(100u128.saturating_sub(percent as u128))
-                        / percent as u128;
-                    let remaining_seconds = (remaining_ms / 1000) as u64;
-                    format!(" · reste ~{:02}:{:02}", remaining_seconds / 60, remaining_seconds % 60)
-                } else {
-                    String::new()
-                };
-                eprint!(
-                    "\r\x1b[2K{symbol} {}  {bar} [{percent:3}%] · {elapsed_label}{eta}",
-                    event.message
-                );
-            }
-            None => eprint!("\r\x1b[2K{symbol} {} · {elapsed_label}", event.message),
+    let seconds = elapsed.as_secs();
+    let message = match event.percent {
+        Some(percent) => {
+            let filled = ((percent as usize * 24) / 100).min(24);
+            let bar = format!("{}{}", "━".repeat(filled), "─".repeat(24 - filled));
+            let eta = if percent > 0 {
+                let remaining_ms = elapsed_ms
+                    .saturating_mul(100u128.saturating_sub(percent as u128))
+                    / percent as u128;
+                let remaining_seconds = (remaining_ms / 1000) as u64;
+                format!(" · reste ~{:02}:{:02}", remaining_seconds / 60, remaining_seconds % 60)
+            } else {
+                String::new()
+            };
+            let symbol = if stderr_is_terminal {
+                const SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
+                let symbol = SPINNER[*tick % SPINNER.len()];
+                *tick = tick.wrapping_add(1);
+                symbol
+            } else {
+                "•"
+            };
+            format!("{symbol} {}  {bar} [{percent:3}%] · {:02}:{:02}{eta}", event.message, seconds / 60, seconds % 60)
         }
-        let _flush_result = io::stderr().flush();
-    } else {
-        let seconds = elapsed.as_secs();
-        match event.percent {
-            Some(percent) => eprintln!(
-                "[{:02}:{:02}] {} [{percent:3}%]",
-                seconds / 60,
-                seconds % 60,
-                event.message
-            ),
-            None => eprintln!("[{:02}:{:02}] {}", seconds / 60, seconds % 60, event.message),
+        None => {
+            let symbol = if stderr_is_terminal {
+                const SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
+                let symbol = SPINNER[*tick % SPINNER.len()];
+                *tick = tick.wrapping_add(1);
+                symbol
+            } else {
+                "•"
+            };
+            format!("{symbol} {} · {:02}:{:02}", event.message, seconds / 60, seconds % 60)
         }
-    }
+    };
+    let _render_result = super::output::render_transient_stderr(&message, stderr_is_terminal);
 }
 
 pub(super) fn finish_progress_line(stderr_is_terminal: bool, json: bool) {
     if stderr_is_terminal && !json {
-        eprintln!();
+        let _render_result = super::output::finish_transient_stderr();
     }
 }
 
@@ -210,28 +334,101 @@ fn add_short_references(value: &mut serde_json::Value) {
 }
 
 pub(super) fn emit<T: Serialize>(json: bool, value: &T) -> Result<()> {
-    let mut value = serde_json::to_value(value)?;
-    add_short_references(&mut value);
-    if json {
-        println!("{}", serde_json::to_string_pretty(&value)?);
-    } else {
-        print!("{}", pretty::render_value(&value));
-    }
-    Ok(())
+    let value = presentation_data_value(value)?;
+    let model = presentation::presentation_model(&value);
+    emit_presentation(json, &model)
 }
 
-/// Émet directement un modèle de présentation structuré via le renderer Pretty ou JSON.
-#[allow(dead_code)]
+/// Prépare les données métier à associer au modèle commun. Les références courtes sont
+/// des identifiants de navigation du contrat applicatif, pas une couche de compatibilité.
+pub(super) fn presentation_data_value<T: Serialize + ?Sized>(value: &T) -> Result<serde_json::Value> {
+    let mut value = serde_json::to_value(value)?;
+    add_short_references(&mut value);
+    Ok(value)
+}
+
+pub(super) fn presentation_from_data<T: Serialize + ?Sized>(
+    title: impl Into<String>,
+    value: &T,
+) -> Result<nemo_core::PresentationModel> {
+    Ok(nemo_core::PresentationModel::with_title(title)
+        .with_data(presentation_data_value(value)?))
+}
+
+/// Émet un modèle via le point de sortie commun, indépendamment du domaine métier.
 pub(super) fn emit_presentation(json: bool, model: &nemo_core::PresentationModel) -> Result<()> {
-    if json {
-        let renderer = nemo_core::JsonRenderer::new(true);
-        let output = nemo_core::PresentationRenderer::render(&renderer, model)?;
-        println!("{output}");
-    } else {
-        let renderer = nemo_core::PrettyRenderer::new(io::stdout().is_terminal());
-        let output = nemo_core::PresentationRenderer::render(&renderer, model)
-            .map_err(|e| anyhow::anyhow!("erreur de rendu présentation: {e:?}"))?;
-        print!("{output}");
+    super::output::emit_model(json, model)
+}
+
+pub(super) fn emit_table(
+    json: bool,
+    title: impl Into<String>,
+    headers: &[&str],
+    rows: &[Vec<String>],
+    status_columns: &[usize],
+) -> Result<()> {
+    let mut model = nemo_core::PresentationModel::with_title(title);
+    let mut table = nemo_core::PresentationTable::new(headers.iter().copied());
+    table.status_columns = status_columns.to_vec();
+    for row in rows {
+        table.add_row(row.iter().cloned());
     }
-    Ok(())
+    model.add_table(table);
+    emit_presentation(json, &model)
+}
+
+
+#[cfg(test)]
+mod presentation_contract_tests {
+    use super::presentation_from_data;
+    use nemo_core::{JsonRenderer, PresentationRenderer};
+    use serde::Serialize;
+
+    #[derive(Serialize)]
+    struct ExampleRecord {
+        id: String,
+        name: String,
+    }
+
+    #[test]
+    fn presentation_from_data_accepts_unsized_slice_payloads(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let records = [
+            ExampleRecord {
+                id: "01a21523-6a0e-7249-85e6-a9c5b181699d".to_owned(),
+                name: "Cours A".to_owned(),
+            },
+            ExampleRecord {
+                id: "01a21523-6a0e-7249-85e6-a9c5b181699e".to_owned(),
+                name: "Cours B".to_owned(),
+            },
+        ];
+        let model = presentation_from_data("Cours", records.as_slice())?;
+        let rendered = PresentationRenderer::render(&JsonRenderer::new(true), &model)?;
+        let value: serde_json::Value = serde_json::from_str(&rendered)?;
+
+        assert_eq!(value["data"].as_array().map(Vec::len), Some(2));
+        assert_eq!(value["data"][0]["name"], "Cours A");
+        assert_eq!(value["data"][1]["name"], "Cours B");
+        assert!(value.get("sections").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn presentation_from_data_exposes_the_data_envelope_and_short_reference(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let record = ExampleRecord {
+            id: "01a21523-6a0e-7249-85e6-a9c5b181699d".to_owned(),
+            name: "Cours de démonstration".to_owned(),
+        };
+        let model = presentation_from_data("Cours", &record)?;
+        let rendered = PresentationRenderer::render(&JsonRenderer::new(true), &model)?;
+        let value: serde_json::Value = serde_json::from_str(&rendered)?;
+
+        assert_eq!(value["data"]["name"], "Cours de démonstration");
+        assert_eq!(value["data"]["id"], "01a21523-6a0e-7249-85e6-a9c5b181699d");
+        assert_eq!(value["data"]["ref"], "01a2a9c5b181699d");
+        assert!(value.get("sections").is_some());
+        Ok(())
+    }
 }

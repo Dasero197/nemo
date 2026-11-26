@@ -1,24 +1,35 @@
 use super::*;
 
-pub(crate) fn print_pdf_export_catalog(
+pub(crate) fn emit_pdf_export_catalog(
+    json: bool,
     catalog: &nemo_app::DigestExportCatalog,
     profile: PdfProfile,
     detail_level: &str,
     selected_categories: &[ElementCategory],
-) {
-    print!("{}", pretty::heading(&format!("Catalogue PDF — {}", catalog.session_title)));
-    print!(
-        "{}",
-        pretty::label_value(
-            "Run / révision",
-            &format!("{} · {}", catalog.run_reference, catalog.review_revision),
-        )
-    );
-    print!(
-        "{}",
-        pretty::label_value(
+) -> Result<()> {
+    let payload = serde_json::json!({
+        "status": "catalog",
+        "format": "pdf",
+        "run_reference": catalog.run_reference,
+        "session_id": catalog.session_id,
+        "session_title": catalog.session_title,
+        "review_revision": catalog.review_revision,
+        "catalog": catalog.catalog,
+        "profile": profile.as_str(),
+        "detail_level": detail_level,
+        "selected_categories": selected_categories.iter().map(|category| category.as_str()).collect::<Vec<_>>(),
+    });
+    let mut model = presentation_from_data(
+        format!("Catalogue PDF — {}", catalog.session_title),
+        &payload,
+    )?;
+
+    let mut summary = presentation::KeyValueGroup::with_title("Digest sélectionné");
+    summary
+        .add("Run / révision", format!("{} · {}", catalog.run_reference, catalog.review_revision))
+        .add(
             "Éléments",
-            &format!(
+            format!(
                 "{} approuvés · {} en attente · {} rejetés · {} non pris en charge",
                 catalog.catalog.approved_item_count,
                 catalog.catalog.pending_item_count,
@@ -26,41 +37,36 @@ pub(crate) fn print_pdf_export_catalog(
                 catalog.catalog.unsupported_item_count
             ),
         )
-    );
+        .add("Sélection", format!("profil {} · détail {}", profile.as_str(), detail_level));
+    model.add_key_values(summary);
+
     if catalog.catalog.entries.is_empty() {
-        println!("Aucune catégorie approuvée pour le moment.");
+        model.add_paragraph("Aucune catégorie approuvée pour le moment.");
     } else {
-        let rows = catalog
-            .catalog
-            .entries
-            .iter()
-            .map(|entry| {
-                vec![
-                    entry.label.clone(),
-                    entry.category.as_str().to_owned(),
-                    entry.approved_count.to_string(),
-                ]
-            })
-            .collect::<Vec<_>>();
-        print!("{}", pretty::render_table(&["Catégorie", "Identifiant", "Approuvés"], &rows, &[]));
+        let mut table = presentation::PresentationTable::new(["Catégorie", "Identifiant", "Approuvés"]);
+        for entry in &catalog.catalog.entries {
+            table.add_row([
+                entry.label.clone(),
+                entry.category.as_str().to_owned(),
+                entry.approved_count.to_string(),
+            ]);
+        }
+        model.add_table(table);
     }
-    print!(
-        "{}",
-        pretty::label_value(
-            "Sélection",
-            &format!("profil {} · détail {}", profile.as_str(), detail_level),
-        )
-    );
+
     if selected_categories.is_empty() {
-        println!("  Aucune catégorie du profil n'est disponible dans ce digest.");
+        model.add_paragraph("Aucune catégorie du profil n'est disponible dans ce digest.");
     } else {
-        let rows = selected_categories
-            .iter()
-            .map(|category| vec![category.as_str().to_owned()])
-            .collect::<Vec<_>>();
-        print!("{}", pretty::render_table(&["Catégorie sélectionnée"], &rows, &[]));
+        let mut selected = presentation::PresentationTable::new(["Catégories sélectionnées"]);
+        for category in selected_categories {
+            selected.add_row([category.as_str().to_owned()]);
+        }
+        model.add_table(selected);
     }
+
+    emit_presentation(json, &model)
 }
+
 
 pub(crate) fn record_pdf_build(
     app: &NemoApp,
@@ -196,33 +202,73 @@ pub(crate) fn quote_shell_argument(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-pub(crate) fn print_pdf_builds(course_title: &str, records: &[PdfBuildCatalogRecord]) -> Result<()> {
-    print!("{}", pretty::heading(&format!("Fichiers construits — {course_title}")));
+pub(crate) fn emit_pdf_builds(
+    json: bool,
+    course_id: &str,
+    course_title: &str,
+    records: &[PdfBuildCatalogRecord],
+) -> Result<()> {
+    let availability = records
+        .iter()
+        .map(|record| {
+            Ok((
+                build_file_exists(&record.output_path)?,
+                open_command(Path::new(&record.output_path)),
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let builds = records
+        .iter()
+        .zip(&availability)
+        .map(|(record, (available, command))| {
+            let mut value = serde_json::to_value(record)?;
+            value["available"] = serde_json::Value::Bool(*available);
+            value["open_command"] = serde_json::Value::String(command.clone());
+            Ok(value)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let payload = serde_json::json!({
+        "status": "builds_listed",
+        "course_id": course_id,
+        "course_title": course_title,
+        "count": builds.len(),
+        "builds": builds,
+    });
+    let mut model = presentation_from_data(
+        format!("Fichiers construits — {course_title}"),
+        &payload,
+    )?;
+
     if records.is_empty() {
-        println!("Aucun build Nemo enregistré pour ce cours.");
-        return Ok(());
+        model.add_paragraph("Aucun build Nemo enregistré pour ce cours.");
+        return emit_presentation(json, &model);
     }
-    for (index, record) in records.iter().enumerate() {
-        let availability =
-            if build_file_exists(&record.output_path)? { "présent" } else { "introuvable" };
-        if index > 0 {
-            println!();
-        }
-        print!(
-            "{}",
-            pretty::label_value(
-                &format!("{} · {}", record.format.to_uppercase(), record.session_title),
-                &format!(
-                    "{} · révision {} · {} · détail {}",
-                    availability, record.review_revision, record.profile, record.detail_level
-                ),
-            )
-        );
-        println!("  Fichier : {}", record.output_path);
-        if let Some(manifest_path) = &record.manifest_path {
-            println!("  Manifeste : {manifest_path}");
-        }
-        println!("  Ouvrir : {}", open_command(Path::new(&record.output_path)));
+
+    let mut table = presentation::PresentationTable::new([
+        "Format",
+        "Séance",
+        "Disponibilité",
+        "Révision",
+        "Profil",
+        "Détail",
+        "Fichier",
+        "Manifeste",
+        "Ouvrir",
+    ])
+    .with_status_columns([2]);
+    for (record, (available, command)) in records.iter().zip(availability) {
+        table.add_row([
+            record.format.to_uppercase(),
+            record.session_title.clone(),
+            if available { "présent" } else { "introuvable" }.to_owned(),
+            record.review_revision.to_string(),
+            record.profile.clone(),
+            record.detail_level.clone(),
+            record.output_path.clone(),
+            record.manifest_path.clone().unwrap_or_else(|| "—".to_owned()),
+            command,
+        ]);
     }
-    Ok(())
+    model.add_table(table);
+    emit_presentation(json, &model)
 }

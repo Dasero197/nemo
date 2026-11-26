@@ -57,3 +57,65 @@ fn presentation_panel_structure() {
     assert_eq!(panel.title, "Panneau de contrôle");
     assert_eq!(panel.sections.len(), 1);
 }
+
+
+#[test]
+fn json_renderer_exposes_the_shared_model_data_without_leaking_it_into_pretty_output() -> Result<(), Box<dyn std::error::Error>> {
+    let payload = serde_json::json!({
+        "id": "00000000-0000-7000-8000-000000000001",
+        "ref": "00000000",
+        "status": "ready",
+        "metadata": {"source": "cli"}
+    });
+    let mut model = PresentationModel::new().with_data(payload.clone());
+    model.add_paragraph("Résultat présenté");
+
+    let json = JsonRenderer::new(false).render(&model)?;
+    let decoded: serde_json::Value = serde_json::from_str(&json)?;
+    assert_eq!(decoded["data"], payload);
+    assert!(decoded.get("sections").is_some());
+
+    let pretty = PrettyRenderer::new(false)
+        .render(&model)
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+    assert_eq!(pretty.trim(), "Résultat présenté");
+    assert!(!pretty.contains("00000000-0000-7000-8000-000000000001"));
+    Ok(())
+}
+
+#[test]
+fn pretty_renderer_wraps_cells_and_keeps_status_semantics() -> Result<(), Box<dyn std::error::Error>> {
+    let mut model = PresentationModel::new();
+    let mut table = PresentationTable::new(["Nom", "État"])
+        .with_status_columns([1]);
+    table.add_row(["Une ressource dont le nom est particulièrement long", "completed"]);
+    model.add_table(table);
+
+    let rendered = PrettyRenderer::new(false)
+        .with_max_cell_chars(12)
+        .render(&model)
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+    assert!(rendered.contains("completed"));
+    assert!(rendered.contains("ressource"));
+    assert!(rendered.lines().count() > 5);
+    Ok(())
+}
+
+#[test]
+fn pretty_renderer_strips_ansi_sequences_from_paragraphs_and_cells() -> Result<(), Box<dyn std::error::Error>> {
+    let mut model = PresentationModel::new();
+    model.add_paragraph("Texte \u{1b}[31mrouge\u{1b}[0m sans code ANSI.");
+    let mut table = PresentationTable::new(["Valeur"]);
+    table.add_row(["\u{1b}]8;;https://example.invalid\u{7}lien\u{1b}]8;;\u{7}"]);
+    model.add_table(table);
+
+    let rendered = PrettyRenderer::new(false)
+        .render(&model)
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+    assert!(rendered.contains("Texte rouge sans code ANSI."));
+    assert!(rendered.contains("lien"));
+    assert!(!rendered.contains("[31m"));
+    assert!(!rendered.contains("[0m"));
+    assert!(!rendered.contains("example.invalid"));
+    Ok(())
+}

@@ -379,13 +379,13 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     ])
                 })
                 .collect::<Result<Vec<_>>>()?;
-            print!("{}", pretty::heading("Defaults configurables"));
+            let mut model = nemo_core::PresentationModel::with_title("Defaults configurables");
+            let mut table = nemo_core::PresentationTable::new(["Clé", "Type", "Valeur"]);
             for row in rows {
-                print!(
-                    "{}",
-                    pretty::label_value(&format!("{} · {}", row[0], row[1]), &row[2])
-                );
+                table.add_row(row);
             }
+            model.add_table(table);
+            emit_presentation(false, &model)?;
         }
         return Ok(());
     }
@@ -445,35 +445,35 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
             if json {
                 emit(true, &result)?;
             } else {
-                println!("Defaults configurés (distincts du contexte courant)");
+                crate::nemo_println!("Defaults configurés (distincts du contexte courant)");
                 if defaults.values.is_empty() {
-                    println!("  Aucun default explicite configuré.");
+                    crate::nemo_println!("  Aucun default explicite configuré.");
                 } else {
                     for (key, value) in &defaults.values {
-                        println!("  {key} = {value}");
+                        crate::nemo_println!("  {key} = {value}");
                     }
                 }
                 match effective_provider.get("value").and_then(serde_json::Value::as_str) {
-                    Some(value) => println!(
+                    Some(value) => crate::nemo_println!(
                         "Fournisseur digest effectif : {value} ({})",
                         effective_provider["source"].as_str().unwrap_or("unknown")
                     ),
-                    None => println!(
+                    None => crate::nemo_println!(
                         "Fournisseur digest effectif : non résolu — {}",
                         effective_provider["detail"].as_str().unwrap_or("configure un default")
                     ),
                 }
-                println!(
+                crate::nemo_println!(
                     "Vault effectif : {}",
                     result["effective"]["vault.path"].as_str().unwrap_or("non configuré")
                 );
-                println!(
+                crate::nemo_println!(
                     "Digest : modèle {} · température {} · budgets issus du profil provider · timeout {} s",
                     result["effective"]["digest.model"].as_str().unwrap_or("—"),
                     result["effective"]["digest.temperature"].as_str().unwrap_or("—"),
                     result["effective"]["digest.timeout_seconds"].as_str().unwrap_or("—")
                 );
-                println!(
+                crate::nemo_println!(
                     "Digest : détail {}",
                     result["effective"]["digest.detail_level"].as_str().unwrap_or(
                         nemo_config::defaults()
@@ -483,7 +483,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                             .unwrap_or("")
                     )
                 );
-                println!(
+                crate::nemo_println!(
                     "Enrichissement : au plus {} questions candidates par génération",
                     result["effective"]["question_generation.max_questions"].as_str().unwrap_or(
                         nemo_config::defaults()
@@ -493,7 +493,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                             .unwrap_or("")
                     )
                 );
-                println!(
+                crate::nemo_println!(
                     "Quiz : {} questions · répétition après {} jour(s)",
                     result["effective"]["quiz.count"].as_str().unwrap_or(
                         nemo_config::defaults()
@@ -510,7 +510,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                             .unwrap_or("")
                     )
                 );
-                println!(
+                crate::nemo_println!(
                     "Transcription : modèle {} · {} threads · langue {}",
                     result["effective"]["transcription.model"].as_str().unwrap_or("—"),
                     result["effective"]["transcription.threads"].as_str().unwrap_or("—"),
@@ -518,7 +518,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                         .as_str()
                         .unwrap_or(nemo_config::defaults().transcription.language.as_str())
                 );
-                println!(
+                crate::nemo_println!(
                     "OCR : {} · langues : {}",
                     result["effective"]["extract.ocr"].as_str().unwrap_or("—"),
                     result["effective"]["extract.ocr_languages"].as_str().unwrap_or(
@@ -680,10 +680,10 @@ pub(crate) fn format_provider_token_pair(input: Option<u32>, output: Option<u32>
     )
 }
 
-pub(crate) fn render_provider_summary_tables(
+pub(crate) fn provider_summary_presentation(
     profiles: &[ProviderProfile],
     default_provider: Option<&str>,
-) -> String {
+) -> nemo_core::PresentationModel {
     let capacity_rows = profiles
         .iter()
         .map(|profile| {
@@ -877,15 +877,16 @@ pub(crate) fn render_provider_summary_tables(
         })
         .collect::<Vec<_>>();
 
-    let mut output = String::new();
-    output.push_str(&pretty::heading("Capacités des profils"));
-    output.push_str(&pretty::render_table(
+    let mut model = nemo_core::PresentationModel::with_title("Profils fournisseurs");
+    add_provider_summary_table(
+        &mut model,
+        "Capacités des profils",
         &["Profil", "Défaut", "Fournisseur", "Modèle", "Contexte", "Entrée max", "Sortie max"],
         &capacity_rows,
-        &[],
-    ));
-    output.push_str(&pretty::heading("Budgets sûrs et utilisation"));
-    output.push_str(&pretty::render_table(
+    );
+    add_provider_summary_table(
+        &mut model,
+        "Budgets sûrs et utilisation",
         &[
             "Profil",
             "Comptabilisation",
@@ -895,16 +896,16 @@ pub(crate) fn render_provider_summary_tables(
             "Incertitude max",
         ],
         &safety_rows,
-        &[],
-    ));
-    output.push_str(&pretty::heading("Budgets Digest calculés (entrée / sortie)"));
-    output.push_str(&pretty::render_table(
+    );
+    add_provider_summary_table(
+        &mut model,
+        "Budgets Digest calculés (entrée / sortie)",
         &["Profil", "One-Shot", "Map", "Reduce", "Retry sortie Map", "Fan-in Reduce"],
         &digest_rows,
-        &[],
-    ));
-    output.push_str(&pretty::heading("Tokenizer et comptabilisation de requête"));
-    output.push_str(&pretty::render_table(
+    );
+    add_provider_summary_table(
+        &mut model,
+        "Tokenizer et comptabilisation de requête",
         &[
             "Profil",
             "Backend / portée / incertitude",
@@ -914,21 +915,34 @@ pub(crate) fn render_provider_summary_tables(
             "Overhead requête",
         ],
         &tokenizer_rows,
-        &[],
-    ));
-    output.push_str(&pretty::heading("Endpoint et identifiants"));
-    output.push_str(&pretty::render_wrapped_table(
+    );
+    add_provider_summary_table(
+        &mut model,
+        "Endpoint et identifiants",
         &["Profil", "Endpoint", "Source d'identifiant"],
         &endpoint_rows,
-        &[],
-    ));
-    output.push_str(&pretty::heading("Quotas runtime et reprises"));
-    output.push_str(&pretty::render_table(
+    );
+    add_provider_summary_table(
+        &mut model,
+        "Quotas runtime et reprises",
         &["Profil", "RPM local", "TPM local", "Concurrence", "Cooldown local", "Fallbacks"],
         &runtime_rows,
-        &[],
-    ));
-    output
+    );
+    model
+}
+
+fn add_provider_summary_table(
+    model: &mut nemo_core::PresentationModel,
+    title: &str,
+    headers: &[&str],
+    rows: &[Vec<String>],
+) {
+    model.add_heading(title);
+    let mut table = nemo_core::PresentationTable::new(headers.iter().copied());
+    for row in rows {
+        table.add_row(row.iter().cloned());
+    }
+    model.add_table(table);
 }
 
 pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()> {
@@ -953,26 +967,25 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             if json {
                 emit(true, &report)?;
             } else {
-                print!(
-                    "{}",
-                    render_provider_summary_tables(
-                        std::slice::from_ref(profile),
-                        Some(&profile.id)
-                    )
+                let mut model = provider_summary_presentation(
+                    std::slice::from_ref(profile),
+                    Some(&profile.id),
                 );
-                print!("{}", pretty::heading("Configuration détaillée"));
+                model.add_heading("Configuration détaillée");
                 let details = serde_json::json!({
                     "provider_profile": profile,
                     "usable_budgets": budgets,
                 });
-                print!("{}", pretty::render_value(&details));
+                let details_model = presentation::presentation_model(&details);
+                model.sections.extend(details_model.sections);
+                emit_presentation(false, &model)?;
             }
         }
         ProviderConfigCommand::List => {
             if json {
                 emit(true, &registry)?;
             } else if registry.providers.is_empty() {
-                println!(
+                crate::nemo_println!(
                     "Aucun fournisseur configuré. Utilise `nemo config providers add --help`."
                 );
             } else {
@@ -988,7 +1001,8 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                             .filter(|_| registry.providers.len() == 1)
                             .map(|profile| profile.id.as_str())
                     });
-                print!("{}", render_provider_summary_tables(&registry.providers, marked_default));
+                let model = provider_summary_presentation(&registry.providers, marked_default);
+                emit_presentation(false, &model)?;
             }
         }
         ProviderConfigCommand::Add {
@@ -1496,34 +1510,34 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             if json {
                 emit(true, &inspection)?;
             } else {
-                println!("Profil : {id}");
+                crate::nemo_println!("Profil : {id}");
                 match inspection.keyring {
                     nemo_llm::CredentialKeyringStatus::Present => {
-                        println!("Trousseau : entrée trouvée et relue")
+                        crate::nemo_println!("Trousseau : entrée trouvée et relue")
                     }
                     nemo_llm::CredentialKeyringStatus::Missing => {
-                        println!("Trousseau : backend accessible, aucune entrée pour ce profil")
+                        crate::nemo_println!("Trousseau : backend accessible, aucune entrée pour ce profil")
                     }
                     nemo_llm::CredentialKeyringStatus::Unavailable => {
-                        println!("Trousseau : indisponible")
+                        crate::nemo_println!("Trousseau : indisponible")
                     }
                 }
                 match inspection.source {
                     nemo_llm::CredentialSource::SystemKeyring => {
-                        println!("Source effective : trousseau système")
+                        crate::nemo_println!("Source effective : trousseau système")
                     }
-                    nemo_llm::CredentialSource::Environment => println!(
+                    nemo_llm::CredentialSource::Environment => crate::nemo_println!(
                         "Source effective : variable d'environnement {}",
                         inspection.environment_variable.as_deref().unwrap_or("(non précisée)")
                     ),
                     nemo_llm::CredentialSource::None => {
-                        println!("Source effective : aucun identifiant disponible")
+                        crate::nemo_println!("Source effective : aucun identifiant disponible")
                     }
                 }
                 if let Some(error) = inspection.keyring_error.as_deref() {
-                    println!("Diagnostic Secret Service : {error}");
+                    crate::nemo_println!("Diagnostic Secret Service : {error}");
                 }
-                println!("Valeur du secret : jamais affichée");
+                crate::nemo_println!("Valeur du secret : jamais affichée");
             }
         }
         ProviderConfigCommand::RemoveCredential { id } => {
@@ -1593,8 +1607,8 @@ pub(crate) fn run_setup_with_config_directory(
 
     let has_config = vault_config_file_exists(&vault_path)?;
     if interactive {
-        println!("Bienvenue dans la configuration de Nemo.");
-        println!(
+        crate::nemo_println!("Bienvenue dans la configuration de Nemo.");
+        crate::nemo_println!(
             "Le vault est nécessaire. Un fournisseur IA est facultatif : seuls les digests nécessitent un modèle configuré."
         );
     }
@@ -1609,8 +1623,8 @@ pub(crate) fn run_setup_with_config_directory(
         validate_setup_timezone(timezone)?;
         Some(timezone.trim().to_owned())
     } else if interactive {
-        println!("\nÉtape 1/3 — Fuseau horaire");
-        println!(
+        crate::nemo_println!("\nÉtape 1/3 — Fuseau horaire");
+        crate::nemo_println!(
             "Le fuseau sert à afficher les dates et à déterminer le jour local. Il reste propre à ce vault."
         );
         Some(prompt_timezone(nemo_app::default_timezone())?)
@@ -1622,7 +1636,7 @@ pub(crate) fn run_setup_with_config_directory(
         && interactive
         && directory_has_entries(&vault_path)?
     {
-        println!(
+        crate::nemo_println!(
             "\nLe dossier existe déjà et contient des fichiers, mais ce n'est pas encore un vault Nemo."
         );
         prompt_yes_no("Ajouter la structure Nemo sans supprimer les fichiers existants ?")?
@@ -1649,7 +1663,7 @@ pub(crate) fn run_setup_with_config_directory(
     let mut credential_stored_in_keyring = false;
 
     if interactive && !registry.providers.is_empty() {
-        println!("Profils IA déjà configurés (ils seront conservés) :");
+        crate::nemo_println!("Profils IA déjà configurés (ils seront conservés) :");
         for profile in &registry.providers {
             let marker = if registry.default_provider.as_deref() == Some(profile.id.as_str())
                 || defaults.values.get("digest.provider").is_some_and(|value| value == &profile.id)
@@ -1658,7 +1672,7 @@ pub(crate) fn run_setup_with_config_directory(
             } else {
                 ""
             };
-            println!("  {} — {} — {}{}", profile.id, profile.kind.as_str(), profile.model, marker);
+            crate::nemo_println!("  {} — {} — {}{}", profile.id, profile.kind.as_str(), profile.model, marker);
         }
     }
 
@@ -1676,8 +1690,8 @@ pub(crate) fn run_setup_with_config_directory(
             credential_env,
         })
     } else if interactive && !args.skip_provider {
-        println!("\nÉtape 2/3 — Fournisseur IA (facultatif)");
-        println!(
+        crate::nemo_println!("\nÉtape 2/3 — Fournisseur IA (facultatif)");
+        crate::nemo_println!(
             "La gestion du vault, l'import, la recherche, la transcription locale et les quiz déterministes fonctionnent sans API IA. Un fournisseur est nécessaire pour générer des digests."
         );
         if prompt_yes_no("Configurer un fournisseur IA maintenant ?")? {
@@ -1717,7 +1731,7 @@ pub(crate) fn run_setup_with_config_directory(
         configured_profile = Some(profile);
     }
 
-    let doctor = app.doctor(false);
+    let doctor = app.doctor_use_case(&DoctorInput { full: false }).data;
     if doctor.has_errors() {
         bail!(
             "la configuration du vault a été créée, mais `doctor` a détecté une erreur bloquante ; exécute `nemo doctor` pour le détail"
@@ -1744,50 +1758,50 @@ pub(crate) fn run_setup_with_config_directory(
             }),
         )?;
     } else {
-        println!("\nÉtape 3/3 — Vérification");
-        println!("Vault : {}", app.vault().root().display());
-        println!("Fuseau : {}", app.config().timezone);
-        println!("Base SQLite : {}", app.vault().database_path().display());
+        crate::nemo_println!("\nÉtape 3/3 — Vérification");
+        crate::nemo_println!("Vault : {}", app.vault().root().display());
+        crate::nemo_println!("Fuseau : {}", app.config().timezone);
+        crate::nemo_println!("Base SQLite : {}", app.vault().database_path().display());
         if let Some(profile) = configured_profile {
-            println!(
+            crate::nemo_println!(
                 "Fournisseur : {} · {} · modèle {}",
                 profile.id,
                 profile.kind.as_str(),
                 profile.model
             );
             if credential_stored_in_keyring {
-                println!(
+                crate::nemo_println!(
                     "Clé API : identifiant enregistré dans le trousseau système (valeur masquée)"
                 );
             } else if profile.kind.requires_api_credential() || profile.credential_env.is_some() {
                 if let Some(variable) = profile.credential_env.as_deref() {
                     if std::env::var_os(variable).is_some_and(|value| !value.is_empty()) {
-                        println!(
+                        crate::nemo_println!(
                             "Clé API : trousseau système prioritaire ; variable {variable} disponible en repli (valeur masquée)"
                         );
                     } else {
-                        println!(
+                        crate::nemo_println!(
                             "Clé API : trousseau système à configurer avec `nemo config providers set-credential {}` ou variable {variable} en repli.",
                             profile.id
                         );
                     }
                 } else {
-                    println!(
+                    crate::nemo_println!(
                         "Clé API : trousseau système à configurer avec `nemo config providers set-credential {}` (ou ajoute une variable avec --api-key-env).",
                         profile.id
                     );
                 }
             } else {
-                println!(
+                crate::nemo_println!(
                     "Clé API : facultative pour ce type de profil ; si configurée, le trousseau système est prioritaire."
                 );
             }
         } else if registry.providers.is_empty() {
-            println!(
+            crate::nemo_println!(
                 "Fournisseur IA : non configuré (facultatif ; les fonctions locales restent disponibles)."
             );
         } else {
-            println!(
+            crate::nemo_println!(
                 "Fournisseur IA : {} profil(s) déjà configuré(s), configuration conservée.",
                 registry.providers.len()
             );
@@ -1799,10 +1813,10 @@ pub(crate) fn run_setup_with_config_directory(
                 nemo_app::CheckStatus::Warning => "ATTENTION",
                 nemo_app::CheckStatus::Error => "ERREUR",
             };
-            println!("[{marker}] {}: {}", check.name, check.detail);
+            crate::nemo_println!("[{marker}] {}: {}", check.name, check.detail);
         }
-        println!("\nConfiguration terminée. Lance `nemo doctor` pour relancer le diagnostic.");
-        println!(
+        crate::nemo_println!("\nConfiguration terminée. Lance `nemo doctor` pour relancer le diagnostic.");
+        crate::nemo_println!(
             "Aide : `nemo --help` · fournisseurs : `nemo config providers list` · configuration : `nemo config show`"
         );
     }
@@ -1834,9 +1848,11 @@ pub(crate) fn prompt_timezone_from<R: BufRead, W: Write>(
         let value = prompt_line_default_from(input, output, "Fuseau IANA", default)?;
         match validate_setup_timezone(&value) {
             Ok(()) => return Ok(value.trim().to_owned()),
-            Err(error) => writeln!(
+            Err(error) => super::output::render_paragraph_to(
                 output,
-                "{error:#}. Réessaie avec un fuseau IANA, par exemple Africa/Porto-Novo."
+                &format!("{error:#}. Réessaie avec un fuseau IANA, par exemple Africa/Porto-Novo."),
+                true,
+                false,
             )?,
         }
     }
@@ -1933,16 +1949,26 @@ pub(crate) fn prompt_provider_profile_from<R: BufRead, W: Write>(
     input: &mut R,
     output: &mut W,
 ) -> Result<SetupProviderOptions> {
-    writeln!(output, "Choisis le fournisseur :")?;
+    super::output::render_paragraph_to(output, "Choisis le fournisseur :", true, false)?;
     for (number, label, _) in SETUP_PROVIDER_CHOICES {
-        writeln!(output, "  {number}. {label}")?;
+        super::output::render_paragraph_to(
+            output,
+            &format!("  {number}. {label}"),
+            true,
+            false,
+        )?;
     }
     let kind = loop {
         let choice = prompt_line_from(input, output, "Fournisseur [1-6] > ")?;
         if let Some(kind) = provider_kind_from_setup_choice(&choice) {
             break kind;
         }
-        writeln!(output, "Choix invalide ; sélectionne un nombre entre 1 et 6.")?;
+        super::output::render_paragraph_to(
+            output,
+            "Choix invalide ; sélectionne un nombre entre 1 et 6.",
+            true,
+            false,
+        )?;
     };
     let default_id = format!("{}-main", kind.as_str());
     let id = prompt_line_default_from(input, output, "Identifiant local du profil", &default_id)?;
@@ -1991,7 +2017,7 @@ pub(crate) fn prompt_required_line(prompt: &str) -> Result<String> {
         if !answer.trim().is_empty() {
             return Ok(answer);
         }
-        eprintln!("Cette valeur est obligatoire.");
+        crate::nemo_eprintln!("Cette valeur est obligatoire.");
     }
 }
 
@@ -2005,7 +2031,7 @@ pub(crate) fn prompt_required_line_from<R: BufRead, W: Write>(
         if !answer.trim().is_empty() {
             return Ok(answer);
         }
-        writeln!(output, "Cette valeur est obligatoire.")?;
+        super::output::render_paragraph_to(output, "Cette valeur est obligatoire.", true, false)?;
     }
 }
 
@@ -2101,10 +2127,10 @@ pub(crate) fn run_pdf_theme_command(command: PdfCommand, json_output: bool) -> R
                     }),
                 )?;
             } else if themes.is_empty() {
-                println!("Aucun thème PDF installé.");
+                crate::nemo_println!("Aucun thème PDF installé.");
             } else {
                 for theme in themes {
-                    println!("{theme}");
+                    crate::nemo_println!("{theme}");
                 }
             }
         }
@@ -2121,7 +2147,7 @@ pub(crate) fn run_pdf_theme_command(command: PdfCommand, json_output: bool) -> R
                     }),
                 )?;
             } else {
-                println!("Thème créé : {}", path.display());
+                crate::nemo_println!("Thème créé : {}", path.display());
             }
         }
         PdfThemeCommand::Validate { name } => {
@@ -2135,7 +2161,7 @@ pub(crate) fn run_pdf_theme_command(command: PdfCommand, json_output: bool) -> R
                     }),
                 )?;
             } else {
-                println!("Thème valide et compilé : {name}");
+                crate::nemo_println!("Thème valide et compilé : {name}");
             }
         }
     }

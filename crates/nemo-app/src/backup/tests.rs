@@ -596,3 +596,40 @@ fn backup_reference_never_follows_a_symlinked_snapshot()
     ));
     Ok(())
 }
+
+#[test]
+fn backup_use_cases_keep_listing_creation_verification_and_restore_consistent()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (directory, vault, _store) = fixture()?;
+    let app = crate::NemoApp::open(vault.root())?;
+
+    let initial = app.list_backups_use_case(&crate::ListBackupsInput {})?;
+    assert!(initial.data.is_empty());
+
+    let created = app.create_backup_use_case(&crate::CreateBackupInput {
+        exclude_media: false,
+    })?;
+    let listed = app.list_backups_use_case(&crate::ListBackupsInput {})?;
+    assert_eq!(listed.data.len(), 1);
+    assert_eq!(listed.data[0].backup_id, created.data.backup_id);
+
+    let by_reference = app.verify_backup_use_case(&crate::VerifyBackupInput {
+        reference: created.data.backup_id.clone(),
+    })?;
+    assert_eq!(by_reference.data.backup_id, created.data.backup_id);
+
+    let by_path = app.verify_backup_path_use_case(&crate::VerifyBackupPathInput {
+        path: created.data.path.clone(),
+    })?;
+    assert_eq!(by_path.data.files_checked, created.data.files_count);
+
+    let destination = directory.path().join("restore-prevalidation");
+    let restored = crate::NemoApp::restore_backup_use_case(&crate::RestoreBackupInput {
+        backup_path: created.data.path,
+        destination: destination.clone(),
+        dry_run: true,
+    })?;
+    assert!(restored.data.dry_run);
+    assert!(!destination.exists());
+    Ok(())
+}

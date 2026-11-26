@@ -2,7 +2,7 @@
 
 use super::{PresentationModel, PresentationRenderer};
 
-/// Renderer JSON produisant une sortie JSON stable (minifiée ou indentée).
+/// Renderer JSON produisant le même modèle structuré que le renderer Pretty.
 #[derive(Debug, Clone, Default)]
 pub struct JsonRenderer {
     pub pretty: bool,

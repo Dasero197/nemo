@@ -9,11 +9,14 @@ pub(crate) struct Cli {
     /// Produit une sortie JSON destinée aux scripts.
     #[arg(long, global = true)]
     pub(crate) json: bool,
-    /// Réduit les messages non essentiels.
-    #[arg(long, global = true)]
+    /// Réduit les messages du terminal aux avertissements et erreurs ; les logs restent archivés.
+    #[arg(long, global = true, conflicts_with_all = ["info", "debug"])]
     pub(crate) quiet: bool,
-    /// Active les journaux techniques DEBUG.
-    #[arg(long, global = true)]
+    /// Affiche aussi les journaux INFO sur stderr (ils sont toujours archivés).
+    #[arg(long, global = true, conflicts_with = "debug")]
+    pub(crate) info: bool,
+    /// Affiche les journaux DEBUG et active le niveau DEBUG dans le fichier journal.
+    #[arg(long, global = true, conflicts_with = "quiet")]
     pub(crate) debug: bool,
     /// Interdit les questions interactives ; les paramètres requis doivent être fournis.
     #[arg(long, global = true)]

@@ -19,6 +19,15 @@ impl NemoApp {
     }
 
     /// Compare les formulations de topics sans modifier la taxonomie.
+    /// Cas d'usage typé de comparaison non destructive des formulations de topics.
+    pub fn compare_topic_formulations_use_case(
+        &self,
+        input: &crate::CompareTopicFormulationsInput,
+    ) -> Result<ApplicationResult<Vec<ResourceSimilarity>>, AppError> {
+        self.compare_topic_formulations(input.course_reference.as_deref())
+            .map(ApplicationResult::ok)
+    }
+
     pub fn compare_topic_formulations(
         &self,
         course_reference: Option<&str>,
@@ -42,6 +51,28 @@ impl NemoApp {
         Ok(comparisons)
     }
 
+    /// Cas d'usage typé de génération de suggestions de topics avec fournisseur injecté.
+    pub fn suggest_topics_for_session_use_case(
+        &self,
+        input: &crate::SuggestTopicsForSessionInput,
+        provider_profile: &ProviderProfile,
+        provider: &dyn LlmProvider,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<TopicSuggestionRunOutcome>, AppError> {
+        progress(ExecutionProgress::activity("Préparation du contexte et des topics existants"));
+        let outcome = self.suggest_topics_for_session_with_progress(
+            &input.session_reference,
+            provider_profile,
+            provider,
+            progress,
+        )?;
+        progress(ExecutionProgress::activity(format!(
+            "Suggestions analysées : {} proposition(s)",
+            outcome.suggestion_count,
+        )));
+        Ok(ApplicationResult::ok(outcome))
+    }
+
     /// Génère des suggestions de rattachement depuis les sources d'une séance.
     /// La taxonomie n'est jamais modifiée : chaque proposition reste pending jusqu'à revue.
     pub fn suggest_topics_for_session(
@@ -50,6 +81,23 @@ impl NemoApp {
         provider_profile: &ProviderProfile,
         provider: &dyn LlmProvider,
     ) -> Result<TopicSuggestionRunOutcome, AppError> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.suggest_topics_for_session_with_progress(
+            session_reference,
+            provider_profile,
+            provider,
+            &mut no_progress,
+        )
+    }
+
+    fn suggest_topics_for_session_with_progress(
+        &self,
+        session_reference: &str,
+        provider_profile: &ProviderProfile,
+        provider: &dyn LlmProvider,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<TopicSuggestionRunOutcome, AppError> {
+        progress(ExecutionProgress::activity("Validation du fournisseur et du contexte topics"));
         provider_profile
             .validate()
             .map_err(|error| nemo_llm::LlmError::InvalidRequest(error.to_string()))?;
@@ -89,6 +137,10 @@ impl NemoApp {
             &nemo_config::defaults().document_extraction.ocr_languages,
             &[],
         )?;
+        progress(ExecutionProgress::activity(format!(
+            "Contexte topics prêt : {} extrait(s)",
+            packet.chunks.len(),
+        )));
         if packet.chunks.is_empty() {
             return Err(CoreError::Conflict("aucun extrait exploitable pour proposer des topics ; aucun appel IA n'a été effectué".to_owned()).into());
         }
@@ -189,6 +241,11 @@ impl NemoApp {
             Some(provider.id()),
             Some(&provider_profile.model),
         )?;
+        progress(
+            ExecutionProgress::activity("Génération des suggestions topics auprès du fournisseur")
+                .with_ai_operation_id(ai_operation.operation_id.clone())
+                .with_run_id(run_id.clone()),
+        );
         let record_operation_error =
             |state, step: &str, error: &dyn std::fmt::Display| -> Result<(), AppError> {
                 self.record_ai_operation_error(
@@ -458,6 +515,10 @@ impl NemoApp {
             &suggestions,
         )?;
         self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Completed)?;
+        progress(ExecutionProgress::activity(format!(
+            "Suggestions topics validées : {} proposition(s)",
+            suggestions.len(),
+        )));
         Ok(TopicSuggestionRunOutcome {
             run_id,
             session_id: session.id.to_string(),
@@ -843,6 +904,14 @@ impl NemoApp {
         Ok(self.repository.current_review_iteration()?)
     }
 
+    /// Cas d'usage typé de lecture de l'itération courante.
+    pub fn current_review_iteration_use_case(
+        &self,
+        _input: &crate::CurrentReviewIterationInput,
+    ) -> Result<ApplicationResult<Option<ReviewIteration>>, AppError> {
+        self.current_review_iteration().map(ApplicationResult::ok)
+    }
+
     /// Consulte les itérations récentes, y compris leurs réponses et corrections humaines.
     pub fn review_iteration_history(&self, limit: usize) -> Result<Vec<ReviewIteration>, AppError> {
         if !(1..=100).contains(&limit) {
@@ -852,6 +921,14 @@ impl NemoApp {
             .into());
         }
         Ok(self.repository.list_review_iterations(limit)?)
+    }
+
+    /// Cas d'usage typé de consultation de l'historique des itérations.
+    pub fn review_iteration_history_use_case(
+        &self,
+        input: &crate::ListReviewIterationHistoryInput,
+    ) -> Result<ApplicationResult<Vec<ReviewIteration>>, AppError> {
+        self.review_iteration_history(input.limit).map(ApplicationResult::ok)
     }
 
     /// Enregistre le choix courant sans appliquer encore l'action métier.
@@ -1665,6 +1742,18 @@ impl NemoApp {
         let course = self.resolve_course_for_context(course_reference)?;
         let topic = self.resolve_topic_for_course(course.id, topic_reference)?;
         Ok(self.repository.list_topic_relations(topic.id)?)
+    }
+
+    /// Cas d'usage typé de consultation des relations d'un topic.
+    pub fn list_topic_relations_use_case(
+        &self,
+        input: &crate::ListTopicRelationsInput,
+    ) -> Result<ApplicationResult<Vec<TopicRelation>>, AppError> {
+        self.list_topic_relations(
+            &input.topic_reference,
+            input.course_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
     }
 
     /// Associe manuellement une notion à une séance de son cours.

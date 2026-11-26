@@ -142,4 +142,46 @@ impl NemoApp {
     ) -> Result<crate::backup::BackupVerification, AppError> {
         crate::backup::verify_backup(path).map_err(AppError::from)
     }
+
+    /// Cas d'usage typé de consultation du catalogue de sauvegardes locales.
+    pub fn list_backups_use_case(
+        &self,
+        _input: &crate::ListBackupsInput,
+    ) -> Result<ApplicationResult<Vec<crate::BackupListEntry>>, AppError> {
+        self.list_backups().map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de création d'une sauvegarde cohérente.
+    pub fn create_backup_use_case(
+        &self,
+        input: &crate::CreateBackupInput,
+    ) -> Result<ApplicationResult<crate::BackupSummary>, AppError> {
+        self.create_backup(crate::BackupOptions { exclude_media: input.exclude_media })
+            .map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de vérification d'une sauvegarde locale par référence.
+    pub fn verify_backup_use_case(
+        &self,
+        input: &crate::VerifyBackupInput,
+    ) -> Result<ApplicationResult<crate::BackupVerification>, AppError> {
+        self.verify_backup_reference(&input.reference).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de vérification d'une sauvegarde externe par chemin.
+    pub fn verify_backup_path_use_case(
+        &self,
+        input: &crate::VerifyBackupPathInput,
+    ) -> Result<ApplicationResult<crate::BackupVerification>, AppError> {
+        self.verify_backup(&input.path).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage autonome de prévalidation ou restauration d'une sauvegarde.
+    pub fn restore_backup_use_case(
+        input: &crate::RestoreBackupInput,
+    ) -> Result<ApplicationResult<crate::BackupRestoreReport>, AppError> {
+        Self::restore_backup_from_path(&input.backup_path, &input.destination, input.dry_run)
+            .map(ApplicationResult::ok)
+    }
+
 }

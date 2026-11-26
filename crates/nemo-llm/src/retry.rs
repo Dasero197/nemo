@@ -177,18 +177,36 @@ impl LlmProvider for RetryingProvider<'_> {
         request: &StructuredRequest,
     ) -> Result<StructuredResponse, LlmError> {
         request.validate()?;
+        let span = tracing::debug_span!(
+            "llm_retry_policy",
+            provider = self.inner.id(),
+            model = %request.model,
+            prompt_version = %request.prompt_version,
+            max_attempts = self.policy.max_attempts,
+        );
+        let _entered = span.enter();
         for attempt in 1..=self.policy.max_attempts {
             self.attempts.fetch_add(1, Ordering::Relaxed);
+            tracing::debug!(attempt = u64::from(attempt), "tentative fournisseur");
             match self.inner.generate_structured(request) {
-                Ok(response) => return Ok(response),
+                Ok(response) => {
+                    tracing::info!(attempt = u64::from(attempt), "génération fournisseur réussie");
+                    return Ok(response);
+                }
                 Err(error) => {
-                    if attempt >= self.policy.max_attempts || !error.is_retryable() {
+                    let retryable = error.is_retryable();
+                    if attempt >= self.policy.max_attempts || !retryable {
+                        tracing::warn!(attempt = u64::from(attempt), retryable, "échec fournisseur sans nouvelle tentative");
                         return Err(error);
                     }
                     let Some(delay) = self.delay_before_retry(attempt, error.retry_after()) else {
+                        tracing::warn!(attempt = u64::from(attempt), retryable, "politique de retry épuisée");
                         return Err(error);
                     };
                     self.retries.fetch_add(1, Ordering::Relaxed);
+                    let retry_delay_ms =
+                        u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+                    tracing::warn!(attempt = u64::from(attempt), retry_delay_ms, "nouvelle tentative fournisseur planifiée");
                     self.sleeper.sleep(delay);
                 }
             }

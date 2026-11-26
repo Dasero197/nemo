@@ -219,6 +219,15 @@ impl NemoApp {
         self.abandon_quiz(session_details.session.id).map(ApplicationResult::ok)
     }
 
+    /// Cas d'usage typé de consultation des statistiques de quiz.
+    pub fn quiz_statistics_use_case(
+        &self,
+        input: &crate::QuizStatisticsInput,
+    ) -> Result<ApplicationResult<QuizStatistics>, AppError> {
+        self.quiz_statistics(input.course_reference.as_deref(), &input.topic_references)
+            .map(ApplicationResult::ok)
+    }
+
     /// Calcule les statistiques question/thème et joint l'historique des sessions.
     pub fn quiz_statistics(
         &self,
@@ -259,6 +268,15 @@ impl NemoApp {
             history,
             sessions: self.repository.list_quiz_sessions(Some(course.id), 100)?,
         })
+    }
+
+    /// Cas d'usage typé de préparation des cartes Anki approuvées.
+    pub fn anki_export_cards_use_case(
+        &self,
+        input: &crate::ExportAnkiCardsInput,
+    ) -> Result<ApplicationResult<Vec<AnkiExportCard>>, AppError> {
+        self.anki_export_cards(input.course_reference.as_deref(), &input.topic_references)
+            .map(ApplicationResult::ok)
     }
 
     /// Produit les cartes Anki depuis les versions actives approuvées uniquement.

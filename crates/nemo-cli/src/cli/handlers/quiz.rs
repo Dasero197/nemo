@@ -8,11 +8,7 @@ pub(crate) fn run_quiz_flow(
     json: bool,
 ) -> Result<()> {
     if details.session.state == nemo_app::QuizSessionState::Completed {
-        if json {
-            emit(true, &details)?;
-        } else {
-            print_quiz_session(&details);
-        }
+        emit_quiz_session(json, &details)?;
         return Ok(());
     }
     if details.session.state == nemo_app::QuizSessionState::Abandoned {
@@ -47,16 +43,16 @@ pub(crate) fn run_quiz_flow(
             break;
         }
         if !json {
-            println!(
+            crate::nemo_println!(
                 "\nQuestion {} / {} · {} · v{}",
                 index + 1,
                 details.plan.question_count(),
                 planned.payload.question_type,
                 planned.version_no
             );
-            println!("{}", planned.payload.prompt);
+            crate::nemo_println!("{}", planned.payload.prompt);
             for option in &planned.payload.options {
-                println!("  {}. {}", option.key, option.text);
+                crate::nemo_println!("  {}. {}", option.key, option.text);
             }
         }
         let started = Instant::now();
@@ -70,16 +66,18 @@ pub(crate) fn run_quiz_flow(
         };
         let selected_option_ids = parse_quiz_answer(&raw_answer);
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let answer = QuizAnswer {
-            question_id: planned.question_id,
-            version_id: planned.version_id,
-            selected_option_ids,
-            elapsed_ms: Some(elapsed_ms),
-            answered_at: Utc::now(),
-        };
-        let graded = app.answer_quiz(details.session.id, &answer)?;
+        let session_reference = details.session.id.short_ref();
+        let graded = app
+            .answer_quiz_use_case(&AnswerQuizInput {
+                session_reference,
+                question_id: planned.question_id.to_string(),
+                version_id: planned.version_id.to_string(),
+                selected_option_ids,
+                elapsed_ms: Some(elapsed_ms),
+            })?
+            .data;
         if !json {
-            println!(
+            crate::nemo_println!(
                 "{}",
                 if graded.is_correct {
                     "✓ Bonne réponse"
@@ -87,31 +85,34 @@ pub(crate) fn run_quiz_flow(
                     "✗ Réponse incorrecte ou passée"
                 }
             );
-            println!("{}", graded.explanation);
+            crate::nemo_println!("{}", graded.explanation);
         }
         if scripted.is_some() {
             script_index += 1;
         }
     }
 
-    details = app.show_quiz_session(&details.session.id.short_ref())?;
+    let session_reference = details.session.id.short_ref();
+    details = app
+        .show_quiz_session_use_case(&ShowQuizSessionInput {
+            session_reference: session_reference.clone(),
+        })?
+        .data;
     if details.answers.len() == details.plan.question_count() {
-        let completed = app.finish_quiz(details.session.id)?;
-        if json {
-            emit(true, &completed)?;
-        } else {
-            print_quiz_session(&completed);
-        }
+        let completed = app
+            .finish_quiz_use_case(&FinishQuizInput { session_reference })?
+            .data;
+        emit_quiz_session(json, &completed)?;
     } else if json {
-        emit(true, &details)?;
+        emit_quiz_session(true, &details)?;
     } else {
         let remaining = details.plan.question_count().saturating_sub(details.answers.len());
-        println!(
+        crate::nemo_println!(
             "\nSession {} enregistrée ; {} question(s) restante(s).",
             details.session.id.short_ref(),
             remaining
         );
-        println!("Reprise : nemo quiz resume {}", details.session.id.short_ref());
+        crate::nemo_println!("Reprise : nemo quiz resume {}", details.session.id.short_ref());
     }
     Ok(())
 }
@@ -129,89 +130,163 @@ pub(crate) fn parse_quiz_answer(value: &str) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn print_quiz_session(details: &nemo_app::QuizSessionDetails) {
-    print!(
-        "{}",
-        pretty::heading(&format!(
+pub(crate) fn emit_quiz_session(json: bool, details: &nemo_app::QuizSessionDetails) -> Result<()> {
+    let mut model = presentation_from_data(
+        format!(
             "Quiz {} · {}",
             details.session.id.short_ref(),
             details.session.state.as_str()
-        ))
-    );
-    print!("{}", pretty::label_value("Cours", &details.session.course_id.short_ref()));
-    print!(
-        "{}",
-        pretty::label_value(
+        ),
+        details,
+    )?;
+    let mut summary = presentation::KeyValueGroup::with_title("Session");
+    summary
+        .add("Cours", details.session.course_id.short_ref())
+        .add(
             "Réponses",
-            &format!("{}/{}", details.answers.len(), details.plan.question_count()),
-        )
-    );
-    if let Some(grade) = &details.session.grade {
-        print!(
-            "{}",
-            pretty::label_value(
-                "Résultat",
-                &format!(
-                    "{}/{} · {:.2}% · durée {} ms",
-                    grade.correct_count,
-                    grade.total_count,
-                    grade.percentage(),
-                    grade.elapsed_total_ms
-                ),
-            )
+            format!("{}/{}", details.answers.len(), details.plan.question_count()),
         );
-        for answer in &grade.answers {
-            let result = if answer.is_correct { "Correct" } else { "Incorrect" };
-            println!("{} {}", pretty::status_label(result), answer.prompt);
-            if !answer.is_correct {
-                print!(
-                    "{}",
-                    pretty::label_value("  Attendu", &answer.correct_option_ids.join(", "))
-                );
-            }
-        }
-    } else if details.session.state == nemo_app::QuizSessionState::InProgress {
-        println!(
-            "{}",
-            pretty::status_label(&format!(
-                "Session en cours ; reprise avec `nemo quiz resume {}`.",
-                details.session.id.short_ref()
-            ))
+    if let Some(grade) = &details.session.grade {
+        summary.add(
+            "Résultat",
+            format!(
+                "{}/{} · {:.2}% · durée {} ms",
+                grade.correct_count,
+                grade.total_count,
+                grade.percentage(),
+                grade.elapsed_total_ms
+            ),
         );
     }
+    model.add_key_values(summary);
+
+    if let Some(grade) = &details.session.grade {
+        model.add_heading("Correction");
+        let mut answers = presentation::PresentationTable::new(["Résultat", "Question", "Réponse attendue"])
+            .with_status_columns([0]);
+        for answer in &grade.answers {
+            answers.add_row([
+                if answer.is_correct { "Correct" } else { "Incorrect" }.to_owned(),
+                answer.prompt.clone(),
+                answer.correct_option_ids.join(", "),
+            ]);
+        }
+        model.add_table(answers);
+    } else if details.session.state == nemo_app::QuizSessionState::InProgress {
+        model.add_paragraph(format!(
+            "Session en cours ; reprise avec `nemo quiz resume {}`.",
+            details.session.id.short_ref()
+        ));
+    }
+
+    emit_presentation(json, &model)
 }
 
-pub(crate) fn print_quiz_statistics(statistics: &nemo_app::QuizStatistics, include_sessions: bool) {
-    print!("{}", pretty::heading(&format!("Statistiques — {}", statistics.course_name)));
+
+pub(crate) fn emit_quiz_sessions(json: bool, sessions: &[nemo_app::QuizSession]) -> Result<()> {
+    let mut model = presentation_from_data("Sessions de quiz", sessions)?;
+    if sessions.is_empty() {
+        model.add_paragraph("Aucune session de quiz enregistrée.");
+        return emit_presentation(json, &model);
+    }
+
+    let completed = sessions
+        .iter()
+        .filter(|session| session.state == nemo_app::QuizSessionState::Completed)
+        .count();
+    let in_progress = sessions
+        .iter()
+        .filter(|session| session.state == nemo_app::QuizSessionState::InProgress)
+        .count();
+    let abandoned = sessions
+        .iter()
+        .filter(|session| session.state == nemo_app::QuizSessionState::Abandoned)
+        .count();
+    let mut summary = presentation::KeyValueGroup::with_title("Historique");
+    summary
+        .add("Total", sessions.len().to_string())
+        .add("Terminées", completed.to_string())
+        .add("En cours", in_progress.to_string())
+        .add("Abandonnées", abandoned.to_string());
+    model.add_key_values(summary);
+
+    let mut table = presentation::PresentationTable::new([
+        "Réf.",
+        "État",
+        "Résultat",
+        "Démarrée le",
+        "Terminée le",
+    ])
+    .with_status_columns([1]);
+    for session in sessions {
+        let score = session.grade.as_ref().map_or_else(
+            || "pas encore terminée".to_owned(),
+            |grade| {
+                format!(
+                    "{} / {} · {:.2}%",
+                    grade.correct_count,
+                    grade.total_count,
+                    grade.percentage()
+                )
+            },
+        );
+        table.add_row([
+            session.id.short_ref(),
+            session.state.as_str().to_owned(),
+            score,
+            session.started_at.to_rfc3339(),
+            session
+                .finished_at
+                .as_ref()
+                .map_or_else(|| "—".to_owned(), |value| value.to_rfc3339()),
+        ]);
+    }
+    model.add_table(table);
+    emit_presentation(json, &model)
+}
+
+pub(crate) fn emit_quiz_statistics(
+    json: bool,
+    statistics: &nemo_app::QuizStatistics,
+    include_sessions: bool,
+) -> Result<()> {
+    let mut model = presentation_from_data(
+        format!("Statistiques — {}", statistics.course_name),
+        statistics,
+    )?;
     let total_attempts = statistics.history.questions.iter().map(|item| item.attempts).sum::<u32>();
-    let total_correct =
-        statistics.history.questions.iter().map(|item| item.correct_answers).sum::<u32>();
+    let total_correct = statistics
+        .history
+        .questions
+        .iter()
+        .map(|item| item.correct_answers)
+        .sum::<u32>();
+    let mut summary = presentation::KeyValueGroup::with_title("Résultat global");
     if total_attempts == 0 {
-        println!(
-            "{}",
-            pretty::status_label("Aucune tentative terminée n'est encore comptabilisée.")
-        );
+        model.add_paragraph("Aucune tentative terminée n'est encore comptabilisée.");
     } else {
-        print!(
-            "{}",
-            pretty::label_value(
-                "Réponses correctes",
-                &format!(
-                    "{total_correct}/{total_attempts} · {:.2}%",
-                    f64::from(total_correct) * 100.0 / f64::from(total_attempts)
-                ),
-            )
+        summary.add(
+            "Réponses correctes",
+            format!(
+                "{total_correct}/{total_attempts} · {:.2}%",
+                f64::from(total_correct) * 100.0 / f64::from(total_attempts)
+            ),
         );
+        model.add_key_values(summary);
     }
-    println!("\nPar notion");
-    if statistics.history.topics.is_empty() {
-        println!("  Aucune donnée thématique.");
-    }
+
+    model.add_heading("Par notion");
     let mut topic_performances = statistics.history.topics.iter().collect::<Vec<_>>();
     topic_performances.sort_by_key(|item| item.accuracy_basis_points().unwrap_or(u16::MAX));
-    let topic_rows = topic_performances
-        .iter()
-        .map(|performance| {
+    if topic_performances.is_empty() {
+        model.add_paragraph("Aucune donnée thématique.");
+    } else {
+        let mut table = presentation::PresentationTable::new([
+            "Notion",
+            "Bonnes / tentatives",
+            "Exactitude",
+        ]);
+        for performance in topic_performances {
             let name = statistics
                 .topics
                 .iter()
@@ -221,35 +296,32 @@ pub(crate) fn print_quiz_statistics(statistics: &nemo_app::QuizStatistics, inclu
                 || "—".to_owned(),
                 |value| format!("{:.2}%", f64::from(value) / 100.0),
             );
-            vec![
+            table.add_row([
                 name,
                 format!("{}/{}", performance.correct_answers, performance.attempts),
                 accuracy,
-            ]
-        })
-        .collect::<Vec<_>>();
-    if !topic_rows.is_empty() {
-        print!(
-            "{}",
-            pretty::render_table(
-                &["Notion", "Bonnes / tentatives", "Exactitude"],
-                &topic_rows,
-                &[]
-            )
-        );
+            ]);
+        }
+        model.add_table(table);
     }
 
-    println!("\nPar question (versions distinctes)");
+    model.add_heading("Par question (versions distinctes)");
     let mut question_performances = statistics.history.questions.iter().collect::<Vec<_>>();
     question_performances.sort_by_key(|item| item.accuracy_basis_points().unwrap_or(u16::MAX));
-    let question_rows = question_performances
-        .iter()
-        .map(|question| {
+    if question_performances.is_empty() {
+        model.add_paragraph("Aucune question comptabilisée.");
+    } else {
+        let mut table = presentation::PresentationTable::new([
+            "Question",
+            "Bonnes / tentatives",
+            "Exactitude",
+        ]);
+        for question in question_performances {
             let accuracy = question.accuracy_basis_points().map_or_else(
                 || "—".to_owned(),
                 |value| format!("{:.2}%", f64::from(value) / 100.0),
             );
-            vec![
+            table.add_row([
                 format!(
                     "{} · v{}",
                     question.question_id.short_ref(),
@@ -257,27 +329,19 @@ pub(crate) fn print_quiz_statistics(statistics: &nemo_app::QuizStatistics, inclu
                 ),
                 format!("{}/{}", question.correct_answers, question.attempts),
                 accuracy,
-            ]
-        })
-        .collect::<Vec<_>>();
-    if question_rows.is_empty() {
-        println!("  Aucune question comptabilisée.");
-    } else {
-        print!(
-            "{}",
-            pretty::render_table(
-                &["Question", "Bonnes / tentatives", "Exactitude"],
-                &question_rows,
-                &[]
-            )
-        );
+            ]);
+        }
+        model.add_table(table);
     }
+
     if include_sessions {
-        println!("\nSessions");
-        let session_rows = statistics
-            .sessions
-            .iter()
-            .map(|session| {
+        model.add_heading("Sessions");
+        if statistics.sessions.is_empty() {
+            model.add_paragraph("Aucune session.");
+        } else {
+            let mut table = presentation::PresentationTable::new(["Session", "État", "Résultat"])
+                .with_status_columns([1]);
+            for session in &statistics.sessions {
                 let score = session.grade.as_ref().map_or_else(
                     || "—".to_owned(),
                     |grade| {
@@ -289,18 +353,17 @@ pub(crate) fn print_quiz_statistics(statistics: &nemo_app::QuizStatistics, inclu
                         )
                     },
                 );
-                vec![session.id.short_ref(), session.state.as_str().to_owned(), score]
-            })
-            .collect::<Vec<_>>();
-        if session_rows.is_empty() {
-            println!("  Aucune session.");
-        } else {
-            print!(
-                "{}",
-                pretty::render_table(&["Session", "État", "Résultat"], &session_rows, &[1])
-            );
+                table.add_row([
+                    session.id.short_ref(),
+                    session.state.as_str().to_owned(),
+                    score,
+                ]);
+            }
+            model.add_table(table);
         }
     }
+
+    emit_presentation(json, &model)
 }
 
 pub(crate) fn write_anki_export(path: &Path, cards: &[nemo_app::AnkiExportCard]) -> Result<()> {

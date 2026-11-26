@@ -110,6 +110,14 @@ impl NemoApp {
         })
     }
 
+    /// Cas d'usage typé de consultation du catalogue exportable d'une séance.
+    pub fn load_digest_export_catalog_use_case(
+        &self,
+        input: &crate::LoadDigestExportCatalogInput,
+    ) -> Result<ApplicationResult<DigestExportCatalog>, AppError> {
+        self.load_digest_export_catalog(&input.session_reference).map(ApplicationResult::ok)
+    }
+
     /// Construit le catalogue PDF depuis le dernier run réussi d'une séance.
     pub fn load_digest_export_catalog(
         &self,
@@ -126,6 +134,15 @@ impl NemoApp {
             review_revision: review.review_revision,
             catalog: ElementCatalog::from_reviewed_items(&reviewed_items),
         })
+    }
+
+    /// Cas d'usage typé de construction du document Digest approuvé.
+    pub fn build_digest_export_document_use_case(
+        &self,
+        input: &crate::BuildDigestExportDocumentInput,
+    ) -> Result<ApplicationResult<nemo_export::ApprovedDigestDocument>, AppError> {
+        self.build_digest_export_document(&input.session_reference, &input.options)
+            .map(ApplicationResult::ok)
     }
 
     /// Construit le modèle normalisé du dernier run réussi d'une séance.
@@ -399,6 +416,14 @@ impl NemoApp {
 
     /// Exporte uniquement les éléments explicitement approuvés en une note versionnée.
     /// Un fichier préexistant n'est jamais remplacé, même si le contenu est identique.
+    /// Cas d'usage typé d'adoption des notes approuvées d'un run.
+    pub fn adopt_digest_notes_use_case(
+        &self,
+        input: &crate::AdoptDigestNotesInput,
+    ) -> Result<ApplicationResult<DigestNotesAdoptionOutcome>, AppError> {
+        self.adopt_digest_notes(&input.run_reference).map(ApplicationResult::ok)
+    }
+
     pub fn adopt_digest_notes(
         &self,
         run_reference: &str,

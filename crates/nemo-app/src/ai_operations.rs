@@ -139,6 +139,64 @@ impl AiOperationStore {
         self.operation_dir(operation_id).join("operation.json")
     }
 
+    fn validate_operation_id(operation_id: &str) -> Result<(), AppError> {
+        let parsed = Uuid::parse_str(operation_id).map_err(|_| {
+            nemo_core::CoreError::Conflict(
+                "identifiant d'opération IA invalide".to_owned(),
+            )
+        })?;
+        if parsed.to_string() != operation_id {
+            return Err(nemo_core::CoreError::Conflict(
+                "identifiant d'opération IA invalide".to_owned(),
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    fn ensure_real_directory_if_present(
+        path: &Path,
+        label: &str,
+    ) -> Result<(), AppError> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                Err(nemo_core::CoreError::Conflict(format!(
+                    "{label} doit être un répertoire réel"
+                ))
+                .into())
+            }
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(nemo_core::CoreError::Persistence(format!(
+                "inspection de {label}: {error}"
+            ))
+            .into()),
+        }
+    }
+
+    fn ensure_operation_storage_is_safe(&self, operation_id: &str) -> Result<(), AppError> {
+        Self::validate_operation_id(operation_id)?;
+        let root = self.operations_root();
+        let operation_dir = self.operation_dir(operation_id);
+        Self::ensure_real_directory_if_present(&root, "le dossier des opérations IA")?;
+        Self::ensure_real_directory_if_present(&operation_dir, "le dossier de l'opération IA")?;
+        let record_path = self.record_path(operation_id);
+        match fs::symlink_metadata(&record_path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                Err(nemo_core::CoreError::Conflict(
+                    "le manifeste de l'opération IA doit être un fichier régulier".to_owned(),
+                )
+                .into())
+            }
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(nemo_core::CoreError::Persistence(format!(
+                "inspection du manifeste d'opération IA: {error}"
+            ))
+            .into()),
+        }
+    }
+
     fn write_json<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), AppError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| {
@@ -153,12 +211,30 @@ impl AiOperationStore {
                 "sérialisation opération IA: {error}"
             ))
         })?;
-        fs::write(path, bytes).map_err(|error| {
-            nemo_core::CoreError::Persistence(format!(
-                "écriture opération IA {}: {error}",
+        let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("artifact.json");
+        let temporary_path = path.with_file_name(format!(
+            ".{file_name}.{}.tmp",
+            Uuid::now_v7()
+        ));
+        let write_result = (|| -> std::io::Result<()> {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary_path)?;
+            std::io::Write::write_all(&mut file, &bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&temporary_path, path)?;
+            Ok(())
+        })();
+        if let Err(error) = write_result {
+            let _remove_temporary = fs::remove_file(&temporary_path);
+            return Err(nemo_core::CoreError::Persistence(format!(
+                "écriture atomique opération IA {}: {error}",
                 path.display()
             ))
-        })?;
+            .into());
+        }
         Ok(())
     }
 
@@ -170,6 +246,7 @@ impl AiOperationStore {
         model: Option<&str>,
     ) -> Result<AiOperationRecord, AppError> {
         let operation_id = Uuid::now_v7().to_string();
+        self.ensure_operation_storage_is_safe(&operation_id)?;
         let now = Utc::now();
         let record = AiOperationRecord {
             schema_version: AI_OPERATION_SCHEMA_VERSION,
@@ -299,6 +376,7 @@ impl AiOperationStore {
     }
 
     fn load(&self, operation_id: &str) -> Result<AiOperationRecord, AppError> {
+        self.ensure_operation_storage_is_safe(operation_id)?;
         let path = self.record_path(operation_id);
         let bytes = fs::read(&path).map_err(|error| {
             nemo_core::CoreError::NotFound {
@@ -312,6 +390,12 @@ impl AiOperationStore {
                     "lecture opération IA {operation_id}: {error}"
                 ))
             })?;
+        if record.operation_id != operation_id {
+            return Err(nemo_core::CoreError::Persistence(
+                "l'identifiant du manifeste ne correspond pas à son dossier".to_owned(),
+            )
+            .into());
+        }
         if record.schema_version > AI_OPERATION_SCHEMA_VERSION {
             return Err(nemo_core::CoreError::Persistence(format!(
                 "version de schéma {} non prise en charge pour l'opération IA {operation_id}",
@@ -511,17 +595,89 @@ fn read_optional_json(path: Option<&str>, vault: &Path) -> Result<Option<Value>,
     let Some(path) = path else {
         return Ok(None);
     };
-    let absolute = vault.join(path);
-    if !absolute.is_file() {
-        return Ok(None);
+
+    let relative = Path::new(path);
+    if relative.is_absolute() || path.contains('\\') {
+        return Err(nemo_core::CoreError::Conflict(
+            "chemin d'artefact d'opération IA invalide".to_owned(),
+        )
+        .into());
     }
-    let bytes = fs::read(&absolute).map_err(|error| {
-        nemo_core::CoreError::Persistence(format!("lecture JSON {}: {error}", absolute.display()))
+    let components = relative.components().collect::<Vec<_>>();
+    if components.len() < 2
+        || !matches!(components.first(), Some(std::path::Component::Normal(root)) if root.to_str() == Some("operations"))
+        || components.iter().any(|component| {
+            !matches!(component, std::path::Component::Normal(_))
+        })
+    {
+        return Err(nemo_core::CoreError::Conflict(
+            "chemin d'artefact d'opération IA hors du répertoire autorisé".to_owned(),
+        )
+        .into());
+    }
+
+    let mut absolute = vault.to_path_buf();
+    for (index, component) in components.iter().enumerate() {
+        let part = match component {
+            std::path::Component::Normal(part) => part,
+            _ => {
+                return Err(nemo_core::CoreError::Conflict(
+                    "chemin d'artefact d'opération IA invalide".to_owned(),
+                )
+                .into());
+            }
+        };
+        absolute.push(part);
+        let metadata = match fs::symlink_metadata(&absolute) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(nemo_core::CoreError::Persistence(format!(
+                    "inspection d'un artefact d'opération IA: {error}"
+                ))
+                .into());
+            }
+        };
+        let is_last = index + 1 == components.len();
+        if metadata.file_type().is_symlink() {
+            return Err(nemo_core::CoreError::Conflict(
+                "les liens symboliques sont interdits dans les artefacts d'opération IA".to_owned(),
+            )
+            .into());
+        }
+        if is_last {
+            if !metadata.is_file() {
+                return Ok(None);
+            }
+        } else if !metadata.is_dir() {
+            return Err(nemo_core::CoreError::Conflict(
+                "un composant du chemin d'artefact n'est pas un répertoire".to_owned(),
+            )
+            .into());
+        }
+    }
+
+    let canonical_vault = fs::canonicalize(vault).map_err(|error| {
+        nemo_core::CoreError::Persistence(format!("résolution du vault: {error}"))
+    })?;
+    let canonical_artifact = fs::canonicalize(&absolute).map_err(|error| {
+        nemo_core::CoreError::Persistence(format!("résolution de l'artefact IA: {error}"))
+    })?;
+    if !canonical_artifact.starts_with(&canonical_vault) {
+        return Err(nemo_core::CoreError::Conflict(
+            "l'artefact d'opération IA sort du vault".to_owned(),
+        )
+        .into());
+    }
+
+    let bytes = fs::read(&canonical_artifact).map_err(|error| {
+        nemo_core::CoreError::Persistence(format!(
+            "lecture JSON d'un artefact d'opération IA: {error}"
+        ))
     })?;
     let value = serde_json::from_slice(&bytes).map_err(|error| {
         nemo_core::CoreError::Persistence(format!(
-            "lecture JSON {}: {error}",
-            absolute.display()
+            "désérialisation JSON d'un artefact d'opération IA: {error}"
         ))
     })?;
     Ok(Some(value))
@@ -733,6 +889,60 @@ mod tests {
         fs::write(store.record_path(&created.operation_id), b"{")?;
 
         assert!(store.list().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn operation_ids_cannot_escape_the_operations_directory() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let vault = vault(temp.path())?;
+        let store = AiOperationStore::open(&vault);
+
+        assert!(store.inspect("../outside").is_err());
+        assert!(store.inspect("/tmp/outside").is_err());
+        assert!(store.inspect("not-an-operation-id").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn inspection_rejects_artifact_paths_outside_the_vault() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let vault = vault(temp.path())?;
+        let store = AiOperationStore::open(&vault);
+        let created = store.create("questions", None, None, None)?;
+        let record_path = store.record_path(&created.operation_id);
+        let mut record: Value = serde_json::from_slice(&fs::read(&record_path)?)?;
+        record["raw_response_path"] = Value::String("../../outside.json".to_owned());
+        fs::write(&record_path, serde_json::to_vec_pretty(&record)?)?;
+
+        assert!(store.inspect(&created.operation_id).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inspection_rejects_symlinked_artifact_files() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir()?;
+        let vault = vault(temp.path())?;
+        let store = AiOperationStore::open(&vault);
+        let created = store.create("questions", None, None, None)?;
+        let operation_dir = store.operation_dir(&created.operation_id);
+        let target = temp.path().join("outside.json");
+        fs::write(&target, br#"{"secret":"outside"}"#)?;
+        let link = operation_dir.join("outside-link.json");
+        symlink(&target, &link)?;
+
+        let record_path = store.record_path(&created.operation_id);
+        let mut record: Value = serde_json::from_slice(&fs::read(&record_path)?)?;
+        record["raw_response_path"] = Value::String(format!(
+            "operations/{}/outside-link.json",
+            created.operation_id
+        ));
+        fs::write(&record_path, serde_json::to_vec_pretty(&record)?)?;
+
+        assert!(store.inspect(&created.operation_id).is_err());
         Ok(())
     }
 }

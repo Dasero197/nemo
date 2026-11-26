@@ -31,10 +31,18 @@ pub use digest::{
     execute_digest_reduce_unit, finalize_digest_fragments,
 };
 pub use error::AppError;
-pub use operations::run_with_events;
+pub use operations::{run_with_events, run_with_operation_events};
 pub use use_cases::{
+    // Cycle de vie académique et contexte
+    ArchiveCourseInput, ArchiveSessionInput, ArchiveYearInput, ClearCurrentContextInput,
+    CreateCourseInput, CreateSessionInput, CreateYearInput, CurrentContextInput,
+    RenameCourseInput, RenameSessionInput, RenameYearInput, ShowCourseDetailsInput, ShowCourseInput,
+    ShowYearInput,
+    TodayInput, UseReferenceInput, UseYearInput,
     // Listes / consultations
     ArchiveQuestionInput, CreateQuestionDraftInput, DecideTopicSuggestionInput,
+    ListMaterialsInput, ListQuestionVersionsInput, ListTopicRelationsInput, ShowMaterialInput,
+    ShowQuestionInput, ShowSessionInput,
     DigestReviewAction, DiffDigestRunsInput, EditDigestItemInput, ListCoursesInput,
     ListQuestionsInput, ListQuizSessionsInput, ListSessionsInput,
     ListTopicSuggestionsInput, ListTopicsInput, ListYearsInput, LoadDigestReviewInput,
@@ -44,13 +52,35 @@ pub use use_cases::{
     // Itérations de revue
     ChooseAllReviewItemsInput, ChooseReviewItemInput, CorrectReviewItemInput,
     ReopenReviewIterationInput, RespondReviewItemInput,
-    StartDigestReviewIterationInput, StartTopicSuggestionReviewInput,
+    CurrentReviewIterationInput, ListReviewIterationHistoryInput,
+    StartDigestReviewIterationInput, StartQuestionReviewIterationInput,
+    StartTopicSuggestionReviewInput,
     // Topics — mutations
     AttachTopicToMaterialInput, AttachTopicToSessionInput, CreateTopicInput,
     DetachTopicFromMaterialInput, DetachTopicFromSessionInput,
     MergeTopicsInput, RelateTopicsInput, RenameTopicInput,
     // Ressources — mutations
     LinkMaterialInput, RemoveMaterialInput, UnlinkMaterialInput,
+    // Ingestion, recherche, traitements et diagnostics
+    IngestAddInput, FindInput, RebuildSearchIndexInput, ExtractPdfInput,
+    ListProcessingJobsInput, ShowProcessingJobInput, RetryProcessingJobInput,
+    CancelProcessingJobInput, ListAiOperationsInput, ShowAiOperationInput,
+    RetryAiOperationInput, CorrectAiOperationInput, DoctorInput, PrepareDigestContextInput,
+    // Audio
+    ListAudioResourcesInput, ListAudioInputDevicesInput, ListAudioCaptureRecoveriesInput,
+    InspectAudioInput, NormalizeAudioInput, TranscribeAudioInput,
+    RunDigestInput, ResumeDigestRunInput, SuggestTopicsForSessionInput,
+    GenerateQuestionDraftsInput,
+    // Runs, diagnostics, rapprochements et exports
+    ListResumableDigestRunsInput, InspectDigestPlanInput, DigestRunDiagnosticsInput,
+    AdoptDigestNotesInput, CompareTopicFormulationsInput, CompareQuestionFormulationsInput,
+    QuizStatisticsInput, ExportAnkiCardsInput, LoadDigestExportCatalogInput,
+    BuildDigestExportDocumentInput,
+    ListBackupsInput, CreateBackupInput, VerifyBackupInput, VerifyBackupPathInput, RestoreBackupInput,
+    // Captures et corrections de transcription
+    DiscardAudioCaptureInput, RecoverAudioCaptureInput, ResolveTranscriptionForMaterialInput,
+    LoadTranscriptionEditDraftInput, SaveTranscriptionRevisionInput,
+    ResolveSessionForContextInput,
 };
 pub use nemo_core::{AudioInputConfiguration, AudioInputDevice};
 pub use nemo_domain::{

@@ -23,12 +23,37 @@ impl NemoApp {
         Ok(self.audio_capture_engine.list_input_devices()?)
     }
 
+    /// Cas d'usage typé de découverte des périphériques audio.
+    pub fn list_audio_input_devices_use_case(
+        &self,
+        _input: &crate::ListAudioInputDevicesInput,
+    ) -> Result<ApplicationResult<Vec<AudioInputDevice>>, AppError> {
+        self.list_audio_input_devices().map(ApplicationResult::ok)
+    }
+
     /// Prépare un job/run et démarre une capture liée à une séance explicite.
     pub fn begin_audio_capture(
         &self,
         session_reference: &str,
         source_kind: &str,
         device_id: Option<&str>,
+    ) -> Result<(AudioCaptureStarted, ActiveAudioCapture), AppError> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.begin_audio_capture_with_progress(
+            session_reference,
+            source_kind,
+            device_id,
+            &mut no_progress,
+        )
+    }
+
+    /// Démarre une capture et publie le run persistant sur le canal commun de progression.
+    pub fn begin_audio_capture_with_progress(
+        &self,
+        session_reference: &str,
+        source_kind: &str,
+        device_id: Option<&str>,
+        progress: &mut ProgressCallback<'_>,
     ) -> Result<(AudioCaptureStarted, ActiveAudioCapture), AppError> {
         let source_kind = SourceKind::from_str(source_kind.trim())?;
         let session = self.resolve_session(session_reference)?;
@@ -106,6 +131,7 @@ impl NemoApp {
             Some("1".to_owned()),
         )?;
         let run = self.start_processing_attempt(&job_reference, metadata)?;
+        super::processing::report_processing_run_started(&run, progress);
 
         let manifest = AudioCaptureManifest {
             schema_version: 1,
@@ -825,6 +851,15 @@ impl NemoApp {
 
     /// Importe explicitement une capture partial/ready après inspection et validation.
     /// Le run d'origine n'est jamais réécrit : un run encore actif est interrompu lors de la découverte.
+    /// Cas d'usage typé de découverte des captures à récupérer.
+    pub fn list_audio_capture_recoveries_use_case(
+        &self,
+        input: &crate::ListAudioCaptureRecoveriesInput,
+    ) -> Result<ApplicationResult<AudioCaptureRecoveryReport>, AppError> {
+        self.list_audio_capture_recoveries(input.session_reference.as_deref())
+            .map(ApplicationResult::ok)
+    }
+
     pub fn recover_audio_capture(
         &self,
         capture_id: &str,
@@ -1067,4 +1102,25 @@ impl NemoApp {
         self.vault.write_atomic(&manifest.manifest_path, &bytes)?;
         Ok(())
     }
+
+    /// Cas d'usage typé de suppression du staging d'une capture.
+    pub fn discard_audio_capture_use_case(
+        &self,
+        input: &crate::DiscardAudioCaptureInput,
+    ) -> Result<ApplicationResult<bool>, AppError> {
+        self.discard_audio_capture(&input.capture_id).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de récupération et d'import d'une capture.
+    pub fn recover_audio_capture_use_case(
+        &self,
+        input: &crate::RecoverAudioCaptureInput,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<AudioCaptureRecoveryOutcome>, AppError> {
+        progress(ExecutionProgress::activity("Inspection de la capture à récupérer"));
+        let outcome = self.recover_audio_capture(&input.capture_id)?;
+        progress(ExecutionProgress::percentage(100, "Capture récupérée et importée"));
+        Ok(ApplicationResult::ok(outcome))
+    }
+
 }

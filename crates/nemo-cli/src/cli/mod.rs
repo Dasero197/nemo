@@ -7,11 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command as ProcessCommand, ExitCode, Stdio},
     str::FromStr,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::mpsc,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -20,18 +16,48 @@ use anyhow::{Context, Result, bail};
 use chrono::{NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use nemo_app::{
-    ArchiveQuestionInput, BackupOptions, CreateQuestionDraftInput, DecideTopicSuggestionInput,
+    AbandonQuizInput, AnswerQuizInput, ArchiveCourseInput, ArchiveQuestionInput, ArchiveSessionInput,
+    ArchiveYearInput, AttachTopicToMaterialInput,
+    AttachTopicToSessionInput, ListBackupsInput, CreateBackupInput, VerifyBackupInput, VerifyBackupPathInput, RestoreBackupInput,
+    ClearCurrentContextInput, CreateCourseInput,
+    CreateQuestionDraftInput, CreateSessionInput, CreateTopicInput, CreateYearInput,
+    CurrentContextInput,
+    ChooseAllReviewItemsInput, ChooseReviewItemInput, CorrectReviewItemInput,
+    CurrentReviewIterationInput, DecideTopicSuggestionInput, DetachTopicFromMaterialInput,
+    DetachTopicFromSessionInput,
     DigestDetailLevel, DigestReviewAction, EditDigestItemInput, JobState, ListCoursesInput,
-    ListQuestionsInput, ListQuizSessionsInput, ListSessionsInput, ListTopicSuggestionsInput,
-    ListTopicsInput, ListYearsInput, LoadDigestReviewInput, ReviewDigestItemInput,
-    ReviseQuestionInput, TopicSuggestionDecision, DiffDigestRunsInput,
+    ListMaterialsInput, ListQuestionVersionsInput, ListQuestionsInput, ListQuizSessionsInput,
+    IngestAddInput, FindInput, RebuildSearchIndexInput, ExtractPdfInput,
+    ListProcessingJobsInput, ShowProcessingJobInput, RetryProcessingJobInput,
+    CancelProcessingJobInput, ListAiOperationsInput, ShowAiOperationInput,
+    RetryAiOperationInput, CorrectAiOperationInput, DoctorInput, PrepareDigestContextInput,
+    ListAudioResourcesInput, ListAudioInputDevicesInput, ListAudioCaptureRecoveriesInput,
+    RunDigestInput, ResumeDigestRunInput, SuggestTopicsForSessionInput,
+    GenerateQuestionDraftsInput, InspectAudioInput, NormalizeAudioInput, TranscribeAudioInput,
+    ListResumableDigestRunsInput, InspectDigestPlanInput, DigestRunDiagnosticsInput,
+    AdoptDigestNotesInput, CompareTopicFormulationsInput, CompareQuestionFormulationsInput,
+    QuizStatisticsInput, ExportAnkiCardsInput, LoadDigestExportCatalogInput,
+    BuildDigestExportDocumentInput, DiscardAudioCaptureInput, RecoverAudioCaptureInput,
+    ResolveTranscriptionForMaterialInput, LoadTranscriptionEditDraftInput,
+    SaveTranscriptionRevisionInput, ResolveSessionForContextInput,
+    ListSessionsInput, ListTopicRelationsInput, ListTopicSuggestionsInput,
+    ListTopicsInput, ListYearsInput, LoadDigestReviewInput, RenameCourseInput, RenameSessionInput,
+    RenameYearInput, ReviewDigestItemInput, ShowCourseDetailsInput, ShowCourseInput, ShowYearInput,
+    TodayInput,
+    LinkMaterialInput, MergeTopicsInput, RemoveMaterialInput, RenameTopicInput,
+    RelateTopicsInput, ReviseQuestionInput, TopicSuggestionDecision, UnlinkMaterialInput,
+    DiffDigestRunsInput, FinishQuizInput, ListReviewIterationHistoryInput,
+    ReopenReviewIterationInput, RespondReviewItemInput, ShowQuizSessionInput, StartDigestReviewIterationInput,
+    StartQuestionReviewIterationInput, StartQuizInput, StartTopicSuggestionReviewInput,
+    ShowMaterialInput, ShowQuestionInput, ShowSessionInput, UseReferenceInput, UseYearInput,
     MAX_FORCED_DIGEST_JOB_ATTEMPTS, NemoApp, QuestionEvidence, QuestionOption, QuestionPayload,
-    QuestionState, QuestionType, QuizAnswer, TopicSuggestionState, TranscriptionOutcome,
+    QuestionState, QuestionType, TopicSuggestionState, TranscriptionOutcome,
     short_ref_from_str,
 };
 use nemo_core::{
-    AudioEnhancementPreset, AudioNormalizationOptions, ExecutionProgress, SelectedReference,
-    TranscriptionOptions,
+    AudioEnhancementPreset, AudioNormalizationOptions, ExecutionProgress, KeyValueGroup,
+    OperationEvent, OperationEventKind, PresentationBadge, PresentationList, PresentationModel,
+    PresentationTable, SelectedReference, TranscriptionOptions,
 };
 use nemo_domain::{MediaKind, TopicId};
 use nemo_export::{
@@ -46,7 +72,6 @@ use nemo_llm::{
     inspect_provider_credential, store_provider_credential,
 };
 use serde::{Deserialize, Serialize};
-use tracing_subscriber::EnvFilter;
 
 #[path = "../discovery.rs"]
 mod discovery;
@@ -55,10 +80,12 @@ mod configuration;
 mod dispatch;
 mod handlers;
 mod interactions;
+pub(crate) mod output;
+mod logging;
 mod support;
 
-use crate::{history, pdf_export, pretty};
-use discovery::{discover_cli_tree, print_discovery_pretty};
+use crate::{history, pdf_export, presentation};
+use discovery::{discover_cli_tree, discovery_presentation_model};
 
 pub(crate) use commands::*;
 pub(crate) use configuration::*;

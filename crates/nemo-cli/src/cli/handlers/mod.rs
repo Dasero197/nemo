@@ -9,6 +9,7 @@ mod open;
 mod pdf;
 mod questions;
 mod quiz;
+mod record;
 mod review;
 
 pub(crate) use audio::*;
@@ -20,4 +21,5 @@ pub(crate) use open::*;
 pub(crate) use pdf::*;
 pub(crate) use questions::*;
 pub(crate) use quiz::*;
+pub(crate) use record::*;
 pub(crate) use review::*;

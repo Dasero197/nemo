@@ -1,323 +1,198 @@
 use super::*;
 
-pub(crate) fn print_review_iteration_history(iterations: &[nemo_app::ReviewIteration]) {
+pub(crate) fn emit_review_iteration_history(
+    json: bool,
+    iterations: &[nemo_app::ReviewIteration],
+) -> Result<()> {
+    let mut model = presentation_from_data("Historique des revues", iterations)?;
     if iterations.is_empty() {
-        println!("{}", pretty::status_label("Aucune itération enregistrée."));
-        return;
+        model.add_paragraph("Aucune itération enregistrée.");
+        return emit_presentation(json, &model);
     }
-    print!("{}", pretty::heading("Historique des revues"));
-    let rows = iterations
-        .iter()
-        .map(|iteration| {
-            vec![
-                iteration.id.short_ref(),
-                iteration.kind.to_string(),
-                iteration.state.to_string(),
-                format!("{}/{}", iteration.decided_count(), iteration.items.len()),
-                iteration.title.clone(),
-            ]
-        })
-        .collect::<Vec<_>>();
-    print!(
-        "{}",
-        pretty::render_table(&["Réf.", "Type", "État", "Décisions", "Titre"], &rows, &[2],)
-    );
+
+    let mut table = presentation::PresentationTable::new([
+        "Réf.",
+        "Type",
+        "État",
+        "Décisions",
+        "Titre",
+    ])
+    .with_status_columns([2]);
     for iteration in iterations {
-        if iteration.items.iter().any(|item| item.selected_option.is_some()) {
-            println!("\nDécisions — {}", iteration.id.short_ref());
-        }
-        for item in &iteration.items {
-            if let Some(option) = item.selected_option.as_deref() {
-                print!("    {} → {}", item.title, option);
-                if let Some(payload) = item.selection_payload.as_ref() {
-                    if let Some(text) = payload.get("text").and_then(serde_json::Value::as_str) {
-                        print!(" · Avis : {text}");
-                    }
-                    if let Some(reason) = payload.get("reason").and_then(serde_json::Value::as_str)
-                    {
-                        print!(" · Motif : {reason}");
-                    }
-                    if let Some(content) =
-                        payload.get("content").and_then(serde_json::Value::as_str)
-                    {
-                        print!(" · Correction : {content}");
-                    }
-                    if let Some(latex) = payload.get("latex").and_then(serde_json::Value::as_str) {
-                        print!(" · LaTeX : {latex}");
-                    }
-                    if let Some(explanation) =
-                        payload.get("explanation").and_then(serde_json::Value::as_str)
-                    {
-                        print!(" · Explication : {explanation}");
-                    }
-                }
-                println!();
-            }
-        }
+        table.add_row([
+            iteration.id.short_ref(),
+            iteration.kind.clone(),
+            iteration.state.to_string(),
+            format!("{}/{}", iteration.decided_count(), iteration.items.len()),
+            iteration.title.clone(),
+        ]);
     }
-}
+    model.add_table(table);
 
-pub(crate) fn print_review_item_details(details: &serde_json::Value) {
-    let Some(object) = details.as_object() else {
-        return;
-    };
-    for (key, label) in [
-        ("question_type", "Type de question"),
-        ("prompt", "Question"),
-        ("suggested_label", "Notion proposée"),
-        ("reason", "Justification proposée"),
-        ("content", "Contenu proposé"),
-        ("latex", "Formule LaTeX"),
-        ("explanation", "Explication"),
-        ("review_state", "État actuel"),
-        ("review_reason", "Motif actuel"),
-    ] {
-        if let Some(value) = object.get(key).and_then(serde_json::Value::as_str) {
-            println!("  {label} : {value}");
-        }
-    }
-    if let Some(version_no) = object.get("version_no").and_then(serde_json::Value::as_u64) {
-        println!("  Version : v{version_no}");
-    }
-    if let Some(options) = object.get("options").and_then(serde_json::Value::as_array) {
-        println!("  Choix proposés :");
-        for option in options {
-            let Some(option) = option.as_object() else {
-                continue;
-            };
-            let key = option.get("key").and_then(serde_json::Value::as_str).unwrap_or("?");
-            let text =
-                option.get("text").and_then(serde_json::Value::as_str).unwrap_or("(texte absent)");
-            let correctness =
-                if option.get("is_correct").and_then(serde_json::Value::as_bool).unwrap_or(false) {
-                    " · bonne réponse"
-                } else {
-                    ""
-                };
-            println!("    [{key}] {text}{correctness}");
-        }
-    }
-    if let Some(correct_option_ids) =
-        object.get("correct_option_ids").and_then(serde_json::Value::as_array)
-    {
-        let values =
-            correct_option_ids.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>();
-        if !values.is_empty() {
-            println!("  Clé attendue : {}", values.join(", "));
-        }
-    }
-    if let Some(confidence) = object.get("confidence").and_then(serde_json::Value::as_f64) {
-        println!("  Confiance indicative : {:.0} %", confidence * 100.0);
-    }
-    if let Some(topic_id) = object.get("suggested_topic_id").and_then(serde_json::Value::as_str) {
-        let reference = short_ref_from_str(topic_id).unwrap_or_else(|| topic_id.to_owned());
-        println!("  Notion canonique cible : {reference}");
-    }
-    if let Some(topic_ids) = object
-        .get("topic_ids")
-        .and_then(serde_json::Value::as_array)
-        .filter(|values| !values.is_empty())
-    {
-        let references = topic_ids
+    for iteration in iterations {
+        let decisions = iteration
+            .items
             .iter()
-            .filter_map(serde_json::Value::as_str)
-            .map(|value| short_ref_from_str(value).unwrap_or_else(|| value.to_owned()))
-            .collect::<Vec<_>>()
-            .join(", ");
-        println!("  Notions liées : {references}");
-    }
-    if let Some(evidence_items) = object
-        .get("evidence")
-        .and_then(serde_json::Value::as_array)
-        .filter(|values| !values.is_empty())
-    {
-        println!("  Preuves :");
-        for (index, evidence) in evidence_items.iter().enumerate() {
-            let Some(evidence) = evidence.as_object() else {
-                continue;
-            };
-            let resource = evidence
-                .get("resource_id")
-                .or_else(|| evidence.get("material_id"))
-                .and_then(serde_json::Value::as_str)
-                .map(|value| short_ref_from_str(value).unwrap_or_else(|| value.to_owned()))
-                .unwrap_or_else(|| "ressource inconnue".to_owned());
-            let mut location = Vec::new();
-            if let Some(page) = evidence.get("page_number").and_then(serde_json::Value::as_u64) {
-                location.push(format!("page {page}"));
-            }
-            if let Some(pages) = evidence.get("page_numbers").and_then(serde_json::Value::as_array)
-            {
-                let values = pages
-                    .iter()
-                    .filter_map(serde_json::Value::as_u64)
-                    .map(|page| page.to_string())
-                    .collect::<Vec<_>>();
-                if !values.is_empty() {
-                    location.push(format!("pages {}", values.join(", ")));
-                }
-            }
-            if let (Some(start), Some(end)) = (
-                evidence.get("start_ms").and_then(serde_json::Value::as_u64),
-                evidence.get("end_ms").and_then(serde_json::Value::as_u64),
-            ) {
-                location.push(format!(
-                    "{}–{}",
-                    format_transcript_timestamp(start, ','),
-                    format_transcript_timestamp(end, ',')
-                ));
-            }
-            let location = if location.is_empty() {
-                String::new()
-            } else {
-                format!(" · {}", location.join(" · "))
-            };
-            println!("    {}. {}{}", index + 1, resource, location);
-            if let Some(quote) =
-                evidence.get("quote_or_excerpt").and_then(serde_json::Value::as_str)
-            {
-                let excerpt = quote.chars().take(500).collect::<String>();
-                println!(
-                    "       «{}{}»",
-                    excerpt,
-                    if quote.chars().count() > 500 { "…" } else { "" }
-                );
-            }
+            .filter_map(|item| item.selected_option.as_deref().map(|option| (item, option)))
+            .collect::<Vec<_>>();
+        if decisions.is_empty() {
+            continue;
         }
+        model.add_heading(format!("Décisions — {}", iteration.id.short_ref()));
+        let mut table = presentation::PresentationTable::new(["Élément", "Choix", "Détails"]);
+        for (item, option) in decisions {
+            table.add_row([
+                item.title.clone(),
+                option.to_owned(),
+                review_selection_summary(item.selection_payload.as_ref()),
+            ]);
+        }
+        model.add_table(table);
     }
+
+    emit_presentation(json, &model)
 }
 
-pub(crate) fn print_review_iteration(iteration: &nemo_app::ReviewIteration) {
-    print!("{}", pretty::heading(&iteration.title));
-    print!(
-        "{}",
-        pretty::label_value(
-            "Itération",
-            &format!(
-                "{} · type {} · état {}",
-                iteration.id.short_ref(),
-                iteration.kind,
-                iteration.state
-            ),
-        )
-    );
-    print!(
-        "{}",
-        pretty::label_value(
+pub(crate) fn emit_review_iteration(json: bool, iteration: &nemo_app::ReviewIteration) -> Result<()> {
+    let mut model = presentation_from_data(iteration.title.clone(), iteration)?;
+    let mut summary = presentation::KeyValueGroup::with_title("Itération");
+    summary
+        .add("Référence", iteration.id.short_ref())
+        .add("Type", iteration.kind.clone())
+        .add("État", iteration.state.to_string())
+        .add(
             "Progression",
-            &format!(
+            format!(
                 "{}/{} choix · {} restant(s)",
                 iteration.decided_count(),
                 iteration.items.len(),
                 iteration.pending_count()
             ),
-        )
-    );
+        );
+    model.add_key_values(summary);
+
     if iteration.state == nemo_app::ReviewIterationState::AwaitingConfirmation {
-        println!();
-        print!("{}", pretty::heading("Récapitulatif des décisions"));
-        for (index, item) in iteration.items.iter().enumerate() {
-            let choice = item.selected_option.as_deref().unwrap_or("sans choix");
-            print!(
-                "{}",
-                pretty::label_value(
-                    &format!("{}. {} → {}", index + 1, item.title, choice),
-                    &item.summary,
-                )
-            );
+        model.add_heading("Récapitulatif des décisions");
+        let mut table = presentation::PresentationTable::new(["Élément", "Choix", "Résumé"]);
+        for item in &iteration.items {
+            table.add_row([
+                item.title.clone(),
+                item.selected_option.as_deref().unwrap_or("sans choix").to_owned(),
+                item.summary.clone(),
+            ]);
+        }
+        model.add_table(table);
+        for item in &iteration.items {
             if let Some(payload) = item.selection_payload.as_ref() {
-                if let Some(text) = payload.get("text").and_then(serde_json::Value::as_str) {
-                    print!("{}", pretty::label_value("Avis", text));
-                }
-                if let Some(reason) = payload.get("reason").and_then(serde_json::Value::as_str) {
-                    print!("{}", pretty::label_value("Motif", reason));
-                }
-                if let Some(content) = payload.get("content").and_then(serde_json::Value::as_str) {
-                    print!("{}", pretty::label_value("Correction", content));
-                }
-                if let Some(latex) = payload.get("latex").and_then(serde_json::Value::as_str) {
-                    print!("{}", pretty::label_value("LaTeX", latex));
-                }
-                if let Some(explanation) =
-                    payload.get("explanation").and_then(serde_json::Value::as_str)
-                {
-                    print!("{}", pretty::label_value("Explication", explanation));
-                }
+                add_review_selection_details(&mut model, &item.title, payload);
             }
         }
-        println!();
-        print!(
-            "{}",
-            pretty::label_value(
-                "Actions",
-                "`nemo iter confirm --yes` · `nemo iter revise` · `nemo iter all <option>` · `nemo iter pause` · `nemo iter history`",
-            )
+        model.add_paragraph(
+            "Actions : `nemo iter confirm --yes` · `nemo iter revise` · `nemo iter all <option>` · `nemo iter pause` · `nemo iter history`",
         );
-        return;
+        return emit_presentation(json, &model);
     }
+
     if let Some(item) = iteration.current_item() {
-        println!();
-        print!(
-            "{}",
-            pretty::heading(&format!(
-                "Élément {}/{} — {}",
-                iteration.cursor + 1,
-                iteration.items.len(),
-                item.title
-            ))
-        );
-        println!("{}", item.summary);
-        print_review_item_details(&item.details);
-        if let Some(selected) = item.selected_option.as_deref() {
-            print!(
-                "{}",
-                pretty::label_value(
-                    "Dernier choix",
-                    &format!("{selected} (Entrée pour le conserver)")
-                )
-            );
+        model.add_heading(format!(
+            "Élément {}/{} — {}",
+            iteration.cursor + 1,
+            iteration.items.len(),
+            item.title
+        ));
+        model.add_paragraph(item.summary.clone());
+        let details = presentation::presentation_model(&item.details);
+        for section in details.sections {
+            model.sections.push(section);
         }
+        if let Some(selected) = item.selected_option.as_deref() {
+            let mut selected_group = presentation::KeyValueGroup::new();
+            selected_group.add("Dernier choix", format!("{selected} (Entrée pour le conserver)"));
+            model.add_key_values(selected_group);
+        }
+        let mut options = presentation::PresentationTable::new([
+            "Clé",
+            "Choix",
+            "Recommandé",
+            "Description",
+        ]);
         for option in &item.options {
-            println!(
-                "  [{}] {}{} — {}",
-                option.key,
-                option.label,
-                if option.recommended { " · recommandé" } else { "" },
-                option.description.as_deref().unwrap_or("")
-            );
+            options.add_row([
+                option.key.clone(),
+                option.label.clone(),
+                if option.recommended { "oui" } else { "non" }.to_owned(),
+                option.description.clone().unwrap_or_default(),
+            ]);
+        }
+        model.add_table(options);
+    }
+
+    model.add_paragraph("Commandes : `nemo iter resume` · `nemo iter pause` · `nemo iter show`");
+    emit_presentation(json, &model)
+}
+
+fn emit_review_item_details(details: &serde_json::Value) -> Result<()> {
+    let model = presentation::presentation_model(details);
+    emit_presentation(false, &model)
+}
+
+fn review_selection_summary(payload: Option<&serde_json::Value>) -> String {
+    let Some(payload) = payload else {
+        return String::new();
+    };
+    ["text", "reason", "content", "latex", "explanation"]
+        .into_iter()
+        .filter_map(|key| payload.get(key).and_then(serde_json::Value::as_str))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn add_review_selection_details(
+    model: &mut presentation::PresentationModel,
+    title: &str,
+    payload: &serde_json::Value,
+) {
+    let mut group = presentation::KeyValueGroup::with_title(title);
+    for (key, label) in [
+        ("text", "Avis"),
+        ("reason", "Motif"),
+        ("content", "Correction"),
+        ("latex", "LaTeX"),
+        ("explanation", "Explication"),
+    ] {
+        if let Some(value) = payload.get(key).and_then(serde_json::Value::as_str) {
+            group.add(label, value);
         }
     }
-    println!();
-    print!(
-        "{}",
-        pretty::label_value(
-            "Commandes",
-            "`nemo iter resume` · `nemo iter pause` · `nemo iter show`",
-        )
-    );
+    if !group.pairs.is_empty() {
+        model.add_key_values(group);
+    }
 }
 
 pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
     loop {
-        let Some(iteration) = app.current_review_iteration()? else {
-            println!("Aucune itération ouverte.");
+        let Some(iteration) = app
+            .current_review_iteration_use_case(&CurrentReviewIterationInput {})?
+            .data
+        else {
+            crate::nemo_println!("Aucune itération ouverte.");
             return Ok(());
         };
         match iteration.state {
             nemo_app::ReviewIterationState::Suspended => {
-                let _iteration = app.resume_review_iteration()?;
+                let _iteration = app.resume_review_iteration_use_case()?.data;
             }
             nemo_app::ReviewIterationState::AwaitingConfirmation => {
-                print_review_iteration(&iteration);
-                println!(
+                emit_review_iteration(false, &iteration)?;
+                crate::nemo_println!(
                     "\nTout est correct ? [o] confirmer · [r] revoir les choix · [t] appliquer une action groupée · [s] suspendre · [x] annuler"
                 );
                 let answer = prompt_line("Récapitulatif > ")?.to_ascii_lowercase();
                 match answer.as_str() {
                     "o" | "oui" => {
                         if prompt_yes_no("Appliquer définitivement toutes les décisions ?")? {
-                            let completed = app.confirm_review_iteration()?;
-                            println!(
+                            let completed = app.confirm_review_iteration_use_case()?.data;
+                            crate::nemo_println!(
                                 "Revue confirmée : {} éléments traités.",
                                 completed.items.len()
                             );
@@ -325,7 +200,11 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                         }
                     }
                     "r" | "revoir" => {
-                        let _iteration = app.reopen_review_iteration(None)?;
+                        let _iteration = app
+                            .reopen_review_iteration_use_case(&ReopenReviewIterationInput {
+                                item_reference: None,
+                            })?
+                            .data;
                     }
                     "t" | "tout" => {
                         let bulk_key = if iteration
@@ -345,66 +224,70 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                                 "aucune action positive commune ; utilisez `nemo iter all <option>`"
                             );
                         };
-                        let _iteration = app.choose_all_review_iteration_items(bulk_key)?;
+                        let _iteration = app
+                            .choose_all_review_items_use_case(&ChooseAllReviewItemsInput {
+                                option_key: bulk_key.to_owned(),
+                            })?
+                            .data;
                     }
                     "s" | "suspendre" | "q" => {
-                        let paused = app.suspend_review_iteration()?;
-                        println!(
+                        let paused = app.suspend_review_iteration_use_case()?.data;
+                        crate::nemo_println!(
                             "Itération suspendue : {}. Reprise avec `nemo iter resume`.",
                             paused.id.short_ref()
                         );
                         return Ok(());
                     }
                     "x" | "annuler" => {
-                        let cancelled = app.cancel_review_iteration()?;
-                        println!("Itération annulée : {}.", cancelled.id.short_ref());
+                        let cancelled = app.cancel_review_iteration_use_case()?.data;
+                        crate::nemo_println!("Itération annulée : {}.", cancelled.id.short_ref());
                         return Ok(());
                     }
-                    _ => eprintln!("Choix invalide ; le récapitulatif est conservé."),
+                    _ => crate::nemo_eprintln!("Choix invalide ; le récapitulatif est conservé."),
                 }
             }
             nemo_app::ReviewIterationState::InProgress => {
                 let Some(item) = iteration.current_item() else {
                     anyhow::bail!("itération incohérente : curseur sans élément courant");
                 };
-                println!("\n{}", iteration.title);
-                println!(
+                crate::nemo_println!("\n{}", iteration.title);
+                crate::nemo_println!(
                     "Élément {}/{} — {}",
                     iteration.cursor + 1,
                     iteration.items.len(),
                     item.title
                 );
-                println!("{}", item.summary);
-                print_review_item_details(&item.details);
+                crate::nemo_println!("{}", item.summary);
+                emit_review_item_details(&item.details)?;
                 if let Some(selected) = item.selected_option.as_deref() {
-                    println!(
+                    crate::nemo_println!(
                         "Dernier choix : {selected} · Entrée conserve le choix et la réponse."
                     );
                 }
                 if let Some(payload) = item.selection_payload.as_ref() {
                     if let Some(text) = payload.get("text").and_then(serde_json::Value::as_str) {
-                        println!("Dernier avis : {text}");
+                        crate::nemo_println!("Dernier avis : {text}");
                     }
                     if let Some(reason) = payload.get("reason").and_then(serde_json::Value::as_str)
                     {
-                        println!("Dernier motif : {reason}");
+                        crate::nemo_println!("Dernier motif : {reason}");
                     }
                     if let Some(content) =
                         payload.get("content").and_then(serde_json::Value::as_str)
                     {
-                        println!("Dernier contenu corrigé : {content}");
+                        crate::nemo_println!("Dernier contenu corrigé : {content}");
                     }
                     if let Some(latex) = payload.get("latex").and_then(serde_json::Value::as_str) {
-                        println!("Dernier LaTeX corrigé : {latex}");
+                        crate::nemo_println!("Dernier LaTeX corrigé : {latex}");
                     }
                     if let Some(explanation) =
                         payload.get("explanation").and_then(serde_json::Value::as_str)
                     {
-                        println!("Dernière explication corrigée : {explanation}");
+                        crate::nemo_println!("Dernière explication corrigée : {explanation}");
                     }
                 }
                 for option in &item.options {
-                    println!(
+                    crate::nemo_println!(
                         "  [{}] {}{} — {}",
                         option.key,
                         option.label,
@@ -417,8 +300,8 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                     || answer.eq_ignore_ascii_case("pause")
                     || answer.eq_ignore_ascii_case("q")
                 {
-                    let paused = app.suspend_review_iteration()?;
-                    println!(
+                    let paused = app.suspend_review_iteration_use_case()?.data;
+                    crate::nemo_println!(
                         "Itération suspendue : {}. Reprise avec `nemo iter resume`.",
                         paused.id.short_ref()
                     );
@@ -505,11 +388,15 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                         _ => None,
                     }
                 };
-                app.choose_review_iteration_item(&item.item_ref, &selected, payload)?;
+                app.choose_review_item_use_case(&ChooseReviewItemInput {
+                    item_reference: item.item_ref.clone(),
+                    option_key: selected,
+                    payload,
+                })?;
             }
             nemo_app::ReviewIterationState::Completed
             | nemo_app::ReviewIterationState::Cancelled => {
-                println!("Cette itération est déjà terminée.");
+                crate::nemo_println!("Cette itération est déjà terminée.");
                 return Ok(());
             }
         }

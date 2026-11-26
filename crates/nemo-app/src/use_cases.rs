@@ -1,7 +1,12 @@
 //! Entrées stables des cas d'usage exposés aux différents adaptateurs.
 
-use nemo_domain::{QuestionPayload, QuestionState, TopicRelationKind, TopicSuggestionState};
+use std::path::PathBuf;
+
+use chrono::NaiveDate;
+use nemo_domain::{JobState, QuestionPayload, QuestionState, TopicRelationKind, TopicSuggestionState};
 use serde::{Deserialize, Serialize};
+
+use crate::DigestDetailLevel;
 
 /// Entrée du cas d'usage de liste des cours.
 ///
@@ -20,6 +25,128 @@ pub struct ListCoursesInput {
 #[serde(deny_unknown_fields)]
 pub struct ListYearsInput {}
 
+/// Entrée de création d'une année académique.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateYearInput {
+    pub label: String,
+    pub start_date: Option<NaiveDate>,
+    pub end_date: Option<NaiveDate>,
+    pub timezone: Option<String>,
+}
+
+/// Entrée d'activation d'une année académique.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UseYearInput {
+    pub year_reference: String,
+}
+
+/// Entrée de consultation d'une année académique.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShowYearInput {
+    pub year_reference: String,
+}
+
+/// Entrée de renommage d'une année académique.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameYearInput {
+    pub year_reference: String,
+    pub label: String,
+}
+
+/// Entrée d'archivage d'une année académique.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveYearInput {
+    pub year_reference: String,
+}
+
+/// Entrée de création d'un cours dans une année explicite ou active.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateCourseInput {
+    pub name: String,
+    pub year_reference: Option<String>,
+}
+
+/// Entrée de consultation détaillée d'un cours.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShowCourseDetailsInput {
+    pub course_reference: String,
+}
+
+/// Entrée de résolution d'un cours sans calcul des statistiques de séances.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShowCourseInput {
+    pub course_reference: String,
+}
+
+/// Entrée de renommage d'un cours.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameCourseInput {
+    pub course_reference: String,
+    pub name: String,
+}
+
+/// Entrée d'archivage d'un cours.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveCourseInput {
+    pub course_reference: String,
+}
+
+/// Entrée de création d'une séance dans le contexte explicite ou actif.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateSessionInput {
+    pub course_reference: Option<String>,
+    pub date: Option<NaiveDate>,
+    pub title: Option<String>,
+}
+
+/// Entrée de renommage d'une séance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameSessionInput {
+    pub session_reference: String,
+    pub title: String,
+}
+
+/// Entrée d'archivage d'une séance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveSessionInput {
+    pub session_reference: String,
+}
+
+/// Entrée de sélection d'un cours ou d'une séance dans le contexte courant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UseReferenceInput {
+    pub reference: String,
+}
+
+/// Entrée vide de lecture du contexte courant.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurrentContextInput {}
+
+/// Entrée vide d'effacement du contexte courant.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClearCurrentContextInput {}
+
+/// Entrée vide du résumé de la journée.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TodayInput {}
+
 /// Entrée du cas d'usage de liste des séances.
 ///
 /// Sans référence de cours, le cas d'usage conserve la règle historique : utiliser
@@ -30,10 +157,48 @@ pub struct ListSessionsInput {
     pub course_reference: Option<String>,
 }
 
+/// Entrée de consultation d'une séance par référence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShowSessionInput {
+    pub session_reference: String,
+}
+
+/// Entrée de résolution d'une séance explicite ou du contexte courant.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveSessionForContextInput {
+    pub session_reference: Option<String>,
+}
+
+/// Entrée de consultation des ressources globales, d'un cours ou d'une séance.
+/// Les deux filtres ne peuvent pas être fournis simultanément.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListMaterialsInput {
+    pub course_reference: Option<String>,
+    pub session_reference: Option<String>,
+}
+
+/// Entrée de consultation d'une ressource par référence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShowMaterialInput {
+    pub material_reference: String,
+}
+
 /// Entrée de consultation des notions canoniques d'un cours.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListTopicsInput {
+    pub course_reference: Option<String>,
+}
+
+/// Entrée de consultation des relations d'un topic.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListTopicRelationsInput {
+    pub topic_reference: String,
     pub course_reference: Option<String>,
 }
 
@@ -52,6 +217,22 @@ pub struct ListQuestionsInput {
     pub course_reference: Option<String>,
     pub state: Option<QuestionState>,
     pub limit: usize,
+}
+
+/// Entrée de consultation détaillée d'une question et de ses versions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShowQuestionInput {
+    pub question_reference: String,
+    pub course_reference: Option<String>,
+}
+
+/// Entrée de consultation de l'historique versionné d'une question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListQuestionVersionsInput {
+    pub question_reference: String,
+    pub course_reference: Option<String>,
 }
 
 /// Entrée de consultation de l'historique des sessions de quiz.
@@ -213,6 +394,25 @@ pub struct StartTopicSuggestionReviewInput {
     pub course_reference: Option<String>,
 }
 
+/// Entrée de démarrage d'une itération de revue pour les versions de questions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartQuestionReviewIterationInput {
+    pub course_reference: Option<String>,
+}
+
+/// Entrée de lecture de l'itération de revue actuellement ouverte.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurrentReviewIterationInput {}
+
+/// Entrée de consultation de l'historique des itérations de revue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListReviewIterationHistoryInput {
+    pub limit: usize,
+}
+
 /// Entrée de démarrage d'une itération de revue pour les éléments d'un Digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -366,25 +566,481 @@ pub struct RemoveMaterialInput {
     pub material_reference: String,
 }
 
+/// Entrée de génération initiale d'un Digest à partir d'un paquet préparé.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunDigestInput {
+    pub session_reference: String,
+    pub packet_reference: Option<String>,
+    pub detail_level: DigestDetailLevel,
+}
+
+/// Entrée de reprise d'un run Digest avec son niveau de détail explicite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeDigestRunInput {
+    pub run_reference: String,
+    pub force: bool,
+    pub detail_level: DigestDetailLevel,
+}
+
+/// Entrée de génération de suggestions de topics pour une séance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuggestTopicsForSessionInput {
+    pub session_reference: String,
+}
+
+/// Entrée de génération de questions candidates à partir d'un Digest revu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenerateQuestionDraftsInput {
+    pub run_reference: String,
+    pub topic_references: Vec<String>,
+    pub max_questions: usize,
+}
+
+// ─── Ingestion, recherche et traitements ─────────────────────────────────────
+
+/// Entrée d'import d'une ressource dans le vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IngestAddInput {
+    pub source_path: PathBuf,
+    pub source_kind: String,
+    pub course_reference: Option<String>,
+    pub session_reference: Option<String>,
+}
+
+/// Entrée de recherche dans les ressources indexées.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FindInput {
+    pub query: String,
+    pub limit: usize,
+}
+
+/// Entrée vide de reconstruction de l'index de recherche.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RebuildSearchIndexInput {}
+
+/// Entrée d'extraction PDF avec paramètres OCR explicites.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractPdfInput {
+    pub material_reference: String,
+    pub ocr: bool,
+    pub ocr_languages: String,
+}
+
+/// Entrée de consultation des jobs de traitement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListProcessingJobsInput {
+    pub state: Option<JobState>,
+    pub limit: usize,
+}
+
+/// Entrée de consultation détaillée d'un job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShowProcessingJobInput {
+    pub reference: String,
+}
+
+/// Entrée de relance d'un job échoué ou interrompu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetryProcessingJobInput {
+    pub reference: String,
+}
+
+/// Entrée d'annulation d'un job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CancelProcessingJobInput {
+    pub reference: String,
+}
+
+/// Entrée de consultation de la liste des opérations IA persistées.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListAiOperationsInput {}
+
+/// Entrée de consultation d'une opération IA.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShowAiOperationInput {
+    pub operation_id: String,
+}
+
+/// Entrée de reprise locale d'une opération IA sans nouvel appel fournisseur.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetryAiOperationInput {
+    pub operation_id: String,
+}
+
+/// Entrée de correction humaine d'une opération IA.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CorrectAiOperationInput {
+    pub operation_id: String,
+    pub correction: serde_json::Value,
+}
+
+/// Entrée de consultation du catalogue des sauvegardes locales.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListBackupsInput {}
+
+/// Entrée de création d'une sauvegarde cohérente du vault.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateBackupInput {
+    pub exclude_media: bool,
+}
+
+/// Entrée de vérification d'une sauvegarde locale par référence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyBackupInput {
+    pub reference: String,
+}
+
+/// Entrée de vérification d'une sauvegarde externe par chemin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyBackupPathInput {
+    pub path: PathBuf,
+}
+
+/// Entrée de prévalidation ou restauration d'une sauvegarde vers un nouveau dossier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreBackupInput {
+    pub backup_path: PathBuf,
+    pub destination: PathBuf,
+    pub dry_run: bool,
+}
+
+/// Entrée des diagnostics locaux du vault et de son environnement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoctorInput {
+    pub full: bool,
+}
+
+/// Entrée de préparation déterministe du contexte Digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrepareDigestContextInput {
+    pub session_reference: String,
+    pub ocr: bool,
+    pub ocr_languages: String,
+    pub excluded_material_references: Vec<String>,
+}
+
+// ─── Ressources audio ────────────────────────────────────────────────────────
+
+/// Entrée de liste des ressources audio avec filtres académiques optionnels.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListAudioResourcesInput {
+    pub session_reference: Option<String>,
+    pub course_reference: Option<String>,
+    pub year_reference: Option<String>,
+}
+
+/// Entrée vide de découverte des périphériques audio d'entrée.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListAudioInputDevicesInput {}
+
+/// Entrée de découverte des captures nécessitant une récupération.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListAudioCaptureRecoveriesInput {
+    pub session_reference: Option<String>,
+}
+
+/// Entrée d'inspection technique d'une ressource audio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InspectAudioInput {
+    pub material_reference: String,
+}
+
+/// Entrée de normalisation audio non destructive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NormalizeAudioInput {
+    pub material_reference: String,
+    pub options: nemo_core::AudioNormalizationOptions,
+}
+
+/// Entrée de transcription ASR. Le chemin du modèle est fourni par l'adaptateur hôte.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranscribeAudioInput {
+    pub material_reference: String,
+    pub model_path: PathBuf,
+    pub options: nemo_core::TranscriptionOptions,
+}
+
+/// Entrée de suppression explicite d'une capture audio en staging.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscardAudioCaptureInput {
+    pub capture_id: String,
+}
+
+/// Entrée d'import d'une capture audio récupérable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoverAudioCaptureInput {
+    pub capture_id: String,
+}
+
+/// Entrée de consultation des runs Digest pouvant être repris localement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListResumableDigestRunsInput {
+    pub limit: usize,
+}
+
+/// Entrée d'inspection locale du plan de génération Digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InspectDigestPlanInput {
+    pub session_reference: String,
+    pub packet_reference: Option<String>,
+}
+
+/// Entrée de diagnostic des artefacts et budgets d'un run Digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DigestRunDiagnosticsInput {
+    pub run_reference: String,
+}
+
+/// Entrée d'adoption versionnée des notes approuvées d'un run Digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptDigestNotesInput {
+    pub run_reference: String,
+}
+
+/// Entrée de comparaison locale des formulations de topics.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompareTopicFormulationsInput {
+    pub course_reference: Option<String>,
+}
+
+/// Entrée de comparaison locale des formulations de questions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompareQuestionFormulationsInput {
+    pub course_reference: Option<String>,
+    pub limit: usize,
+}
+
+/// Entrée de consultation des statistiques et performances de quiz.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuizStatisticsInput {
+    pub course_reference: Option<String>,
+    pub topic_references: Vec<String>,
+}
+
+/// Entrée de génération des cartes Anki approuvées.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportAnkiCardsInput {
+    pub course_reference: Option<String>,
+    pub topic_references: Vec<String>,
+}
+
+/// Entrée de résolution d'une transcription source associée à une ressource.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveTranscriptionForMaterialInput {
+    pub material_reference: String,
+}
+
+/// Entrée de chargement d'un brouillon de correction de transcription.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoadTranscriptionEditDraftInput {
+    pub job_reference: String,
+    pub run_reference: String,
+}
+
+/// Entrée de sauvegarde d'une révision humaine immuable de transcription.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveTranscriptionRevisionInput {
+    pub draft: crate::TranscriptionEditDraft,
+    pub edits: Vec<crate::TranscriptionSegmentEdit>,
+}
+
+/// Entrée de diagnostic de planification d'un export Digest PDF.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildDigestExportDocumentInput {
+    pub session_reference: String,
+    pub options: nemo_export::SelectionOptions,
+}
+
+/// Entrée de consultation du catalogue exportable d'une séance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoadDigestExportCatalogInput {
+    pub session_reference: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         AbandonQuizInput, AnswerQuizInput, ArchiveQuestionInput, AttachTopicToMaterialInput,
         AttachTopicToSessionInput, ChooseAllReviewItemsInput, ChooseReviewItemInput,
-        CorrectReviewItemInput, CreateQuestionDraftInput, CreateTopicInput,
-        DecideTopicSuggestionInput, DetachTopicFromMaterialInput, DetachTopicFromSessionInput,
-        DigestReviewAction, DiffDigestRunsInput, EditDigestItemInput, FinishQuizInput,
-        LinkMaterialInput, ListCoursesInput, ListQuestionsInput, ListQuizSessionsInput,
-        ListSessionsInput, ListTopicSuggestionsInput, ListTopicsInput, ListYearsInput,
+        CorrectReviewItemInput, CreateCourseInput, CreateQuestionDraftInput, CreateSessionInput,
+        CreateTopicInput, CreateYearInput, CurrentReviewIterationInput, DecideTopicSuggestionInput,
+        DetachTopicFromMaterialInput, DetachTopicFromSessionInput, DigestReviewAction,
+        DiffDigestRunsInput, EditDigestItemInput, FinishQuizInput, LinkMaterialInput,
+        ListCoursesInput, ListQuestionsInput, ListQuizSessionsInput, ListReviewIterationHistoryInput,
+        ListSessionsInput, ListTopicSuggestionsInput, ListTopicsInput, ListYearsInput, ShowCourseInput,
         LoadDigestReviewInput, MergeTopicsInput, RelateTopicsInput, RemoveMaterialInput,
         RenameTopicInput, ReopenReviewIterationInput, RespondReviewItemInput, ReviewDigestItemInput,
         ReviseQuestionInput, ShowQuizSessionInput, StartDigestReviewIterationInput, StartQuizInput,
-        StartTopicSuggestionReviewInput, TopicSuggestionDecision, UnlinkMaterialInput,
+        StartQuestionReviewIterationInput, StartTopicSuggestionReviewInput, TodayInput,
+        TopicSuggestionDecision, UnlinkMaterialInput, UseReferenceInput, UseYearInput,
+        IngestAddInput, FindInput, RebuildSearchIndexInput, ExtractPdfInput,
+        ListProcessingJobsInput, ShowProcessingJobInput, RetryProcessingJobInput,
+        CancelProcessingJobInput, ListAiOperationsInput, ShowAiOperationInput,
+        RetryAiOperationInput, CorrectAiOperationInput, DoctorInput, PrepareDigestContextInput,
+        ListAudioResourcesInput, ListAudioInputDevicesInput, ListAudioCaptureRecoveriesInput,
+        InspectAudioInput, NormalizeAudioInput, TranscribeAudioInput,
+        RunDigestInput, ResumeDigestRunInput, SuggestTopicsForSessionInput,
+        GenerateQuestionDraftsInput, DiscardAudioCaptureInput, RecoverAudioCaptureInput,
+        ListResumableDigestRunsInput, InspectDigestPlanInput, DigestRunDiagnosticsInput,
+        AdoptDigestNotesInput, CompareTopicFormulationsInput, CompareQuestionFormulationsInput,
+        QuizStatisticsInput, ExportAnkiCardsInput, ResolveTranscriptionForMaterialInput,
+        LoadTranscriptionEditDraftInput, SaveTranscriptionRevisionInput,
+        ResolveSessionForContextInput,
+        BuildDigestExportDocumentInput, LoadDigestExportCatalogInput, ListBackupsInput,
+        CreateBackupInput, VerifyBackupInput, VerifyBackupPathInput, RestoreBackupInput,
     };
+    use std::path::PathBuf;
+
     use nemo_domain::{
         MaterialId, QuestionEvidence, QuestionOption, QuestionPayload, QuestionState, QuestionType,
         TopicId, TopicRelationKind, TopicSuggestionState,
     };
+
+    #[test]
+    fn operational_inputs_reject_unknown_fields() -> Result<(), serde_json::Error> {
+        assert!(serde_json::from_str::<FindInput>(r#"{"query":"algo","limit":5,"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<RebuildSearchIndexInput>(r#"{"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ExtractPdfInput>(r#"{"material_reference":"m1","ocr":false,"ocr_languages":"fra","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ListProcessingJobsInput>(r#"{"state":null,"limit":10,"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ShowProcessingJobInput>(r#"{"reference":"job-1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<RetryProcessingJobInput>(r#"{"reference":"job-1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<CancelProcessingJobInput>(r#"{"reference":"job-1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ListAiOperationsInput>(r#"{"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ShowAiOperationInput>(r#"{"operation_id":"op-1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<RetryAiOperationInput>(r#"{"operation_id":"op-1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<DoctorInput>(r#"{"full":false,"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ListBackupsInput>(r#"{"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<CreateBackupInput>(r#"{"exclude_media":false,"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<VerifyBackupInput>(r#"{"reference":"backup-1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<VerifyBackupPathInput>(r#"{"path":"/tmp/backup","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<RestoreBackupInput>(r#"{"backup_path":"/tmp/backup","destination":"/tmp/restore","dry_run":true,"extra":true}"#).is_err());
+
+        let restore = RestoreBackupInput {
+            backup_path: PathBuf::from("/tmp/backup"),
+            destination: PathBuf::from("/tmp/restore"),
+            dry_run: true,
+        };
+        let encoded = serde_json::to_vec(&restore)?;
+        let decoded: RestoreBackupInput = serde_json::from_slice(&encoded)?;
+        assert_eq!(decoded, restore);
+        assert!(serde_json::from_str::<PrepareDigestContextInput>(r#"{"session_reference":"s1","ocr":false,"ocr_languages":"fra","excluded_material_references":[],"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ListAudioResourcesInput>(r#"{"session_reference":null,"course_reference":null,"year_reference":null,"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ListAudioInputDevicesInput>(r#"{"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ListAudioCaptureRecoveriesInput>(r#"{"session_reference":null,"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<InspectAudioInput>(r#"{"material_reference":"audio-1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<NormalizeAudioInput>(r#"{"material_reference":"audio-1","options":{"sample_rate_hz":16000,"channels":1,"enhancement":"passthrough"},"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<TranscribeAudioInput>(r#"{"material_reference":"audio-1","model_path":"model.bin","options":{"language":"auto","threads":2,"initial_prompt":null,"lexicon_terms":[]},"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<DiscardAudioCaptureInput>(r#"{"capture_id":"capture-1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<RecoverAudioCaptureInput>(r#"{"capture_id":"capture-1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ListResumableDigestRunsInput>(r#"{"limit":10,"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<InspectDigestPlanInput>(r#"{"session_reference":"s1","packet_reference":null,"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<DigestRunDiagnosticsInput>(r#"{"run_reference":"r1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<AdoptDigestNotesInput>(r#"{"run_reference":"r1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<CompareTopicFormulationsInput>(r#"{"course_reference":null,"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<CompareQuestionFormulationsInput>(r#"{"course_reference":null,"limit":20,"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<QuizStatisticsInput>(r#"{"course_reference":null,"topic_references":[],"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ExportAnkiCardsInput>(r#"{"course_reference":null,"topic_references":[],"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ResolveTranscriptionForMaterialInput>(r#"{"material_reference":"m1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<LoadTranscriptionEditDraftInput>(r#"{"job_reference":"j1","run_reference":"r1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<LoadDigestExportCatalogInput>(r#"{"session_reference":"s1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<BuildDigestExportDocumentInput>(r#"{"session_reference":"s1","options":{"profile":"essential","include":null,"exclude":null,"detail_level":"standard"},"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<SaveTranscriptionRevisionInput>(r#"{"draft":{"job_reference":"j1","run_reference":"r1","run_id":"run-id","material_id":"material-id","transcript_path":".nemo/transcripts/source.json","transcript_sha256":"abc","parent_revision_id":null,"detected_language":null,"segments":[]},"edits":[],"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ResolveSessionForContextInput>(r#"{"session_reference":null,"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<RunDigestInput>(r#"{"session_reference":"s1","packet_reference":null,"detail_level":"detailed","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ResumeDigestRunInput>(r#"{"run_reference":"r1","force":false,"detail_level":"detailed","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<SuggestTopicsForSessionInput>(r#"{"session_reference":"s1","extra":true}"#).is_err());
+        assert!(serde_json::from_str::<GenerateQuestionDraftsInput>(r#"{"run_reference":"r1","topic_references":[],"max_questions":4,"extra":true}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn operational_inputs_round_trip() -> Result<(), serde_json::Error> {
+        let ingest = IngestAddInput {
+            source_path: std::path::PathBuf::from("cours.pdf"),
+            source_kind: "professor_material".to_owned(),
+            course_reference: Some("course-1".to_owned()),
+            session_reference: None,
+        };
+        let encoded = serde_json::to_vec(&ingest)?;
+        let decoded: IngestAddInput = serde_json::from_slice(&encoded)?;
+        assert_eq!(decoded, ingest);
+
+        let correction = CorrectAiOperationInput {
+            operation_id: "operation-1".to_owned(),
+            correction: serde_json::json!({"approved": true}),
+        };
+        let encoded = serde_json::to_vec(&correction)?;
+        let decoded: CorrectAiOperationInput = serde_json::from_slice(&encoded)?;
+        assert_eq!(decoded, correction);
+        Ok(())
+    }
+
+    #[test]
+    fn academic_lifecycle_inputs_reject_unknown_fields() {
+        assert!(serde_json::from_str::<CreateYearInput>(
+            r#"{"label":"2026-2027","unexpected":true}"#
+        ).is_err());
+        assert!(serde_json::from_str::<UseYearInput>(
+            r#"{"year_reference":"2026-2027","unexpected":true}"#
+        ).is_err());
+        assert!(serde_json::from_str::<CreateCourseInput>(
+            r#"{"name":"IA","year_reference":null,"unexpected":true}"#
+        ).is_err());
+        assert!(serde_json::from_str::<CreateSessionInput>(
+            r#"{"course_reference":null,"date":null,"title":null,"unexpected":true}"#
+        ).is_err());
+        assert!(serde_json::from_str::<ShowCourseInput>(
+            r#"{"course_reference":"course-1","unexpected":true}"#
+        ).is_err());
+        assert!(serde_json::from_str::<UseReferenceInput>(
+            r#"{"reference":"last","unexpected":true}"#
+        ).is_err());
+        assert!(serde_json::from_str::<TodayInput>(r#"{"unexpected":true}"#).is_err());
+    }
 
     #[test]
     fn academic_listing_inputs_reject_unknown_fields() {
@@ -696,6 +1352,100 @@ mod tests {
             r#"{"material_reference":"m","session_references":[],"extra":1}"#
         ).is_err());
 
+        Ok(())
+    }
+
+    #[test]
+    fn review_iteration_inputs_are_strict_and_round_trip() -> Result<(), serde_json::Error> {
+        let start_questions = StartQuestionReviewIterationInput {
+            course_reference: Some("course-1".to_owned()),
+        };
+        let current = CurrentReviewIterationInput {};
+        let history = ListReviewIterationHistoryInput { limit: 25 };
+
+        let encoded = serde_json::to_vec(&start_questions)?;
+        let decoded: StartQuestionReviewIterationInput = serde_json::from_slice(&encoded)?;
+        assert_eq!(decoded, start_questions);
+
+        let encoded = serde_json::to_vec(&current)?;
+        let decoded: CurrentReviewIterationInput = serde_json::from_slice(&encoded)?;
+        assert_eq!(decoded, current);
+
+        let encoded = serde_json::to_vec(&history)?;
+        let decoded: ListReviewIterationHistoryInput = serde_json::from_slice(&encoded)?;
+        assert_eq!(decoded, history);
+
+        assert!(serde_json::from_str::<StartQuestionReviewIterationInput>(
+            r#"{"course_reference":null,"extra":true}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<CurrentReviewIterationInput>(r#"{"extra":true}"#)
+            .is_err());
+        assert!(serde_json::from_str::<ListReviewIterationHistoryInput>(
+            r#"{"limit":25,"extra":true}"#
+        )
+        .is_err());
+        Ok(())
+    }
+
+}
+#[cfg(test)]
+mod read_contract_tests {
+    use super::*;
+
+    #[test]
+    fn academic_resource_and_question_read_inputs_are_strict_and_round_trip(
+    ) -> Result<(), serde_json::Error> {
+        let session = ShowSessionInput {
+            session_reference: "session-1".to_owned(),
+        };
+        let materials = ListMaterialsInput {
+            course_reference: Some("course-1".to_owned()),
+            session_reference: None,
+        };
+        let material = ShowMaterialInput {
+            material_reference: "material-1".to_owned(),
+        };
+        let relations = ListTopicRelationsInput {
+            topic_reference: "topic-1".to_owned(),
+            course_reference: None,
+        };
+        let question = ShowQuestionInput {
+            question_reference: "question-1".to_owned(),
+            course_reference: Some("course-1".to_owned()),
+        };
+        let versions = ListQuestionVersionsInput {
+            question_reference: "question-1".to_owned(),
+            course_reference: None,
+        };
+
+        macro_rules! round_trip {
+            ($value:expr, $ty:ty) => {{
+                let encoded = serde_json::to_vec(&$value)?;
+                let decoded: $ty = serde_json::from_slice(&encoded)?;
+                assert_eq!(decoded, $value);
+            }};
+        }
+
+        round_trip!(session, ShowSessionInput);
+        round_trip!(materials, ListMaterialsInput);
+        round_trip!(material, ShowMaterialInput);
+        round_trip!(relations, ListTopicRelationsInput);
+        round_trip!(question, ShowQuestionInput);
+        round_trip!(versions, ListQuestionVersionsInput);
+
+        assert!(serde_json::from_str::<ListMaterialsInput>(
+            r#"{"course_reference":null,"session_reference":null,"unexpected":true}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<ShowMaterialInput>(
+            r#"{"material_reference":"m-1","unexpected":true}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<ListTopicRelationsInput>(
+            r#"{"topic_reference":"t-1","course_reference":null,"unexpected":true}"#
+        )
+        .is_err());
         Ok(())
     }
 }

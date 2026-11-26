@@ -15,12 +15,12 @@
 | Capture audio en direct (§4.4, §5.4, §8.1) | Énumération CPAL, session pause/reprise/arrêt, conversion PCM16, file SPSC bornée, writer WAV avec checkpoints, manifeste, jobs/runs, import lié à une séance, CLI interactive et récupération explicite des partial/ready/paused | 010-A/B/C1 validés sur Fedora ; 010-C2 implémenté et validation cible à effectuer ; test micro réel, benchmarks ASR et évaluation débruitage restants |
 | Réduction du bruit (§8.3) | Aucun moteur DeepFilterNet/RNNoise ; l'original reste protégé | Reporté — benchmark A/B requis avant toute valeur par défaut |
 | Transcription ASR (§4.5, §5.5, §8.2) | Port `TranscriptionEngine`, adaptateur externe `whisper-cli`, parsing JSON segmenté, timestamps ms, options modèle/langue/threads, prompt initial et lexique bornés, job/run et artefacts bruts/canoniques versionnés | POC livré patches 006–007 ; benchmark réel et comparaison `whisper-rs` restent à faire |
-| Progression des traitements (§7.1, §14) | Contrat `ExecutionProgress`, pourcentages natifs FFmpeg/Whisper, battements d'activité, progression CLI/NDJSON et persistance des pourcentages mesurés | Livré patch 008 |
+| Progression des traitements (§7.1, §14) | Contrat `ExecutionProgress`, pourcentages natifs FFmpeg/Whisper, battements d'activité, progression CLI/NDJSON et persistance des pourcentages mesurés | Livré patch 008 ; incrément 5.8 enveloppe audio inspect/normalize/transcribe et Digest run dans `OperationEvent` sans remplacer les callbacks natifs |
 | Correction humaine des transcriptions (§4.5, §7.2, §12) | `nemo transcript edit`, structure des segments protégée, révisions approuvées UUIDv7 chaînées, transcript brut immuable et index FTS5 mis à jour | Livré patch 009 ; validation utilisateur sur un vrai transcript à effectuer |
 | Extraction PDF et OCR (§5.6, §8.4) | Poppler natif par page ; `pdfimages -list` détecte les pages avec images ; OCR Tesseract explicite des images intégrées, avec rendu `pdftoppm` de secours pour pages à texte natif très faible ; blocs `native`/`ocr` séparés, doublons sûrs supprimés et chevauchements possibles signalés ; job/run immuables, artefact JSON v2 avec empreinte source, index FTS5 | Extraction mixte livrée dans patch 024 ; coordonnées, confiances par mot, hash de page, timeout et progression détaillée restent à compléter ; validation sur supports réels requise |
 | Digest IA et revue (§5.7–5.8, §8.5) | Providers HTTP natifs/compatibles, sortie JSON structurée, validation des preuves, jobs/runs immuables, revue versionnée, édition, approbation/rejet, adoption sélective, comparaison des générations, pipeline Map-Reduce, checkpoints Map/Reduce, retry/fallback, quotas runtime et reprise CLI | V1 et Digest v2 conservés ; patches Digest 001–007 livrent segmentation, contrats de fragments, Map, Reduce hiérarchique, checkpoints et reprise par unité ; patches 008–010 ajoutent retry, fallback et runtime RPM/TPM/concurrence/cooldown ; patch 011 expose la liste/reprise CLI ; patch 012 ajoute les scénarios E2E mixtes, de charge et de panne. Les estimations de tokens restent heuristiques et les validations avec de vrais fournisseurs/documents restent des essais d’acceptation |
 | Taxonomie des topics (§3, §7, §18.4) | Topics canoniques par cours, hiérarchie parent/enfant, noms/slugs/aliases, relations orientées et associations ; suggestions IA bornées aux sources/topics autorisés avec preuves vérifiées, run d'assistance immuable, états pending/accepted/rejected et acceptation transactionnelle | Gestion manuelle patch 028 et suggestions/revue humaine patch 032 livrées ; enrichissement automatique continu, relations IA et rattachement automatique de masse restent à compléter |
-| Revue humaine itérative transversale (§4.8, §18.2, Annexe D) | Modèle générique d'itération, options par élément, réponses/corrections structurées, choix provisoires, curseur/derniers choix persistés, révision, recap/confirmation, suspension/reprise/annulation, unique itération ouverte par vault ; adaptateurs topics et digest | Infrastructure et deux adaptateurs livrés patch 033 ; futurs adaptateurs quiz/questions et corrections de transcription à brancher sur le même moteur |
+| Revue humaine itérative transversale (§4.8, §18.2, Annexe D) | Modèle générique d'itération, options par élément, réponses/corrections structurées, choix provisoires, curseur/derniers choix persistés, révision, recap/confirmation, suspension/reprise/annulation, unique itération ouverte par vault ; adaptateurs topics, questions et digest | Infrastructure topics/digest livrée patch 033 ; incrément 5.5 raccorde les contrats de démarrage/questions et les commandes CLI de cycle de vie. Vérifier l'expérience complète et la parité entre adaptateurs ; revue quiz et correction de transcription restent à évaluer séparément |
 | Banque de questions et versions (§7, §10) | Contrats domaine `QuestionPayload`/`QuizQuestion`/`QuestionVersion`, validation mono/multi/vrai-faux, preuves page/temps, associations topics, persistance SQLite transactionnelle, versions append-only, CLI `new/list/show/versions/revise/archive` et archivage transactionnel (patches 037/039) | Fondation et gestion CLI livrées ; revue interactive des versions, sélection, notation, sessions et statistiques restent à intégrer |
 | Quiz déterministe (§5.9, §10) | Sélection/correction déterministes, sessions persistées, statistiques par cours/thème, Anki TSV et commandes `nemo quiz` / `nemo stats` | Intégration livrée patch 052 ; tests CLI, applicatifs, moteur et store validés par l'utilisateur |
 | Web local / QR (§5.9, §8.7) | Serveur Axum éphémère, bind loopback par défaut pour les quiz, LAN temporaire pour les transferts, QR/token TTL, UI responsive et routes limitées au cas d'usage actif | Quiz : patches 053–055a validés. Import fichier : patch 073 avec jeton à usage unique, un transfert max 512 Mio et arrêt après réception ; essai téléphone/PC réel à confirmer |
@@ -43,3 +43,34 @@ Cette matrice décrit les fondations, les phases audio/transcription/extraction,
 
 
 L’audit du pipeline digest et ses limites d’acceptation sont détaillés dans [DIGEST_PIPELINE_AUDIT.md](./DIGEST_PIPELINE_AUDIT.md).
+
+
+## Audit complémentaire — lectures restantes raccordées
+
+Le lot de clôture 5.6 ajoute des entrées typées pour la consultation des séances,
+ressources, relations de topics et détails/versions de questions. Les handlers CLI
+`session show`, `doc list/show/open`, `topics relations`, `questions show/versions`,
+ainsi que les listes contextuelles utilisées après ingestion/transcription passent par
+les méthodes `*_use_case`. Les appels directs historiques restent disponibles pour
+les tests et l'orchestration interne.
+
+## Cycle de vie académique — contrats ajoutés
+
+Les commandes de cycle de vie des années, cours et séances ainsi que les opérations de
+sélection/lecture/effacement du contexte disposent maintenant d'entrées typées strictes
+et de retours `ApplicationResult<T>`. La CLI utilise ces contrats pour `year`, `course`,
+`session`, `context` et `today`; les méthodes historiques restent disponibles pour les
+consommateurs internes et la compatibilité. Un test applicatif traverse le cycle complet
+et confirme que les cas d'usage partagent la même persistance.
+
+## Opérations longues — premier raccordement des événements communs
+
+`run_with_operation_events` expose un identifiant d'opération UUIDv7 et les événements
+Started/Progress/Completed/Error tout en préservant l'erreur native pour l'adaptateur
+local. La CLI l'utilise maintenant pour `audio inspect`, `audio normalize`,
+`audio transcribe` et `digest run`. Les callbacks `ExecutionProgress` historiques
+restent la source de progression des moteurs et services ; le pont ne modifie pas leurs
+règles ni la persistance des jobs/runs.
+
+La boucle générique d'interaction, le rattachement tardif d'un `ProcessingRun`, le
+streaming Web (SSE/WebSocket) et les autres opérations longues restent ouverts.
