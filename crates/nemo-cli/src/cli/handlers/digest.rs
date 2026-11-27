@@ -29,12 +29,7 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
             "unsupported" => ("SANS SUPPORT", presentation::BadgeTone::Warning),
             _ => ("À RELIRE", presentation::BadgeTone::Info),
         };
-        model.add_heading(format!(
-            "{}. {:?} · {}",
-            index + 1,
-            entry.item.kind,
-            entry.item.id
-        ));
+        model.add_heading(format!("{}. {:?} · {}", index + 1, entry.item.kind, entry.item.id));
         let mut metadata = presentation::KeyValueGroup::new();
         metadata.add_pair(
             presentation::KeyValuePair::new("État", label.0)
@@ -99,7 +94,8 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
         }
 
         if !entry.item.evidence.is_empty() {
-            let mut evidence = presentation::PresentationTable::new(["Source", "Position", "Citation"]);
+            let mut evidence =
+                presentation::PresentationTable::new(["Source", "Position", "Citation"]);
             for proof in &entry.item.evidence {
                 let source = short_ref_from_str(&proof.resource_id)
                     .unwrap_or_else(|| proof.resource_id.clone());
@@ -128,7 +124,10 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
     emit_presentation(json, &model)
 }
 
-pub(crate) fn emit_digest_run_diff(json: bool, diff: &nemo_app::DigestRunDiffOutcome) -> Result<()> {
+pub(crate) fn emit_digest_run_diff(
+    json: bool,
+    diff: &nemo_app::DigestRunDiffOutcome,
+) -> Result<()> {
     let model = digest_run_diff_presentation(diff)?;
     emit_presentation(json, &model)
 }
@@ -136,10 +135,8 @@ pub(crate) fn emit_digest_run_diff(json: bool, diff: &nemo_app::DigestRunDiffOut
 fn digest_run_diff_presentation(
     diff: &nemo_app::DigestRunDiffOutcome,
 ) -> Result<PresentationModel> {
-    let mut model = presentation_from_data(
-        format!("Comparaison des digests — {}", diff.session_title),
-        diff,
-    )?;
+    let mut model =
+        presentation_from_data(format!("Comparaison des digests — {}", diff.session_title), diff)?;
 
     let mut runs = presentation::KeyValueGroup::with_title("Runs comparés");
     runs.add(
@@ -196,11 +193,7 @@ fn digest_run_diff_presentation(
         model.add_heading("Éléments modifiés");
         for item in &diff.changed_items {
             model.add_heading(format!("{} · {:?}", item.item_id, item.after.kind));
-            let mut table = presentation::PresentationTable::new([
-                "Champ",
-                "Avant",
-                "Après",
-            ]);
+            let mut table = presentation::PresentationTable::new(["Champ", "Avant", "Après"]);
             for field in &item.changed_fields {
                 table.add_row([
                     digest_item_field_label(field).to_owned(),
@@ -246,10 +239,8 @@ fn digest_run_diff_presentation(
         sources.add("Nouvelles sources citées", coverage.newly_cited_source_ids.join(", "));
     }
     if !coverage.no_longer_cited_source_ids.is_empty() {
-        sources.add(
-            "Sources qui ne sont plus citées",
-            coverage.no_longer_cited_source_ids.join(", "),
-        );
+        sources
+            .add("Sources qui ne sont plus citées", coverage.no_longer_cited_source_ids.join(", "));
     }
     if !coverage.added_source_ids.is_empty() {
         sources.add("Sources ajoutées au run", coverage.added_source_ids.join(", "));
@@ -258,34 +249,21 @@ fn digest_run_diff_presentation(
         sources.add("Sources retirées du run", coverage.removed_source_ids.join(", "));
     }
     if !coverage.before.uncited_source_ids.is_empty() {
-        sources.add(
-            "Non citées dans la base",
-            coverage.before.uncited_source_ids.join(", "),
-        );
+        sources.add("Non citées dans la base", coverage.before.uncited_source_ids.join(", "));
     }
     if !coverage.after.uncited_source_ids.is_empty() {
-        sources.add(
-            "Non citées dans la cible",
-            coverage.after.uncited_source_ids.join(", "),
-        );
+        sources.add("Non citées dans la cible", coverage.after.uncited_source_ids.join(", "));
     }
     model.add_key_values(sources);
     if !coverage.evidence_count_deltas.is_empty() {
         model.add_heading("Évolution des preuves par ressource");
-        let mut table = presentation::PresentationTable::new([
-            "Ressource",
-            "Avant",
-            "Après",
-            "Écart",
-        ]);
+        let mut table =
+            presentation::PresentationTable::new(["Ressource", "Avant", "Après", "Écart"]);
         for delta in &coverage.evidence_count_deltas {
-            let resource = short_ref_from_str(&delta.resource_id)
-                .unwrap_or_else(|| delta.resource_id.clone());
-            let signed_delta = if delta.delta > 0 {
-                format!("+{}", delta.delta)
-            } else {
-                delta.delta.to_string()
-            };
+            let resource =
+                short_ref_from_str(&delta.resource_id).unwrap_or_else(|| delta.resource_id.clone());
+            let signed_delta =
+                if delta.delta > 0 { format!("+{}", delta.delta) } else { delta.delta.to_string() };
             table.add_row([
                 resource,
                 delta.before_count.to_string(),
@@ -356,7 +334,11 @@ fn digest_item_field_value(item: &nemo_llm::DigestItem, field: &str) -> String {
             if values.is_empty() { "—".to_owned() } else { values.join("\n") }
         }
         "topic_ids" => {
-            if item.topic_ids.is_empty() { "—".to_owned() } else { item.topic_ids.join(", ") }
+            if item.topic_ids.is_empty() {
+                "—".to_owned()
+            } else {
+                item.topic_ids.join(", ")
+            }
         }
         "evidence" => {
             if item.evidence.is_empty() {
@@ -387,7 +369,6 @@ fn digest_item_field_value(item: &nemo_llm::DigestItem, field: &str) -> String {
         _ => "—".to_owned(),
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -427,8 +408,8 @@ mod tests {
     }
 
     #[test]
-    fn digest_item_diff_values_cover_all_semantic_fields()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn digest_item_diff_values_cover_all_semantic_fields() -> Result<(), Box<dyn std::error::Error>>
+    {
         let item = digest_item("contenu cible", "needs_review", "citation cible")?;
         assert_eq!(digest_item_field_value(&item, "kind"), "Definition");
         assert_eq!(digest_item_field_value(&item, "content"), "contenu cible");

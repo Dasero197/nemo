@@ -178,7 +178,6 @@ pub struct ProviderTokenizerConfig {
     pub uncertainty_percent: u8,
 }
 
-
 impl Default for ProviderTokenizerConfig {
     fn default() -> Self {
         let defaults = &nemo_config::defaults().llm.tokenizer;
@@ -188,7 +187,10 @@ impl Default for ProviderTokenizerConfig {
             tokenizer_file: defaults.tokenizer_file.clone(),
             revision: defaults.revision.clone(),
             sha256: defaults.sha256.clone(),
-            counting_scope: parse_default_enum(&defaults.counting_scope, "llm.tokenizer.counting_scope"),
+            counting_scope: parse_default_enum(
+                &defaults.counting_scope,
+                "llm.tokenizer.counting_scope",
+            ),
             allow_estimator_fallback: defaults.allow_estimator_fallback,
             uncertainty_percent: defaults.uncertainty_percent,
         }
@@ -249,7 +251,6 @@ pub struct ProviderRequestAccounting {
     pub multimodal_accounting: ProviderMultimodalAccounting,
 }
 
-
 impl Default for ProviderRequestAccounting {
     fn default() -> Self {
         let defaults = &nemo_config::defaults().llm.request_accounting;
@@ -297,7 +298,6 @@ pub struct ProviderOutputEstimation {
     pub output_escalation_multiplier: u32,
     pub reduce_group_shrink_percent: u8,
 }
-
 
 impl Default for ProviderOutputEstimation {
     fn default() -> Self {
@@ -448,7 +448,6 @@ pub struct ProviderDigestBudgetRatios {
     /// Dénominateur du ratio tokens estimés par octet UTF-8.
     pub tokens_per_byte_denominator: u32,
 }
-
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

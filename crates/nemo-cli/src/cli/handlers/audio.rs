@@ -19,19 +19,43 @@ fn recovery_report_presentation_model(
             model.add_heading(format!("Capture {}", candidate.capture_id));
             let mut details = KeyValueGroup::new();
             details
-                .add("État / artefact", format!("{} / {}", candidate.manifest_state, candidate.artifact_kind))
+                .add(
+                    "État / artefact",
+                    format!("{} / {}", candidate.manifest_state, candidate.artifact_kind),
+                )
                 .add("Séance", format!("{} · {}", candidate.session_title, candidate.session_id))
                 .add("Origine", candidate.source_kind.clone())
                 .add("Démarrée", candidate.started_at.clone())
                 .add("Périphérique", candidate.device_name.clone())
-                .add("Configuration", format!("{} Hz · {} canal(aux)", candidate.sample_rate_hz, candidate.channels))
+                .add(
+                    "Configuration",
+                    format!("{} Hz · {} canal(aux)", candidate.sample_rate_hz, candidate.channels),
+                )
                 .add(
                     "Audio récupérable",
-                    format!("{} frames · {}", candidate.frames_recoverable, format_duration_ms(candidate.duration_ms)),
+                    format!(
+                        "{} frames · {}",
+                        candidate.frames_recoverable,
+                        format_duration_ms(candidate.duration_ms)
+                    ),
                 )
                 .add("Taille", format_size_bytes(candidate.size_bytes))
-                .add("Job", format!("{} · {}", candidate.job_reference, candidate.job_state.as_deref().unwrap_or("introuvable")))
-                .add("Import", if candidate.recoverable { "possible après confirmation" } else { "indisponible" });
+                .add(
+                    "Job",
+                    format!(
+                        "{} · {}",
+                        candidate.job_reference,
+                        candidate.job_state.as_deref().unwrap_or("introuvable")
+                    ),
+                )
+                .add(
+                    "Import",
+                    if candidate.recoverable {
+                        "possible après confirmation"
+                    } else {
+                        "indisponible"
+                    },
+                );
             model.add_key_values(details);
             model.add_paragraph(format!("Artefact : {}", candidate.artifact_path));
             if let Some(warning) = &candidate.warning {
@@ -41,9 +65,12 @@ fn recovery_report_presentation_model(
     }
     if !report.issues.is_empty() {
         model.add_heading("Anomalies détectées");
-        model.add_list(PresentationList::bullet(report.issues.iter().map(|issue| {
-            format!("Capture {} : {}", issue.capture_id, issue.message)
-        })));
+        model.add_list(PresentationList::bullet(
+            report
+                .issues
+                .iter()
+                .map(|issue| format!("Capture {} : {}", issue.capture_id, issue.message)),
+        ));
     }
     Ok(model)
 }
@@ -60,7 +87,11 @@ pub(crate) fn emit_recovery_outcome(
         .add("Capture", outcome.capture_id.clone())
         .add(
             "Origine",
-            if outcome.recovered_from_partial { "Capture partielle récupérée" } else { "Fichier prêt importé" },
+            if outcome.recovered_from_partial {
+                "Capture partielle récupérée"
+            } else {
+                "Fichier prêt importé"
+            },
         )
         .add(
             "Frames / durée",
@@ -68,18 +99,11 @@ pub(crate) fn emit_recovery_outcome(
         )
         .add("Ressource", outcome.ingest.material.id.short_ref())
         .add("Taille", format_size_bytes(outcome.ingest.material.size_bytes))
-        .add(
-            "Association séance",
-            if outcome.ingest.session_linked { "liée" } else { "non liée" },
-        )
+        .add("Association séance", if outcome.ingest.session_linked { "liée" } else { "non liée" })
         .add("Stockage", outcome.ingest.material.stored_path.clone());
     model.add_key_values(details);
     emit_presentation(json, &model)?;
-    if json {
-        Ok(())
-    } else {
-        emit_ingest_next_actions(app, &outcome.ingest.material)
-    }
+    if json { Ok(()) } else { emit_ingest_next_actions(app, &outcome.ingest.material) }
 }
 
 pub(crate) fn transcript_presentation_model(
@@ -296,7 +320,9 @@ fn transcription_summary_presentation_model(
         "Prochaine commande : nemo transcript edit {}",
         outcome.material_id.short_ref()
     ));
-    model.add_paragraph("Après correction, l'action approuve la révision et la rend utilisable par les digests.");
+    model.add_paragraph(
+        "Après correction, l'action approuve la révision et la rend utilisable par les digests.",
+    );
     Ok(model)
 }
 
@@ -309,14 +335,16 @@ fn append_transcription_next_actions(
     let Some(session_id) = context.session_id else {
         return Ok(());
     };
-    let remaining = app.list_materials_use_case(&ListMaterialsInput {
-        course_reference: None,
-        session_reference: Some(session_id.to_string()),
-    })?.data
-    .into_iter()
-    .filter(|material| material.id != *material_id && material.media_kind == MediaKind::Audio)
-    .map(|material| format!("nemo transcribe {}", material.id.short_ref()))
-    .collect::<Vec<_>>();
+    let remaining = app
+        .list_materials_use_case(&ListMaterialsInput {
+            course_reference: None,
+            session_reference: Some(session_id.to_string()),
+        })?
+        .data
+        .into_iter()
+        .filter(|material| material.id != *material_id && material.media_kind == MediaKind::Audio)
+        .map(|material| format!("nemo transcribe {}", material.id.short_ref()))
+        .collect::<Vec<_>>();
     if !remaining.is_empty() {
         model.add_heading("Autres audios à transcrire");
         model.add_list(PresentationList::bullet(remaining));
@@ -339,17 +367,16 @@ fn transcription_speaker_count(transcription: &nemo_core::TranscriptionOutput) -
         .len()
 }
 
-fn transcription_confidence_summary(transcription: &nemo_core::TranscriptionOutput) -> Option<String> {
-    let confidences = transcription
-        .segments
-        .iter()
-        .filter_map(|segment| segment.confidence)
-        .collect::<Vec<_>>();
+fn transcription_confidence_summary(
+    transcription: &nemo_core::TranscriptionOutput,
+) -> Option<String> {
+    let confidences =
+        transcription.segments.iter().filter_map(|segment| segment.confidence).collect::<Vec<_>>();
     if confidences.is_empty() {
         return None;
     }
-    let average = confidences.iter().map(|value| f64::from(*value)).sum::<f64>()
-        / confidences.len() as f64;
+    let average =
+        confidences.iter().map(|value| f64::from(*value)).sum::<f64>() / confidences.len() as f64;
     Some(format!(
         "moyenne {:.0} % · renseignée pour {}/{} segments",
         average * 100.0,
@@ -412,29 +439,25 @@ fn truncate_transcript_preview(value: &str, max_chars: usize) -> String {
     let normalized = clean_transcript_field(value);
     let mut characters = normalized.chars();
     let preview = characters.by_ref().take(max_chars).collect::<String>();
-    if characters.next().is_some() {
-        format!("{preview}…")
-    } else {
-        preview
-    }
+    if characters.next().is_some() { format!("{preview}…") } else { preview }
 }
 
 fn format_transcript_confidence(confidence: Option<f32>) -> String {
     confidence.map_or_else(|| "—".to_owned(), |value| format!("{:.0} %", value * 100.0))
 }
 
-
 #[cfg(test)]
 mod presentation_tests {
     use std::io::Cursor;
 
     use super::{
-        add_transcription_preview, transcription_confidence_summary, transcription_speaker_count,
-        recovery_report_presentation_model, transcript_presentation_model, render_transcript,
+        add_transcription_preview, recovery_report_presentation_model, render_transcript,
+        transcript_presentation_model, transcription_confidence_summary,
+        transcription_speaker_count,
     };
+    use crate::cli::commands::TranscriptFormat;
     use nemo_app::{TranscriptionEditDraft, TranscriptionSegmentEdit};
     use nemo_core::{PresentationModel, TranscriptionOutput, TranscriptionSegment};
-    use crate::cli::commands::TranscriptFormat;
 
     fn sample_transcription() -> TranscriptionOutput {
         TranscriptionOutput {
@@ -448,7 +471,9 @@ mod presentation_tests {
                     } else {
                         format!("segment de test {index}")
                     },
-                    speaker_label: Some((if index % 2 == 0 { "Professeur" } else { "Étudiant" }).to_owned()),
+                    speaker_label: Some(
+                        (if index % 2 == 0 { "Professeur" } else { "Étudiant" }).to_owned(),
+                    ),
                     confidence: if index % 2 == 0 { Some(0.92) } else { None },
                 })
                 .collect(),
@@ -498,10 +523,7 @@ mod presentation_tests {
         crate::cli::output::render_model_to(&mut json_output, true, &model, false)?;
         let json: serde_json::Value = serde_json::from_slice(&json_output.into_inner())?;
         assert_eq!(json["title"], "Captures récupérables");
-        assert_eq!(
-            json["data"]["candidates"][0]["artifact_path"],
-            "captures/capture-preview.wav"
-        );
+        assert_eq!(json["data"]["candidates"][0]["artifact_path"], "captures/capture-preview.wav");
         assert_eq!(json["data"]["issues"][0]["message"], "manifeste illisible");
         assert!(json["sections"].as_array().is_some_and(|sections| !sections.is_empty()));
         Ok(())
@@ -510,7 +532,9 @@ mod presentation_tests {
     #[test]
     fn transcription_summary_uses_one_shared_pretty_and_json_model()
     -> Result<(), Box<dyn std::error::Error>> {
-        use nemo_domain::{MaterialId, ProcessingJob, ProcessingJobType, ProcessingTarget, RunMetadata};
+        use nemo_domain::{
+            MaterialId, ProcessingJob, ProcessingJobType, ProcessingTarget, RunMetadata,
+        };
         use serde_json::json;
 
         let material_id = MaterialId::new();

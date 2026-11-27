@@ -26,8 +26,7 @@ fn uuidv7_ids_have_stable_short_refs() -> Result<(), Box<dyn std::error::Error>>
 
 #[test]
 fn short_refs_distinguish_ids_with_the_same_timestamp_prefix() {
-    let first =
-        YearId::from_uuid(uuid::Uuid::from_u128(0x01a1_b4db_686b_7070_bbb2_b163_fd38_5b85));
+    let first = YearId::from_uuid(uuid::Uuid::from_u128(0x01a1_b4db_686b_7070_bbb2_b163_fd38_5b85));
     let second =
         YearId::from_uuid(uuid::Uuid::from_u128(0x01a1_b4db_686b_7070_bbb2_b163_fd38_5b86));
 
@@ -112,15 +111,8 @@ fn topic_aliases_are_bounded_and_case_insensitively_unique() -> Result<(), crate
     assert_eq!(topic.aliases, vec!["CV"]);
     let too_many = (0..33).map(|index| format!("alias-{index}")).collect();
     assert!(
-        super::Topic::new(
-            topic.course_id,
-            "Autre notion",
-            "autre-notion",
-            None,
-            too_many,
-            None,
-        )
-        .is_err()
+        super::Topic::new(topic.course_id, "Autre notion", "autre-notion", None, too_many, None,)
+            .is_err()
     );
     Ok(())
 }
@@ -328,13 +320,8 @@ fn question_payload_enforces_answer_rules_and_evidence() -> Result<(), crate::Do
 
 #[test]
 fn true_false_question_requires_true_false_keys() -> Result<(), crate::DomainError> {
-    let evidence = super::QuestionEvidence::new(
-        crate::MaterialId::new(),
-        None,
-        Some(100),
-        Some(250),
-        None,
-    )?;
+    let evidence =
+        super::QuestionEvidence::new(crate::MaterialId::new(), None, Some(100), Some(250), None)?;
     let payload = super::QuestionPayload::new(
         super::QuestionType::TrueFalse,
         "La propriété est-elle vraie ?",

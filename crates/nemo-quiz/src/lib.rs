@@ -10,23 +10,23 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use nemo_domain::{
-    CourseId, MaterialId, QuestionEvidence, QuestionId, QuestionPayload, QuestionState, QuestionType,
-    QuestionVersion, QuestionVersionId, QuestionVersionState, QuizPlanId, QuizQuestion,
-    QuizSessionId, TopicId,
+    CourseId, MaterialId, QuestionEvidence, QuestionId, QuestionPayload, QuestionState,
+    QuestionType, QuestionVersion, QuestionVersionId, QuestionVersionState, QuizPlanId,
+    QuizQuestion, QuizSessionId, TopicId,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[path = "quiz/error.rs"]
 mod error;
-#[path = "quiz/selection.rs"]
-mod selection;
 #[path = "quiz/grading.rs"]
 mod grading;
+#[path = "quiz/selection.rs"]
+mod selection;
 #[cfg(test)]
 #[path = "quiz/tests.rs"]
 mod tests;
 
 pub use error::QuizError;
-pub use selection::*;
 pub use grading::*;
+pub use selection::*;

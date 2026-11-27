@@ -78,11 +78,7 @@ impl Default for AudioNormalizationOptions {
             "broadcast" => AudioEnhancementPreset::Broadcast,
             _ => unreachable!("les defaults audio sont validés avant leur exposition"),
         };
-        Self {
-            sample_rate_hz: defaults.sample_rate_hz,
-            channels: defaults.channels,
-            enhancement,
-        }
+        Self { sample_rate_hz: defaults.sample_rate_hz, channels: defaults.channels, enhancement }
     }
 }
 

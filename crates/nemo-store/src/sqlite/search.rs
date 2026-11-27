@@ -104,3 +104,29 @@ impl SearchRepository for SqliteStore {
         usize::try_from(count).map_err(|error| CoreError::Persistence(error.to_string()))
     }
 }
+
+fn build_fts_query(query: &str) -> CoreResult<String> {
+    let mut terms = Vec::new();
+    for term in query.split(|character: char| !character.is_alphanumeric()) {
+        if term.is_empty() {
+            continue;
+        }
+        if terms.len() == 16 {
+            return Err(CoreError::Conflict(
+                "une recherche accepte au maximum 16 termes".to_owned(),
+            ));
+        }
+        if term.chars().count() > 64 {
+            return Err(CoreError::Conflict(
+                "un terme de recherche ne peut pas dépasser 64 caractères".to_owned(),
+            ));
+        }
+        terms.push(term.to_owned());
+    }
+    if terms.is_empty() {
+        return Err(CoreError::Conflict(
+            "la recherche doit contenir au moins un terme alphanumérique".to_owned(),
+        ));
+    }
+    Ok(terms.iter().map(|term| format!("\"{term}\"*")).collect::<Vec<_>>().join(" AND "))
+}

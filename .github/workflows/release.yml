@@ -1,0 +1,82 @@
+name: Release binaries
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.asset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            asset: nemo-linux-x86_64.tar.gz
+          - os: macos-15
+            asset: nemo-macos-aarch64.tar.gz
+          - os: macos-15-intel
+            asset: nemo-macos-x86_64.tar.gz
+          - os: windows-2022
+            asset: nemo-windows-x86_64.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+      - name: Install Linux audio development headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Build CLI
+        run: cargo build --release --locked -p nemo-cli --bin nemo
+      - name: Package Unix binary
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p package/nemo/config
+          cp target/release/nemo package/nemo/nemo
+          cp config/defaults.json package/nemo/config/defaults.json
+          tar -czf "$ASSET" -C package nemo
+        env:
+          ASSET: ${{ matrix.asset }}
+      - name: Package Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path package/nemo/config -Force | Out-Null
+          Copy-Item target/release/nemo.exe package/nemo/nemo.exe
+          Copy-Item config/defaults.json package/nemo/config/defaults.json
+          Compress-Archive -Path package/nemo -DestinationPath "${{ matrix.asset }}"
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-assets:
+    name: Attach binaries and checksums
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download platform packages
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate checksums
+        working-directory: release-assets
+        run: sha256sum nemo-* > SHA256SUMS.txt
+      - name: Attach assets to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber

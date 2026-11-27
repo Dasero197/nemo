@@ -273,7 +273,10 @@ impl NemoApp {
         Ok(run)
     }
 
-    pub(super) fn resolve_processing_job(&self, reference: &str) -> Result<ProcessingJob, AppError> {
+    pub(super) fn resolve_processing_job(
+        &self,
+        reference: &str,
+    ) -> Result<ProcessingJob, AppError> {
         let query = reference.trim();
         if query.is_empty() {
             return Err(CoreError::Conflict("référence de job vide".to_owned()).into());

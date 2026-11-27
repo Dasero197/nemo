@@ -25,10 +25,7 @@ impl Default for PdfTheme {
     fn default() -> Self {
         let defaults = &nemo_config::defaults().pdf.theme;
         Self {
-            theme: ThemeIdentity {
-                name: defaults.name.clone(),
-                version: defaults.version,
-            },
+            theme: ThemeIdentity { name: defaults.name.clone(), version: defaults.version },
             page: PageTheme::default(),
             typography: TypographyTheme::default(),
             colors: ThemeColors::default(),

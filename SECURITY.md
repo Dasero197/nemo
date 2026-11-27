@@ -1,12 +1,14 @@
 # Politique de sécurité
 
-Nemo manipule des contenus de cours, des enregistrements vocaux et potentiellement des données de tiers. La protection des originaux, des secrets et de la base locale est prioritaire.
+Nemo manipule des contenus de cours, des enregistrements vocaux et potentiellement des données de tiers. La protection des originaux et des secrets est prioritaire. Les données du vault (base SQLite, documents, transcriptions et artefacts) ainsi que les sauvegardes Nemo sont stockées en clair par l'application; elles ne sont pas chiffrées par Nemo. Utilisez le chiffrement du système d'exploitation et protégez les sauvegardes.
+
+Les appels configurés vers des fournisseurs LLM distants transmettent au fournisseur les contenus nécessaires à la génération. Avant d'utiliser un tel fournisseur, consultez ses conditions et sa politique de conservation. Avec un fournisseur local, ces requêtes ne sont pas envoyées à un service distant par Nemo.
 
 ## Signaler une vulnérabilité
 
 Ne publiez pas de secret, de donnée personnelle ou de procédure d'exploitation dans une issue publique. Pour un dépôt GitHub dont le signalement privé est activé, utilisez l'onglet **Security → Report a vulnerability** afin d'ouvrir un avis privé. Si cette fonction n'est pas disponible, ne publiez pas de détails sensibles : demandez d'abord au mainteneur un canal privé via le moyen de contact officiel affiché sur le dépôt. Fournissez une description, l'impact, les versions concernées et un moyen de reproduire sans données réelles.
 
-Avant la première publication publique, les mainteneurs doivent activer le signalement privé GitHub ou ajouter ici une adresse de sécurité dédiée. Aucune adresse de contact privée n'est actuellement publiée dans ce fichier.
+Avant la première publication publique, les mainteneurs doivent activer le signalement privé GitHub. Si cette fonction n'est pas activée, la procédure actuelle demande de solliciter un canal privé sans publier les détails; il faut configurer un canal de sécurité dédié avant d'annoncer le dépôt.
 
 ## Règles de développement
 

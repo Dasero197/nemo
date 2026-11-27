@@ -1030,5 +1030,4 @@ impl NemoApp {
         self.save_transcription_revision(&input.draft, input.edits.clone())
             .map(ApplicationResult::ok)
     }
-
 }

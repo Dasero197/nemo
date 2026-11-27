@@ -18,10 +18,6 @@ impl PresentationRenderer for JsonRenderer {
     type Error = serde_json::Error;
 
     fn render(&self, model: &PresentationModel) -> Result<String, Self::Error> {
-        if self.pretty {
-            serde_json::to_string_pretty(model)
-        } else {
-            serde_json::to_string(model)
-        }
+        if self.pretty { serde_json::to_string_pretty(model) } else { serde_json::to_string(model) }
     }
 }

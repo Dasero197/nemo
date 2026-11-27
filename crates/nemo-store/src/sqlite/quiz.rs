@@ -1,5 +1,109 @@
 use super::*;
 
+/// Ligne de version active relue lors de la validation d'un plan de quiz.
+struct StoredQuizQuestionVersion {
+    course_id: String,
+    question_state: String,
+    version_no: i64,
+    version_state: String,
+    payload_json: String,
+    approved_at: Option<String>,
+    created_at: String,
+}
+
+fn load_quiz_plan(connection: &Connection, id: QuizPlanId) -> CoreResult<Option<QuizPlanRecord>> {
+    let stored: Option<(String, String, String)> = connection
+        .query_row(
+            "SELECT plan_json,created_at,state FROM quiz_plans WHERE id=?1",
+            params![id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(map_sql_error)?;
+    let Some((plan_json, created_at, state)) = stored else { return Ok(None) };
+    if state != "ready" {
+        return Err(CoreError::Persistence(format!(
+            "plan de quiz {id} non scellé (état `{state}`)"
+        )));
+    }
+    let plan: QuizPlan = serde_json::from_str(&plan_json).map_err(|error| {
+        CoreError::Persistence(format!("lecture du plan de quiz {id} : {error}"))
+    })?;
+    plan.validate()
+        .map_err(|error| CoreError::Persistence(format!("plan de quiz {id} invalide : {error}")))?;
+    let created_at = DateTime::parse_from_rfc3339(&created_at)
+        .map_err(|error| {
+            CoreError::Persistence(format!("date de création du plan invalide : {error}"))
+        })?
+        .with_timezone(&Utc);
+    let record = QuizPlanRecord { id, plan, created_at };
+    if record.created_at < record.plan.selected_at || record.plan.ordered_questions.is_empty() {
+        return Err(CoreError::Persistence("métadonnées de plan de quiz incohérentes".to_owned()));
+    }
+    Ok(Some(record))
+}
+
+fn load_quiz_session_details(
+    connection: &Connection,
+    id: QuizSessionId,
+) -> CoreResult<Option<QuizSessionDetails>> {
+    let session = connection
+        .query_row(
+            "SELECT id,quiz_plan_id,course_id,state,started_at,finished_at,grade_json
+         FROM quiz_sessions WHERE id=?1 AND quiz_plan_id IS NOT NULL",
+            params![id.to_string()],
+            row_to_quiz_session,
+        )
+        .optional()
+        .map_err(map_sql_error)?;
+    let Some(session) = session else { return Ok(None) };
+    let plan = load_quiz_plan(connection, session.plan_id)?.ok_or_else(|| {
+        CoreError::Persistence(format!("plan {} référencé par une session absent", session.plan_id))
+    })?;
+    let mut statement = connection
+        .prepare(
+            "SELECT question_id,question_version_id,selected_options_json,elapsed_ms,answered_at
+         FROM quiz_answers WHERE quiz_session_id=?1 ORDER BY rowid",
+        )
+        .map_err(map_sql_error)?;
+    let rows = statement
+        .query_map(params![id.to_string()], |row| {
+            let question_id: String = row.get(0)?;
+            let version_id: Option<String> = row.get(1)?;
+            let selected_options: String = row.get(2)?;
+            let elapsed_ms: Option<i64> = row.get(3)?;
+            let answered_at: String = row.get(4)?;
+            let version_id = version_id.ok_or_else(|| {
+                conversion_error(
+                    1,
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "identifiant de version absent pour une session persistée",
+                    ),
+                )
+            })?;
+            let selected_option_ids = serde_json::from_str(&selected_options)
+                .map_err(|error| conversion_error(2, error))?;
+            let elapsed_ms = elapsed_ms
+                .map(|value| u64::try_from(value).map_err(|error| conversion_error(3, error)))
+                .transpose()?;
+            Ok(QuizAnswer {
+                question_id: parse_sql_id(0, &question_id)?,
+                version_id: parse_sql_id(1, &version_id)?,
+                selected_option_ids,
+                elapsed_ms,
+                answered_at: parse_sql_datetime(4, &answered_at)?,
+            })
+        })
+        .map_err(map_sql_error)?;
+    let answers = collect_rows(rows)?;
+    let details = QuizSessionDetails { session, plan: plan.plan, answers };
+    details.validate().map_err(|error| {
+        CoreError::Persistence(format!("session de quiz {id} invalide : {error}"))
+    })?;
+    Ok(Some(details))
+}
+
 impl QuizRepository for SqliteStore {
     fn create_quiz_plan(&self, record: &QuizPlanRecord) -> CoreResult<()> {
         record.plan.validate().map_err(|error| CoreError::Conflict(error.to_string()))?;

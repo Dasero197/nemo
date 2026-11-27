@@ -1,6 +1,6 @@
 # Contribuer à Nemo
 
-Merci de contribuer à Nemo. Le cahier des charges `docs/specification/Nemo_Specification_Implementation_v1.0.md` est le contrat fonctionnel et technique de référence.
+Merci de contribuer à Nemo. Le cahier des charges `docs/specification/nemo-specification-implementation-v1.0.md` est le contrat fonctionnel et technique de référence.
 
 ## Principes obligatoires
 
@@ -39,6 +39,7 @@ Un patch doit avoir un objectif métier précis, être aussi petit que possible 
 - mettre à jour docs, schémas (notamment le contrat des defaults) et matrice de conformité ;
 - indiquer les choix non résolus et mesures nécessaires ;
 - ne jamais intégrer des données de cours réelles ni des secrets dans les fixtures.
+- Toute nouvelle dépendance doit utiliser une licence autorisée ou une exception justifiée dans `deny.toml`; vérifier avec `cargo deny check licenses`.
 
 ## Commits
 
@@ -58,3 +59,7 @@ Exemples :
 - En cas d'échec, transmettre la commande, la sortie complète et le commit courant.
 - Garder un ton respectueux, précis et bienveillant ; critiquer le code et les décisions, jamais les personnes.
 - Les signalements de vulnérabilité ne doivent pas être publiés avec des détails exploitables : suivre `SECURITY.md`.
+
+## Licence des contributions
+
+Les contributions intégrées à Nemo sont publiées sous **AGPL-3.0-only**. Les contributeurs conservent leurs droits d'auteur; aucun transfert de droits ni CLA n'est actuellement demandé. Une exception commerciale ou une double licence ne peut être accordée que par les titulaires des droits concernés. Si ces conditions posent question pour une contribution, contacte le mainteneur avant de l'envoyer.

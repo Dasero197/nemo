@@ -19,19 +19,13 @@ pub struct PrettyRenderer {
 
 impl Default for PrettyRenderer {
     fn default() -> Self {
-        Self {
-            color: false,
-            max_cell_chars: 36,
-        }
+        Self { color: false, max_cell_chars: 36 }
     }
 }
 
 impl PrettyRenderer {
     pub fn new(color: bool) -> Self {
-        Self {
-            color,
-            max_cell_chars: 36,
-        }
+        Self { color, max_cell_chars: 36 }
     }
 
     pub fn with_max_cell_chars(mut self, max_chars: usize) -> Self {
@@ -56,33 +50,20 @@ impl PrettyRenderer {
 
     fn style_heading(&self, text: &str) -> String {
         let text = clean_text(text);
-        if self.color {
-            format!("\x1b[1;34m{text}\x1b[0m")
-        } else {
-            text
-        }
+        if self.color { format!("\x1b[1;34m{text}\x1b[0m") } else { text }
     }
 
     fn render_key_values(&self, group: &KeyValueGroup, out: &mut String) {
         if let Some(title) = &group.title {
             let _ = writeln!(out, "{}", self.style_heading(title));
         }
-        let max_key_len = group
-            .pairs
-            .iter()
-            .map(|p| p.key.chars().count())
-            .max()
-            .unwrap_or(0);
+        let max_key_len = group.pairs.iter().map(|p| p.key.chars().count()).max().unwrap_or(0);
 
         for pair in &group.pairs {
             let key = clean_text(&pair.key);
             let val = clean_text(&pair.value);
             let padding = " ".repeat(max_key_len.saturating_sub(key.chars().count()));
-            let styled_key = if self.color {
-                format!("\x1b[1m{key}\x1b[0m")
-            } else {
-                key
-            };
+            let styled_key = if self.color { format!("\x1b[1m{key}\x1b[0m") } else { key };
 
             if let Some(badge) = &pair.badge {
                 let _ = writeln!(out, "{styled_key}{padding} : {val} {}", self.style_badge(badge));
@@ -93,9 +74,8 @@ impl PrettyRenderer {
     }
 
     fn render_table(&self, table: &PresentationTable, out: &mut String) {
-        let column_count = table.headers.len().max(
-            table.rows.iter().map(Vec::len).max().unwrap_or(0),
-        );
+        let column_count =
+            table.headers.len().max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
         if column_count == 0 {
             return;
         }
@@ -118,9 +98,7 @@ impl PrettyRenderer {
         out.push_str(&border);
         out.push('\n');
         let header_cells = (0..column_count)
-            .map(|column| {
-                table.headers.get(column).map(String::as_str).unwrap_or("")
-            })
+            .map(|column| table.headers.get(column).map(String::as_str).unwrap_or(""))
             .collect::<Vec<_>>();
         out.push_str(&self.render_table_row(&header_cells, &widths, &[], true));
         out.push('\n');
@@ -189,7 +167,8 @@ impl PrettyRenderer {
     fn render_tree_node(&self, node: &TreeNode, prefix: &str, is_last: bool, out: &mut String) {
         let connector = if is_last { "└── " } else { "├── " };
         let label = clean_text(&node.label);
-        let badge_str = node.badge.as_ref().map(|b| format!(" {}", self.style_badge(b))).unwrap_or_default();
+        let badge_str =
+            node.badge.as_ref().map(|b| format!(" {}", self.style_badge(b))).unwrap_or_default();
         let _ = writeln!(out, "{prefix}{connector}{label}{badge_str}");
 
         let child_prefix = format!("{}{}", prefix, if is_last { "    " } else { "│   " });
@@ -313,9 +292,8 @@ fn wrap_cell(text: &str, width: usize) -> Vec<String> {
     while start < characters.len() {
         let mut end = (start + width).min(characters.len());
         if end < characters.len() {
-            if let Some(space) = characters[start..end]
-                .iter()
-                .rposition(|character| *character == ' ')
+            if let Some(space) =
+                characters[start..end].iter().rposition(|character| *character == ' ')
             {
                 if space > 0 {
                     end = start + space;
@@ -389,12 +367,10 @@ fn style_status_word(cell: &str, status: &str, color: bool) -> String {
         "ok" | "succès" | "completed" | "active" | "valide" | "approved" | "terminé"
         | "succeeded" => Some("32"),
         "warning" | "pending" | "attente" | "en cours" | "suspended" | "needs_review"
-        | "in_progress" | "optional_missing" | "attention" | "avertissement"
-        | "running" | "queued" => Some("33"),
+        | "in_progress" | "optional_missing" | "attention" | "avertissement" | "running"
+        | "queued" => Some("33"),
         "error" | "failed" | "abandoned" | "échec" | "rejected" | "archivé" | "invalide"
-        | "invalid" | "unsafe" | "cancelled" | "erreur" | "rejeté" | "incorrect" => {
-            Some("31")
-        }
+        | "invalid" | "unsafe" | "cancelled" | "erreur" | "rejeté" | "incorrect" => Some("31"),
         _ => None,
     };
     tone.map_or_else(|| cell.to_owned(), |code| format!("\x1b[{code}m{cell}\x1b[0m"))

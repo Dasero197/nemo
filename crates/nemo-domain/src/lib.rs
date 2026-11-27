@@ -22,7 +22,7 @@ pub use ids::{
     short_ref_from_str,
 };
 pub use processing::{
-    ProcessingFailure, ProcessingJob, ProcessingJobType, ProcessingRun,
-    ProcessingRunState, ProcessingStage, ProcessingTarget, RunMetadata, RunValidationState,
+    ProcessingFailure, ProcessingJob, ProcessingJobType, ProcessingRun, ProcessingRunState,
+    ProcessingStage, ProcessingTarget, RunMetadata, RunValidationState,
 };
 pub use review::{ReviewIteration, ReviewIterationItem, ReviewIterationState, ReviewOption};

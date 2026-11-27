@@ -126,8 +126,7 @@ pub(crate) fn split_range_by_tokens(
     if tokens_per_byte_numerator == 0 || tokens_per_byte_denominator == 0 {
         return Vec::new();
     }
-    let max_bytes = u64::from(max_tokens)
-        .saturating_mul(u64::from(tokens_per_byte_denominator))
+    let max_bytes = u64::from(max_tokens).saturating_mul(u64::from(tokens_per_byte_denominator))
         / u64::from(tokens_per_byte_numerator);
     split_range(text, range, max_bytes, true)
 }
@@ -144,23 +143,21 @@ where
     if range.start_byte >= range.end_byte || max_tokens == 0 {
         return Ok(Vec::new());
     }
-    let source = text.get(range.start_byte..range.end_byte)
+    let source = text
+        .get(range.start_byte..range.end_byte)
         .ok_or_else(|| "plage sémantique UTF-8 invalide".to_owned())?;
     if count_upper_bound(source)? <= max_tokens {
         return Ok(vec![range]);
     }
-    let endpoints = source.char_indices().map(|(start, character)| {
-        (start.saturating_add(character.len_utf8()), character)
-    }).collect::<Vec<_>>();
+    let endpoints = source
+        .char_indices()
+        .map(|(start, character)| (start.saturating_add(character.len_utf8()), character))
+        .collect::<Vec<_>>();
     let mut result = Vec::new();
     let mut char_start = 0_usize;
     let mut boundary_before = range.boundary_before;
     while char_start < endpoints.len() {
-        let local_start_byte = if char_start == 0 {
-            0
-        } else {
-            endpoints[char_start - 1].0
-        };
+        let local_start_byte = if char_start == 0 { 0 } else { endpoints[char_start - 1].0 };
         let mut low = char_start + 1;
         let mut high = endpoints.len();
         let mut best = char_start;
@@ -182,9 +179,8 @@ where
         }
         let mut chosen = best;
         if best < endpoints.len() {
-            if let Some(whitespace_end) = (char_start + 1..=best)
-                .rev()
-                .find(|index| endpoints[index - 1].1.is_whitespace())
+            if let Some(whitespace_end) =
+                (char_start + 1..=best).rev().find(|index| endpoints[index - 1].1.is_whitespace())
             {
                 chosen = whitespace_end;
             }

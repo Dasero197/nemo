@@ -1,6 +1,10 @@
 //! Helpers partagés par les serveurs web de quiz et de transfert.
 
-use std::{io, net::{Ipv4Addr, UdpSocket}, time::Instant};
+use std::{
+    io,
+    net::{Ipv4Addr, UdpSocket},
+    time::Instant,
+};
 
 use tokio::sync::watch;
 
@@ -12,7 +16,10 @@ use qrcode::{Color, QrCode};
 
 use crate::quiz::WebQuizError;
 
-pub(super) fn asset_response(content_type: &'static str, content: impl Into<Body>) -> Response<Body> {
+pub(super) fn asset_response(
+    content_type: &'static str,
+    content: impl Into<Body>,
+) -> Response<Body> {
     let mut response = Response::new(content.into());
     let _ =
         response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -32,7 +39,6 @@ pub(super) fn asset_response(content_type: &'static str, content: impl Into<Body
     response
 }
 
-
 pub(super) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;
@@ -42,7 +48,6 @@ pub(super) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         .fold(0_u8, |difference, (left_byte, right_byte)| difference | (left_byte ^ right_byte))
         == 0
 }
-
 
 pub(super) async fn wait_for_shutdown(
     mut shutdown_receiver: watch::Receiver<bool>,
@@ -98,9 +103,7 @@ pub(super) fn render_qr_for_width(
         return Ok(None);
     }
     if terminal_width >= matrix_width.saturating_mul(2) {
-        return Ok(Some(
-            code.render::<char>().quiet_zone(true).module_dimensions(2, 1).build(),
-        ));
+        return Ok(Some(code.render::<char>().quiet_zone(true).module_dimensions(2, 1).build()));
     }
 
     let mut rendered = String::new();

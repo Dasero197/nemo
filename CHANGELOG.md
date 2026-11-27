@@ -1,11 +1,19 @@
+## Unreleased — préparation à la publication publique
+
+- Clarifie que les vaults Nemo sont stockés en clair et que les contenus utilisés avec un fournisseur LLM distant lui sont transmis.
+- Ajoute une CI de test/compilation Linux, macOS et Windows et un workflow de publication des binaires avec sommes SHA-256.
+- Ajoute les installateurs de releases Linux/macOS et Windows, y compris la mise à jour des installations existantes.
+- Documente précisément l'AGPL-3.0-only : usage commercial permis sous AGPL, sans redevance automatique; une licence commerciale distincte ne couvre qu'une exception convenue.
+- Retire les notes de patch et rapports d'avancement historiques qui ne servent plus à l'onboarding public.
+
 ## Unreleased — defaults applicatifs centralisés et préparation open source
 
 - Ajouter `nemo-config` et regrouper les defaults applicatifs versionnés dans `config/defaults.json`, avec sections métier imbriquées et schéma JSON dédié.
 - Valider une seule fois le fichier au démarrage puis conserver une instance immuable partagée via `OnceLock` ; supporter `NEMO_DEFAULTS_PATH`, le fichier installé dans le répertoire de données Nemo et une copie embarquée de repli.
 - Rebrancher les defaults existants CLI, fuseau, audio, ASR, OCR, quiz, provider/LLM, retry, jobs et thème PDF vers cette instance ; conserver les limites de sécurité dans le code.
 - Supprimer les fichiers fournisseur defaults séparés et clarifier la distinction entre defaults applicatifs, préférences `defaults.toml` et profils `providers.toml`.
-- Installer le fichier de defaults avec le binaire Linux ; documenter les priorités, le schéma et les règles d'ajout d'un paramètre.
-- Actualiser README, architecture, référence CLI, contribution et sécurité ; ajouter une checklist de publication GitHub qui signale la licence comme décision mainteneur non résolue.
+- Installer le fichier de defaults avec le binaire ; documenter les priorités, le schéma et les règles d'ajout d'un paramètre.
+- Actualiser README, architecture, référence CLI, contribution et sécurité ; ajouter une checklist de publication GitHub.
 
 ## Unreleased — patch 061 (Digest v2 – fondation pédagogique)
 
@@ -156,7 +164,7 @@
 - Ajouter la réponse libre `respond`, les corrections de digest (contenu/LaTeX/explication), les motifs de rejet et la confirmation groupée idempotente.
 - Ajouter `nemo iter history` pour retrouver les décisions, avis, motifs et corrections après clôture d'une itération.
 - Corriger le test store de patch 032 en déclarant `uuid` comme dépendance de développement et supprimer l'import applicatif inutilisé.
-- Ajouter tests domaine, SQLite, application et parsing CLI ; documenter le contrat dans `docs/REVIEW_ITERATIONS.md`.
+- Ajouter tests domaine, SQLite, application et parsing CLI ; documenter le contrat dans `docs/review-iterations.md`.
 
 ## Livré — patch 028 (taxonomie manuelle des topics)
 

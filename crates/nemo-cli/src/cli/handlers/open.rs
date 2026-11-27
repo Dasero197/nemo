@@ -18,8 +18,8 @@ pub(crate) fn resolve_open_target(
         .show_material_use_case(&ShowMaterialInput { material_reference: target.to_owned() })
         .map(|result| result.data)
         .with_context(|| {
-        format!("aucune ressource Nemo ne correspond à la référence `{target}`")
-    })?;
+            format!("aucune ressource Nemo ne correspond à la référence `{target}`")
+        })?;
     let path = app.vault().resolve_relative(&material.stored_path)?;
     Ok((path, Some(material.id.to_string())))
 }

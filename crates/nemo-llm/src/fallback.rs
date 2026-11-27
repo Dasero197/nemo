@@ -122,8 +122,10 @@ impl FallbackProvider {
                 .digest_token_budgets()
                 .map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
             if route_budgets.single_shot_input_tokens < primary_budgets.single_shot_input_tokens
-                || route_budgets.single_shot_output_tokens < primary_budgets.single_shot_output_tokens
-                || route_budgets.single_shot_output_retry_cap < primary_budgets.single_shot_output_retry_cap
+                || route_budgets.single_shot_output_tokens
+                    < primary_budgets.single_shot_output_tokens
+                || route_budgets.single_shot_output_retry_cap
+                    < primary_budgets.single_shot_output_retry_cap
                 || route_budgets.map_input_tokens < primary_budgets.map_input_tokens
                 || route_budgets.map_output_tokens < primary_budgets.map_output_tokens
                 || route_budgets.map_output_retry_cap < primary_budgets.map_output_retry_cap
@@ -241,7 +243,8 @@ impl LlmProvider for FallbackProvider {
 
             let mut routed_request = request.clone();
             routed_request.model = route.profile.model.clone();
-            if route.profile
+            if route
+                .profile
                 .max_supported_output_tokens
                 .is_none_or(|capacity| routed_request.max_output_tokens > capacity)
             {

@@ -28,7 +28,10 @@ impl NemoApp {
         }
     }
 
-    pub(super) fn resolve_course_for_context(&self, reference: Option<&str>) -> Result<Course, AppError> {
+    pub(super) fn resolve_course_for_context(
+        &self,
+        reference: Option<&str>,
+    ) -> Result<Course, AppError> {
         if let Some(reference) = reference {
             return self.resolve_course(reference);
         }
@@ -133,7 +136,10 @@ impl NemoApp {
         }
     }
 
-    pub(super) fn resolve_topic_suggestion(&self, reference: &str) -> Result<TopicSuggestion, AppError> {
+    pub(super) fn resolve_topic_suggestion(
+        &self,
+        reference: &str,
+    ) -> Result<TopicSuggestion, AppError> {
         let query = reference.trim();
         let matches = self
             .repository
@@ -272,7 +278,10 @@ impl NemoApp {
         }
     }
 
-    pub(super) fn resolve_selected_reference(&self, reference: &str) -> Result<SelectedReference, AppError> {
+    pub(super) fn resolve_selected_reference(
+        &self,
+        reference: &str,
+    ) -> Result<SelectedReference, AppError> {
         let query = reference.trim();
         if query.eq_ignore_ascii_case("last") || query.starts_with('@') {
             let index = if query.eq_ignore_ascii_case("last") {

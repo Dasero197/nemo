@@ -307,9 +307,7 @@ pub struct PdfColorDefaults {
 }
 
 fn valid_program_name(value: &str) -> bool {
-    !value.trim().is_empty()
-        && value.len() <= 4096
-        && !value.chars().any(char::is_control)
+    !value.trim().is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control)
 }
 
 impl DefaultsFile {
@@ -345,7 +343,10 @@ impl DefaultsFile {
         }
         if !matches!(self.cli.audio_enhancement.as_str(), "passthrough" | "speech" | "broadcast")
             || !matches!(self.cli.pdf_build_format.as_str(), "pdf" | "typst")
-            || !matches!(self.cli.pdf_build_profile.as_str(), "essential" | "understanding" | "practice" | "exam" | "complete")
+            || !matches!(
+                self.cli.pdf_build_profile.as_str(),
+                "essential" | "understanding" | "practice" | "exam" | "complete"
+            )
             || !matches!(self.cli.pdf_detail_level.as_str(), "compact" | "standard" | "detailed")
             || !matches!(self.cli.transcript_format.as_str(), "text" | "srt" | "vtt" | "json")
             || self.cli.quiz_mode != "deterministic"
@@ -361,7 +362,10 @@ impl DefaultsFile {
             || !(1..=86_400).contains(&self.audio.normalization_timeout_seconds)
             || !(8_000..=192_000).contains(&self.audio.normalization.sample_rate_hz)
             || !(1..=8).contains(&self.audio.normalization.channels)
-            || !matches!(self.audio.normalization.enhancement.as_str(), "passthrough" | "speech" | "broadcast")
+            || !matches!(
+                self.audio.normalization.enhancement.as_str(),
+                "passthrough" | "speech" | "broadcast"
+            )
         {
             return Err(invalid("audio.normalization contient une valeur hors limites"));
         }
@@ -376,9 +380,11 @@ impl DefaultsFile {
         }
         if self.document_extraction.ocr_languages.trim().is_empty()
             || self.document_extraction.ocr_languages.len() > 128
-            || !self.document_extraction.ocr_languages.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'_' | b'-')
-            })
+            || !self
+                .document_extraction
+                .ocr_languages
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'_' | b'-'))
         {
             return Err(invalid("document_extraction.ocr_languages est invalide"));
         }
@@ -402,19 +408,28 @@ impl DefaultsFile {
                 return Err(invalid(&format!("user_defaults doit contenir `{key}`")));
             }
         }
-        let detail = self.user_defaults.get("digest.detail_level").map(String::as_str).unwrap_or_default();
+        let detail =
+            self.user_defaults.get("digest.detail_level").map(String::as_str).unwrap_or_default();
         if !matches!(detail, "concise" | "standard" | "detailed") {
             return Err(invalid("user_defaults.digest.detail_level est invalide"));
         }
-        let max_questions = self.user_defaults.get("question_generation.max_questions")
+        let max_questions = self
+            .user_defaults
+            .get("question_generation.max_questions")
             .and_then(|value| value.parse::<usize>().ok());
         if !max_questions.is_some_and(|value| (1..=500).contains(&value)) {
             return Err(invalid("user_defaults.question_generation.max_questions est invalide"));
         }
-        let quiz_count = self.user_defaults.get("quiz.count").and_then(|value| value.parse::<usize>().ok());
-        let repeat_days = self.user_defaults.get("quiz.repeat_after_days").and_then(|value| value.parse::<u32>().ok());
+        let quiz_count =
+            self.user_defaults.get("quiz.count").and_then(|value| value.parse::<usize>().ok());
+        let repeat_days = self
+            .user_defaults
+            .get("quiz.repeat_after_days")
+            .and_then(|value| value.parse::<u32>().ok());
         if quiz_count != Some(self.quiz.count) || repeat_days != Some(self.quiz.repeat_after_days) {
-            return Err(invalid("user_defaults.quiz.* doit correspondre aux valeurs quiz.* typées"));
+            return Err(invalid(
+                "user_defaults.quiz.* doit correspondre aux valeurs quiz.* typées",
+            ));
         }
         Ok(())
     }
@@ -425,32 +440,53 @@ impl DefaultsFile {
             || !llm.generation.temperature.is_finite()
             || !(0.0..=2.0).contains(&llm.generation.temperature)
         {
-            return Err(DefaultsError::Invalid("llm.generation contient une valeur hors limites".to_owned()));
+            return Err(DefaultsError::Invalid(
+                "llm.generation contient une valeur hors limites".to_owned(),
+            ));
         }
         let runtime = &llm.runtime;
         if runtime.max_requests_per_minute.is_some_and(|value| !(1..=10_000).contains(&value))
-            || runtime.max_tokens_per_minute.is_some_and(|value| !(1..=1_000_000_000).contains(&value))
+            || runtime
+                .max_tokens_per_minute
+                .is_some_and(|value| !(1..=1_000_000_000).contains(&value))
             || !(1..=128).contains(&runtime.max_concurrent_requests)
             || !(1..=3_600).contains(&runtime.cooldown_base_seconds)
             || runtime.cooldown_max_seconds < runtime.cooldown_base_seconds
             || runtime.cooldown_max_seconds > 86_400
         {
-            return Err(DefaultsError::Invalid("llm.runtime contient une valeur hors limites".to_owned()));
+            return Err(DefaultsError::Invalid(
+                "llm.runtime contient une valeur hors limites".to_owned(),
+            ));
         }
         let tokenizer = &llm.tokenizer;
-        if !matches!(tokenizer.backend.as_str(), "provider_estimate" | "tiktoken" | "hugging_face" | "sentence_piece" | "provider_reported")
-            || !matches!(tokenizer.counting_scope.as_str(), "text_only" | "chat_messages" | "chat_messages_and_tools" | "provider_specific")
-            || tokenizer.uncertainty_percent > 100
+        if !matches!(
+            tokenizer.backend.as_str(),
+            "provider_estimate"
+                | "tiktoken"
+                | "hugging_face"
+                | "sentence_piece"
+                | "provider_reported"
+        ) || !matches!(
+            tokenizer.counting_scope.as_str(),
+            "text_only" | "chat_messages" | "chat_messages_and_tools" | "provider_specific"
+        ) || tokenizer.uncertainty_percent > 100
         {
-            return Err(DefaultsError::Invalid("llm.tokenizer contient une valeur inconnue ou hors limites".to_owned()));
+            return Err(DefaultsError::Invalid(
+                "llm.tokenizer contient une valeur inconnue ou hors limites".to_owned(),
+            ));
         }
         if llm.model_contract.schema_version != 1
-            || !matches!(llm.model_contract.context_accounting.as_str(), "shared_window" | "separate_input_output")
+            || !matches!(
+                llm.model_contract.context_accounting.as_str(),
+                "shared_window" | "separate_input_output"
+            )
             || !(1..=100).contains(&llm.model_contract.context_utilization_percent)
             || !(1..=100).contains(&llm.model_contract.output_utilization_percent)
             || llm.model_contract.max_estimation_error_percent > 100
         {
-            return Err(DefaultsError::Invalid("llm.model_contract contient une valeur hors limites".to_owned()));
+            return Err(DefaultsError::Invalid(
+                "llm.model_contract contient une valeur hors limites".to_owned(),
+            ));
         }
         let estimation = &llm.output_estimation;
         if [
@@ -460,8 +496,14 @@ impl DefaultsFile {
             estimation.expected_output_percent_of_input,
             estimation.map_overlap_percent,
             estimation.reduce_group_shrink_percent,
-        ].into_iter().any(|value| value > 100) || estimation.output_escalation_multiplier <= 1 {
-            return Err(DefaultsError::Invalid("llm.output_estimation contient une valeur hors limites".to_owned()));
+        ]
+        .into_iter()
+        .any(|value| value > 100)
+            || estimation.output_escalation_multiplier <= 1
+        {
+            return Err(DefaultsError::Invalid(
+                "llm.output_estimation contient une valeur hors limites".to_owned(),
+            ));
         }
         if llm.tokenizer.uncertainty_percent > llm.model_contract.max_estimation_error_percent {
             return Err(DefaultsError::Invalid("llm.tokenizer.uncertainty_percent dépasse llm.model_contract.max_estimation_error_percent".to_owned()));
@@ -493,7 +535,9 @@ impl DefaultsFile {
             || retry.max_retry_after_seconds > 3_600
             || retry.jitter_percent > 50
         {
-            return Err(DefaultsError::Invalid("llm.retry contient une valeur hors limites".to_owned()));
+            return Err(DefaultsError::Invalid(
+                "llm.retry contient une valeur hors limites".to_owned(),
+            ));
         }
         for (name, value) in [
             ("anthropic", &llm.base_urls.anthropic),
@@ -518,13 +562,18 @@ impl DefaultsFile {
             || theme.version != 1
             || !matches!(theme.page.size.as_str(), "a4" | "a5" | "letter")
             || !matches!(theme.page.orientation.as_str(), "portrait" | "landscape")
-            || !matches!(theme.element_defaults.layout.as_str(), "auto" | "card" | "formula_block" | "code_block")
+            || !matches!(
+                theme.element_defaults.layout.as_str(),
+                "auto" | "card" | "formula_block" | "code_block"
+            )
             || !(1..=4).contains(&theme.element_defaults.columns)
             || theme.element_defaults.spacing.trim().is_empty()
             || !theme.typography.line_spacing.is_finite()
             || !(1.0..=3.0).contains(&theme.typography.line_spacing)
         {
-            return Err(DefaultsError::Invalid("pdf.theme contient une valeur invalide".to_owned()));
+            return Err(DefaultsError::Invalid(
+                "pdf.theme contient une valeur invalide".to_owned(),
+            ));
         }
         for (field, color) in [
             ("text", &theme.colors.text),
@@ -532,10 +581,13 @@ impl DefaultsFile {
             ("border", &theme.colors.border),
             ("card", &theme.colors.card),
         ] {
-            if color.len() != 7 || !color.starts_with('#')
+            if color.len() != 7
+                || !color.starts_with('#')
                 || !color[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
             {
-                return Err(DefaultsError::Invalid(format!("pdf.theme.colors.{field} doit être au format #RRGGBB")));
+                return Err(DefaultsError::Invalid(format!(
+                    "pdf.theme.colors.{field} doit être au format #RRGGBB"
+                )));
             }
         }
         Ok(())
@@ -566,10 +618,8 @@ pub fn defaults() -> &'static DefaultsFile {
 
 /// Analyse un fichier externe, utile pour les commandes de diagnostic et les tests.
 pub fn load_from_path(path: &Path) -> Result<DefaultsFile, DefaultsError> {
-    let metadata = fs::symlink_metadata(path).map_err(|source| DefaultsError::Read {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|source| DefaultsError::Read { path: path.to_path_buf(), source })?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(DefaultsError::Invalid(format!(
             "le fichier doit être régulier et non symbolique : {}",
@@ -581,10 +631,8 @@ pub fn load_from_path(path: &Path) -> Result<DefaultsFile, DefaultsError> {
             "le fichier dépasse {MAX_DEFAULTS_BYTES} octets"
         )));
     }
-    let raw = fs::read_to_string(path).map_err(|source| DefaultsError::Read {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let raw = fs::read_to_string(path)
+        .map_err(|source| DefaultsError::Read { path: path.to_path_buf(), source })?;
     DefaultsFile::parse(&raw)
 }
 
@@ -611,7 +659,8 @@ mod tests {
 
     #[test]
     fn embedded_defaults_parse_and_validate() {
-        let defaults = DefaultsFile::parse(EMBEDDED_DEFAULTS).unwrap_or_else(|error| panic!("{error}"));
+        let defaults =
+            DefaultsFile::parse(EMBEDDED_DEFAULTS).unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(defaults.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(defaults.app.timezone, "Africa/Porto-Novo");
     }

@@ -90,11 +90,7 @@ fn begin_ai_operation_attempt(
     provider_id: &str,
     model: &str,
 ) -> Result<(), String> {
-    let state = store
-        .inspect(operation_id)
-        .map_err(|error| error.to_string())?
-        .record
-        .state;
+    let state = store.inspect(operation_id).map_err(|error| error.to_string())?.record.state;
     if state == AiOperationState::Created {
         store
             .mark_state(operation_id, AiOperationState::Preparing)
@@ -121,9 +117,7 @@ fn capture_ai_operation_response(
     store
         .persist_raw_response(operation_id, &bytes, Some(provider_id), Some(model))
         .map_err(|error| error.to_string())?;
-    store
-        .mark_state(operation_id, AiOperationState::Parsing)
-        .map_err(|error| error.to_string())?;
+    store.mark_state(operation_id, AiOperationState::Parsing).map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -132,15 +126,9 @@ fn fail_ai_operation_attempt(
     operation_id: &str,
     error: &dyn std::fmt::Display,
 ) -> Result<AiOperationState, String> {
-    let state = store
-        .inspect(operation_id)
-        .map_err(|error| error.to_string())?
-        .record
-        .state;
-    let failure_state = if matches!(
-        state,
-        AiOperationState::Parsing | AiOperationState::Validating
-    ) {
+    let state = store.inspect(operation_id).map_err(|error| error.to_string())?.record.state;
+    let failure_state = if matches!(state, AiOperationState::Parsing | AiOperationState::Validating)
+    {
         AiOperationState::ValidationFailed
     } else {
         AiOperationState::Failed
@@ -171,15 +159,11 @@ fn complete_ai_operation(
     parsed: &Value,
     validated: &Value,
 ) -> Result<(), String> {
-    store
-        .persist_parsed(operation_id, parsed)
-        .map_err(|error| error.to_string())?;
+    store.persist_parsed(operation_id, parsed).map_err(|error| error.to_string())?;
     store
         .mark_state(operation_id, AiOperationState::Validating)
         .map_err(|error| error.to_string())?;
-    store
-        .persist_validated(operation_id, validated)
-        .map_err(|error| error.to_string())?;
+    store.persist_validated(operation_id, validated).map_err(|error| error.to_string())?;
     store
         .mark_state(operation_id, AiOperationState::Completed)
         .map_err(|error| error.to_string())?;
@@ -388,7 +372,11 @@ pub fn execute_digest_map_reduce(
                                 request,
                             )
                             .map(|_| ())
-                            .map_err(|error| format!("persistance de la requête Map dans l'opération IA : {error}"))
+                            .map_err(|error| {
+                                format!(
+                                    "persistance de la requête Map dans l'opération IA : {error}"
+                                )
+                            })
                     },
                     |request, response| {
                         let raw_response_relative = attempt_directory.join("raw-response.json");
@@ -437,16 +425,23 @@ pub fn execute_digest_map_reduce(
                             "response_sha256": response_sha256,
                             "captured_before_validation": true,
                         }));
-                        persist_partial_response_index(vault, run_directory, &captured_response_entries)
+                        persist_partial_response_index(
+                            vault,
+                            run_directory,
+                            &captured_response_entries,
+                        )
                     },
                 )
             };
             match execution_result {
                 Ok(execution) => {
-                    let parsed = serde_json::to_value(&execution.artifact.fragment)
-                        .map_err(|error| format!("sérialisation du fragment Map parsé : {error}"))?;
-                    let validated = serde_json::to_value(&execution.artifact)
-                        .map_err(|error| format!("sérialisation du fragment Map validé : {error}"))?;
+                    let parsed =
+                        serde_json::to_value(&execution.artifact.fragment).map_err(|error| {
+                            format!("sérialisation du fragment Map parsé : {error}")
+                        })?;
+                    let validated = serde_json::to_value(&execution.artifact).map_err(|error| {
+                        format!("sérialisation du fragment Map validé : {error}")
+                    })?;
                     complete_ai_operation(
                         &mut ai_operation_store,
                         &ai_operation.operation_id,
@@ -820,7 +815,8 @@ pub fn execute_digest_map_reduce(
                         &provider_profile.model,
                     )?;
                     let execution_result = {
-                        let ai_operation_store_cell = std::cell::RefCell::new(&mut ai_operation_store);
+                        let ai_operation_store_cell =
+                            std::cell::RefCell::new(&mut ai_operation_store);
                         execute_digest_reduce_unit_with_output_budget_and_capture(
                             &packet.session_title,
                             unit,
@@ -846,16 +842,21 @@ pub fn execute_digest_map_reduce(
                                         .map_err(|error| format!("persistance de la requête Reduce dans l'opération IA : {error}"))
                                 },
                                 |request, response| {
-                                    let raw_response_relative = attempt_directory.join("raw-response.json");
+                                    let raw_response_relative =
+                                        attempt_directory.join("raw-response.json");
                                     let response_bytes = serialize_bounded(
                                         response,
                                         MAX_REDUCE_ARTIFACT_BYTES,
                                         "réponse brute Reduce",
                                     )?;
                                     let response_sha256 = sha256_hex(&response_bytes);
-                                    vault.write_atomic(&raw_response_relative, &response_bytes).map_err(
-                                        |error| format!("persistance de la réponse brute Reduce : {error}"),
-                                    )?;
+                                    vault
+                                        .write_atomic(&raw_response_relative, &response_bytes)
+                                        .map_err(|error| {
+                                            format!(
+                                                "persistance de la réponse brute Reduce : {error}"
+                                            )
+                                        })?;
                                     let mut operation_store = ai_operation_store_cell.borrow_mut();
                                     capture_ai_operation_response(
                                         &mut operation_store,
@@ -864,8 +865,10 @@ pub fn execute_digest_map_reduce(
                                         provider.id(),
                                         &provider_profile.model,
                                     )?;
-                                    let estimated_input_tokens =
-                                        request_input_upper_bound_tokens(request, provider_profile)?;
+                                    let estimated_input_tokens = request_input_upper_bound_tokens(
+                                        request,
+                                        provider_profile,
+                                    )?;
                                     captured_response_entries.push(json!({
                                         "stage": "reduce",
                                         "content_type": "serialized_fragments",
@@ -908,8 +911,8 @@ pub fn execute_digest_map_reduce(
                                 .map_err(|error| {
                                     format!("sérialisation du fragment Reduce parsé : {error}")
                                 })?;
-                            let validated = serde_json::to_value(&execution.artifact)
-                                .map_err(|error| {
+                            let validated =
+                                serde_json::to_value(&execution.artifact).map_err(|error| {
                                     format!("sérialisation du fragment Reduce validé : {error}")
                                 })?;
                             complete_ai_operation(

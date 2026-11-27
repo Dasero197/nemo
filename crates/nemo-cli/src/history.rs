@@ -238,7 +238,9 @@ fn checkpoint(
     }
     if !yes && !can_confirm(no_interactive) {
         if !json_output {
-            crate::nemo_println!("Aucune action exécutée : relance avec `--yes` pour confirmer sans terminal.");
+            crate::nemo_println!(
+                "Aucune action exécutée : relance avec `--yes` pour confirmer sans terminal."
+            );
         }
         return Ok(ExitCode::SUCCESS);
     }

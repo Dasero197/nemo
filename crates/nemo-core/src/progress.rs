@@ -13,7 +13,9 @@ pub enum ExecutionProgressKind {
     Informational,
     Warning,
     Error,
-    IntermediateResult { name: String },
+    IntermediateResult {
+        name: String,
+    },
     InteractionRequested(InteractionRequest),
 }
 
@@ -22,21 +24,19 @@ impl ExecutionProgressKind {
     #[must_use]
     pub fn redacted(&self) -> Self {
         match self {
-            Self::IntermediateResult { name } => Self::IntermediateResult {
-                name: crate::redact_secrets(name),
-            },
-            Self::InteractionRequested(request) => {
-                Self::InteractionRequested(InteractionRequest {
-                    id: request.id.clone(),
-                    kind: request.kind.clone(),
-                    prompt: crate::redact_secrets(&request.prompt),
-                    options: request
-                        .options
-                        .iter()
-                        .map(|option| crate::redact_secrets(option))
-                        .collect(),
-                })
+            Self::IntermediateResult { name } => {
+                Self::IntermediateResult { name: crate::redact_secrets(name) }
             }
+            Self::InteractionRequested(request) => Self::InteractionRequested(InteractionRequest {
+                id: request.id.clone(),
+                kind: request.kind.clone(),
+                prompt: crate::redact_secrets(&request.prompt),
+                options: request
+                    .options
+                    .iter()
+                    .map(|option| crate::redact_secrets(option))
+                    .collect(),
+            }),
             other => other.clone(),
         }
     }
@@ -85,7 +85,6 @@ impl ExecutionProgress {
             run_id: None,
         }
     }
-
 
     /// Signale le début d'une étape nommée.
     #[must_use]
@@ -178,8 +177,8 @@ mod tests {
 
     #[test]
     fn typed_progress_builders_preserve_semantics() {
-        use crate::{InteractionKind, InteractionRequest};
         use super::ExecutionProgressKind;
+        use crate::{InteractionKind, InteractionRequest};
 
         assert!(matches!(
             ExecutionProgress::step_started("Préparation").kind,

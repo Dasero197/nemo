@@ -20,12 +20,8 @@ impl NemoApp {
         provider: Option<&str>,
         model: Option<&str>,
     ) -> Result<AiOperationRecord, AppError> {
-        let record = AiOperationStore::open(&self.vault).create(
-            operation_type,
-            run_id,
-            provider,
-            model,
-        )?;
+        let record =
+            AiOperationStore::open(&self.vault).create(operation_type, run_id, provider, model)?;
         let span = tracing::Span::current();
         span.record("ai_operation_id", tracing::field::display(&record.operation_id));
         if let Some(run_id) = record.run_id.as_deref() {
@@ -146,16 +142,17 @@ impl NemoApp {
         } else {
             let absolute = self.vault.resolve_relative(legacy_request_path)?;
             let bytes = read_regular_file_limited(&absolute, MAX_DIGEST_REVIEW_ARTIFACT_BYTES)
-                .map_err(|error| CoreError::Persistence(format!(
-                    "lecture de la requête IA historique : {error}"
-                )))?;
+                .map_err(|error| {
+                    CoreError::Persistence(format!("lecture de la requête IA historique : {error}"))
+                })?;
             serde_json::from_slice(&bytes).map_err(|error| {
                 CoreError::Persistence(format!("requête IA historique invalide : {error}"))
             })?
         };
-        let request: StructuredRequest = serde_json::from_value(request_value).map_err(|error| {
-            CoreError::Persistence(format!("requête IA persistée invalide : {error}"))
-        })?;
+        let request: StructuredRequest =
+            serde_json::from_value(request_value).map_err(|error| {
+                CoreError::Persistence(format!("requête IA persistée invalide : {error}"))
+            })?;
         request.validate().map_err(|error| {
             CoreError::Persistence(format!("contrat de requête IA persistée invalide : {error}"))
         })?;
@@ -312,43 +309,38 @@ impl NemoApp {
         if inspection.record.state == AiOperationState::Completed {
             return Ok(inspection);
         }
-        let run_id = inspection
-            .record
-            .run_id
-            .as_deref()
-            .ok_or_else(|| CoreError::Conflict("run_id absent pour l'opération Digest Map/Reduce".to_owned()))?;
-        let (session_id, run_directory, manifest) =
-            self.locate_digest_run_directory(run_id)?;
-        validate_digest_map_reduce_run_manifest(
-            &manifest,
-            run_id,
-            &session_id,
-            &run_directory,
-        )?;
+        let run_id = inspection.record.run_id.as_deref().ok_or_else(|| {
+            CoreError::Conflict("run_id absent pour l'opération Digest Map/Reduce".to_owned())
+        })?;
+        let (session_id, run_directory, manifest) = self.locate_digest_run_directory(run_id)?;
+        validate_digest_map_reduce_run_manifest(&manifest, run_id, &session_id, &run_directory)?;
 
-        let packet_id = manifest
-            .get("packet_id")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| CoreError::Persistence("packet_id absent du manifeste Digest".to_owned()))?;
-        let packet_path = manifest
-            .get("packet_path")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| CoreError::Persistence("packet_path absent du manifeste Digest".to_owned()))?;
-        let packet_sha256 = manifest
-            .get("packet_sha256")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| CoreError::Persistence("packet_sha256 absent du manifeste Digest".to_owned()))?;
+        let packet_id =
+            manifest.get("packet_id").and_then(serde_json::Value::as_str).ok_or_else(|| {
+                CoreError::Persistence("packet_id absent du manifeste Digest".to_owned())
+            })?;
+        let packet_path =
+            manifest.get("packet_path").and_then(serde_json::Value::as_str).ok_or_else(|| {
+                CoreError::Persistence("packet_path absent du manifeste Digest".to_owned())
+            })?;
+        let packet_sha256 =
+            manifest.get("packet_sha256").and_then(serde_json::Value::as_str).ok_or_else(|| {
+                CoreError::Persistence("packet_sha256 absent du manifeste Digest".to_owned())
+            })?;
         let (packet, actual_packet_path, actual_packet_sha256) =
             self.load_prepared_digest_packet(&session_id, Some(packet_id))?;
         if actual_packet_path != packet_path || actual_packet_sha256 != packet_sha256 {
             return Err(CoreError::Conflict(
-                "le paquet source du run Digest ne correspond plus à son manifeste immuable".to_owned(),
+                "le paquet source du run Digest ne correspond plus à son manifeste immuable"
+                    .to_owned(),
             )
             .into());
         }
 
-        let mut pipeline = DigestPipelineStore::open(&self.vault, &run_directory)
-            .map_err(|error| CoreError::Persistence(format!("ouverture du pipeline Digest : {error}")))?;
+        let mut pipeline =
+            DigestPipelineStore::open(&self.vault, &run_directory).map_err(|error| {
+                CoreError::Persistence(format!("ouverture du pipeline Digest : {error}"))
+            })?;
         if pipeline.plan().packet_id != packet.packet_id
             || pipeline.plan().packet_sha256 != packet_sha256
         {
@@ -393,7 +385,10 @@ impl NemoApp {
                 ))
                 .into());
             }
-            if !matches!(checkpoint_status, DigestMapUnitStatus::Failed | DigestMapUnitStatus::Succeeded) {
+            if !matches!(
+                checkpoint_status,
+                DigestMapUnitStatus::Failed | DigestMapUnitStatus::Succeeded
+            ) {
                 return Err(CoreError::Conflict(format!(
                     "le checkpoint Map `{work_unit_id}` n'est ni failed ni succeeded"
                 ))
@@ -414,20 +409,17 @@ impl NemoApp {
                     "version, instructions système ou schéma de la requête Map non pris en charge",
                 );
             }
-            let normalized_output = match normalize_optional_map_evidence_excerpts(
-                &candidate_text,
-                &packet,
-                &unit,
-            ) {
-                Ok(output) => output,
-                Err(error) => {
-                    return self.fail_local_digest_validation(
-                        operation_id,
-                        "local_digest_map_normalization",
-                        &error.to_string(),
-                    );
-                }
-            };
+            let normalized_output =
+                match normalize_optional_map_evidence_excerpts(&candidate_text, &packet, &unit) {
+                    Ok(output) => output,
+                    Err(error) => {
+                        return self.fail_local_digest_validation(
+                            operation_id,
+                            "local_digest_map_normalization",
+                            &error.to_string(),
+                        );
+                    }
+                };
             let fragment = match DigestFragment::parse_and_validate(
                 &normalized_output,
                 &unit.fragment_id(),
@@ -443,12 +435,9 @@ impl NemoApp {
                     );
                 }
             };
-            if let Err(error) = validate_map_fragment_evidence_against_request(
-                &packet,
-                &unit,
-                &request,
-                &fragment,
-            ) {
+            if let Err(error) =
+                validate_map_fragment_evidence_against_request(&packet, &unit, &request, &fragment)
+            {
                 return self.fail_local_digest_validation(
                     operation_id,
                     "local_digest_map_evidence",
@@ -491,23 +480,31 @@ impl NemoApp {
                         &chrono::Utc::now().to_rfc3339(),
                     )
                     .map_err(|error| {
-                        CoreError::Persistence(format!("publication du checkpoint Map revalidé : {error}"))
+                        CoreError::Persistence(format!(
+                            "publication du checkpoint Map revalidé : {error}"
+                        ))
                     })?,
                 DigestMapUnitStatus::Succeeded => {
-                    let stored_artifact = pipeline.load_map_result(work_unit_id).map_err(|error| {
-                        CoreError::Persistence(format!("lecture du checkpoint Map existant : {error}"))
-                    })?;
+                    let stored_artifact =
+                        pipeline.load_map_result(work_unit_id).map_err(|error| {
+                            CoreError::Persistence(format!(
+                                "lecture du checkpoint Map existant : {error}"
+                            ))
+                        })?;
                     let (stored_request, stored_response) = pipeline
                         .load_map_execution_metadata(work_unit_id, &packet)
-                        .map_err(|error| CoreError::Persistence(format!(
-                            "vérification du checkpoint Map existant : {error}"
-                        )))?;
+                        .map_err(|error| {
+                            CoreError::Persistence(format!(
+                                "vérification du checkpoint Map existant : {error}"
+                            ))
+                        })?;
                     if stored_artifact != artifact
                         || stored_request != request
                         || stored_response != response
                     {
                         return Err(CoreError::Conflict(
-                            "le checkpoint Map déjà validé diffère de la revalidation locale".to_owned(),
+                            "le checkpoint Map déjà validé diffère de la revalidation locale"
+                                .to_owned(),
                         )
                         .into());
                     }
@@ -525,16 +522,18 @@ impl NemoApp {
             let (level_text, work_unit_id) = reduce_reference.split_once(':').ok_or_else(|| {
                 CoreError::Conflict("type d'opération Reduce invalide".to_owned())
             })?;
-            let level = level_text.parse::<u32>().ok().filter(|level| *level > 0).ok_or_else(|| {
-                CoreError::Conflict("niveau Reduce invalide dans le type d'opération".to_owned())
-            })?;
+            let level =
+                level_text.parse::<u32>().ok().filter(|level| *level > 0).ok_or_else(|| {
+                    CoreError::Conflict(
+                        "niveau Reduce invalide dans le type d'opération".to_owned(),
+                    )
+                })?;
             let pipeline_directory = pipeline.pipeline_directory().to_path_buf();
-            let reduce_plan = DigestReduceLevelStore::read_existing_plan(
-                &self.vault,
-                &pipeline_directory,
-                level,
-            )
-            .map_err(|error| CoreError::Persistence(format!("lecture du plan Reduce : {error}")))?;
+            let reduce_plan =
+                DigestReduceLevelStore::read_existing_plan(&self.vault, &pipeline_directory, level)
+                    .map_err(|error| {
+                        CoreError::Persistence(format!("lecture du plan Reduce : {error}"))
+                    })?;
             let unit = reduce_plan
                 .units
                 .iter()
@@ -555,19 +554,20 @@ impl NemoApp {
                 &pipeline_directory,
                 reduce_plan,
             )
-            .map_err(|error| CoreError::Persistence(format!("ouverture du niveau Reduce : {error}")))?;
-            if reduce_store.attempt(work_unit_id).map_err(CoreError::Persistence)?
-                != attempt.number
+            .map_err(|error| {
+                CoreError::Persistence(format!("ouverture du niveau Reduce : {error}"))
+            })?;
+            if reduce_store.attempt(work_unit_id).map_err(CoreError::Persistence)? != attempt.number
             {
                 return Err(CoreError::Conflict(
-                    "la tentative IA ne correspond pas à la tentative du checkpoint Reduce".to_owned(),
+                    "la tentative IA ne correspond pas à la tentative du checkpoint Reduce"
+                        .to_owned(),
                 )
                 .into());
             }
-            let checkpoint_is_retryable = reduce_store
-                .unit_failed(work_unit_id)
-                .map_err(CoreError::Persistence)?
-                || reduce_store.unit_succeeded(work_unit_id).map_err(CoreError::Persistence)?;
+            let checkpoint_is_retryable =
+                reduce_store.unit_failed(work_unit_id).map_err(CoreError::Persistence)?
+                    || reduce_store.unit_succeeded(work_unit_id).map_err(CoreError::Persistence)?;
             if !checkpoint_is_retryable {
                 return Err(CoreError::Conflict(format!(
                     "le checkpoint Reduce `{work_unit_id}` n'est ni failed ni succeeded"
@@ -652,12 +652,13 @@ impl NemoApp {
                         &chrono::Utc::now().to_rfc3339(),
                     )
                     .map_err(|error| {
-                        CoreError::Persistence(format!("publication du checkpoint Reduce revalidé : {error}"))
+                        CoreError::Persistence(format!(
+                            "publication du checkpoint Reduce revalidé : {error}"
+                        ))
                     })?;
             } else if reduce_store.unit_succeeded(work_unit_id).map_err(CoreError::Persistence)? {
-                let stored_artifact = reduce_store
-                    .load_result(work_unit_id)
-                    .map_err(CoreError::Persistence)?;
+                let stored_artifact =
+                    reduce_store.load_result(work_unit_id).map_err(CoreError::Persistence)?;
                 let (stored_request, stored_response) = reduce_store
                     .load_execution_metadata(work_unit_id)
                     .map_err(CoreError::Persistence)?;
@@ -666,7 +667,8 @@ impl NemoApp {
                     || stored_response != response
                 {
                     return Err(CoreError::Conflict(
-                        "le checkpoint Reduce déjà validé diffère de la revalidation locale".to_owned(),
+                        "le checkpoint Reduce déjà validé diffère de la revalidation locale"
+                            .to_owned(),
                     )
                     .into());
                 }
@@ -721,9 +723,9 @@ impl NemoApp {
         &self,
         run_id: &str,
     ) -> Result<(String, PathBuf, serde_json::Value), AppError> {
-        let parsed_run_id = run_id.parse::<RunId>().map_err(|error| {
-            CoreError::Conflict(format!("run_id Digest invalide : {error}"))
-        })?;
+        let parsed_run_id = run_id
+            .parse::<RunId>()
+            .map_err(|error| CoreError::Conflict(format!("run_id Digest invalide : {error}")))?;
         let run_id = parsed_run_id.to_string();
         let runs_relative = PathBuf::from(".nemo/digests/runs");
         let runs_root = self.vault.resolve_relative(&runs_relative)?;
@@ -768,9 +770,7 @@ impl NemoApp {
                 continue;
             };
             let session_id = session_id.to_string();
-            let run_relative = runs_relative
-                .join(&session_id)
-                .join(format!("run-{run_id}"));
+            let run_relative = runs_relative.join(&session_id).join(format!("run-{run_id}"));
             let run_absolute = self.vault.resolve_relative(&run_relative)?;
             match fs::symlink_metadata(&run_absolute) {
                 Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
@@ -813,9 +813,10 @@ impl NemoApp {
             &run_absolute.join("manifest.json"),
             MAX_DIGEST_REVIEW_ARTIFACT_BYTES,
         )?;
-        let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes).map_err(|error| {
-            CoreError::Persistence(format!("manifeste du run Digest invalide : {error}"))
-        })?;
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&manifest_bytes).map_err(|error| {
+                CoreError::Persistence(format!("manifeste du run Digest invalide : {error}"))
+            })?;
         Ok((session_id, run_relative, manifest))
     }
 
@@ -834,8 +835,7 @@ impl NemoApp {
         &self,
         input: &crate::CorrectAiOperationInput,
     ) -> Result<ApplicationResult<AiOperationRecord>, AppError> {
-        self.correct_ai_operation(&input.operation_id, &input.correction)
-            .map(ApplicationResult::ok)
+        self.correct_ai_operation(&input.operation_id, &input.correction).map(ApplicationResult::ok)
     }
 
     /// Cas d'usage typé d'inspection du plan Digest sans appel fournisseur.
@@ -950,16 +950,15 @@ impl NemoApp {
     }
 }
 
-
 fn latest_ai_attempt_request_response(
     inspection: &AiOperationInspection,
-) -> Result<(crate::ai_operations::AiOperationAttempt, StructuredRequest, StructuredResponse, String), AppError> {
-    let attempt = inspection
-        .record
-        .attempts
-        .last()
-        .cloned()
-        .ok_or_else(|| CoreError::Conflict("aucune tentative fournisseur à revalider".to_owned()))?;
+) -> Result<
+    (crate::ai_operations::AiOperationAttempt, StructuredRequest, StructuredResponse, String),
+    AppError,
+> {
+    let attempt = inspection.record.attempts.last().cloned().ok_or_else(|| {
+        CoreError::Conflict("aucune tentative fournisseur à revalider".to_owned())
+    })?;
     let raw_path = attempt.raw_response_path.as_deref().ok_or_else(|| {
         CoreError::Conflict(
             "la dernière tentative ne contient aucune réponse fournisseur ; une reprise locale est impossible".to_owned(),
@@ -967,15 +966,14 @@ fn latest_ai_attempt_request_response(
     })?;
     if inspection.record.raw_response_path.as_deref() != Some(raw_path) {
         return Err(CoreError::Conflict(
-            "la réponse brute globale ne correspond pas à la dernière tentative fournisseur".to_owned(),
+            "la réponse brute globale ne correspond pas à la dernière tentative fournisseur"
+                .to_owned(),
         )
         .into());
     }
-    let raw_value = inspection.raw_response.clone().ok_or_else(|| {
-        CoreError::NotFound {
-            entity: "réponse brute de la dernière tentative IA",
-            reference: inspection.record.operation_id.clone(),
-        }
+    let raw_value = inspection.raw_response.clone().ok_or_else(|| CoreError::NotFound {
+        entity: "réponse brute de la dernière tentative IA",
+        reference: inspection.record.operation_id.clone(),
     })?;
     let response: StructuredResponse = serde_json::from_value(raw_value).map_err(|error| {
         CoreError::Persistence(format!("réponse brute de la tentative IA invalide : {error}"))
@@ -994,9 +992,12 @@ fn latest_ai_attempt_request_response(
         ))
         .into());
     };
-    let request: StructuredRequest = serde_json::from_value(request_artifact.value.clone()).map_err(|error| {
-        CoreError::Persistence(format!("requête persistée de la tentative IA invalide : {error}"))
-    })?;
+    let request: StructuredRequest = serde_json::from_value(request_artifact.value.clone())
+        .map_err(|error| {
+            CoreError::Persistence(format!(
+                "requête persistée de la tentative IA invalide : {error}"
+            ))
+        })?;
     request.validate().map_err(|error| {
         CoreError::Persistence(format!("contrat de la requête IA persistée invalide : {error}"))
     })?;
@@ -1022,9 +1023,9 @@ fn validate_ai_response_identity(
         )
         .into());
     }
-    response
-        .validate_for(expected_provider, expected_model)
-        .map_err(|error| CoreError::Conflict(format!("identité de la réponse IA invalide : {error}")))?;
+    response.validate_for(expected_provider, expected_model).map_err(|error| {
+        CoreError::Conflict(format!("identité de la réponse IA invalide : {error}"))
+    })?;
     Ok(())
 }
 
@@ -1056,18 +1057,14 @@ fn validate_digest_map_reduce_run_manifest(
     session_id: &str,
     run_directory: &Path,
 ) -> Result<(), AppError> {
-    let expected_pipeline_path = run_directory
-        .join("pipeline/manifest.json")
-        .to_string_lossy()
-        .replace('\\', "/");
-    let actual_pipeline_path = manifest
-        .get("pipeline_manifest_path")
-        .and_then(serde_json::Value::as_str);
+    let expected_pipeline_path =
+        run_directory.join("pipeline/manifest.json").to_string_lossy().replace('\\', "/");
+    let actual_pipeline_path =
+        manifest.get("pipeline_manifest_path").and_then(serde_json::Value::as_str);
     if manifest.get("artifact_kind").and_then(serde_json::Value::as_str)
         != Some("digest_run_manifest")
         || manifest.get("run_id").and_then(serde_json::Value::as_str) != Some(run_id)
-        || manifest.get("generation_mode").and_then(serde_json::Value::as_str)
-            != Some("map_reduce")
+        || manifest.get("generation_mode").and_then(serde_json::Value::as_str) != Some("map_reduce")
         || manifest.get("status").and_then(serde_json::Value::as_str) != Some("failed")
         || manifest
             .get("session_id")
@@ -1107,7 +1104,9 @@ fn load_reduce_child_artifacts(
                 pipeline_directory,
                 level,
             )
-            .map_err(|error| CoreError::Persistence(format!("lecture du plan Reduce {level} : {error}")))?;
+            .map_err(|error| {
+                CoreError::Persistence(format!("lecture du plan Reduce {level} : {error}"))
+            })?;
             let matching_unit = plan.units.iter().find(|unit| {
                 unit.work_unit_id == child.work_unit_id && unit.fragment_id() == child.fragment_id
             });
@@ -1121,7 +1120,9 @@ fn load_reduce_child_artifacts(
                     CoreError::Persistence(format!("ouverture du niveau Reduce {level} : {error}"))
                 })?;
                 found = Some(store.load_result(&child.work_unit_id).map_err(|error| {
-                    CoreError::Persistence(format!("chargement du fragment Reduce enfant : {error}"))
+                    CoreError::Persistence(format!(
+                        "chargement du fragment Reduce enfant : {error}"
+                    ))
                 })?);
                 break;
             }

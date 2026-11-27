@@ -1,19 +1,18 @@
 //! Cas d'usage de Nemo : cette couche orchestre les ports et les adaptateurs.
 #![forbid(unsafe_code)]
 
+mod ai_operations;
 mod backup;
 mod digest;
 mod error;
-mod service;
-mod ai_operations;
-mod resource_lifecycle;
 mod operations;
+mod resource_lifecycle;
+mod service;
 mod use_cases;
 pub use ai_operations::{
-    AiOperationError, AiOperationInspection, AiOperationIntermediateArtifact,
-    AiOperationCorrectionArtifact, AiOperationEvaluation, AiOperationEvaluationInspection,
-    AiOperationRecord,
-    AiOperationState, AiOperationAttempt,
+    AiOperationAttempt, AiOperationCorrectionArtifact, AiOperationError, AiOperationEvaluation,
+    AiOperationEvaluationInspection, AiOperationInspection, AiOperationIntermediateArtifact,
+    AiOperationRecord, AiOperationState,
 };
 pub use resource_lifecycle::{ResourceSimilarity, compare_resource_text};
 
@@ -33,63 +32,6 @@ pub use digest::{
     execute_digest_reduce_unit, finalize_digest_fragments,
 };
 pub use error::AppError;
-pub use operations::{
-    run_with_events, run_with_interaction_events, run_with_operation_events,
-    run_with_operation_journal, OperationJournalRunError,
-    OperationActionCallback, OperationContext,
-};
-pub use use_cases::{
-    // Cycle de vie académique et contexte
-    ArchiveCourseInput, ArchiveSessionInput, ArchiveYearInput, ClearCurrentContextInput,
-    CreateCourseInput, CreateSessionInput, CreateYearInput, CurrentContextInput,
-    RenameCourseInput, RenameSessionInput, RenameYearInput, ShowCourseDetailsInput, ShowCourseInput,
-    ShowYearInput,
-    TodayInput, UseReferenceInput, UseYearInput,
-    // Listes / consultations
-    ArchiveQuestionInput, CreateQuestionDraftInput, DecideTopicSuggestionInput,
-    ListArchivedMaterialsInput, ListMaterialsInput, ListQuestionVersionsInput,
-    ListTopicRelationsInput, ShowMaterialInput,
-    ShowQuestionInput, ShowSessionInput,
-    DigestReviewAction, DiffDigestRunsInput, EditDigestItemInput, ListCoursesInput,
-    ListQuestionsInput, ListQuizSessionsInput, ListSessionsInput,
-    ListTopicSuggestionsInput, ListTopicsInput, ListYearsInput, LoadDigestReviewInput,
-    ReviewDigestItemInput, ReviseQuestionInput, TopicSuggestionDecision,
-    // Quiz — mutations
-    AbandonQuizInput, AnswerQuizInput, FinishQuizInput, ShowQuizSessionInput, StartQuizInput,
-    // Itérations de revue
-    ChooseAllReviewItemsInput, ChooseReviewItemInput, CorrectReviewItemInput,
-    ReopenReviewIterationInput, RespondReviewItemInput,
-    CurrentReviewIterationInput, ListReviewIterationHistoryInput,
-    StartDigestReviewIterationInput, StartQuestionReviewIterationInput,
-    StartTopicSuggestionReviewInput,
-    // Topics — mutations
-    AttachTopicToMaterialInput, AttachTopicToSessionInput, CreateTopicInput,
-    DetachTopicFromMaterialInput, DetachTopicFromSessionInput,
-    MergeTopicsInput, RelateTopicsInput, RenameTopicInput,
-    // Ressources — mutations
-    LinkMaterialInput, RemoveMaterialInput, UnlinkMaterialInput,
-    // Ingestion, recherche, traitements et diagnostics
-    IngestAddInput, FindInput, RebuildSearchIndexInput, ExtractPdfInput,
-    ListProcessingJobsInput, ShowProcessingJobInput, RetryProcessingJobInput,
-    CancelProcessingJobInput, ListAiOperationsInput, ShowAiOperationInput,
-    RetryAiOperationInput, CorrectAiOperationInput, DoctorInput, PrepareDigestContextInput,
-    // Audio
-    ListAudioResourcesInput, ListAudioInputDevicesInput, ListAudioCaptureRecoveriesInput,
-    InspectAudioInput, NormalizeAudioInput, TranscribeAudioInput,
-    RunDigestInput, ResumeDigestRunInput, SuggestTopicsForSessionInput,
-    GenerateQuestionDraftsInput,
-    // Runs, diagnostics, rapprochements et exports
-    AccumulateQuestionsInput, AccumulateTopicsInput, SelectDigestRunInput,
-    ListResumableDigestRunsInput, InspectDigestPlanInput, DigestRunDiagnosticsInput,
-    AdoptDigestNotesInput, CompareTopicFormulationsInput, CompareQuestionFormulationsInput,
-    QuizStatisticsInput, ExportAnkiCardsInput, LoadDigestExportCatalogInput,
-    BuildDigestExportDocumentInput,
-    ListBackupsInput, CreateBackupInput, VerifyBackupInput, VerifyBackupPathInput, RestoreBackupInput,
-    // Captures et corrections de transcription
-    DiscardAudioCaptureInput, RecoverAudioCaptureInput, ResolveTranscriptionForMaterialInput,
-    LoadTranscriptionEditDraftInput, SaveTranscriptionRevisionInput,
-    ResolveSessionForContextInput,
-};
 pub use nemo_core::{AudioInputConfiguration, AudioInputDevice};
 pub use nemo_domain::{
     JobState, QuestionEvidence, QuestionOption, QuestionPayload, QuestionState, QuestionType,
@@ -101,21 +43,150 @@ pub use nemo_quiz::{
     GradedAnswer, QuizAnswer, QuizGrade, QuizHistorySnapshot, QuizSession, QuizSessionDetails,
     QuizSessionState,
 };
+pub use operations::{
+    OperationActionCallback, OperationContext, OperationJournalRunError, run_with_events,
+    run_with_interaction_events, run_with_operation_events, run_with_operation_journal,
+};
 pub use service::{
     AccumulatedQuestionEntry, AccumulatedQuestionsOutcome, AccumulatedTopicEntry,
     AccumulatedTopicsOutcome, ActiveAudioCapture, AnkiExportCard, AudioCaptureOutcome,
-    AudioCaptureRecoveryCandidate,
-    AudioResourceSummary, CourseDetails,
-    AudioCaptureRecoveryIssue, AudioCaptureRecoveryOutcome, AudioCaptureRecoveryReport,
-    AudioCaptureStarted, AudioInspectOutcome, AudioNormalizationOutcome, CheckStatus,
-    default_timezone, DigestContextChunk, DigestEvidenceCountDelta, DigestExportCatalog,
-    DigestItemChange, DigestNotesAdoptionOutcome, DigestOmittedMaterial, DigestPlanningReport,
-    DigestPreparedPacket, DigestResumableRunSummary, DigestReviewDecision, DigestReviewDraft,
-    DigestReviewItem, DigestReviewOutcome, DigestRunDiffOutcome, DigestRunOutcome,
-    DigestRunSummary, DigestSourceCoverageDiff, DigestSourceCoverageSnapshot, DoctorCheck,
-    DoctorReport, IngestOutcome, MAX_FORCED_DIGEST_JOB_ATTEMPTS, NemoApp, PdfExtractionOutcome,
+    AudioCaptureRecoveryCandidate, AudioCaptureRecoveryIssue, AudioCaptureRecoveryOutcome,
+    AudioCaptureRecoveryReport, AudioCaptureStarted, AudioInspectOutcome,
+    AudioNormalizationOutcome, AudioResourceSummary, CheckStatus, CourseDetails,
+    DigestContextChunk, DigestEvidenceCountDelta, DigestExportCatalog, DigestItemChange,
+    DigestNotesAdoptionOutcome, DigestOmittedMaterial, DigestPlanningReport, DigestPreparedPacket,
+    DigestResumableRunSummary, DigestReviewDecision, DigestReviewDraft, DigestReviewItem,
+    DigestReviewOutcome, DigestRunDiffOutcome, DigestRunOutcome, DigestRunSummary,
+    DigestSourceCoverageDiff, DigestSourceCoverageSnapshot, DoctorCheck, DoctorReport,
+    IngestOutcome, MAX_FORCED_DIGEST_JOB_ATTEMPTS, NemoApp, PdfExtractionOutcome,
     ProcessingJobDetails, QuestionDetails, QuestionDraftGenerationOutcome, QuestionListEntry,
-    QuizStatistics, TodaySummary,
-    TopicSuggestionRunOutcome, TranscriptionEditDraft, TranscriptionOutcome,
-    TranscriptionRevisionOutcome, TranscriptionSegmentEdit,
+    QuizStatistics, TodaySummary, TopicSuggestionRunOutcome, TranscriptionEditDraft,
+    TranscriptionOutcome, TranscriptionRevisionOutcome, TranscriptionSegmentEdit, default_timezone,
+};
+pub use use_cases::{
+    // Quiz — mutations
+    AbandonQuizInput,
+    // Runs, diagnostics, rapprochements et exports
+    AccumulateQuestionsInput,
+    AccumulateTopicsInput,
+    AdoptDigestNotesInput,
+    AnswerQuizInput,
+    // Cycle de vie académique et contexte
+    ArchiveCourseInput,
+    // Listes / consultations
+    ArchiveQuestionInput,
+    ArchiveSessionInput,
+    ArchiveYearInput,
+    // Topics — mutations
+    AttachTopicToMaterialInput,
+    AttachTopicToSessionInput,
+    BuildDigestExportDocumentInput,
+    CancelProcessingJobInput,
+    // Itérations de revue
+    ChooseAllReviewItemsInput,
+    ChooseReviewItemInput,
+    ClearCurrentContextInput,
+    CompareQuestionFormulationsInput,
+    CompareTopicFormulationsInput,
+    CorrectAiOperationInput,
+    CorrectReviewItemInput,
+    CreateBackupInput,
+    CreateCourseInput,
+    CreateQuestionDraftInput,
+    CreateSessionInput,
+    CreateTopicInput,
+    CreateYearInput,
+    CurrentContextInput,
+    CurrentReviewIterationInput,
+    DecideTopicSuggestionInput,
+    DetachTopicFromMaterialInput,
+    DetachTopicFromSessionInput,
+    DiffDigestRunsInput,
+    DigestReviewAction,
+    DigestRunDiagnosticsInput,
+    // Captures et corrections de transcription
+    DiscardAudioCaptureInput,
+    DoctorInput,
+    EditDigestItemInput,
+    ExportAnkiCardsInput,
+    ExtractPdfInput,
+    FindInput,
+    FinishQuizInput,
+    GenerateQuestionDraftsInput,
+    // Ingestion, recherche, traitements et diagnostics
+    IngestAddInput,
+    InspectAudioInput,
+    InspectDigestPlanInput,
+    // Ressources — mutations
+    LinkMaterialInput,
+    ListAiOperationsInput,
+    ListArchivedMaterialsInput,
+    ListAudioCaptureRecoveriesInput,
+    ListAudioInputDevicesInput,
+    // Audio
+    ListAudioResourcesInput,
+    ListBackupsInput,
+    ListCoursesInput,
+    ListMaterialsInput,
+    ListProcessingJobsInput,
+    ListQuestionVersionsInput,
+    ListQuestionsInput,
+    ListQuizSessionsInput,
+    ListResumableDigestRunsInput,
+    ListReviewIterationHistoryInput,
+    ListSessionsInput,
+    ListTopicRelationsInput,
+    ListTopicSuggestionsInput,
+    ListTopicsInput,
+    ListYearsInput,
+    LoadDigestExportCatalogInput,
+    LoadDigestReviewInput,
+    LoadTranscriptionEditDraftInput,
+    MergeTopicsInput,
+    NormalizeAudioInput,
+    PrepareDigestContextInput,
+    QuizStatisticsInput,
+    RebuildSearchIndexInput,
+    RecoverAudioCaptureInput,
+    RelateTopicsInput,
+    RemoveMaterialInput,
+    RenameCourseInput,
+    RenameSessionInput,
+    RenameTopicInput,
+    RenameYearInput,
+    ReopenReviewIterationInput,
+    ResolveSessionForContextInput,
+    ResolveTranscriptionForMaterialInput,
+    RespondReviewItemInput,
+    RestoreBackupInput,
+    ResumeDigestRunInput,
+    RetryAiOperationInput,
+    RetryProcessingJobInput,
+    ReviewDigestItemInput,
+    ReviseQuestionInput,
+    RunDigestInput,
+    SaveTranscriptionRevisionInput,
+    SelectDigestRunInput,
+    ShowAiOperationInput,
+    ShowCourseDetailsInput,
+    ShowCourseInput,
+    ShowMaterialInput,
+    ShowProcessingJobInput,
+    ShowQuestionInput,
+    ShowQuizSessionInput,
+    ShowSessionInput,
+    ShowYearInput,
+    StartDigestReviewIterationInput,
+    StartQuestionReviewIterationInput,
+    StartQuizInput,
+    StartTopicSuggestionReviewInput,
+    SuggestTopicsForSessionInput,
+    TodayInput,
+    TopicSuggestionDecision,
+    TranscribeAudioInput,
+    UnlinkMaterialInput,
+    UseReferenceInput,
+    UseYearInput,
+    VerifyBackupInput,
+    VerifyBackupPathInput,
 };

@@ -22,6 +22,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 authors = ["Nemo contributors"]
+license = "AGPL-3.0-only"
 
 [workspace.dependencies]
 chrono = { version = "0.4.42", features = ["serde", "clock"] }

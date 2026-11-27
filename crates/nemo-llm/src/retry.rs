@@ -196,17 +196,28 @@ impl LlmProvider for RetryingProvider<'_> {
                 Err(error) => {
                     let retryable = error.is_retryable();
                     if attempt >= self.policy.max_attempts || !retryable {
-                        tracing::warn!(attempt = u64::from(attempt), retryable, "échec fournisseur sans nouvelle tentative");
+                        tracing::warn!(
+                            attempt = u64::from(attempt),
+                            retryable,
+                            "échec fournisseur sans nouvelle tentative"
+                        );
                         return Err(error);
                     }
                     let Some(delay) = self.delay_before_retry(attempt, error.retry_after()) else {
-                        tracing::warn!(attempt = u64::from(attempt), retryable, "politique de retry épuisée");
+                        tracing::warn!(
+                            attempt = u64::from(attempt),
+                            retryable,
+                            "politique de retry épuisée"
+                        );
                         return Err(error);
                     };
                     self.retries.fetch_add(1, Ordering::Relaxed);
-                    let retry_delay_ms =
-                        u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
-                    tracing::warn!(attempt = u64::from(attempt), retry_delay_ms, "nouvelle tentative fournisseur planifiée");
+                    let retry_delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+                    tracing::warn!(
+                        attempt = u64::from(attempt),
+                        retry_delay_ms,
+                        "nouvelle tentative fournisseur planifiée"
+                    );
                     self.sleeper.sleep(delay);
                 }
             }

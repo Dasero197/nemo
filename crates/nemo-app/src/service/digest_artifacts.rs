@@ -993,7 +993,11 @@ impl NemoApp {
         result
     }
 
-    pub(super) fn write_new_digest_artifact(&self, relative: &Path, contents: &[u8]) -> Result<(), AppError> {
+    pub(super) fn write_new_digest_artifact(
+        &self,
+        relative: &Path,
+        contents: &[u8],
+    ) -> Result<(), AppError> {
         let destination = self.vault.resolve_relative(relative)?;
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);

@@ -654,28 +654,27 @@ impl DigestReduceLevelStore {
             ));
         }
         let unit = self.work_unit(work_unit_id)?;
-        let normalized_output = if let Some(expected_sha256) =
-            checkpoint.normalized_output_sha256.as_deref()
-        {
-            let bytes = read_bounded_file(
-                &self.vault,
-                &attempt_directory.join("normalized-output.json"),
-                MAX_REDUCE_RESPONSE_BYTES,
-                "sortie normalisée Reduce",
-            )?;
-            if expected_sha256 != sha256_hex(&bytes) {
-                return Err(format!(
-                    "empreinte de la sortie normalisée Reduce invalide pour `{work_unit_id}`"
-                ));
-            }
-            String::from_utf8(bytes).map_err(|error| {
-                format!("sortie normalisée Reduce non UTF-8 pour `{work_unit_id}` : {error}")
-            })?
-        } else {
-            // Compatibilité avec les checkpoints créés avant la persistance
-            // séparée des corrections locales.
-            response.output_text.clone()
-        };
+        let normalized_output =
+            if let Some(expected_sha256) = checkpoint.normalized_output_sha256.as_deref() {
+                let bytes = read_bounded_file(
+                    &self.vault,
+                    &attempt_directory.join("normalized-output.json"),
+                    MAX_REDUCE_RESPONSE_BYTES,
+                    "sortie normalisée Reduce",
+                )?;
+                if expected_sha256 != sha256_hex(&bytes) {
+                    return Err(format!(
+                        "empreinte de la sortie normalisée Reduce invalide pour `{work_unit_id}`"
+                    ));
+                }
+                String::from_utf8(bytes).map_err(|error| {
+                    format!("sortie normalisée Reduce non UTF-8 pour `{work_unit_id}` : {error}")
+                })?
+            } else {
+                // Compatibilité avec les checkpoints créés avant la persistance
+                // séparée des corrections locales.
+                response.output_text.clone()
+            };
         let parsed = DigestFragment::parse_and_validate(
             &normalized_output,
             &unit.fragment_id(),
@@ -1007,7 +1006,10 @@ fn validate_manifest(
                     || checkpoint.request_sha256.as_deref().is_none_or(|hash| !is_sha256(hash))
                     || checkpoint.response_sha256.as_deref().is_none_or(|hash| !is_sha256(hash))
                     || checkpoint.result_sha256.as_deref().is_none_or(|hash| !is_sha256(hash))
-                    || checkpoint.normalized_output_sha256.as_deref().is_some_and(|hash| !is_sha256(hash))
+                    || checkpoint
+                        .normalized_output_sha256
+                        .as_deref()
+                        .is_some_and(|hash| !is_sha256(hash))
                     || checkpoint.failure_sha256.is_some()
                 {
                     return Err(format!(

@@ -60,9 +60,7 @@ pub(crate) fn valid_token_estimator_id(estimator: &str) -> bool {
 pub(crate) fn estimate_tokens_for_bytes(bytes: usize, estimator: &str) -> Result<u64, String> {
     let (numerator, denominator) = token_estimator_ratio(estimator)
         .ok_or_else(|| format!("estimateur de tokens inconnu : `{estimator}`"))?;
-    let scaled = u64::try_from(bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(u64::from(numerator));
+    let scaled = u64::try_from(bytes).unwrap_or(u64::MAX).saturating_mul(u64::from(numerator));
     Ok(scaled.saturating_add(u64::from(denominator) - 1) / u64::from(denominator))
 }
 
@@ -86,17 +84,16 @@ pub(crate) fn estimate_work_unit_tokens_for_profile(
     let mut total = 0_u64;
     let mut tokenizer = LocalTokenizer::new();
     for input in &unit.inputs {
-        let chunk = chunks
-            .get(input.chunk_id.as_str())
-            .ok_or_else(|| format!("chunk `{}` absent du paquet lors de la reprise", input.chunk_id))?;
+        let chunk = chunks.get(input.chunk_id.as_str()).ok_or_else(|| {
+            format!("chunk `{}` absent du paquet lors de la reprise", input.chunk_id)
+        })?;
         let start = usize::try_from(input.start_byte)
             .map_err(|_| "offset de début de plage non représentable".to_owned())?;
         let end = usize::try_from(input.end_byte)
             .map_err(|_| "offset de fin de plage non représentable".to_owned())?;
-        let content = chunk
-            .content
-            .get(start..end)
-            .ok_or_else(|| format!("plage historique invalide pour le chunk `{}`", input.chunk_id))?;
+        let content = chunk.content.get(start..end).ok_or_else(|| {
+            format!("plage historique invalide pour le chunk `{}`", input.chunk_id)
+        })?;
         let count = tokenizer.count_text(profile, content)?;
         total = total
             .checked_add(count.upper_bound)
@@ -191,12 +188,9 @@ pub fn build_digest_generation_plan(
     configuration: DigestPlanConfiguration,
 ) -> Result<DigestGenerationPlan, String> {
     let estimator = configuration.token_estimator.clone();
-    build_digest_generation_plan_with_counter(
-        packet,
-        packet_sha256,
-        configuration,
-        |text| estimate_tokens_for_text(text, &estimator),
-    )
+    build_digest_generation_plan_with_counter(packet, packet_sha256, configuration, |text| {
+        estimate_tokens_for_text(text, &estimator)
+    })
 }
 
 #[cfg(test)]
@@ -230,22 +224,16 @@ pub fn build_digest_generation_plan_for_safe_requests(
             packet,
             packet_sha256,
             candidate_configuration,
-            |text| {
-                tokenizer
-                    .count_text(profile, text)
-                    .map(|count| count.upper_bound)
-            },
+            |text| tokenizer.count_text(profile, text).map(|count| count.upper_bound),
         )?;
         let mut fits = !candidate.work_units.is_empty();
         if fits {
             for unit in &candidate.work_units {
-                let request = super::map::build_digest_map_request(packet, unit, profile)
-                    .map_err(|error| {
-                        format!(
-                            "construction de la requête Map `{}` : {error}",
-                            unit.work_unit_id
-                        )
-                    })?;
+                let request = super::map::build_digest_map_request(packet, unit, profile).map_err(
+                    |error| {
+                        format!("construction de la requête Map `{}` : {error}", unit.work_unit_id)
+                    },
+                )?;
                 let (safe, _, _) = BudgetEngine::safe_structured_request_with_tokenizer(
                     profile,
                     &request,
@@ -297,9 +285,8 @@ where
     let mut estimated_source_tokens = 0_u64;
     // Une plage atomique doit tenir dans la partie nouvelle de l'unité ;
     // l'overlap sera ajouté ensuite depuis l'unité précédente.
-    let atomic_limit = configuration
-        .target_content_tokens
-        .saturating_sub(configuration.overlap_tokens);
+    let atomic_limit =
+        configuration.target_content_tokens.saturating_sub(configuration.overlap_tokens);
 
     for chunk in &packet.chunks {
         if chunk.chunk_id.trim().is_empty()
@@ -311,10 +298,15 @@ where
 
         for semantic_range in semantic_ranges(&chunk.content) {
             let ranges = if token_estimator_ratio(&configuration.token_estimator).is_some() {
-                let (numerator, denominator) = token_estimator_ratio(&configuration.token_estimator)
-                    .ok_or_else(|| "estimateur de tokens inconnu".to_owned())?;
+                let (numerator, denominator) =
+                    token_estimator_ratio(&configuration.token_estimator)
+                        .ok_or_else(|| "estimateur de tokens inconnu".to_owned())?;
                 split_range_by_tokens(
-                    &chunk.content, semantic_range, atomic_limit, numerator, denominator,
+                    &chunk.content,
+                    semantic_range,
+                    atomic_limit,
+                    numerator,
+                    denominator,
                 )
             } else {
                 split_range_by_token_counter(
@@ -449,7 +441,10 @@ fn validate_configuration(configuration: &DigestPlanConfiguration) -> Result<(),
 
 #[cfg(test)]
 mod tests {
-    use super::{DigestPlanConfiguration, build_digest_generation_plan, build_digest_generation_plan_for_profile};
+    use super::{
+        DigestPlanConfiguration, build_digest_generation_plan,
+        build_digest_generation_plan_for_profile,
+    };
     use crate::service::{DigestContextChunk, DigestPreparedPacket};
     use nemo_llm::{LocalTokenizer, ProviderKind, ProviderProfile, ProviderTokenizerBackend};
 
@@ -648,7 +643,8 @@ mod tests {
             for input in &unit.inputs {
                 let start = usize::try_from(input.start_byte).unwrap_or(usize::MAX);
                 let end = usize::try_from(input.end_byte).unwrap_or(usize::MAX);
-                let count = tokenizer.count_text(&profile, &content[start..end])
+                let count = tokenizer
+                    .count_text(&profile, &content[start..end])
                     .unwrap_or_else(|error| panic!("{error}"));
                 measured = measured.saturating_add(count.upper_bound);
             }

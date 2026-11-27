@@ -40,7 +40,9 @@ pub(crate) fn run_ingest_add(
                 model.add_heading("QR code");
                 model.add_paragraph(qr_code);
             } else {
-                model.add_paragraph("Terminal trop étroit pour afficher le QR ; utilise l'adresse ci-dessus.");
+                model.add_paragraph(
+                    "Terminal trop étroit pour afficher le QR ; utilise l'adresse ci-dessus.",
+                );
             }
             model.add_paragraph("Le serveur s'arrêtera dès que le transfert sera terminé ou à l'expiration du délai.");
             if json_output {
@@ -54,8 +56,7 @@ pub(crate) fn run_ingest_add(
                 crate::cli::output::emit_model_to_stderr(true, &model)
                     .map_err(|error| error.to_string())
             } else {
-                crate::cli::output::emit_model(false, &model)
-                    .map_err(|error| error.to_string())
+                crate::cli::output::emit_model(false, &model).map_err(|error| error.to_string())
             }
         })?;
         let original_name = uploaded.original_name().to_owned();

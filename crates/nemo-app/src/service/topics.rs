@@ -1,7 +1,7 @@
 //! Gestion des topics, suggestions et cycles de revue.
 
-use nemo_core::TopicRepository;
 use super::*;
+use nemo_core::TopicRepository;
 
 impl NemoApp {
     /// Liste les topics du cours explicitement donné ou déterminé depuis le contexte courant.
@@ -93,10 +93,8 @@ impl NemoApp {
                     .unwrap_or_else(|| tid.short_ref());
                 (tid.to_string(), name)
             } else {
-                let name = suggestion
-                    .suggested_label
-                    .clone()
-                    .unwrap_or_else(|| suggestion.id.short_ref());
+                let name =
+                    suggestion.suggested_label.clone().unwrap_or_else(|| suggestion.id.short_ref());
                 let matched_id = course_topics
                     .iter()
                     .find(|t| t.name.eq_ignore_ascii_case(name.trim()))
@@ -323,7 +321,11 @@ impl NemoApp {
         let operation_request = serde_json::to_value(&request).map_err(|error| {
             CoreError::Persistence(format!("sérialisation de la requête IA topics : {error}"))
         })?;
-        self.persist_ai_intermediate_json(&ai_operation.operation_id, "request", &operation_request)?;
+        self.persist_ai_intermediate_json(
+            &ai_operation.operation_id,
+            "request",
+            &operation_request,
+        )?;
         progress(
             ExecutionProgress::activity("Génération des suggestions topics auprès du fournisseur")
                 .with_ai_operation_id(ai_operation.operation_id.clone())
@@ -392,10 +394,7 @@ impl NemoApp {
             Some(&provider_profile.model),
         )?;
         self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Parsing)?;
-        self.write_new_digest_artifact(
-            &raw_relative,
-            &raw_response,
-        )?;
+        self.write_new_digest_artifact(&raw_relative, &raw_response)?;
         if let Err(error) = response.validate_for(provider.id(), &provider_profile.model) {
             record_operation_error(
                 AiOperationState::ValidationFailed,
@@ -563,9 +562,7 @@ impl NemoApp {
             }
         };
         let validated_suggestions = serde_json::to_value(&suggestions).map_err(|error| {
-            CoreError::Persistence(format!(
-                "sérialisation du résultat validé topics : {error}"
-            ))
+            CoreError::Persistence(format!("sérialisation du résultat validé topics : {error}"))
         })?;
         self.persist_ai_validated(&ai_operation.operation_id, &validated_suggestions)?;
         let manifest = serde_json::json!({
@@ -635,11 +632,8 @@ impl NemoApp {
         &self,
         input: &crate::ListTopicSuggestionsInput,
     ) -> Result<ApplicationResult<Vec<TopicSuggestion>>, AppError> {
-        self.list_topic_suggestions(
-            input.course_reference.as_deref(),
-            input.state,
-        )
-        .map(ApplicationResult::ok)
+        self.list_topic_suggestions(input.course_reference.as_deref(), input.state)
+            .map(ApplicationResult::ok)
     }
 
     /// Cas d'usage typé de décision sur une suggestion de topic.
@@ -1394,7 +1388,10 @@ impl NemoApp {
         Ok(())
     }
 
-    pub(super) fn apply_digest_review_iteration(&self, iteration: &ReviewIteration) -> Result<(), AppError> {
+    pub(super) fn apply_digest_review_iteration(
+        &self,
+        iteration: &ReviewIteration,
+    ) -> Result<(), AppError> {
         let location = self.resolve_digest_run_location(&iteration.scope_ref)?;
         let latest = self.load_latest_digest_review_snapshot(
             &location.run_directory,
@@ -1558,11 +1555,9 @@ impl NemoApp {
         operation_id: &str,
     ) -> Result<AiOperationInspection, AppError> {
         let inspection = self.prepare_ai_operation_local_retry(operation_id)?;
-        let run_id = inspection
-            .record
-            .run_id
-            .as_deref()
-            .ok_or_else(|| CoreError::Conflict("run_id absent pour les suggestions topics".to_owned()))?;
+        let run_id = inspection.record.run_id.as_deref().ok_or_else(|| {
+            CoreError::Conflict("run_id absent pour les suggestions topics".to_owned())
+        })?;
         let run_id = Uuid::parse_str(run_id).map_err(|error| {
             CoreError::Conflict(format!("identifiant de run topics invalide : {error}"))
         })?;
@@ -1609,18 +1604,22 @@ impl NemoApp {
         let course_id = required_string("course_id")?.parse::<CourseId>().map_err(|error| {
             CoreError::Persistence(format!("course_id invalide dans le contexte topics : {error}"))
         })?;
-        let session = self.repository.get_session(session_id)?.ok_or_else(|| {
-            CoreError::NotFound { entity: "séance de reprise topics", reference: session_id.to_string() }
-        })?;
+        let session =
+            self.repository.get_session(session_id)?.ok_or_else(|| CoreError::NotFound {
+                entity: "séance de reprise topics",
+                reference: session_id.to_string(),
+            })?;
         if session.course_id != course_id {
             return Err(CoreError::Conflict(
                 "la séance et le cours du contexte topics ne correspondent pas".to_owned(),
             )
             .into());
         }
-        let _course = self.repository.get_course(course_id)?.ok_or_else(|| {
-            CoreError::NotFound { entity: "cours de reprise topics", reference: course_id.to_string() }
-        })?;
+        let _course =
+            self.repository.get_course(course_id)?.ok_or_else(|| CoreError::NotFound {
+                entity: "cours de reprise topics",
+                reference: course_id.to_string(),
+            })?;
         let packet_id = required_string("packet_id")?;
         let created_at = required_string("created_at")?;
         let chunks = serde_json::from_value::<Vec<DigestContextChunk>>(
@@ -1640,22 +1639,20 @@ impl NemoApp {
             omitted_materials: Vec::new(),
             status: "ready".to_owned(),
         };
-        let allowed_topics = input
-            .get("allowed_topics")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| {
+        let allowed_topics =
+            input.get("allowed_topics").and_then(serde_json::Value::as_array).ok_or_else(|| {
                 CoreError::Persistence("allowed_topics absent du contexte topics".to_owned())
             })?;
         let allowed_topic_ids = allowed_topics
             .iter()
             .map(|topic| {
-                topic
-                    .get("id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-                    .ok_or_else(|| {
-                        CoreError::Persistence("identifiant de topic invalide dans le contexte".to_owned())
-                    })
+                topic.get("id").and_then(serde_json::Value::as_str).map(str::to_owned).ok_or_else(
+                    || {
+                        CoreError::Persistence(
+                            "identifiant de topic invalide dans le contexte".to_owned(),
+                        )
+                    },
+                )
             })
             .collect::<Result<Vec<_>, _>>()?;
         let expected_schema = nemo_llm::topic_suggestion_schema().map_err(|error| {
@@ -1672,7 +1669,8 @@ impl NemoApp {
         )?;
         let correction = inspection.correction.as_ref();
         let candidate = if let Some(parsed) = inspection.parsed_result.as_ref() {
-            correction.map_or(parsed.clone(), |value| crate::ai_operations::merge_json(parsed, value))
+            correction
+                .map_or(parsed.clone(), |value| crate::ai_operations::merge_json(parsed, value))
         } else if let Some(raw_text) = inspection
             .raw_response
             .as_ref()
@@ -1680,7 +1678,9 @@ impl NemoApp {
             .and_then(serde_json::Value::as_str)
         {
             match serde_json::from_str::<serde_json::Value>(raw_text) {
-                Ok(parsed) => correction.map_or(parsed.clone(), |value| crate::ai_operations::merge_json(&parsed, value)),
+                Ok(parsed) => correction.map_or(parsed.clone(), |value| {
+                    crate::ai_operations::merge_json(&parsed, value)
+                }),
                 Err(error) => correction.cloned().ok_or_else(|| {
                     nemo_llm::LlmError::InvalidResponse(format!(
                         "la réponse brute topics n'est pas un JSON réparable : {error}"
@@ -1689,7 +1689,9 @@ impl NemoApp {
             }
         } else {
             correction.cloned().ok_or_else(|| {
-                CoreError::Conflict("aucun résultat parsé ni correction locale disponible".to_owned())
+                CoreError::Conflict(
+                    "aucun résultat parsé ni correction locale disponible".to_owned(),
+                )
             })?
         };
         let candidate_text = serde_json::to_string(&candidate).map_err(|error| {
@@ -1730,7 +1732,8 @@ impl NemoApp {
                     self.resolve_topic_for_course(course_id, &topic_id.to_string())?;
                 }
                 if let Some(label) = proposal.new_topic_label.as_deref() {
-                    let candidate = Topic::new(course_id, label, slugify(label), None, Vec::new(), None)?;
+                    let candidate =
+                        Topic::new(course_id, label, slugify(label), None, Vec::new(), None)?;
                     self.ensure_topic_terms_unique(&candidate, &[])?;
                 }
                 let evidence = proposal
@@ -1886,11 +1889,8 @@ impl NemoApp {
         &self,
         input: &crate::ListTopicRelationsInput,
     ) -> Result<ApplicationResult<Vec<TopicRelation>>, AppError> {
-        self.list_topic_relations(
-            &input.topic_reference,
-            input.course_reference.as_deref(),
-        )
-        .map(ApplicationResult::ok)
+        self.list_topic_relations(&input.topic_reference, input.course_reference.as_deref())
+            .map(ApplicationResult::ok)
     }
 
     /// Associe manuellement une notion à une séance de son cours.
@@ -1965,12 +1965,8 @@ impl NemoApp {
         &self,
         input: &crate::RenameTopicInput,
     ) -> Result<ApplicationResult<Topic>, AppError> {
-        self.rename_topic(
-            &input.topic_reference,
-            &input.name,
-            input.course_reference.as_deref(),
-        )
-        .map(ApplicationResult::ok)
+        self.rename_topic(&input.topic_reference, &input.name, input.course_reference.as_deref())
+            .map(ApplicationResult::ok)
     }
 
     /// Cas d'usage typé de fusion de deux notions.

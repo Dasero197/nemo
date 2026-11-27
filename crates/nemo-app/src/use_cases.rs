@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use chrono::NaiveDate;
-use nemo_domain::{JobState, QuestionPayload, QuestionState, TopicRelationKind, TopicSuggestionState};
+use nemo_domain::{
+    JobState, QuestionPayload, QuestionState, TopicRelationKind, TopicSuggestionState,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::DigestDetailLevel;
@@ -958,34 +960,33 @@ pub struct LoadDigestExportCatalogInput {
 #[cfg(test)]
 mod tests {
     use super::{
-        AbandonQuizInput, AnswerQuizInput, ArchiveQuestionInput, AttachTopicToMaterialInput,
-        AttachTopicToSessionInput, ChooseAllReviewItemsInput, ChooseReviewItemInput,
-        CorrectReviewItemInput, CreateCourseInput, CreateQuestionDraftInput, CreateSessionInput,
-        CreateTopicInput, CreateYearInput, CurrentReviewIterationInput, DecideTopicSuggestionInput,
-        DetachTopicFromMaterialInput, DetachTopicFromSessionInput, DigestReviewAction,
-        DiffDigestRunsInput, EditDigestItemInput, FinishQuizInput, LinkMaterialInput,
-        ListCoursesInput, ListQuestionsInput, ListQuizSessionsInput, ListReviewIterationHistoryInput,
-        ListSessionsInput, ListTopicSuggestionsInput, ListTopicsInput, ListYearsInput, ShowCourseInput,
-        LoadDigestReviewInput, MergeTopicsInput, RelateTopicsInput, RemoveMaterialInput,
-        RenameTopicInput, ReopenReviewIterationInput, RespondReviewItemInput, ReviewDigestItemInput,
-        ReviseQuestionInput, ShowQuizSessionInput, StartDigestReviewIterationInput, StartQuizInput,
-        StartQuestionReviewIterationInput, StartTopicSuggestionReviewInput, TodayInput,
-        TopicSuggestionDecision, UnlinkMaterialInput, UseReferenceInput, UseYearInput,
-        IngestAddInput, FindInput, RebuildSearchIndexInput, ExtractPdfInput,
-        ListProcessingJobsInput, ShowProcessingJobInput, RetryProcessingJobInput,
-        CancelProcessingJobInput, ListAiOperationsInput, ShowAiOperationInput,
-        RetryAiOperationInput, CorrectAiOperationInput, DoctorInput, PrepareDigestContextInput,
-        ListAudioResourcesInput, ListAudioInputDevicesInput, ListAudioCaptureRecoveriesInput,
-        InspectAudioInput, NormalizeAudioInput, TranscribeAudioInput,
-        RunDigestInput, ResumeDigestRunInput, SuggestTopicsForSessionInput,
-        GenerateQuestionDraftsInput, DiscardAudioCaptureInput, RecoverAudioCaptureInput,
-        ListResumableDigestRunsInput, InspectDigestPlanInput, DigestRunDiagnosticsInput,
-        AdoptDigestNotesInput, CompareTopicFormulationsInput, CompareQuestionFormulationsInput,
-        QuizStatisticsInput, ExportAnkiCardsInput, ResolveTranscriptionForMaterialInput,
-        LoadTranscriptionEditDraftInput, SaveTranscriptionRevisionInput,
-        ResolveSessionForContextInput,
-        BuildDigestExportDocumentInput, LoadDigestExportCatalogInput, ListBackupsInput,
-        CreateBackupInput, VerifyBackupInput, VerifyBackupPathInput, RestoreBackupInput,
+        AbandonQuizInput, AdoptDigestNotesInput, AnswerQuizInput, ArchiveQuestionInput,
+        AttachTopicToMaterialInput, AttachTopicToSessionInput, BuildDigestExportDocumentInput,
+        CancelProcessingJobInput, ChooseAllReviewItemsInput, ChooseReviewItemInput,
+        CompareQuestionFormulationsInput, CompareTopicFormulationsInput, CorrectAiOperationInput,
+        CorrectReviewItemInput, CreateBackupInput, CreateCourseInput, CreateQuestionDraftInput,
+        CreateSessionInput, CreateTopicInput, CreateYearInput, CurrentReviewIterationInput,
+        DecideTopicSuggestionInput, DetachTopicFromMaterialInput, DetachTopicFromSessionInput,
+        DiffDigestRunsInput, DigestReviewAction, DigestRunDiagnosticsInput,
+        DiscardAudioCaptureInput, DoctorInput, EditDigestItemInput, ExportAnkiCardsInput,
+        ExtractPdfInput, FindInput, FinishQuizInput, GenerateQuestionDraftsInput, IngestAddInput,
+        InspectAudioInput, InspectDigestPlanInput, LinkMaterialInput, ListAiOperationsInput,
+        ListAudioCaptureRecoveriesInput, ListAudioInputDevicesInput, ListAudioResourcesInput,
+        ListBackupsInput, ListCoursesInput, ListProcessingJobsInput, ListQuestionsInput,
+        ListQuizSessionsInput, ListResumableDigestRunsInput, ListReviewIterationHistoryInput,
+        ListSessionsInput, ListTopicSuggestionsInput, ListTopicsInput, ListYearsInput,
+        LoadDigestExportCatalogInput, LoadDigestReviewInput, LoadTranscriptionEditDraftInput,
+        MergeTopicsInput, NormalizeAudioInput, PrepareDigestContextInput, QuizStatisticsInput,
+        RebuildSearchIndexInput, RecoverAudioCaptureInput, RelateTopicsInput, RemoveMaterialInput,
+        RenameTopicInput, ReopenReviewIterationInput, ResolveSessionForContextInput,
+        ResolveTranscriptionForMaterialInput, RespondReviewItemInput, RestoreBackupInput,
+        ResumeDigestRunInput, RetryAiOperationInput, RetryProcessingJobInput,
+        ReviewDigestItemInput, ReviseQuestionInput, RunDigestInput, SaveTranscriptionRevisionInput,
+        ShowAiOperationInput, ShowCourseInput, ShowProcessingJobInput, ShowQuizSessionInput,
+        StartDigestReviewIterationInput, StartQuestionReviewIterationInput, StartQuizInput,
+        StartTopicSuggestionReviewInput, SuggestTopicsForSessionInput, TodayInput,
+        TopicSuggestionDecision, TranscribeAudioInput, UnlinkMaterialInput, UseReferenceInput,
+        UseYearInput, VerifyBackupInput, VerifyBackupPathInput,
     };
     use std::path::PathBuf;
 
@@ -996,21 +997,64 @@ mod tests {
 
     #[test]
     fn operational_inputs_reject_unknown_fields() -> Result<(), serde_json::Error> {
-        assert!(serde_json::from_str::<FindInput>(r#"{"query":"algo","limit":5,"extra":true}"#).is_err());
+        assert!(
+            serde_json::from_str::<FindInput>(r#"{"query":"algo","limit":5,"extra":true}"#)
+                .is_err()
+        );
         assert!(serde_json::from_str::<RebuildSearchIndexInput>(r#"{"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<ExtractPdfInput>(r#"{"material_reference":"m1","ocr":false,"ocr_languages":"fra","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<ListProcessingJobsInput>(r#"{"state":null,"limit":10,"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<ShowProcessingJobInput>(r#"{"reference":"job-1","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<RetryProcessingJobInput>(r#"{"reference":"job-1","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<CancelProcessingJobInput>(r#"{"reference":"job-1","extra":true}"#).is_err());
+        assert!(
+            serde_json::from_str::<ExtractPdfInput>(
+                r#"{"material_reference":"m1","ocr":false,"ocr_languages":"fra","extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ListProcessingJobsInput>(
+                r#"{"state":null,"limit":10,"extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ShowProcessingJobInput>(r#"{"reference":"job-1","extra":true}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<RetryProcessingJobInput>(
+                r#"{"reference":"job-1","extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<CancelProcessingJobInput>(
+                r#"{"reference":"job-1","extra":true}"#
+            )
+            .is_err()
+        );
         assert!(serde_json::from_str::<ListAiOperationsInput>(r#"{"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<ShowAiOperationInput>(r#"{"operation_id":"op-1","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<RetryAiOperationInput>(r#"{"operation_id":"op-1","extra":true}"#).is_err());
+        assert!(
+            serde_json::from_str::<ShowAiOperationInput>(r#"{"operation_id":"op-1","extra":true}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<RetryAiOperationInput>(
+                r#"{"operation_id":"op-1","extra":true}"#
+            )
+            .is_err()
+        );
         assert!(serde_json::from_str::<DoctorInput>(r#"{"full":false,"extra":true}"#).is_err());
         assert!(serde_json::from_str::<ListBackupsInput>(r#"{"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<CreateBackupInput>(r#"{"exclude_media":false,"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<VerifyBackupInput>(r#"{"reference":"backup-1","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<VerifyBackupPathInput>(r#"{"path":"/tmp/backup","extra":true}"#).is_err());
+        assert!(
+            serde_json::from_str::<CreateBackupInput>(r#"{"exclude_media":false,"extra":true}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<VerifyBackupInput>(r#"{"reference":"backup-1","extra":true}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<VerifyBackupPathInput>(r#"{"path":"/tmp/backup","extra":true}"#)
+                .is_err()
+        );
         assert!(serde_json::from_str::<RestoreBackupInput>(r#"{"backup_path":"/tmp/backup","destination":"/tmp/restore","dry_run":true,"extra":true}"#).is_err());
 
         let restore = RestoreBackupInput {
@@ -1024,35 +1068,129 @@ mod tests {
         assert!(serde_json::from_str::<PrepareDigestContextInput>(r#"{"session_reference":"s1","ocr":false,"ocr_languages":"fra","excluded_material_references":[],"extra":true}"#).is_err());
         assert!(serde_json::from_str::<ListAudioResourcesInput>(r#"{"session_reference":null,"course_reference":null,"year_reference":null,"extra":true}"#).is_err());
         assert!(serde_json::from_str::<ListAudioInputDevicesInput>(r#"{"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<ListAudioCaptureRecoveriesInput>(r#"{"session_reference":null,"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<InspectAudioInput>(r#"{"material_reference":"audio-1","extra":true}"#).is_err());
+        assert!(
+            serde_json::from_str::<ListAudioCaptureRecoveriesInput>(
+                r#"{"session_reference":null,"extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<InspectAudioInput>(
+                r#"{"material_reference":"audio-1","extra":true}"#
+            )
+            .is_err()
+        );
         assert!(serde_json::from_str::<NormalizeAudioInput>(r#"{"material_reference":"audio-1","options":{"sample_rate_hz":16000,"channels":1,"enhancement":"passthrough"},"extra":true}"#).is_err());
         assert!(serde_json::from_str::<TranscribeAudioInput>(r#"{"material_reference":"audio-1","model_path":"model.bin","options":{"language":"auto","threads":2,"initial_prompt":null,"lexicon_terms":[]},"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<DiscardAudioCaptureInput>(r#"{"capture_id":"capture-1","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<RecoverAudioCaptureInput>(r#"{"capture_id":"capture-1","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<ListResumableDigestRunsInput>(r#"{"limit":10,"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<InspectDigestPlanInput>(r#"{"session_reference":"s1","packet_reference":null,"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<DigestRunDiagnosticsInput>(r#"{"run_reference":"r1","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<AdoptDigestNotesInput>(r#"{"run_reference":"r1","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<CompareTopicFormulationsInput>(r#"{"course_reference":null,"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<CompareQuestionFormulationsInput>(r#"{"course_reference":null,"limit":20,"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<QuizStatisticsInput>(r#"{"course_reference":null,"topic_references":[],"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<ExportAnkiCardsInput>(r#"{"course_reference":null,"topic_references":[],"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<ResolveTranscriptionForMaterialInput>(r#"{"material_reference":"m1","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<LoadTranscriptionEditDraftInput>(r#"{"job_reference":"j1","run_reference":"r1","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<LoadDigestExportCatalogInput>(r#"{"session_reference":"s1","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<LoadDigestExportCatalogInput>(r#"{"session_reference":"s1"}"#).is_ok());
+        assert!(
+            serde_json::from_str::<DiscardAudioCaptureInput>(
+                r#"{"capture_id":"capture-1","extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<RecoverAudioCaptureInput>(
+                r#"{"capture_id":"capture-1","extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ListResumableDigestRunsInput>(r#"{"limit":10,"extra":true}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<InspectDigestPlanInput>(
+                r#"{"session_reference":"s1","packet_reference":null,"extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<DigestRunDiagnosticsInput>(
+                r#"{"run_reference":"r1","extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<AdoptDigestNotesInput>(r#"{"run_reference":"r1","extra":true}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<CompareTopicFormulationsInput>(
+                r#"{"course_reference":null,"extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<CompareQuestionFormulationsInput>(
+                r#"{"course_reference":null,"limit":20,"extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<QuizStatisticsInput>(
+                r#"{"course_reference":null,"topic_references":[],"extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ExportAnkiCardsInput>(
+                r#"{"course_reference":null,"topic_references":[],"extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ResolveTranscriptionForMaterialInput>(
+                r#"{"material_reference":"m1","extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<LoadTranscriptionEditDraftInput>(
+                r#"{"job_reference":"j1","run_reference":"r1","extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<LoadDigestExportCatalogInput>(
+                r#"{"session_reference":"s1","extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<LoadDigestExportCatalogInput>(r#"{"session_reference":"s1"}"#)
+                .is_ok()
+        );
         assert!(serde_json::from_str::<LoadDigestExportCatalogInput>(r#"{"session_reference":"s1","run_reference":"run-1","resource_references":["material-1"]}"#).is_ok());
         assert!(serde_json::from_str::<BuildDigestExportDocumentInput>(r#"{"session_reference":"s1","run_reference":"run-1","options":{"profile":"essential","include":null,"exclude":null,"detail_level":"standard"}}"#).is_ok());
         assert!(serde_json::from_str::<BuildDigestExportDocumentInput>(r#"{"session_reference":"s1","options":{"profile":"essential","include":null,"exclude":null,"detail_level":"standard"}}"#).is_ok());
         assert!(serde_json::from_str::<StartQuizInput>(r#"{"course_reference":null,"topic_references":[],"count":5,"minimum_repeat_interval_days":7}"#).is_ok());
         assert!(serde_json::from_str::<BuildDigestExportDocumentInput>(r#"{"session_reference":"s1","resource_references":[],"options":{"profile":"essential","include":null,"exclude":null,"detail_level":"standard"},"extra":true}"#).is_err());
         assert!(serde_json::from_str::<SaveTranscriptionRevisionInput>(r#"{"draft":{"job_reference":"j1","run_reference":"r1","run_id":"run-id","material_id":"material-id","transcript_path":".nemo/transcripts/source.json","transcript_sha256":"abc","parent_revision_id":null,"detected_language":null,"segments":[]},"edits":[],"extra":true}"#).is_err());
-        assert!(serde_json::from_str::<ResolveSessionForContextInput>(r#"{"session_reference":null,"extra":true}"#).is_err());
+        assert!(
+            serde_json::from_str::<ResolveSessionForContextInput>(
+                r#"{"session_reference":null,"extra":true}"#
+            )
+            .is_err()
+        );
         assert!(serde_json::from_str::<RunDigestInput>(r#"{"session_reference":"s1","packet_reference":null,"detail_level":"detailed","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<ResumeDigestRunInput>(r#"{"run_reference":"r1","force":false,"detail_level":"detailed","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<SuggestTopicsForSessionInput>(r#"{"session_reference":"s1","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<GenerateQuestionDraftsInput>(r#"{"run_reference":"r1","topic_references":[],"max_questions":4,"extra":true}"#).is_err());
+        assert!(
+            serde_json::from_str::<ResumeDigestRunInput>(
+                r#"{"run_reference":"r1","force":false,"detail_level":"detailed","extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<SuggestTopicsForSessionInput>(
+                r#"{"session_reference":"s1","extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<GenerateQuestionDraftsInput>(
+                r#"{"run_reference":"r1","topic_references":[],"max_questions":4,"extra":true}"#
+            )
+            .is_err()
+        );
         Ok(())
     }
 
@@ -1080,39 +1218,55 @@ mod tests {
 
     #[test]
     fn academic_lifecycle_inputs_reject_unknown_fields() {
-        assert!(serde_json::from_str::<CreateYearInput>(
-            r#"{"label":"2026-2027","unexpected":true}"#
-        ).is_err());
-        assert!(serde_json::from_str::<UseYearInput>(
-            r#"{"year_reference":"2026-2027","unexpected":true}"#
-        ).is_err());
-        assert!(serde_json::from_str::<CreateCourseInput>(
-            r#"{"name":"IA","year_reference":null,"unexpected":true}"#
-        ).is_err());
-        assert!(serde_json::from_str::<CreateSessionInput>(
-            r#"{"course_reference":null,"date":null,"title":null,"unexpected":true}"#
-        ).is_err());
-        assert!(serde_json::from_str::<ShowCourseInput>(
-            r#"{"course_reference":"course-1","unexpected":true}"#
-        ).is_err());
-        assert!(serde_json::from_str::<UseReferenceInput>(
-            r#"{"reference":"last","unexpected":true}"#
-        ).is_err());
+        assert!(
+            serde_json::from_str::<CreateYearInput>(r#"{"label":"2026-2027","unexpected":true}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<UseYearInput>(
+                r#"{"year_reference":"2026-2027","unexpected":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<CreateCourseInput>(
+                r#"{"name":"IA","year_reference":null,"unexpected":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<CreateSessionInput>(
+                r#"{"course_reference":null,"date":null,"title":null,"unexpected":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ShowCourseInput>(
+                r#"{"course_reference":"course-1","unexpected":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<UseReferenceInput>(r#"{"reference":"last","unexpected":true}"#)
+                .is_err()
+        );
         assert!(serde_json::from_str::<TodayInput>(r#"{"unexpected":true}"#).is_err());
     }
 
     #[test]
     fn academic_listing_inputs_reject_unknown_fields() {
+        assert!(serde_json::from_str::<ListYearsInput>(r#"{"unexpected":true}"#).is_err());
         assert!(
-            serde_json::from_str::<ListYearsInput>(r#"{"unexpected":true}"#).is_err()
+            serde_json::from_str::<ListCoursesInput>(
+                r#"{"year_reference":null,"unexpected":true}"#
+            )
+            .is_err()
         );
         assert!(
-            serde_json::from_str::<ListCoursesInput>(r#"{"year_reference":null,"unexpected":true}"#)
-                .is_err()
-        );
-        assert!(
-            serde_json::from_str::<ListSessionsInput>(r#"{"course_reference":null,"unexpected":true}"#)
-                .is_err()
+            serde_json::from_str::<ListSessionsInput>(
+                r#"{"course_reference":null,"unexpected":true}"#
+            )
+            .is_err()
         );
     }
 
@@ -1123,9 +1277,7 @@ mod tests {
         let decoded_years: ListYearsInput = serde_json::from_slice(&encoded_years)?;
         assert_eq!(decoded_years, years);
 
-        let sessions = ListSessionsInput {
-            course_reference: Some("course-123".to_owned()),
-        };
+        let sessions = ListSessionsInput { course_reference: Some("course-123".to_owned()) };
         let encoded = serde_json::to_vec(&sessions)?;
         let decoded: ListSessionsInput = serde_json::from_slice(&encoded)?;
         assert_eq!(decoded, sessions);
@@ -1135,9 +1287,7 @@ mod tests {
     #[test]
     fn domain_listing_and_digest_inputs_round_trip_and_reject_unknown_fields()
     -> Result<(), Box<dyn std::error::Error>> {
-        let topics = ListTopicsInput {
-            course_reference: Some("course-1".to_owned()),
-        };
+        let topics = ListTopicsInput { course_reference: Some("course-1".to_owned()) };
         let suggestions = ListTopicSuggestionsInput {
             course_reference: Some("course-1".to_owned()),
             state: Some(TopicSuggestionState::Pending),
@@ -1147,10 +1297,8 @@ mod tests {
             state: Some(QuestionState::Draft),
             limit: 50,
         };
-        let quiz_sessions = ListQuizSessionsInput {
-            course_reference: Some("course-1".to_owned()),
-            limit: 25,
-        };
+        let quiz_sessions =
+            ListQuizSessionsInput { course_reference: Some("course-1".to_owned()), limit: 25 };
         let review = LoadDigestReviewInput { run_reference: "run-1".to_owned() };
         let diff = DiffDigestRunsInput {
             run_reference: "run-1".to_owned(),
@@ -1170,23 +1318,28 @@ mod tests {
         round_trip!(quiz_sessions, ListQuizSessionsInput);
         round_trip!(review, LoadDigestReviewInput);
         round_trip!(diff, DiffDigestRunsInput);
-        let legacy_diff: DiffDigestRunsInput = serde_json::from_str(
-            r#"{"run_reference":"run-1"}"#,
-        )?;
+        let legacy_diff: DiffDigestRunsInput =
+            serde_json::from_str(r#"{"run_reference":"run-1"}"#)?;
         assert_eq!(legacy_diff.against_run_reference, None);
 
-        assert!(serde_json::from_str::<ListTopicsInput>(
-            r#"{"course_reference":null,"unexpected":true}"#
-        )
-        .is_err());
-        assert!(serde_json::from_str::<ListQuestionsInput>(
-            r#"{"course_reference":null,"state":"draft","limit":10,"unexpected":true}"#
-        )
-        .is_err());
-        assert!(serde_json::from_str::<LoadDigestReviewInput>(
-            r#"{"run_reference":"run-1","unexpected":true}"#
-        )
-        .is_err());
+        assert!(
+            serde_json::from_str::<ListTopicsInput>(
+                r#"{"course_reference":null,"unexpected":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ListQuestionsInput>(
+                r#"{"course_reference":null,"state":"draft","limit":10,"unexpected":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<LoadDigestReviewInput>(
+                r#"{"run_reference":"run-1","unexpected":true}"#
+            )
+            .is_err()
+        );
 
         let accept = DecideTopicSuggestionInput {
             suggestion_reference: "suggestion-1".to_owned(),
@@ -1222,10 +1375,12 @@ mod tests {
         strict_round_trip!(edit, EditDigestItemInput);
         strict_round_trip!(archive, ArchiveQuestionInput);
 
-        assert!(serde_json::from_str::<DecideTopicSuggestionInput>(
-            r#"{"suggestion_reference":"s-1","decision":"accept","extra":true}"#
-        )
-        .is_err());
+        assert!(
+            serde_json::from_str::<DecideTopicSuggestionInput>(
+                r#"{"suggestion_reference":"s-1","decision":"accept","extra":true}"#
+            )
+            .is_err()
+        );
         assert!(serde_json::from_str::<ReviewDigestItemInput>(
             r#"{"run_reference":"r-1","item_id":"i-1","decision":"approve","reason":null,"extra":true}"#
         )
@@ -1234,10 +1389,12 @@ mod tests {
             r#"{"run_reference":"r-1","item_id":"i-1","content":null,"latex":null,"explanation":null,"extra":true}"#
         )
         .is_err());
-        assert!(serde_json::from_str::<ArchiveQuestionInput>(
-            r#"{"question_reference":"q-1","course_reference":null,"extra":true}"#
-        )
-        .is_err());
+        assert!(
+            serde_json::from_str::<ArchiveQuestionInput>(
+                r#"{"question_reference":"q-1","course_reference":null,"extra":true}"#
+            )
+            .is_err()
+        );
         let payload = QuestionPayload::new(
             QuestionType::TrueFalse,
             "La terre tourne autour du soleil ?",
@@ -1276,9 +1433,7 @@ mod tests {
             count: 5,
             minimum_repeat_interval_days: 7,
         };
-        let show_quiz = ShowQuizSessionInput {
-            session_reference: "quiz-session-1".to_owned(),
-        };
+        let show_quiz = ShowQuizSessionInput { session_reference: "quiz-session-1".to_owned() };
         let answer_quiz = AnswerQuizInput {
             session_reference: "quiz-session-1".to_owned(),
             question_id: "q-1".to_owned(),
@@ -1286,12 +1441,8 @@ mod tests {
             selected_option_ids: vec!["opt-1".to_owned()],
             elapsed_ms: Some(1500),
         };
-        let finish_quiz = FinishQuizInput {
-            session_reference: "quiz-session-1".to_owned(),
-        };
-        let abandon_quiz = AbandonQuizInput {
-            session_reference: "quiz-session-1".to_owned(),
-        };
+        let finish_quiz = FinishQuizInput { session_reference: "quiz-session-1".to_owned() };
+        let abandon_quiz = AbandonQuizInput { session_reference: "quiz-session-1".to_owned() };
         strict_round_trip!(start_quiz, StartQuizInput);
         strict_round_trip!(show_quiz, ShowQuizSessionInput);
         strict_round_trip!(answer_quiz, AnswerQuizInput);
@@ -1310,9 +1461,8 @@ mod tests {
             session_reference: Some("session-1".to_owned()),
             course_reference: None,
         };
-        let start_digest_rev = StartDigestReviewIterationInput {
-            run_reference: "run-1".to_owned(),
-        };
+        let start_digest_rev =
+            StartDigestReviewIterationInput { run_reference: "run-1".to_owned() };
         let choose_item = ChooseReviewItemInput {
             item_reference: "item-1".to_owned(),
             option_key: "approve".to_owned(),
@@ -1328,12 +1478,8 @@ mod tests {
             latex: None,
             explanation: None,
         };
-        let choose_all = ChooseAllReviewItemsInput {
-            option_key: "approve".to_owned(),
-        };
-        let reopen_rev = ReopenReviewIterationInput {
-            item_reference: Some("item-1".to_owned()),
-        };
+        let choose_all = ChooseAllReviewItemsInput { option_key: "approve".to_owned() };
+        let reopen_rev = ReopenReviewIterationInput { item_reference: Some("item-1".to_owned()) };
         strict_round_trip!(start_topic_rev, StartTopicSuggestionReviewInput);
         strict_round_trip!(start_digest_rev, StartDigestReviewIterationInput);
         strict_round_trip!(choose_item, ChooseReviewItemInput);
@@ -1342,9 +1488,12 @@ mod tests {
         strict_round_trip!(choose_all, ChooseAllReviewItemsInput);
         strict_round_trip!(reopen_rev, ReopenReviewIterationInput);
 
-        assert!(serde_json::from_str::<StartDigestReviewIterationInput>(
-            r#"{"run_reference":"r","extra":true}"#
-        ).is_err());
+        assert!(
+            serde_json::from_str::<StartDigestReviewIterationInput>(
+                r#"{"run_reference":"r","extra":true}"#
+            )
+            .is_err()
+        );
 
         // Topics and Materials mutation inputs test
         let create_topic = CreateTopicInput {
@@ -1394,9 +1543,7 @@ mod tests {
             material_reference: "mat-1".to_owned(),
             session_reference: "s-1".to_owned(),
         };
-        let remove_material = RemoveMaterialInput {
-            material_reference: "mat-1".to_owned(),
-        };
+        let remove_material = RemoveMaterialInput { material_reference: "mat-1".to_owned() };
         strict_round_trip!(create_topic, CreateTopicInput);
         strict_round_trip!(rename_topic, RenameTopicInput);
         strict_round_trip!(merge_topics, MergeTopicsInput);
@@ -1415,18 +1562,20 @@ mod tests {
         assert!(serde_json::from_str::<RelateTopicsInput>(
             r#"{"source_reference":"s","target_reference":"t","relation_kind":"prerequisite","course_reference":null,"extra":1}"#
         ).is_err());
-        assert!(serde_json::from_str::<LinkMaterialInput>(
-            r#"{"material_reference":"m","session_references":[],"extra":1}"#
-        ).is_err());
+        assert!(
+            serde_json::from_str::<LinkMaterialInput>(
+                r#"{"material_reference":"m","session_references":[],"extra":1}"#
+            )
+            .is_err()
+        );
 
         Ok(())
     }
 
     #[test]
     fn review_iteration_inputs_are_strict_and_round_trip() -> Result<(), serde_json::Error> {
-        let start_questions = StartQuestionReviewIterationInput {
-            course_reference: Some("course-1".to_owned()),
-        };
+        let start_questions =
+            StartQuestionReviewIterationInput { course_reference: Some("course-1".to_owned()) };
         let current = CurrentReviewIterationInput {};
         let history = ListReviewIterationHistoryInput { limit: 25 };
 
@@ -1442,30 +1591,28 @@ mod tests {
         let decoded: ListReviewIterationHistoryInput = serde_json::from_slice(&encoded)?;
         assert_eq!(decoded, history);
 
-        assert!(serde_json::from_str::<StartQuestionReviewIterationInput>(
-            r#"{"course_reference":null,"extra":true}"#
-        )
-        .is_err());
-        assert!(serde_json::from_str::<CurrentReviewIterationInput>(r#"{"extra":true}"#)
-            .is_err());
-        assert!(serde_json::from_str::<ListReviewIterationHistoryInput>(
-            r#"{"limit":25,"extra":true}"#
-        )
-        .is_err());
+        assert!(
+            serde_json::from_str::<StartQuestionReviewIterationInput>(
+                r#"{"course_reference":null,"extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(serde_json::from_str::<CurrentReviewIterationInput>(r#"{"extra":true}"#).is_err());
+        assert!(
+            serde_json::from_str::<ListReviewIterationHistoryInput>(r#"{"limit":25,"extra":true}"#)
+                .is_err()
+        );
         Ok(())
     }
-
 }
 #[cfg(test)]
 mod read_contract_tests {
     use super::*;
 
     #[test]
-    fn academic_resource_and_question_read_inputs_are_strict_and_round_trip(
-    ) -> Result<(), serde_json::Error> {
-        let session = ShowSessionInput {
-            session_reference: "session-1".to_owned(),
-        };
+    fn academic_resource_and_question_read_inputs_are_strict_and_round_trip()
+    -> Result<(), serde_json::Error> {
+        let session = ShowSessionInput { session_reference: "session-1".to_owned() };
         let materials = ListMaterialsInput {
             course_reference: Some("course-1".to_owned()),
             session_reference: None,
@@ -1474,9 +1621,7 @@ mod read_contract_tests {
             course_reference: None,
             session_reference: Some("session-1".to_owned()),
         };
-        let material = ShowMaterialInput {
-            material_reference: "material-1".to_owned(),
-        };
+        let material = ShowMaterialInput { material_reference: "material-1".to_owned() };
         let relations = ListTopicRelationsInput {
             topic_reference: "topic-1".to_owned(),
             course_reference: None,
@@ -1506,22 +1651,30 @@ mod read_contract_tests {
         round_trip!(question, ShowQuestionInput);
         round_trip!(versions, ListQuestionVersionsInput);
 
-        assert!(serde_json::from_str::<ListMaterialsInput>(
-            r#"{"course_reference":null,"session_reference":null,"unexpected":true}"#
-        )
-        .is_err());
-        assert!(serde_json::from_str::<ListArchivedMaterialsInput>(
-            r#"{"course_reference":null,"session_reference":null,"unexpected":true}"#
-        )
-        .is_err());
-        assert!(serde_json::from_str::<ShowMaterialInput>(
-            r#"{"material_reference":"m-1","unexpected":true}"#
-        )
-        .is_err());
-        assert!(serde_json::from_str::<ListTopicRelationsInput>(
-            r#"{"topic_reference":"t-1","course_reference":null,"unexpected":true}"#
-        )
-        .is_err());
+        assert!(
+            serde_json::from_str::<ListMaterialsInput>(
+                r#"{"course_reference":null,"session_reference":null,"unexpected":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ListArchivedMaterialsInput>(
+                r#"{"course_reference":null,"session_reference":null,"unexpected":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ShowMaterialInput>(
+                r#"{"material_reference":"m-1","unexpected":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ListTopicRelationsInput>(
+                r#"{"topic_reference":"t-1","course_reference":null,"unexpected":true}"#
+            )
+            .is_err()
+        );
         Ok(())
     }
 }

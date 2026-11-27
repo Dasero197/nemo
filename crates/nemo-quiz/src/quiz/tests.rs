@@ -111,8 +111,7 @@ fn material_filter_is_inclusive_persisted_and_backward_compatible()
     let other_material = second.version.payload.evidence[0].material_id;
     assert_ne!(selected_material, other_material);
 
-    let selection = request(course, 2, vec![])?
-        .with_material_filter(vec![selected_material])?;
+    let selection = request(course, 2, vec![])?.with_material_filter(vec![selected_material])?;
     let plan = build_deterministic_plan(
         &selection,
         &[second.clone(), first.clone()],
@@ -138,10 +137,7 @@ fn material_filter_is_inclusive_persisted_and_backward_compatible()
     }));
 
     let mut legacy_json = serde_json::to_value(&plan)?;
-    legacy_json
-        .as_object_mut()
-        .ok_or("plan sérialisé non objet")?
-        .remove("requested_material_ids");
+    legacy_json.as_object_mut().ok_or("plan sérialisé non objet")?.remove("requested_material_ids");
     let legacy_plan: QuizPlan = serde_json::from_value(legacy_json)?;
     assert!(legacy_plan.requested_material_ids.is_empty());
     legacy_plan.validate()?;
@@ -161,8 +157,9 @@ fn material_filter_is_inclusive_persisted_and_backward_compatible()
     let duplicate_filter = request(course, 1, vec![])?
         .with_material_filter(vec![selected_material, selected_material]);
     assert!(duplicate_filter.is_err());
-    let oversized_filter = request(course, 1, vec![])?
-        .with_material_filter(vec![MaterialId::new(); MAX_MATERIAL_FILTER_SIZE + 1]);
+    let oversized_filter =
+        request(course, 1, vec![])?
+            .with_material_filter(vec![MaterialId::new(); MAX_MATERIAL_FILTER_SIZE + 1]);
     assert!(oversized_filter.is_err());
     Ok(())
 }
@@ -203,9 +200,7 @@ fn selection_filters_course_and_requires_at_least_one_requested_topic()
     assert_eq!(plan.ordered_questions[0].question_id, a.question.id);
     assert_eq!(plan.candidate_question_ids, vec![a.question.id]);
     assert!(
-        plan.excluded_questions
-            .iter()
-            .any(|item| item.reason == ExclusionReason::DifferentCourse)
+        plan.excluded_questions.iter().any(|item| item.reason == ExclusionReason::DifferentCourse)
     );
     assert!(
         plan.excluded_questions
@@ -251,8 +246,7 @@ fn recent_questions_are_excluded_and_old_incorrect_questions_are_prioritized()
     )?;
     assert_eq!(plan.ordered_questions[0].question_id, old_wrong.question.id);
     assert!(plan.excluded_questions.iter().any(|item| {
-        item.question_id == recent.question.id
-            && item.reason == ExclusionReason::RecentlyAnswered
+        item.question_id == recent.question.id && item.reason == ExclusionReason::RecentlyAnswered
     }));
     Ok(())
 }
@@ -306,8 +300,7 @@ fn selection_spreads_questions_across_topics_before_repeating_a_topic()
     let alternate_topic = topic_id();
     let first = candidate(course, vec![repeated_topic], &["a"], QuestionType::SingleChoice)?;
     let second = candidate(course, vec![repeated_topic], &["b"], QuestionType::SingleChoice)?;
-    let alternate =
-        candidate(course, vec![alternate_topic], &["c"], QuestionType::SingleChoice)?;
+    let alternate = candidate(course, vec![alternate_topic], &["c"], QuestionType::SingleChoice)?;
     let plan = build_deterministic_plan(
         &request(course, 2, vec![])?,
         &[first, second, alternate],
@@ -325,8 +318,8 @@ fn selection_spreads_questions_across_topics_before_repeating_a_topic()
 }
 
 #[test]
-fn validates_candidate_pool_for_assisted_order_proposals()
--> Result<(), Box<dyn std::error::Error>> {
+fn validates_candidate_pool_for_assisted_order_proposals() -> Result<(), Box<dyn std::error::Error>>
+{
     let course = course_id();
     let one = candidate(course, vec![topic_id()], &["a"], QuestionType::SingleChoice)?;
     let two = candidate(course, vec![topic_id()], &["b"], QuestionType::SingleChoice)?;
@@ -364,8 +357,7 @@ fn grades_single_choice_and_true_false_exactly() -> Result<(), Box<dyn std::erro
         .ordered_questions
         .iter()
         .map(|question| {
-            let selected =
-                if question.question_id == single.question.id { "b" } else { "true" };
+            let selected = if question.question_id == single.question.id { "b" } else { "true" };
             QuizAnswer {
                 question_id: question.question_id,
                 version_id: question.version_id,
@@ -491,8 +483,7 @@ fn skips_are_recorded_as_incorrect_and_missing_answers_are_rejected()
 }
 
 #[test]
-fn rejects_answers_from_a_different_question_version() -> Result<(), Box<dyn std::error::Error>>
-{
+fn rejects_answers_from_a_different_question_version() -> Result<(), Box<dyn std::error::Error>> {
     let course = course_id();
     let item = candidate(course, vec![topic_id()], &["a"], QuestionType::SingleChoice)?;
     let plan = build_deterministic_plan(
@@ -534,25 +525,19 @@ fn a_new_question_version_does_not_inherit_previous_version_mistakes()
         }],
         topics: vec![],
     };
-    let plan = build_deterministic_plan(
-        &request(course, 1, vec![])?,
-        &[current],
-        &history,
-        Utc::now(),
-    )?;
+    let plan =
+        build_deterministic_plan(&request(course, 1, vec![])?, &[current], &history, Utc::now())?;
     assert_eq!(plan.ordered_questions[0].rationale, SelectionRationale::NeverAttempted);
     Ok(())
 }
 
 #[test]
-fn rejects_invalid_history_and_invalid_request_bounds() -> Result<(), Box<dyn std::error::Error>>
-{
+fn rejects_invalid_history_and_invalid_request_bounds() -> Result<(), Box<dyn std::error::Error>> {
     let course = course_id();
     assert!(QuizSelectionRequest::new(course, vec![], 0, 0, None).is_err());
     assert!(QuizSelectionRequest::new(course, vec![], MAX_QUIZ_COUNT + 1, 0, None).is_err());
     assert!(
-        QuizSelectionRequest::new(course, vec![], 1, MAX_REPEAT_INTERVAL_DAYS + 1, None)
-            .is_err()
+        QuizSelectionRequest::new(course, vec![], 1, MAX_REPEAT_INTERVAL_DAYS + 1, None).is_err()
     );
     let excessive_topics = vec![topic_id(); MAX_TOPIC_FILTER_SIZE + 1];
     assert!(QuizSelectionRequest::new(course, excessive_topics, 1, 0, None).is_err());

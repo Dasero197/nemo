@@ -423,3 +423,128 @@ impl QuestionRepository for SqliteStore {
         Ok(archived)
     }
 }
+
+fn validate_question_payload_scope(
+    connection: &Connection,
+    course_id: CourseId,
+    payload: &QuestionPayload,
+) -> CoreResult<()> {
+    payload.validate()?;
+    validate_topic_course_active(connection, course_id)?;
+    let course_id_text = course_id.to_string();
+    for topic_id in &payload.topic_ids {
+        let topic_course: Option<String> = connection
+            .query_row(
+                "SELECT course_id FROM topics WHERE id=?1",
+                params![topic_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sql_error)?;
+        match topic_course.as_deref() {
+            Some(value) if value == course_id_text.as_str() => {}
+            Some(_) => {
+                return Err(CoreError::Conflict(
+                    "une notion de la question appartient à un autre cours".to_owned(),
+                ));
+            }
+            None => {
+                return Err(CoreError::NotFound {
+                    entity: "topic de question",
+                    reference: topic_id.to_string(),
+                });
+            }
+        }
+    }
+    for proof in &payload.evidence {
+        let material_course: Option<String> = connection
+            .query_row(
+                "SELECT course_id FROM materials WHERE id=?1 AND archived_at IS NULL",
+                params![proof.material_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sql_error)?;
+        match material_course.as_deref() {
+            Some(value) if value == course_id_text.as_str() => {}
+            Some(_) => {
+                return Err(CoreError::Conflict(
+                    "une preuve de question appartient à un autre cours".to_owned(),
+                ));
+            }
+            None => {
+                return Err(CoreError::NotFound {
+                    entity: "ressource de preuve",
+                    reference: proof.material_id.to_string(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn insert_question_version(connection: &Connection, version: &QuestionVersion) -> CoreResult<()> {
+    let payload_json = serde_json::to_string(&version.payload).map_err(|error| {
+        CoreError::Persistence(format!("sérialisation de la question : {error}"))
+    })?;
+    connection.execute(
+        "INSERT INTO question_versions(id,question_id,version_no,payload_json,state,created_at,approved_at)
+         VALUES (?1,?2,?3,?4,?5,?6,NULL)",
+        params![
+            version.id.to_string(),
+            version.question_id.to_string(),
+            i64::from(version.version_no),
+            payload_json,
+            version.state.as_str(),
+            version.created_at.to_rfc3339(),
+        ],
+    ).map_err(map_sql_error)?;
+    for option in &version.payload.options {
+        connection.execute(
+            "INSERT INTO quiz_options(id,question_version_id,option_key,text,is_correct) VALUES (?1,?2,?3,?4,?5)",
+            params![
+                format!("{}:{}", version.id, option.key),
+                version.id.to_string(),
+                option.key,
+                option.text,
+                option.is_correct,
+            ],
+        ).map_err(map_sql_error)?;
+    }
+    Ok(())
+}
+
+fn insert_question_associations(
+    connection: &Connection,
+    question_id: QuestionId,
+    payload: &QuestionPayload,
+) -> CoreResult<()> {
+    for topic_id in &payload.topic_ids {
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO question_topics(question_id,topic_id) VALUES (?1,?2)",
+                params![question_id.to_string(), topic_id.to_string()],
+            )
+            .map_err(map_sql_error)?;
+    }
+    for proof in &payload.evidence {
+        let start_ms = proof.start_ms.map(i64::try_from).transpose().map_err(|error| {
+            CoreError::Conflict(format!("début de preuve hors limites : {error}"))
+        })?;
+        let end_ms = proof.end_ms.map(i64::try_from).transpose().map_err(|error| {
+            CoreError::Conflict(format!("fin de preuve hors limites : {error}"))
+        })?;
+        connection.execute(
+            "INSERT OR IGNORE INTO question_evidence(question_id,material_id,page_number,start_ms,end_ms)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![
+                question_id.to_string(),
+                proof.material_id.to_string(),
+                proof.page_number.map(i64::from),
+                start_ms,
+                end_ms,
+            ],
+        ).map_err(map_sql_error)?;
+    }
+    Ok(())
+}

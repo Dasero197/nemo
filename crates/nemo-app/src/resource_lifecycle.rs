@@ -13,13 +13,15 @@ pub struct ResourceSimilarity {
 
 /// Compare deux textes sans modifier ni supprimer les ressources.
 #[must_use]
-pub fn compare_resource_text(left_id: &str, left: &str, right_id: &str, right: &str)
-    -> ResourceSimilarity
-{
+pub fn compare_resource_text(
+    left_id: &str,
+    left: &str,
+    right_id: &str,
+    right: &str,
+) -> ResourceSimilarity {
     let left_normalized = normalize(left);
     let right_normalized = normalize(right);
-    let exact_duplicate = left_normalized == right_normalized
-        && !left_normalized.is_empty();
+    let exact_duplicate = left_normalized == right_normalized && !left_normalized.is_empty();
     let similarity_percent = jaccard_percent(&left_normalized, &right_normalized);
     ResourceSimilarity {
         left_id: left_id.to_owned(),
@@ -44,14 +46,8 @@ fn jaccard_percent(left: &str, right: &str) -> u8 {
     if left.is_empty() || right.is_empty() {
         return 0;
     }
-    let left_tokens = left
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<HashSet<_>>();
-    let right_tokens = right
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<HashSet<_>>();
+    let left_tokens = left.split_whitespace().map(str::to_owned).collect::<HashSet<_>>();
+    let right_tokens = right.split_whitespace().map(str::to_owned).collect::<HashSet<_>>();
     if left_tokens.is_empty() || right_tokens.is_empty() {
         return 0;
     }

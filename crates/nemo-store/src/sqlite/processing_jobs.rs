@@ -315,7 +315,8 @@ impl ProcessingJobRepository for SqliteStore {
                     .map_err(map_sql_error)?;
                 if !material_is_active {
                     return Err(CoreError::Conflict(
-                        "impossible de relancer ce job : sa ressource source est archivée".to_owned(),
+                        "impossible de relancer ce job : sa ressource source est archivée"
+                            .to_owned(),
                     ));
                 }
             }

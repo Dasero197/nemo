@@ -1,7 +1,7 @@
 //! Gestion des questions, versions et génération de brouillons.
 
-use nemo_core::QuestionRepository;
 use super::*;
+use nemo_core::QuestionRepository;
 
 const QUESTION_SCAN_PAGE_SIZE: usize = 500;
 
@@ -142,7 +142,10 @@ impl NemoApp {
                 if !manifest_path.is_file() {
                     continue;
                 }
-                let bytes = match read_regular_file_limited(&manifest_path, MAX_DIGEST_REVIEW_ARTIFACT_BYTES) {
+                let bytes = match read_regular_file_limited(
+                    &manifest_path,
+                    MAX_DIGEST_REVIEW_ARTIFACT_BYTES,
+                ) {
                     Ok(bytes) => bytes,
                     Err(_) => continue,
                 };
@@ -158,9 +161,7 @@ impl NemoApp {
                     .get("digest_run_id")
                     .and_then(serde_json::Value::as_str)
                     .or_else(|| {
-                        manifest
-                            .get("digest_run_reference")
-                            .and_then(serde_json::Value::as_str)
+                        manifest.get("digest_run_reference").and_then(serde_json::Value::as_str)
                     })
                     .or_else(|| manifest.get("generation_id").and_then(serde_json::Value::as_str))
                     .unwrap_or_default()
@@ -176,7 +177,8 @@ impl NemoApp {
                 {
                     continue;
                 }
-                let Some(created) = manifest.get("questions").and_then(serde_json::Value::as_array) else {
+                let Some(created) = manifest.get("questions").and_then(serde_json::Value::as_array)
+                else {
                     continue;
                 };
                 for item in created {
@@ -187,9 +189,8 @@ impl NemoApp {
                     let Some(question_reference) = question_reference else {
                         continue;
                     };
-                    let resolved = if let Some(version_reference) = item
-                        .get("version_reference")
-                        .and_then(serde_json::Value::as_str)
+                    let resolved = if let Some(version_reference) =
+                        item.get("version_reference").and_then(serde_json::Value::as_str)
                     {
                         versions_by_reference
                             .get(&(question_reference.to_owned(), version_reference.to_owned()))
@@ -244,7 +245,9 @@ impl NemoApp {
         provider: &dyn LlmProvider,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ApplicationResult<QuestionDraftGenerationOutcome>, AppError> {
-        progress(ExecutionProgress::activity("Préparation des questions à partir du Digest approuvé"));
+        progress(ExecutionProgress::activity(
+            "Préparation des questions à partir du Digest approuvé",
+        ));
         let outcome = self.generate_question_drafts_for_digest_with_progress(
             &input.run_reference,
             &input.topic_references,
@@ -521,11 +524,17 @@ impl NemoApp {
         let operation_request = serde_json::to_value(&request).map_err(|error| {
             CoreError::Persistence(format!("sérialisation de la requête IA questions : {error}"))
         })?;
-        self.persist_ai_intermediate_json(&ai_operation.operation_id, "request", &operation_request)?;
+        self.persist_ai_intermediate_json(
+            &ai_operation.operation_id,
+            "request",
+            &operation_request,
+        )?;
         progress(
-            ExecutionProgress::activity("Génération des questions candidates auprès du fournisseur")
-                .with_ai_operation_id(ai_operation.operation_id.clone())
-                .with_run_id(generation_id.clone()),
+            ExecutionProgress::activity(
+                "Génération des questions candidates auprès du fournisseur",
+            )
+            .with_ai_operation_id(ai_operation.operation_id.clone())
+            .with_run_id(generation_id.clone()),
         );
         let record_operation_error =
             |state, step: &str, error: &dyn std::fmt::Display| -> Result<(), AppError> {
@@ -585,10 +594,7 @@ impl NemoApp {
             Some(&provider_profile.model),
         )?;
         self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Parsing)?;
-        write_json(
-            &raw_relative,
-            &raw_response,
-        )?;
+        write_json(&raw_relative, &raw_response)?;
         if let Err(error) = response.validate_for(provider.id(), &provider_profile.model) {
             record_operation_error(
                 AiOperationState::ValidationFailed,
@@ -661,23 +667,20 @@ impl NemoApp {
         })?;
         self.persist_ai_parsed(&ai_operation.operation_id, &parsed_batch)?;
         self.mark_ai_operation_state(&ai_operation.operation_id, AiOperationState::Validating)?;
-        write_json(
-            &output_relative,
-            &parsed_batch,
-        )?;
+        write_json(&output_relative, &parsed_batch)?;
 
         let (payloads, duplicate_count) =
             match build_question_payloads(batch, &mut existing_prompt_keys) {
-            Ok(result) => result,
-            Err(error) => {
-                record_operation_error(
-                    AiOperationState::ValidationFailed,
-                    "question_payload_validation",
-                    &error,
-                )?;
-                return Err(error);
-            }
-        };
+                Ok(result) => result,
+                Err(error) => {
+                    record_operation_error(
+                        AiOperationState::ValidationFailed,
+                        "question_payload_validation",
+                        &error,
+                    )?;
+                    return Err(error);
+                }
+            };
         let validated_payloads = serde_json::to_value(&payloads).map_err(|error| {
             CoreError::Persistence(format!("sérialisation des questions validées : {error}"))
         })?;
@@ -777,11 +780,10 @@ impl NemoApp {
         operation_id: &str,
     ) -> Result<AiOperationInspection, AppError> {
         let inspection = self.prepare_ai_operation_local_retry(operation_id)?;
-        let generation_id = inspection
-            .record
-            .run_id
-            .as_deref()
-            .ok_or_else(|| CoreError::Conflict("run_id absent pour les questions".to_owned()))?;
+        let generation_id =
+            inspection.record.run_id.as_deref().ok_or_else(|| {
+                CoreError::Conflict("run_id absent pour les questions".to_owned())
+            })?;
         let generation_id = Uuid::parse_str(generation_id).map_err(|error| {
             CoreError::Conflict(format!("identifiant de génération questions invalide : {error}"))
         })?;
@@ -795,46 +797,40 @@ impl NemoApp {
                 input_path.display()
             ))
         })?;
-        let input_manifest: serde_json::Value = serde_json::from_slice(&input_bytes).map_err(
-            |error| {
+        let input_manifest: serde_json::Value =
+            serde_json::from_slice(&input_bytes).map_err(|error| {
                 CoreError::Persistence(format!(
                     "lecture JSON du contexte de reprise questions {} : {error}",
                     input_path.display()
                 ))
-            },
-        )?;
+            })?;
         let input = input_manifest.get("input").ok_or_else(|| {
             CoreError::Persistence("champ input absent du contexte de reprise questions".to_owned())
         })?;
         let digest_items = serde_json::from_value::<Vec<nemo_llm::DigestItem>>(
-            input
-                .get("approved_digest_items")
-                .cloned()
-                .ok_or_else(|| {
-                    CoreError::Persistence(
-                        "éléments approuvés absents du contexte de reprise questions".to_owned(),
-                    )
-                })?,
+            input.get("approved_digest_items").cloned().ok_or_else(|| {
+                CoreError::Persistence(
+                    "éléments approuvés absents du contexte de reprise questions".to_owned(),
+                )
+            })?,
         )
         .map_err(|error| {
             CoreError::Persistence(format!("éléments approuvés de reprise invalides : {error}"))
         })?;
-        let topic_values = input
-            .get("topics")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| {
+        let topic_values =
+            input.get("topics").and_then(serde_json::Value::as_array).ok_or_else(|| {
                 CoreError::Persistence("topics absents du contexte de reprise questions".to_owned())
             })?;
         let allowed_topic_ids = topic_values
             .iter()
             .map(|topic| {
-                topic
-                    .get("id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-                    .ok_or_else(|| {
-                        CoreError::Persistence("identifiant de topic invalide en reprise".to_owned())
-                    })
+                topic.get("id").and_then(serde_json::Value::as_str).map(str::to_owned).ok_or_else(
+                    || {
+                        CoreError::Persistence(
+                            "identifiant de topic invalide en reprise".to_owned(),
+                        )
+                    },
+                )
             })
             .collect::<Result<Vec<_>, _>>()?;
         let max_questions = input
@@ -866,31 +862,25 @@ impl NemoApp {
             })?
             .iter()
             .map(|value| {
-                value
-                    .as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| {
-                        CoreError::Persistence(
-                            "question existante invalide dans le contexte".to_owned(),
-                        )
-                    })
+                value.as_str().map(str::to_owned).ok_or_else(|| {
+                    CoreError::Persistence(
+                        "question existante invalide dans le contexte".to_owned(),
+                    )
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let course_reference = input
-            .get("course_id")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| {
+        let course_reference =
+            input.get("course_id").and_then(serde_json::Value::as_str).ok_or_else(|| {
                 CoreError::Persistence("course_id absent du contexte questions".to_owned())
             })?;
         let course_id = course_reference.parse::<CourseId>().map_err(|error| {
-            CoreError::Persistence(format!("course_id invalide dans le contexte questions : {error}"))
+            CoreError::Persistence(format!(
+                "course_id invalide dans le contexte questions : {error}"
+            ))
         })?;
         let (mut existing_prompt_keys, _) = self.load_question_prompt_history(course_id)?;
-        existing_prompt_keys.extend(
-            existing_prompts
-                .iter()
-                .map(|prompt| normalize_question_prompt(prompt)),
-        );
+        existing_prompt_keys
+            .extend(existing_prompts.iter().map(|prompt| normalize_question_prompt(prompt)));
 
         let correction = inspection.correction.as_ref();
         let (base, merge_correction) = if let Some(parsed) = inspection.parsed_result.as_ref() {
@@ -1044,12 +1034,8 @@ impl NemoApp {
         &self,
         input: &crate::ListQuestionsInput,
     ) -> Result<ApplicationResult<Vec<QuestionListEntry>>, AppError> {
-        self.list_questions(
-            input.course_reference.as_deref(),
-            input.state,
-            input.limit,
-        )
-        .map(ApplicationResult::ok)
+        self.list_questions(input.course_reference.as_deref(), input.state, input.limit)
+            .map(ApplicationResult::ok)
     }
 
     /// Compare les formulations de questions du cours sans supprimer ni fusionner les ressources.
@@ -1111,11 +1097,8 @@ impl NemoApp {
         &self,
         input: &crate::ShowQuestionInput,
     ) -> Result<ApplicationResult<QuestionDetails>, AppError> {
-        self.show_question(
-            &input.question_reference,
-            input.course_reference.as_deref(),
-        )
-        .map(ApplicationResult::ok)
+        self.show_question(&input.question_reference, input.course_reference.as_deref())
+            .map(ApplicationResult::ok)
     }
 
     /// Crée une nouvelle version brouillon ; les versions antérieures restent immuables.
@@ -1168,11 +1151,8 @@ impl NemoApp {
         &self,
         input: &crate::ArchiveQuestionInput,
     ) -> Result<ApplicationResult<QuizQuestion>, AppError> {
-        self.archive_question(
-            &input.question_reference,
-            input.course_reference.as_deref(),
-        )
-        .map(ApplicationResult::ok)
+        self.archive_question(&input.question_reference, input.course_reference.as_deref())
+            .map(ApplicationResult::ok)
     }
 
     /// Liste les versions immuables d'une question.
@@ -1192,15 +1172,15 @@ impl NemoApp {
         &self,
         input: &crate::ListQuestionVersionsInput,
     ) -> Result<ApplicationResult<Vec<QuestionVersion>>, AppError> {
-        self.list_question_versions(
-            &input.question_reference,
-            input.course_reference.as_deref(),
-        )
-        .map(ApplicationResult::ok)
+        self.list_question_versions(&input.question_reference, input.course_reference.as_deref())
+            .map(ApplicationResult::ok)
     }
 
     /// Cas d'usage typé de démarrage d'une revue humaine des versions de questions.
-    #[tracing::instrument(skip_all, fields(operation = "questions.start_question_review_iteration"))]
+    #[tracing::instrument(
+        skip_all,
+        fields(operation = "questions.start_question_review_iteration")
+    )]
     pub fn start_question_review_iteration_use_case(
         &self,
         input: &crate::StartQuestionReviewIterationInput,
@@ -1501,7 +1481,9 @@ mod tests {
         assert_eq!(inspected.record.attempts.len(), 1);
         assert_eq!(inspected.record.correction_paths.len(), 2);
         assert_eq!(
-            inspected.validated_result.as_ref()
+            inspected
+                .validated_result
+                .as_ref()
                 .and_then(|value| value.as_array())
                 .and_then(|payloads| payloads.first())
                 .and_then(|payload| payload["prompt"].as_str()),

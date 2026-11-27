@@ -1,17 +1,175 @@
+# =============================================================================
+# Nemo — .gitignore
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Rust / Cargo
+# -----------------------------------------------------------------------------
 /target/
-**/*.partial
+**/*.rs.bk
+Cargo.lock.bak
+
+# -----------------------------------------------------------------------------
+# Données utilisateur sensibles — JAMAIS dans le dépôt
+# -----------------------------------------------------------------------------
+
+# Vaults Nemo (toutes les données académiques locales)
+*.nemo/
+.nemo/
+nemo-vault/
+**/nemo-vault/
+!crates/nemo-vault/
+!crates/nemo-vault/**
+vault/
+**/vault/
+
+# Base de données SQLite (contient toutes les données utilisateur)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-*
+*.db-*
+
+# Sauvegardes Nemo
+*.nemo.bak
+nemo-backup-*/
+**/backups/
+
+# -----------------------------------------------------------------------------
+# Secrets et clés
+# -----------------------------------------------------------------------------
 .env
 .env.*
 !.env.example
-*.log
-.DS_Store
+*.pem
+*.key
+*.p12
+*.pfx
+*.p8
+*.kdbx
+*_rsa
+*_rsa.pub
+*_ed25519
+*_ed25519.pub
+*.age
+*.gpg
+*.asc
+secrets.toml
+providers.toml
+# (providers.toml contient les profils LLM avec noms de variables d'env — pas de clés)
+# Mais NE PAS committer de fichiers providers.toml contenant de vraies clés
+
+# Clés API et tokens
+*.token
+*.secret
+api_keys.json
+credentials.json
+token.json
+service-account*.json
+.aws/
+.ssh/
+
+# -----------------------------------------------------------------------------
+# Modèles d'IA (volumineux, téléchargés séparément)
+# -----------------------------------------------------------------------------
+*.bin
+*.gguf
+*.ggml
+*.pt
+*.onnx
+models/
+whisper-models/
+**/ggml-*.bin
+
+# -----------------------------------------------------------------------------
+# Médias (audio, vidéo, images importés)
+# -----------------------------------------------------------------------------
+# Les médias importés dans le vault ne doivent pas être commités
+# Exceptions : assets d'exemple dans docs/ et crates/nemo-web/assets/
+*.m4a
+*.mp3
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.ogg
+*.flac
+*.wav
+# PDFs utilisateur (sauf exemples de tests)
+# (ne pas bloquer les PDFs de fixtures dans les tests unitaires)
+nemo-*.pdf
+nemo-*.pdf.manifest.json
+
+# -----------------------------------------------------------------------------
+# Fichiers de configuration personnelle
+# -----------------------------------------------------------------------------
+# Configuration Nemo utilisateur (hors du dépôt)
+.config/nemo/
+nemo.toml
+# MAIS config/defaults.json EST dans le dépôt (c'est la config par défaut du projet)
+
+# -----------------------------------------------------------------------------
+# Outils de développement
+# -----------------------------------------------------------------------------
+
+# IDEs
 .idea/
 .vscode/
-**/.nemo/
-**/materials/**/original.*
-**/materials/**/extracted/
-models/
-.cache/
+!.vscode/settings.json
+!.vscode/extensions.json
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
 
-# Rapports locaux générés par les scripts de patch
-/patch-report.txt
+# Coverage et profiling
+lcov.info
+*.profraw
+*.profdata
+tarpaulin-report.html
+coverage/
+
+# Logs
+*.log
+nemo-audit.log
+
+# -----------------------------------------------------------------------------
+# CI / Build artifacts
+# -----------------------------------------------------------------------------
+dist/
+release/
+*.tar.gz
+*.tar.xz
+*.zip
+# Sauf archives de release dans le dossier scripts/ (templates)
+
+# Artefacts temporaires de scripts
+*.tmp
+*.bak
+.gemini-nemo-*/
+*.core
+core
+
+# -----------------------------------------------------------------------------
+# Documentation générée
+# -----------------------------------------------------------------------------
+book/
+site/
+# (cargo doc génère dans target/doc — déjà exclu par /target/)
+
+# -----------------------------------------------------------------------------
+# Fichiers spécifiques aux OS
+# -----------------------------------------------------------------------------
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini

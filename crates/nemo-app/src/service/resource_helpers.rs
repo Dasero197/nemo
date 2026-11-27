@@ -1,0 +1,153 @@
+// Internal helpers for the service layer.
+use super::*;
+
+#[cfg(test)]
+pub(super) fn split_context_text(text: &str, max_chars: usize) -> Vec<String> {
+    split_semantic_text_by_chars(text, max_chars)
+}
+
+pub(super) fn id_matches(full_id: &str, query: &str) -> bool {
+    let normalized_id = full_id.to_ascii_lowercase().replace('-', "");
+    let normalized_query = query.to_ascii_lowercase().replace('-', "");
+    if normalized_query.is_empty()
+        || !normalized_query.is_ascii()
+        || normalized_query.len() > normalized_id.len()
+    {
+        return false;
+    }
+
+    // Les références affichées sont formées des 4 premiers et 12 derniers
+    // caractères de l'UUID. On accepte aussi leurs préfixes partiels.
+    if normalized_query.len() <= 4 {
+        return normalized_id.starts_with(&normalized_query);
+    }
+    if normalized_query.len() <= 8 {
+        // Compatibilité avec les anciennes références (8 premiers caractères).
+        return normalized_id.starts_with(&normalized_query)
+            || (normalized_id.starts_with(&normalized_query[..4])
+                && normalized_id[20..].starts_with(&normalized_query[4..]));
+    }
+    if normalized_query.len() <= 16 {
+        return normalized_id.starts_with(&normalized_query[..4])
+            && normalized_id[20..].starts_with(&normalized_query[4..]);
+    }
+
+    // Compatibilité avec les UUID complets et leurs préfixes.
+    normalized_id.starts_with(&normalized_query)
+}
+pub(super) fn ingest_outcome(registration: MaterialRegistration) -> IngestOutcome {
+    IngestOutcome {
+        material: registration.material,
+        created: registration.created,
+        session_linked: registration.session_linked,
+    }
+}
+
+pub(super) fn material_storage_path(
+    year_label: &str,
+    course_slug: &str,
+    course_reference: &str,
+    material_id: &str,
+    extension: &str,
+) -> std::path::PathBuf {
+    let year = safe_path_segment(year_label);
+    let course = safe_path_segment(course_slug);
+    let extension = if extension.bytes().all(|value| value.is_ascii_alphanumeric()) {
+        extension
+    } else {
+        "bin"
+    };
+    std::path::PathBuf::from("academic-years")
+        .join(year)
+        .join("courses")
+        .join(format!("{}_{}", course_reference, course))
+        .join("materials")
+        .join(material_id)
+        .join(format!("original.{extension}"))
+}
+
+pub(super) fn safe_path_segment(value: &str) -> String {
+    let mut output = String::new();
+    let mut separator = false;
+    for character in value.chars().flat_map(char::to_lowercase) {
+        if character.is_ascii_alphanumeric() {
+            if separator && !output.is_empty() {
+                output.push('-');
+            }
+            separator = false;
+            output.push(character);
+        } else if character.is_ascii() {
+            separator = true;
+        } else {
+            // Labels académiques sont des données, pas des chemins ; les
+            // caractères Unicode sont séparés plutôt que recopiés dans le chemin.
+            separator = true;
+        }
+    }
+    if output.is_empty() { "item".to_owned() } else { output }
+}
+
+pub(super) fn slugify(value: &str) -> String {
+    let mut slug = String::new();
+    let mut separator_pending = false;
+
+    for character in value.trim().chars().flat_map(char::to_lowercase) {
+        let replacement = match character {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => Some("a"),
+            'æ' => Some("ae"),
+            'ç' | 'ć' | 'č' | 'ĉ' | 'ċ' => Some("c"),
+            'ď' | 'đ' | 'ð' => Some("d"),
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => Some("e"),
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => Some("g"),
+            'ĥ' | 'ħ' => Some("h"),
+            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => Some("i"),
+            'ĵ' => Some("j"),
+            'ķ' => Some("k"),
+            'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => Some("l"),
+            'ñ' | 'ń' | 'ņ' | 'ň' | 'ŋ' => Some("n"),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => Some("o"),
+            'œ' => Some("oe"),
+            'ŕ' | 'ŗ' | 'ř' => Some("r"),
+            'ś' | 'ş' | 'š' | 'ŝ' | 'ș' => Some("s"),
+            'ß' => Some("ss"),
+            'ţ' | 'ť' | 'ŧ' | 'þ' => Some("t"),
+            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => Some("u"),
+            'ŵ' => Some("w"),
+            'ý' | 'ÿ' | 'ŷ' => Some("y"),
+            'ź' | 'ż' | 'ž' => Some("z"),
+            'a'..='z' | '0'..='9' => {
+                if separator_pending && !slug.is_empty() {
+                    slug.push('-');
+                }
+                separator_pending = false;
+                slug.push(character);
+                continue;
+            }
+            // Les marques combinantes suivent la lettre accentuée et ne
+            // doivent ni disparaître en séparateur ni couper le slug.
+            '\u{0300}'..='\u{036f}' => continue,
+            _ => None,
+        };
+
+        if let Some(replacement) = replacement {
+            if separator_pending && !slug.is_empty() {
+                slug.push('-');
+            }
+            separator_pending = false;
+            slug.push_str(replacement);
+        } else if !slug.is_empty() {
+            separator_pending = true;
+        }
+    }
+
+    if slug.is_empty() { "cours".to_owned() } else { slug }
+}
+
+pub(super) fn truncate_failure_message(message: &str) -> String {
+    const MAX_CHARS: usize = 1_800;
+    if message.chars().count() <= MAX_CHARS {
+        return message.to_owned();
+    }
+    let truncated = message.chars().take(MAX_CHARS).collect::<String>();
+    format!("{truncated}… [message tronqué]")
+}

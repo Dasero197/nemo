@@ -188,5 +188,4 @@ impl NemoApp {
         Self::restore_backup_from_path(&input.backup_path, &input.destination, input.dry_run)
             .map(ApplicationResult::ok)
     }
-
 }

@@ -4,8 +4,8 @@
 //! et valeurs imbriquées sont confiés exclusivement aux renderers partagés de `nemo-core`.
 
 pub use nemo_core::{
-    BadgeTone, KeyValueGroup, KeyValuePair, PresentationBadge, PresentationList,
-    PresentationModel, PresentationTable, PresentationTree, TreeNode,
+    BadgeTone, KeyValueGroup, KeyValuePair, PresentationBadge, PresentationList, PresentationModel,
+    PresentationTable, PresentationTree, TreeNode,
 };
 use serde_json::Value;
 
@@ -18,9 +18,16 @@ pub fn presentation_model(value: &Value) -> PresentationModel {
         Value::Array(items) if items.iter().all(Value::is_object) => {
             let columns = [
                 ("ref", "Réf."),
-                (first_key(items, &["name", "title", "label", "suggested_label"]).unwrap_or(""), "Nom"),
+                (
+                    first_key(items, &["name", "title", "label", "suggested_label"]).unwrap_or(""),
+                    "Nom",
+                ),
                 (first_key(items, &["status", "state", "review_state"]).unwrap_or(""), "État"),
-                (first_key(items, &["kind", "source_kind", "media_kind", "question_type"]).unwrap_or(""), "Type"),
+                (
+                    first_key(items, &["kind", "source_kind", "media_kind", "question_type"])
+                        .unwrap_or(""),
+                    "Type",
+                ),
             ]
             .into_iter()
             .filter(|(key, _)| {

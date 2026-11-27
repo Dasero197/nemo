@@ -1126,5 +1126,4 @@ impl NemoApp {
         progress(ExecutionProgress::percentage(100, "Capture récupérée et importée"));
         Ok(ApplicationResult::ok(outcome))
     }
-
 }

@@ -1,6 +1,6 @@
-use clap::CommandFactory as _;
-use crate::presentation::{PresentationTree, TreeNode};
 use super::{Cli, PresentationBadge, PresentationList, PresentationModel};
+use crate::presentation::{PresentationTree, TreeNode};
+use clap::CommandFactory as _;
 
 pub(crate) fn discover_command(command: &clap::Command) -> serde_json::Value {
     let arguments = command
@@ -55,14 +55,11 @@ pub(crate) fn discover_cli_tree(filter: Option<&str>) -> serde_json::Value {
 
     let mut current = &command;
     for segment in segments {
-        let Some(next) = current
-            .get_subcommands()
-            .find(|candidate| candidate.get_name() == *segment)
+        let Some(next) =
+            current.get_subcommands().find(|candidate| candidate.get_name() == *segment)
         else {
-            let available = current
-                .get_subcommands()
-                .map(|candidate| candidate.get_name())
-                .collect::<Vec<_>>();
+            let available =
+                current.get_subcommands().map(|candidate| candidate.get_name()).collect::<Vec<_>>();
             return serde_json::json!({
                 "name": "nemo",
                 "error": format!("commande inconnue dans le chemin `{filter}` : `{segment}`"),
@@ -73,28 +70,21 @@ pub(crate) fn discover_cli_tree(filter: Option<&str>) -> serde_json::Value {
         };
         current = next;
     }
-    if segments.is_empty() {
-        discover_command(&command)
-    } else {
-        discover_command(current)
-    }
+    if segments.is_empty() { discover_command(&command) } else { discover_command(current) }
 }
 
 /// Construit la découverte de la CLI comme un modèle partagé.
 ///
 /// Le même modèle alimente Pretty et JSON ; aucune branche ne réalise son propre rendu.
-pub(crate) fn discovery_presentation_model(
-    discovery: &serde_json::Value,
-) -> PresentationModel {
-    let mut model = PresentationModel::with_title("Découverte de la CLI Nemo")
-        .with_data(discovery.clone());
+pub(crate) fn discovery_presentation_model(discovery: &serde_json::Value) -> PresentationModel {
+    let mut model =
+        PresentationModel::with_title("Découverte de la CLI Nemo").with_data(discovery.clone());
 
     if let Some(error) = discovery.get("error").and_then(serde_json::Value::as_str) {
         model = model.with_badge(PresentationBadge::warning("Commande inconnue"));
         model.add_paragraph(error.to_owned());
-        if let Some(available) = discovery
-            .get("available_subcommands")
-            .and_then(serde_json::Value::as_array)
+        if let Some(available) =
+            discovery.get("available_subcommands").and_then(serde_json::Value::as_array)
         {
             let commands = available
                 .iter()
@@ -116,10 +106,8 @@ pub(crate) fn discovery_presentation_model(
 }
 
 fn command_tree_node(command: &serde_json::Value) -> TreeNode {
-    let name = command
-        .get("name")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("commande inconnue");
+    let name =
+        command.get("name").and_then(serde_json::Value::as_str).unwrap_or("commande inconnue");
     let mut node = TreeNode::new(name);
 
     if let Some(description) = command
@@ -137,16 +125,12 @@ fn command_tree_node(command: &serde_json::Value) -> TreeNode {
     {
         let mut argument_group = TreeNode::new("Arguments");
         for argument in arguments {
-            let name = argument
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("argument");
+            let name =
+                argument.get("name").and_then(serde_json::Value::as_str).unwrap_or("argument");
             let long = argument.get("long").and_then(serde_json::Value::as_str);
             let short = argument.get("short").and_then(serde_json::Value::as_str);
-            let required = argument
-                .get("required")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
+            let required =
+                argument.get("required").and_then(serde_json::Value::as_bool).unwrap_or(false);
             let label = match (long, short) {
                 (Some(long), Some(short)) => format!("--{long}, -{short}"),
                 (Some(long), None) => format!("--{long}"),

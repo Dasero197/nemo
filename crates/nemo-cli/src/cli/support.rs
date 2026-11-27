@@ -121,9 +121,14 @@ impl DigestProgressReporter {
                 ExecutionProgress::activity("Démarrage de l'opération Digest")
             }
             OperationEventKind::StepStarted { step } => ExecutionProgress::step_started(step),
-            OperationEventKind::Progress { percent, message } => {
-                ExecutionProgress { percent, message, kind: nemo_core::ExecutionProgressKind::Activity, operation_id: None, ai_operation_id: None, run_id: None }
-            }
+            OperationEventKind::Progress { percent, message } => ExecutionProgress {
+                percent,
+                message,
+                kind: nemo_core::ExecutionProgressKind::Activity,
+                operation_id: None,
+                ai_operation_id: None,
+                run_id: None,
+            },
             OperationEventKind::Informational { message } => {
                 ExecutionProgress::informational(message)
             }
@@ -135,10 +140,9 @@ impl DigestProgressReporter {
             OperationEventKind::InteractionRequested(request) => {
                 ExecutionProgress::interaction_requested(request)
             }
-            OperationEventKind::Failed { failure } => ExecutionProgress::error(format!(
-                "{} ({})",
-                failure.message, failure.code
-            )),
+            OperationEventKind::Failed { failure } => {
+                ExecutionProgress::error(format!("{} ({})", failure.message, failure.code))
+            }
             OperationEventKind::Completed => {
                 ExecutionProgress::informational("Opération Digest terminée")
             }
@@ -197,13 +201,18 @@ where
         let ai_operation_id = event.ai_operation_id;
         let run_id = event.run_id;
         let mut progress = match event.kind {
-            OperationEventKind::Started => ExecutionProgress::activity(format!(
-                "Démarrage de {operation_name}"
-            )),
-            OperationEventKind::StepStarted { step } => ExecutionProgress::step_started(step),
-            OperationEventKind::Progress { percent, message } => {
-                ExecutionProgress { percent, message, kind: nemo_core::ExecutionProgressKind::Activity, operation_id: None, ai_operation_id: None, run_id: None }
+            OperationEventKind::Started => {
+                ExecutionProgress::activity(format!("Démarrage de {operation_name}"))
             }
+            OperationEventKind::StepStarted { step } => ExecutionProgress::step_started(step),
+            OperationEventKind::Progress { percent, message } => ExecutionProgress {
+                percent,
+                message,
+                kind: nemo_core::ExecutionProgressKind::Activity,
+                operation_id: None,
+                ai_operation_id: None,
+                run_id: None,
+            },
             OperationEventKind::Informational { message } => {
                 ExecutionProgress::informational(message)
             }
@@ -215,10 +224,9 @@ where
             OperationEventKind::InteractionRequested(request) => {
                 ExecutionProgress::interaction_requested(request)
             }
-            OperationEventKind::Failed { failure } => ExecutionProgress::error(format!(
-                "{} ({})",
-                failure.message, failure.code
-            )),
+            OperationEventKind::Failed { failure } => {
+                ExecutionProgress::error(format!("{} ({})", failure.message, failure.code))
+            }
             OperationEventKind::Completed => ExecutionProgress::informational("Opération terminée"),
         };
         progress = progress.with_operation_id(operation_id);
@@ -228,13 +236,7 @@ where
         if let Some(run_id) = run_id {
             progress = progress.with_run_id(run_id);
         }
-        render_progress_event(
-            progress,
-            started_at,
-            &mut tick,
-            json,
-            stderr_is_terminal,
-        );
+        render_progress_event(progress, started_at, &mut tick, json, stderr_is_terminal);
     };
 
     let result = nemo_app::run_with_operation_events(operation_name, None, &mut on_event, execute);
@@ -253,7 +255,9 @@ where
     F: FnOnce(&mut nemo_app::OperationContext<'_>) -> Result<T, nemo_app::AppError>,
 {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        bail!("cette opération nécessite une interface interactive ; utilise les commandes explicites ou `--yes`");
+        bail!(
+            "cette opération nécessite une interface interactive ; utilise les commandes explicites ou `--yes`"
+        );
     }
 
     let started_at = Instant::now();
@@ -293,10 +297,9 @@ where
                 OperationEventKind::InteractionRequested(request) => {
                     ExecutionProgress::interaction_requested(request)
                 }
-                OperationEventKind::Failed { failure } => ExecutionProgress::error(format!(
-                    "{} ({})",
-                    failure.message, failure.code
-                )),
+                OperationEventKind::Failed { failure } => {
+                    ExecutionProgress::error(format!("{} ({})", failure.message, failure.code))
+                }
                 OperationEventKind::Completed => {
                     ExecutionProgress::informational("Opération terminée")
                 }
@@ -308,23 +311,16 @@ where
             if let Some(run_id) = run_id {
                 progress = progress.with_run_id(run_id);
             }
-            render_progress_event(
-                progress,
-                started_at,
-                &mut tick,
-                false,
-                stderr_is_terminal,
-            );
+            render_progress_event(progress, started_at, &mut tick, false, stderr_is_terminal);
         };
-        let mut action_callback = |request: &nemo_core::InteractionRequest| {
-            match prompt_operation_action(request) {
+        let mut action_callback =
+            |request: &nemo_core::InteractionRequest| match prompt_operation_action(request) {
                 Ok(action) => Some(action),
                 Err(error) => {
                     prompt_error = Some(error);
                     None
                 }
-            }
-        };
+            };
 
         nemo_app::run_with_interaction_events(
             operation_name,
@@ -447,7 +443,12 @@ pub(super) fn render_progress_event(
             } else {
                 "•"
             };
-            format!("{symbol} {}  {bar} [{percent:3}%] · {:02}:{:02}{eta}", display_message, seconds / 60, seconds % 60)
+            format!(
+                "{symbol} {}  {bar} [{percent:3}%] · {:02}:{:02}{eta}",
+                display_message,
+                seconds / 60,
+                seconds % 60
+            )
         }
         None => {
             let symbol = if stderr_is_terminal {
@@ -499,7 +500,9 @@ pub(super) fn emit<T: Serialize>(json: bool, value: &T) -> Result<()> {
 
 /// Prépare les données métier à associer au modèle commun. Les références courtes sont
 /// des identifiants de navigation du contrat applicatif, pas une couche de compatibilité.
-pub(super) fn presentation_data_value<T: Serialize + ?Sized>(value: &T) -> Result<serde_json::Value> {
+pub(super) fn presentation_data_value<T: Serialize + ?Sized>(
+    value: &T,
+) -> Result<serde_json::Value> {
     let mut value = serde_json::to_value(value)?;
     add_short_references(&mut value);
     Ok(value)
@@ -509,8 +512,7 @@ pub(super) fn presentation_from_data<T: Serialize + ?Sized>(
     title: impl Into<String>,
     value: &T,
 ) -> Result<nemo_core::PresentationModel> {
-    Ok(nemo_core::PresentationModel::with_title(title)
-        .with_data(presentation_data_value(value)?))
+    Ok(nemo_core::PresentationModel::with_title(title).with_data(presentation_data_value(value)?))
 }
 
 /// Émet un modèle via le point de sortie commun, indépendamment du domaine métier.
@@ -536,7 +538,6 @@ pub(super) fn emit_table(
     emit_presentation(json, &model)
 }
 
-
 #[cfg(test)]
 mod presentation_contract_tests {
     use super::presentation_from_data;
@@ -550,8 +551,8 @@ mod presentation_contract_tests {
     }
 
     #[test]
-    fn presentation_from_data_accepts_unsized_slice_payloads(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn presentation_from_data_accepts_unsized_slice_payloads()
+    -> Result<(), Box<dyn std::error::Error>> {
         let records = [
             ExampleRecord {
                 id: "01a21523-6a0e-7249-85e6-a9c5b181699d".to_owned(),
@@ -574,8 +575,8 @@ mod presentation_contract_tests {
     }
 
     #[test]
-    fn presentation_from_data_exposes_the_data_envelope_and_short_reference(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn presentation_from_data_exposes_the_data_envelope_and_short_reference()
+    -> Result<(), Box<dyn std::error::Error>> {
         let record = ExampleRecord {
             id: "01a21523-6a0e-7249-85e6-a9c5b181699d".to_owned(),
             name: "Cours de démonstration".to_owned(),

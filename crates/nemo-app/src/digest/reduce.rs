@@ -154,15 +154,18 @@ pub(crate) fn validate_reduce_request_against_context(
         ));
     }
     validate_reduce_inputs(unit, children).map_err(LlmError::InvalidRequest)?;
-    let persisted: serde_json::Value = serde_json::from_str(&request.user_prompt).map_err(|error| {
-        LlmError::InvalidRequest(format!("contexte de requête Reduce illisible : {error}"))
-    })?;
+    let persisted: serde_json::Value =
+        serde_json::from_str(&request.user_prompt).map_err(|error| {
+            LlmError::InvalidRequest(format!("contexte de requête Reduce illisible : {error}"))
+        })?;
     let detail_level = persisted
         .get("detail_level")
         .and_then(serde_json::Value::as_str)
         .and_then(DigestDetailLevel::parse)
         .ok_or_else(|| {
-            LlmError::InvalidRequest("niveau de détail absent ou invalide dans la requête Reduce".to_owned())
+            LlmError::InvalidRequest(
+                "niveau de détail absent ou invalide dans la requête Reduce".to_owned(),
+            )
         })?;
     let expected = ReducePromptPayload {
         session_title,
@@ -189,7 +192,8 @@ pub(crate) fn validate_reduce_request_against_context(
     })?;
     if persisted != expected {
         return Err(LlmError::InvalidRequest(
-            "la requête Reduce persistée ne correspond plus au plan et aux fragments enfants".to_owned(),
+            "la requête Reduce persistée ne correspond plus au plan et aux fragments enfants"
+                .to_owned(),
         ));
     }
     Ok(())

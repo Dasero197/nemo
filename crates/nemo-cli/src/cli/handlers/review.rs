@@ -10,14 +10,9 @@ pub(crate) fn emit_review_iteration_history(
         return emit_presentation(json, &model);
     }
 
-    let mut table = presentation::PresentationTable::new([
-        "Réf.",
-        "Type",
-        "État",
-        "Décisions",
-        "Titre",
-    ])
-    .with_status_columns([2]);
+    let mut table =
+        presentation::PresentationTable::new(["Réf.", "Type", "État", "Décisions", "Titre"])
+            .with_status_columns([2]);
     for iteration in iterations {
         table.add_row([
             iteration.id.short_ref(),
@@ -53,7 +48,10 @@ pub(crate) fn emit_review_iteration_history(
     emit_presentation(json, &model)
 }
 
-pub(crate) fn emit_review_iteration(json: bool, iteration: &nemo_app::ReviewIteration) -> Result<()> {
+pub(crate) fn emit_review_iteration(
+    json: bool,
+    iteration: &nemo_app::ReviewIteration,
+) -> Result<()> {
     let mut model = presentation_from_data(iteration.title.clone(), iteration)?;
     let mut summary = presentation::KeyValueGroup::with_title("Itération");
     summary
@@ -110,12 +108,8 @@ pub(crate) fn emit_review_iteration(json: bool, iteration: &nemo_app::ReviewIter
             selected_group.add("Dernier choix", format!("{selected} (Entrée pour le conserver)"));
             model.add_key_values(selected_group);
         }
-        let mut options = presentation::PresentationTable::new([
-            "Clé",
-            "Choix",
-            "Recommandé",
-            "Description",
-        ]);
+        let mut options =
+            presentation::PresentationTable::new(["Clé", "Choix", "Recommandé", "Description"]);
         for option in &item.options {
             options.add_row([
                 option.key.clone(),
@@ -171,9 +165,8 @@ fn add_review_selection_details(
 
 pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
     loop {
-        let Some(iteration) = app
-            .current_review_iteration_use_case(&CurrentReviewIterationInput {})?
-            .data
+        let Some(iteration) =
+            app.current_review_iteration_use_case(&CurrentReviewIterationInput {})?.data
         else {
             crate::nemo_println!("Aucune itération ouverte.");
             return Ok(());
@@ -190,10 +183,11 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                 let answer = prompt_line("Récapitulatif > ")?.to_ascii_lowercase();
                 match answer.as_str() {
                     "o" | "oui" => {
-                        let completed = run_with_cli_interaction_events("review.confirm", |context| {
-                            app.confirm_review_iteration_with_interaction_use_case(context)
-                                .map(|result| result.data)
-                        })?;
+                        let completed =
+                            run_with_cli_interaction_events("review.confirm", |context| {
+                                app.confirm_review_iteration_with_interaction_use_case(context)
+                                    .map(|result| result.data)
+                            })?;
                         if let Some(completed) = completed {
                             crate::nemo_println!(
                                 "Revue confirmée : {} éléments traités.",

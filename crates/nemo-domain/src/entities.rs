@@ -20,13 +20,13 @@ fn non_empty(field: &'static str, value: String, max_chars: usize) -> Result<Str
 mod academic;
 mod materials;
 mod processing_state;
-mod topics;
 mod questions;
 #[cfg(test)]
 mod tests;
+mod topics;
 
 pub use academic::*;
 pub use materials::*;
 pub use processing_state::*;
-pub use topics::*;
 pub use questions::*;
+pub use topics::*;

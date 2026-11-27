@@ -19,10 +19,8 @@ pub(crate) fn emit_pdf_export_catalog(
         "detail_level": detail_level,
         "selected_categories": selected_categories.iter().map(|category| category.as_str()).collect::<Vec<_>>(),
     });
-    let mut model = presentation_from_data(
-        format!("Catalogue PDF — {}", catalog.session_title),
-        &payload,
-    )?;
+    let mut model =
+        presentation_from_data(format!("Catalogue PDF — {}", catalog.session_title), &payload)?;
 
     let mut summary = presentation::KeyValueGroup::with_title("Digest sélectionné");
     summary
@@ -43,7 +41,8 @@ pub(crate) fn emit_pdf_export_catalog(
     if catalog.catalog.entries.is_empty() {
         model.add_paragraph("Aucune catégorie approuvée pour le moment.");
     } else {
-        let mut table = presentation::PresentationTable::new(["Catégorie", "Identifiant", "Approuvés"]);
+        let mut table =
+            presentation::PresentationTable::new(["Catégorie", "Identifiant", "Approuvés"]);
         for entry in &catalog.catalog.entries {
             table.add_row([
                 entry.label.clone(),
@@ -66,7 +65,6 @@ pub(crate) fn emit_pdf_export_catalog(
 
     emit_presentation(json, &model)
 }
-
 
 pub(crate) fn record_pdf_build(
     app: &NemoApp,
@@ -128,7 +126,10 @@ pub(crate) fn record_pdf_build(
     Ok(record_path)
 }
 
-pub(crate) fn list_pdf_builds(app: &NemoApp, course_id: &str) -> Result<Vec<PdfBuildCatalogRecord>> {
+pub(crate) fn list_pdf_builds(
+    app: &NemoApp,
+    course_id: &str,
+) -> Result<Vec<PdfBuildCatalogRecord>> {
     let relative_directory = PathBuf::from(PDF_BUILD_CATALOG_DIRECTORY).join(course_id);
     let directory = app.vault().resolve_relative(&relative_directory)?;
     let metadata = match fs::symlink_metadata(&directory) {
@@ -234,10 +235,8 @@ pub(crate) fn emit_pdf_builds(
         "count": builds.len(),
         "builds": builds,
     });
-    let mut model = presentation_from_data(
-        format!("Fichiers construits — {course_title}"),
-        &payload,
-    )?;
+    let mut model =
+        presentation_from_data(format!("Fichiers construits — {course_title}"), &payload)?;
 
     if records.is_empty() {
         model.add_paragraph("Aucun build Nemo enregistré pour ce cours.");

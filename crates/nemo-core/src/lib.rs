@@ -11,6 +11,13 @@ pub mod presentation;
 mod progress;
 mod transcription;
 
+pub use application::{
+    ApplicationFailure, ApplicationResult, CommandSuggestion,
+    DEFAULT_OPERATION_JOURNAL_EVENTS_PER_OPERATION, DEFAULT_OPERATION_JOURNAL_MAX_OPERATIONS,
+    InteractionKind, InteractionRequest, OperationAction, OperationEvent, OperationEventBatch,
+    OperationEventCallback, OperationEventJournal, OperationEventJournalError, OperationEventKind,
+    OperationProgressSnapshot, OperationProgressStatus, OperationSnapshotError,
+};
 pub use audio::{
     AudioEngine, AudioEnhancementPreset, AudioInspection, AudioNormalizationOptions,
     AudioNormalizationResult, AudioStreamInfo, AudioToolchainVersion,
@@ -19,15 +26,8 @@ pub use audio_capture::{
     AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession,
     AudioInputConfiguration, AudioInputDevice,
 };
-pub use application::{
-    ApplicationFailure, ApplicationResult, CommandSuggestion, InteractionKind, InteractionRequest, OperationAction,
-    OperationEvent, OperationEventBatch, OperationEventJournal, OperationEventJournalError,
-    OperationEventKind, OperationEventCallback, OperationProgressSnapshot,
-    OperationProgressStatus, OperationSnapshotError, DEFAULT_OPERATION_JOURNAL_EVENTS_PER_OPERATION,
-    DEFAULT_OPERATION_JOURNAL_MAX_OPERATIONS,
-};
 pub use error::{CoreError, CoreResult};
-pub use logging::{mask_credential, redact_secrets, CorrelationContext, Redacted};
+pub use logging::{CorrelationContext, Redacted, mask_credential, redact_secrets};
 pub use ports::{
     AcademicRepository, ContextRepository, CurrentContext, MaterialRegistration,
     MaterialRepository, NemoRepository, ProcessingJobRepository, QuestionRepository,

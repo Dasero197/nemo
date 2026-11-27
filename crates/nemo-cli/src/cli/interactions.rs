@@ -43,12 +43,9 @@ pub(crate) fn prompt_yes_no_from<R: BufRead, W: Write>(
         match answer.as_str() {
             "o" | "oui" | "y" | "yes" => return Ok(true),
             "" | "n" | "non" | "no" => return Ok(false),
-            _ => super::output::render_paragraph_to(
-                output,
-                "Répondez par oui ou non.",
-                true,
-                false,
-            )?,
+            _ => {
+                super::output::render_paragraph_to(output, "Répondez par oui ou non.", true, false)?
+            }
         }
     }
 }

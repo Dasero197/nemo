@@ -55,9 +55,7 @@ pub(crate) fn render_paragraph_to<W: Write>(
 ) -> io::Result<()> {
     let mut model = PresentationModel::new();
     model.add_paragraph(text.to_owned());
-    let rendered = PrettyRenderer::new(color)
-        .render(&model)
-        .unwrap_or_else(|never| match never {});
+    let rendered = PrettyRenderer::new(color).render(&model).unwrap_or_else(|never| match never {});
     write_rendered(writer, rendered, newline)
 }
 
@@ -104,9 +102,7 @@ pub(crate) fn render_model_to<W: Write>(
     let rendered = if json {
         JsonRenderer::new(true).render(model)?
     } else {
-        PrettyRenderer::new(color)
-            .render(model)
-            .unwrap_or_else(|never| match never {})
+        PrettyRenderer::new(color).render(model).unwrap_or_else(|never| match never {})
     };
     writer.write_all(rendered.as_bytes())?;
     if !rendered.ends_with('\n') {
@@ -127,9 +123,8 @@ pub(crate) fn render_transient_stderr(message: &str, replace_line: bool) -> io::
     let mut lock = stderr.lock();
     let mut model = PresentationModel::new();
     model.add_paragraph(message.to_owned());
-    let mut rendered = PrettyRenderer::new(color)
-        .render(&model)
-        .unwrap_or_else(|never| match never {});
+    let mut rendered =
+        PrettyRenderer::new(color).render(&model).unwrap_or_else(|never| match never {});
     if rendered.ends_with('\n') {
         rendered.pop();
     }
@@ -170,7 +165,8 @@ mod tests {
     }
 
     #[test]
-    fn prompt_output_is_rendered_without_a_trailing_newline() -> Result<(), Box<dyn std::error::Error>> {
+    fn prompt_output_is_rendered_without_a_trailing_newline()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut output = Cursor::new(Vec::new());
         render_paragraph_to(&mut output, "Nom > ", false, false)?;
         assert_eq!(String::from_utf8(output.into_inner())?, "Nom > ");
@@ -178,8 +174,10 @@ mod tests {
     }
 
     #[test]
-    fn json_output_always_uses_the_structured_presentation_envelope() -> Result<(), Box<dyn std::error::Error>> {
-        let mut model = PresentationModel::with_title("Cours").with_data(serde_json::json!({"id":"c1"}));
+    fn json_output_always_uses_the_structured_presentation_envelope()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model =
+            PresentationModel::with_title("Cours").with_data(serde_json::json!({"id":"c1"}));
         let mut details = KeyValueGroup::with_title("Détails");
         details.add("Nom", "Bases de données");
         model.add_key_values(details);
@@ -195,7 +193,8 @@ mod tests {
 
     #[test]
     fn pretty_renderer_does_not_display_machine_data() {
-        let model = PresentationModel::with_title("Données").with_data(serde_json::json!({"secret":"hidden"}));
+        let model = PresentationModel::with_title("Données")
+            .with_data(serde_json::json!({"secret":"hidden"}));
         let rendered = PrettyRenderer::new(false).render(&model).unwrap_or_default();
         assert!(!rendered.contains("hidden"));
     }

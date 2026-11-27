@@ -64,7 +64,10 @@ pub(crate) fn resolve_digest_detail_level(
         .with_context(|| format!("niveau de détail digest invalide : `{value}`"))
 }
 
-pub(crate) fn resolve_quiz_settings(args: &QuizArgs, defaults: &DefaultsRegistry) -> Result<(usize, u32)> {
+pub(crate) fn resolve_quiz_settings(
+    args: &QuizArgs,
+    defaults: &DefaultsRegistry,
+) -> Result<(usize, u32)> {
     let count = match args.count {
         Some(count) => count,
         None => effective_default_value(defaults, "quiz.count")?
@@ -178,7 +181,11 @@ pub(crate) fn apply_digest_non_model_defaults(
     Ok(())
 }
 
-pub(crate) fn validate_default_value(key: &str, value: &str, registry: &ProviderRegistry) -> Result<()> {
+pub(crate) fn validate_default_value(
+    key: &str,
+    value: &str,
+    registry: &ProviderRegistry,
+) -> Result<()> {
     match key {
         "vault.path" => {
             let path = Path::new(value);
@@ -218,9 +225,8 @@ pub(crate) fn validate_default_value(key: &str, value: &str, registry: &Provider
             }
         }
         "quiz.repeat_after_days" => {
-            let days = value
-                .parse::<u32>()
-                .context("quiz.repeat_after_days doit être un entier")?;
+            let days =
+                value.parse::<u32>().context("quiz.repeat_after_days doit être un entier")?;
             if days > 365 {
                 bail!("quiz.repeat_after_days doit être compris entre 0 et 365");
             }
@@ -314,11 +320,8 @@ pub(crate) fn resolve_boolean_option(
 pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
     if matches!(command, DefaultsCommand::List) {
         let registry = load_provider_registry(&provider_config_path()?)?;
-        let provider_ids = registry
-            .providers
-            .iter()
-            .map(|profile| profile.id.as_str())
-            .collect::<Vec<_>>();
+        let provider_ids =
+            registry.providers.iter().map(|profile| profile.id.as_str()).collect::<Vec<_>>();
         let fields = serde_json::json!([
             {"key":"vault.path","type":"chemin","accepted":"chemin absolu"},
             {"key":"digest.provider","type":"identifiant","accepted":provider_ids,"constraint":"ID d'un profil configuré"},
@@ -344,16 +347,12 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                 .context("catalogue des defaults invalide")?
                 .iter()
                 .map(|field| {
-                    let accepted = field
-                        .get("accepted")
-                        .context("valeur acceptée absente")?;
+                    let accepted = field.get("accepted").context("valeur acceptée absente")?;
                     let accepted = match accepted {
                         serde_json::Value::Array(values) => values
                             .iter()
                             .map(|value| {
-                                value
-                                    .as_str()
-                                    .map_or_else(|| value.to_string(), str::to_owned)
+                                value.as_str().map_or_else(|| value.to_string(), str::to_owned)
                             })
                             .collect::<Vec<_>>()
                             .join(", "),
@@ -967,10 +966,8 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             if json {
                 emit(true, &report)?;
             } else {
-                let mut model = provider_summary_presentation(
-                    std::slice::from_ref(profile),
-                    Some(&profile.id),
-                );
+                let mut model =
+                    provider_summary_presentation(std::slice::from_ref(profile), Some(&profile.id));
                 model.add_heading("Configuration détaillée");
                 let details = serde_json::json!({
                     "provider_profile": profile,
@@ -1516,7 +1513,9 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                         crate::nemo_println!("Trousseau : entrée trouvée et relue")
                     }
                     nemo_llm::CredentialKeyringStatus::Missing => {
-                        crate::nemo_println!("Trousseau : backend accessible, aucune entrée pour ce profil")
+                        crate::nemo_println!(
+                            "Trousseau : backend accessible, aucune entrée pour ce profil"
+                        )
                     }
                     nemo_llm::CredentialKeyringStatus::Unavailable => {
                         crate::nemo_println!("Trousseau : indisponible")
@@ -1662,7 +1661,13 @@ pub(crate) fn run_setup_with_config_directory(
             } else {
                 ""
             };
-            crate::nemo_println!("  {} — {} — {}{}", profile.id, profile.kind.as_str(), profile.model, marker);
+            crate::nemo_println!(
+                "  {} — {} — {}{}",
+                profile.id,
+                profile.kind.as_str(),
+                profile.model,
+                marker
+            );
         }
     }
 
@@ -1834,7 +1839,9 @@ pub(crate) fn run_setup_with_config_directory(
             };
             crate::nemo_println!("[{marker}] {}: {}", check.name, check.detail);
         }
-        crate::nemo_println!("\nConfiguration terminée. Lance `nemo doctor` pour relancer le diagnostic.");
+        crate::nemo_println!(
+            "\nConfiguration terminée. Lance `nemo doctor` pour relancer le diagnostic."
+        );
         crate::nemo_println!(
             "Aide : `nemo --help` · fournisseurs : `nemo config providers list` · configuration : `nemo config show`"
         );
@@ -1970,12 +1977,7 @@ pub(crate) fn prompt_provider_profile_from<R: BufRead, W: Write>(
 ) -> Result<SetupProviderOptions> {
     super::output::render_paragraph_to(output, "Choisis le fournisseur :", true, false)?;
     for (number, label, _) in SETUP_PROVIDER_CHOICES {
-        super::output::render_paragraph_to(
-            output,
-            &format!("  {number}. {label}"),
-            true,
-            false,
-        )?;
+        super::output::render_paragraph_to(output, &format!("  {number}. {label}"), true, false)?;
     }
     let kind = loop {
         let choice = prompt_line_from(input, output, "Fournisseur [1-6] > ")?;
@@ -2078,7 +2080,10 @@ pub(crate) fn configure_setup_provider(
     Ok(profile)
 }
 
-pub(crate) fn setup_should_offer_credential_prompt(interactive: bool, profile: &ProviderProfile) -> bool {
+pub(crate) fn setup_should_offer_credential_prompt(
+    interactive: bool,
+    profile: &ProviderProfile,
+) -> bool {
     interactive
         && (matches!(
             profile.kind,
@@ -2186,7 +2191,6 @@ pub(crate) fn run_pdf_theme_command(command: PdfCommand, json_output: bool) -> R
     }
     Ok(())
 }
-
 
 pub(crate) fn read_pdf_theme_file(path: &Path) -> Result<PdfTheme> {
     let metadata = fs::symlink_metadata(path)

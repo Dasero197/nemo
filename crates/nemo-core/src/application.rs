@@ -23,12 +23,7 @@ where
 {
     #[must_use]
     pub fn ok(data: T) -> Self {
-        Self {
-            data,
-            warnings: Vec::new(),
-            suggestions: Vec::new(),
-            partial_errors: Vec::new(),
-        }
+        Self { data, warnings: Vec::new(), suggestions: Vec::new(), partial_errors: Vec::new() }
     }
 
     pub fn with_warning(mut self, warning: impl Into<String>) -> Self {
@@ -165,9 +160,7 @@ impl OperationEvent {
     ) -> Self {
         let occurred_at_unix_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |duration| {
-                u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-            });
+            .map_or(0, |duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
         Self {
             operation_id: operation_id.into(),
             ai_operation_id,
@@ -198,11 +191,8 @@ impl OperationEvent {
             }
             OperationEventKind::InteractionRequested(request) => {
                 request.prompt = crate::redact_secrets(&request.prompt);
-                request.options = request
-                    .options
-                    .iter()
-                    .map(|option| crate::redact_secrets(option))
-                    .collect();
+                request.options =
+                    request.options.iter().map(|option| crate::redact_secrets(option)).collect();
             }
             OperationEventKind::Failed { failure } => {
                 failure.message = crate::redact_secrets(&failure.message);
@@ -289,10 +279,7 @@ impl OperationProgressSnapshot {
 
     /// Applique exactement un nouvel événement. Les doublons, événements désordonnés,
     /// événements d'une autre opération et événements post-terminaux sont refusés.
-    pub fn apply_event(
-        &mut self,
-        event: &OperationEvent,
-    ) -> Result<(), OperationSnapshotError> {
+    pub fn apply_event(&mut self, event: &OperationEvent) -> Result<(), OperationSnapshotError> {
         if event.operation_id != self.operation_id {
             return Err(OperationSnapshotError::OperationMismatch {
                 expected: self.operation_id.clone(),
@@ -366,7 +353,6 @@ impl OperationProgressSnapshot {
         Ok(())
     }
 }
-
 
 /// Limites par défaut du journal d'événements conservé en mémoire.
 pub const DEFAULT_OPERATION_JOURNAL_MAX_OPERATIONS: usize = 128;
@@ -471,10 +457,7 @@ impl OperationEventJournal {
         if operation_id.trim().is_empty() {
             return Err(OperationEventJournalError::EmptyOperationId);
         }
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| OperationEventJournalError::LockPoisoned)?;
+        let mut state = self.state.lock().map_err(|_| OperationEventJournalError::LockPoisoned)?;
         Self::reserve_operation(&mut state, operation_id, self.max_operations)
     }
 
@@ -501,9 +484,7 @@ impl OperationEventJournal {
                 return Err(OperationEventJournalError::CapacityReached);
             };
             let _ = state.operations.remove(&evictable);
-            state
-                .insertion_order
-                .retain(|candidate| candidate != &evictable);
+            state.insertion_order.retain(|candidate| candidate != &evictable);
         }
 
         let _ = state.operations.insert(
@@ -529,28 +510,20 @@ impl OperationEventJournal {
             return Err(OperationEventJournalError::EmptyOperationId);
         }
 
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| OperationEventJournalError::LockPoisoned)?;
+        let mut state = self.state.lock().map_err(|_| OperationEventJournalError::LockPoisoned)?;
 
         if !state.operations.contains_key(&event.operation_id) {
             if event.sequence != 1 || !matches!(&event.kind, OperationEventKind::Started) {
                 return Err(OperationEventJournalError::FirstEventMustBeStarted);
             }
-            Self::reserve_operation(
-                &mut state,
-                event.operation_id.clone(),
-                self.max_operations,
-            )?;
+            Self::reserve_operation(&mut state, event.operation_id.clone(), self.max_operations)?;
         }
 
-        let history = state
-            .operations
-            .get_mut(&event.operation_id)
-            .ok_or_else(|| OperationEventJournalError::OperationNotFound {
+        let history = state.operations.get_mut(&event.operation_id).ok_or_else(|| {
+            OperationEventJournalError::OperationNotFound {
                 operation_id: event.operation_id.clone(),
-            })?;
+            }
+        })?;
         if history.snapshot.sequence == 0
             && (event.sequence != 1 || !matches!(&event.kind, OperationEventKind::Started))
         {
@@ -576,17 +549,12 @@ impl OperationEventJournal {
         &self,
         operation_id: &str,
     ) -> Result<OperationProgressSnapshot, OperationEventJournalError> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| OperationEventJournalError::LockPoisoned)?;
-        state
-            .operations
-            .get(operation_id)
-            .map(|history| history.snapshot.clone())
-            .ok_or_else(|| OperationEventJournalError::OperationNotFound {
+        let state = self.state.lock().map_err(|_| OperationEventJournalError::LockPoisoned)?;
+        state.operations.get(operation_id).map(|history| history.snapshot.clone()).ok_or_else(
+            || OperationEventJournalError::OperationNotFound {
                 operation_id: operation_id.to_owned(),
-            })
+            },
+        )
     }
 
     /// Retourne les événements postérieurs au curseur et le snapshot de resynchronisation.
@@ -597,16 +565,10 @@ impl OperationEventJournal {
         operation_id: &str,
         after_sequence: u64,
     ) -> Result<OperationEventBatch, OperationEventJournalError> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| OperationEventJournalError::LockPoisoned)?;
-        let history = state
-            .operations
-            .get(operation_id)
-            .ok_or_else(|| OperationEventJournalError::OperationNotFound {
-                operation_id: operation_id.to_owned(),
-            })?;
+        let state = self.state.lock().map_err(|_| OperationEventJournalError::LockPoisoned)?;
+        let history = state.operations.get(operation_id).ok_or_else(|| {
+            OperationEventJournalError::OperationNotFound { operation_id: operation_id.to_owned() }
+        })?;
         let latest_sequence = history.snapshot.sequence;
         if after_sequence > latest_sequence {
             return Err(OperationEventJournalError::CursorAhead {
@@ -639,16 +601,31 @@ impl OperationEventJournal {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OperationEventKind {
     Started,
-    StepStarted { step: String },
-    Progress { percent: Option<u8>, message: String },
-    Informational { message: String },
-    Warning { message: String },
+    StepStarted {
+        step: String,
+    },
+    Progress {
+        percent: Option<u8>,
+        message: String,
+    },
+    Informational {
+        message: String,
+    },
+    Warning {
+        message: String,
+    },
     /// Diagnostic non terminal émis pendant l'exécution.
-    Error { message: String },
-    IntermediateResult { name: String },
+    Error {
+        message: String,
+    },
+    IntermediateResult {
+        name: String,
+    },
     InteractionRequested(InteractionRequest),
     /// Événement terminal contenant l'échec applicatif public et non sensible.
-    Failed { failure: ApplicationFailure },
+    Failed {
+        failure: ApplicationFailure,
+    },
     /// Événement terminal émis uniquement après la réussite du cas d'utilisation.
     Completed,
 }
@@ -661,9 +638,7 @@ impl OperationEventKind {
     }
 }
 
-pub type OperationEventCallback<'a> =
-    dyn FnMut(OperationEvent) + 'a;
-
+pub type OperationEventCallback<'a> = dyn FnMut(OperationEvent) + 'a;
 
 #[cfg(test)]
 mod tests {
@@ -714,9 +689,9 @@ mod tests {
         Ok(())
     }
 
-
     #[test]
-    fn operation_event_serializes_run_and_ai_correlation_without_null_noise() -> Result<(), serde_json::Error> {
+    fn operation_event_serializes_run_and_ai_correlation_without_null_noise()
+    -> Result<(), serde_json::Error> {
         let event = OperationEvent::new(
             "digest.run:operation-1",
             Some("ai-operation-1".to_owned()),
@@ -769,9 +744,7 @@ mod tests {
 
     #[test]
     fn progress_snapshot_reduces_typed_events_and_preserves_correlation() {
-        use super::{
-            OperationProgressSnapshot, OperationProgressStatus, OperationSnapshotError,
-        };
+        use super::{OperationProgressSnapshot, OperationProgressStatus, OperationSnapshotError};
 
         let mut snapshot = OperationProgressSnapshot::new("digest.run:operation-1");
         let events = [
@@ -787,9 +760,7 @@ mod tests {
                 None,
                 None,
                 2,
-                OperationEventKind::StepStarted {
-                    step: "Préparation".to_owned(),
-                },
+                OperationEventKind::StepStarted { step: "Préparation".to_owned() },
             ),
             OperationEvent::new(
                 "digest.run:operation-1",
@@ -824,7 +795,10 @@ mod tests {
         assert_eq!(snapshot.step.as_deref(), Some("Préparation"));
         assert_eq!(snapshot.ai_operation_id.as_deref(), Some("ai-operation-1"));
         assert_eq!(snapshot.run_id.as_deref(), Some("run-1"));
-        assert_eq!(snapshot.interaction.as_ref().map(|request| request.id.as_str()), Some("review-1"));
+        assert_eq!(
+            snapshot.interaction.as_ref().map(|request| request.id.as_str()),
+            Some("review-1")
+        );
 
         let completed = OperationEvent::new(
             "digest.run:operation-1",
@@ -842,10 +816,7 @@ mod tests {
                 None,
                 None,
                 6,
-                OperationEventKind::Progress {
-                    percent: Some(99),
-                    message: "Trop tard".to_owned(),
-                },
+                OperationEventKind::Progress { percent: Some(99), message: "Trop tard".to_owned() },
             )),
             Err(OperationSnapshotError::AlreadyTerminal)
         ));
@@ -884,7 +855,10 @@ mod tests {
         assert!(snapshot.apply_event(&failed).is_ok());
         assert_eq!(snapshot.status, OperationProgressStatus::Failed);
         assert!(snapshot.status.is_terminal());
-        assert_eq!(snapshot.failure.as_ref().map(|failure| failure.code.as_str()), Some("provider_error"));
+        assert_eq!(
+            snapshot.failure.as_ref().map(|failure| failure.code.as_str()),
+            Some("provider_error")
+        );
         assert_eq!(snapshot.ai_operation_id.as_deref(), Some("ai-operation-failed"));
         assert_eq!(snapshot.run_id.as_deref(), Some("run-failed"));
         assert!(matches!(
@@ -893,9 +867,7 @@ mod tests {
                 None,
                 None,
                 3,
-                OperationEventKind::Informational {
-                    message: "Après échec".to_owned(),
-                },
+                OperationEventKind::Informational { message: "Après échec".to_owned() },
             )),
             Err(OperationSnapshotError::AlreadyTerminal)
         ));
@@ -906,13 +878,8 @@ mod tests {
         use super::{OperationProgressSnapshot, OperationSnapshotError};
 
         let mut snapshot = OperationProgressSnapshot::new("operation-a");
-        let started = OperationEvent::new(
-            "operation-a",
-            None,
-            None,
-            1,
-            OperationEventKind::Started,
-        );
+        let started =
+            OperationEvent::new("operation-a", None, None, 1, OperationEventKind::Started);
         assert!(snapshot.apply_event(&started).is_ok());
 
         let foreign = OperationEvent::new(
@@ -942,19 +909,15 @@ mod tests {
         );
         assert!(matches!(
             snapshot.apply_event(&duplicate),
-            Err(OperationSnapshotError::OutOfOrder {
-                last_sequence: 1,
-                received: 1,
-            })
+            Err(OperationSnapshotError::OutOfOrder { last_sequence: 1, received: 1 })
         ));
         assert_eq!(snapshot.sequence, 1);
     }
 
     #[test]
-    fn operation_event_journal_replays_retained_events_and_reports_history_gaps() -> Result<(), Box<dyn std::error::Error>> {
-        use super::{
-            OperationEventJournal, OperationEventKind, OperationProgressStatus,
-        };
+    fn operation_event_journal_replays_retained_events_and_reports_history_gaps()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{OperationEventJournal, OperationEventKind, OperationProgressStatus};
 
         let journal = OperationEventJournal::with_limits(4, 2)?;
         let operation_id = "digest.run:journal-1";
@@ -972,7 +935,10 @@ mod tests {
                 Some("ai-1".to_owned()),
                 Some("run-1".to_owned()),
                 3,
-                OperationEventKind::Progress { percent: Some(65), message: "Génération".to_owned() },
+                OperationEventKind::Progress {
+                    percent: Some(65),
+                    message: "Génération".to_owned(),
+                },
             ),
             super::OperationEvent::new(operation_id, None, None, 4, OperationEventKind::Completed),
         ] {
@@ -995,13 +961,18 @@ mod tests {
     }
 
     #[test]
-    fn operation_event_journal_redacts_text_before_replay() -> Result<(), Box<dyn std::error::Error>> {
+    fn operation_event_journal_redacts_text_before_replay() -> Result<(), Box<dyn std::error::Error>>
+    {
         use super::{OperationEventJournal, OperationEventKind};
 
         let journal = OperationEventJournal::with_limits(2, 4)?;
         let operation_id = "operation-redaction";
         journal.record(super::OperationEvent::new(
-            operation_id, None, None, 1, OperationEventKind::Started,
+            operation_id,
+            None,
+            None,
+            1,
+            OperationEventKind::Started,
         ))?;
         journal.record(super::OperationEvent::new(
             operation_id,
@@ -1022,7 +993,8 @@ mod tests {
     }
 
     #[test]
-    fn operation_event_journal_can_reserve_before_operation_side_effects() -> Result<(), Box<dyn std::error::Error>> {
+    fn operation_event_journal_can_reserve_before_operation_side_effects()
+    -> Result<(), Box<dyn std::error::Error>> {
         use super::{OperationEventJournal, OperationEventJournalError, OperationEventKind};
 
         let journal = OperationEventJournal::with_limits(1, 4)?;
@@ -1035,22 +1007,35 @@ mod tests {
         assert_eq!(pending.sequence, 0);
         assert_eq!(pending.status, super::OperationProgressStatus::Pending);
         journal.record(super::OperationEvent::new(
-            "reserved-operation", None, None, 1, OperationEventKind::Started,
+            "reserved-operation",
+            None,
+            None,
+            1,
+            OperationEventKind::Started,
         ))?;
         assert_eq!(journal.snapshot("reserved-operation")?.sequence, 1);
         Ok(())
     }
 
     #[test]
-    fn operation_event_journal_never_evicts_active_operations() -> Result<(), Box<dyn std::error::Error>> {
+    fn operation_event_journal_never_evicts_active_operations()
+    -> Result<(), Box<dyn std::error::Error>> {
         use super::{OperationEventJournal, OperationEventJournalError, OperationEventKind};
 
         let journal = OperationEventJournal::with_limits(1, 4)?;
         journal.record(super::OperationEvent::new(
-            "operation-active", None, None, 1, OperationEventKind::Started,
+            "operation-active",
+            None,
+            None,
+            1,
+            OperationEventKind::Started,
         ))?;
         let result = journal.record(super::OperationEvent::new(
-            "operation-next", None, None, 1, OperationEventKind::Started,
+            "operation-next",
+            None,
+            None,
+            1,
+            OperationEventKind::Started,
         ));
         assert!(matches!(result, Err(OperationEventJournalError::CapacityReached)));
         assert!(journal.snapshot("operation-active").is_ok());
@@ -1058,18 +1043,31 @@ mod tests {
     }
 
     #[test]
-    fn operation_event_journal_evicts_oldest_terminal_operation() -> Result<(), Box<dyn std::error::Error>> {
+    fn operation_event_journal_evicts_oldest_terminal_operation()
+    -> Result<(), Box<dyn std::error::Error>> {
         use super::{OperationEventJournal, OperationEventKind};
 
         let journal = OperationEventJournal::with_limits(1, 4)?;
         journal.record(super::OperationEvent::new(
-            "operation-old", None, None, 1, OperationEventKind::Started,
+            "operation-old",
+            None,
+            None,
+            1,
+            OperationEventKind::Started,
         ))?;
         journal.record(super::OperationEvent::new(
-            "operation-old", None, None, 2, OperationEventKind::Completed,
+            "operation-old",
+            None,
+            None,
+            2,
+            OperationEventKind::Completed,
         ))?;
         journal.record(super::OperationEvent::new(
-            "operation-new", None, None, 1, OperationEventKind::Started,
+            "operation-new",
+            None,
+            None,
+            1,
+            OperationEventKind::Started,
         ))?;
         assert!(journal.snapshot("operation-old").is_err());
         assert!(journal.snapshot("operation-new").is_ok());
@@ -1077,32 +1075,53 @@ mod tests {
     }
 
     #[test]
-    fn operation_event_journal_rejects_invalid_first_events_and_sequence_gaps() -> Result<(), Box<dyn std::error::Error>> {
+    fn operation_event_journal_rejects_invalid_first_events_and_sequence_gaps()
+    -> Result<(), Box<dyn std::error::Error>> {
         use super::{OperationEventJournal, OperationEventJournalError, OperationEventKind};
 
         let journal = OperationEventJournal::with_limits(2, 4)?;
         let first = journal.record(super::OperationEvent::new(
-            "operation-sequence", None, None, 1, OperationEventKind::Started,
+            "operation-sequence",
+            None,
+            None,
+            1,
+            OperationEventKind::Started,
         ));
         assert!(first.is_ok());
         let gap = journal.record(super::OperationEvent::new(
-            "operation-sequence", None, None, 3, OperationEventKind::Completed,
+            "operation-sequence",
+            None,
+            None,
+            3,
+            OperationEventKind::Completed,
         ));
-        assert!(matches!(gap, Err(OperationEventJournalError::SequenceGap { expected: 2, received: 3 })));
+        assert!(matches!(
+            gap,
+            Err(OperationEventJournalError::SequenceGap { expected: 2, received: 3 })
+        ));
         let invalid_first = journal.record(super::OperationEvent::new(
-            "operation-invalid", None, None, 1, OperationEventKind::Completed,
+            "operation-invalid",
+            None,
+            None,
+            1,
+            OperationEventKind::Completed,
         ));
         assert!(matches!(invalid_first, Err(OperationEventJournalError::FirstEventMustBeStarted)));
         Ok(())
     }
 
     #[test]
-    fn operation_event_journal_rejects_cursor_ahead_and_unknown_operations() -> Result<(), Box<dyn std::error::Error>> {
+    fn operation_event_journal_rejects_cursor_ahead_and_unknown_operations()
+    -> Result<(), Box<dyn std::error::Error>> {
         use super::{OperationEventJournal, OperationEventJournalError, OperationEventKind};
 
         let journal = OperationEventJournal::with_limits(2, 4)?;
         journal.record(super::OperationEvent::new(
-            "operation-cursor", None, None, 1, OperationEventKind::Started,
+            "operation-cursor",
+            None,
+            None,
+            1,
+            OperationEventKind::Started,
         ))?;
         assert!(matches!(
             journal.events_after("operation-cursor", 2),

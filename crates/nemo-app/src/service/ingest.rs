@@ -123,9 +123,8 @@ impl NemoApp {
             }
         })?;
         // Réimporter un fichier archivé réactive son identité et ses runs antérieurs.
-        let material_id = matching_material
-            .as_ref()
-            .map_or_else(MaterialId::new, |existing| existing.id);
+        let material_id =
+            matching_material.as_ref().map_or_else(MaterialId::new, |existing| existing.id);
         let relative_path = material_storage_path(
             &year.label,
             &course.slug,

@@ -15,9 +15,8 @@ pub(crate) fn run_ingest_record(
             {
                 bail!("`ingest record devices` ne prend pas les options de capture");
             }
-            let devices = app
-                .list_audio_input_devices_use_case(&ListAudioInputDevicesInput {})?
-                .data;
+            let devices =
+                app.list_audio_input_devices_use_case(&ListAudioInputDevicesInput {})?.data;
             emit(json, &devices)?;
             return Ok(());
         }
@@ -47,13 +46,9 @@ pub(crate) fn run_ingest_record(
         })?
         .data;
     let course = app
-        .show_course_use_case(&ShowCourseInput {
-            course_reference: session.course_id.short_ref(),
-        })?
+        .show_course_use_case(&ShowCourseInput { course_reference: session.course_id.short_ref() })?
         .data;
-    let devices = app
-        .list_audio_input_devices_use_case(&ListAudioInputDevicesInput {})?
-        .data;
+    let devices = app.list_audio_input_devices_use_case(&ListAudioInputDevicesInput {})?.data;
     if devices.is_empty() {
         bail!("aucun périphérique d'entrée audio détecté ; vérifie `nemo audio devices`");
     }
@@ -69,9 +64,9 @@ pub(crate) fn run_ingest_record(
             })?,
         None => match devices.iter().find(|device| device.is_default) {
             Some(device) => device,
-            None if bounded => bail!(
-                "aucun périphérique audio par défaut ; indique un identifiant avec --device"
-            ),
+            None if bounded => {
+                bail!("aucun périphérique audio par défaut ; indique un identifiant avec --device")
+            }
             None => {
                 let mut model = PresentationModel::with_title("Aucun périphérique par défaut")
                     .with_badge(PresentationBadge::warning("Sélection requise"));
@@ -95,7 +90,9 @@ pub(crate) fn run_ingest_record(
                     .ok_or_else(|| anyhow::anyhow!("numéro de périphérique invalide"))?;
                 let device = &devices[index];
                 if device.id.is_none() {
-                    bail!("le périphérique choisi ne fournit pas d'identifiant stable ; sélectionne-le via un backend qui expose un ID ou indique --device");
+                    bail!(
+                        "le périphérique choisi ne fournit pas d'identifiant stable ; sélectionne-le via un backend qui expose un ID ou indique --device"
+                    );
                 }
                 device
             }
@@ -140,24 +137,20 @@ pub(crate) fn run_ingest_record(
         emit_presentation(false, &preparation)?;
     }
     if !bounded {
-        let _confirmation = prompt_line(
-            "Appuie sur Entrée pour démarrer la capture ; Ctrl+C pour annuler > ",
-        )?;
+        let _confirmation =
+            prompt_line("Appuie sur Entrée pour démarrer la capture ; Ctrl+C pour annuler > ")?;
     }
 
     let selected_device_id = args.device.as_deref().or(selected_device.id.as_deref());
-    let (started, mut capture) = run_with_cli_operation_events(
-        "audio.capture.start",
-        json,
-        |progress| {
+    let (started, mut capture) =
+        run_with_cli_operation_events("audio.capture.start", json, |progress| {
             app.begin_audio_capture_with_progress(
                 &session.id.to_string(),
                 &source_kind,
                 selected_device_id,
                 progress,
             )
-        },
-    )?;
+        })?;
 
     let mut started_model = PresentationModel::with_title("Capture NEMO prête")
         .with_badge(PresentationBadge::success("Capture active"));
@@ -176,7 +169,9 @@ pub(crate) fn run_ingest_record(
             bounded_duration.map_or(0, |duration| duration.as_secs()),
         ));
     } else {
-        started_model.add_paragraph("Contrôles : p + Entrée = pause ; r + Entrée = reprise ; s + Entrée = arrêt.");
+        started_model.add_paragraph(
+            "Contrôles : p + Entrée = pause ; r + Entrée = reprise ; s + Entrée = arrêt.",
+        );
     }
     if !json {
         emit_presentation(false, &started_model)?;
@@ -187,9 +182,7 @@ pub(crate) fn run_ingest_record(
         let outcome = run_with_cli_operation_events("audio.capture.stop", json, |_progress| {
             app.stop_audio_capture(capture)
         })?;
-        app.use_reference_use_case(&UseReferenceInput {
-            reference: session.id.to_string(),
-        })?;
+        app.use_reference_use_case(&UseReferenceInput { reference: session.id.to_string() })?;
         return emit_recorded_capture(app, json, &outcome);
     }
 
@@ -198,8 +191,8 @@ pub(crate) fn run_ingest_record(
     let mut active_since = Some(Instant::now());
 
     loop {
-        let elapsed = active_elapsed
-            + active_since.map(|started| started.elapsed()).unwrap_or_default();
+        let elapsed =
+            active_elapsed + active_since.map(|started| started.elapsed()).unwrap_or_default();
         let seconds = elapsed.as_secs();
         let state = if paused { "pause" } else { "capture" };
         let line = prompt_line(&format!(
@@ -221,7 +214,10 @@ pub(crate) fn run_ingest_record(
                 model.add_paragraph("La capture peut être reprise avec `r`.");
                 emit_presentation(false, &model)?;
             }
-            "p" => emit_presentation(false, &PresentationModel::with_title("La capture est déjà en pause"))?,
+            "p" => emit_presentation(
+                false,
+                &PresentationModel::with_title("La capture est déjà en pause"),
+            )?,
             "r" if paused => {
                 run_with_cli_operation_events("audio.capture.resume", false, |_progress| {
                     app.resume_audio_capture(&mut capture)
@@ -234,7 +230,10 @@ pub(crate) fn run_ingest_record(
                         .with_badge(PresentationBadge::success("Active")),
                 )?;
             }
-            "r" => emit_presentation(false, &PresentationModel::with_title("La capture est déjà active"))?,
+            "r" => emit_presentation(
+                false,
+                &PresentationModel::with_title("La capture est déjà active"),
+            )?,
             "s" => break,
             "" => continue,
             _ => {
@@ -245,8 +244,8 @@ pub(crate) fn run_ingest_record(
             }
         }
         let frames = app.audio_capture_frames_written(&capture)?;
-        let elapsed = active_elapsed
-            + active_since.map(|started| started.elapsed()).unwrap_or_default();
+        let elapsed =
+            active_elapsed + active_since.map(|started| started.elapsed()).unwrap_or_default();
         let mut model = PresentationModel::new();
         let mut group = KeyValueGroup::new();
         group
@@ -259,9 +258,7 @@ pub(crate) fn run_ingest_record(
     let outcome = run_with_cli_operation_events("audio.capture.stop", false, |_progress| {
         app.stop_audio_capture(capture)
     })?;
-    app.use_reference_use_case(&UseReferenceInput {
-        reference: session.id.to_string(),
-    })?;
+    app.use_reference_use_case(&UseReferenceInput { reference: session.id.to_string() })?;
 
     emit_recorded_capture(app, false, &outcome)
 }
@@ -319,7 +316,9 @@ fn wait_for_bounded_capture(
                     percent,
                     format!(
                         "Capture audio · {} s écoulées · {} s restantes · {} frames",
-                        elapsed.as_secs(), remaining, frames_written,
+                        elapsed.as_secs(),
+                        remaining,
+                        frames_written,
                     ),
                 ),
                 started_at,
@@ -333,7 +332,10 @@ fn wait_for_bounded_capture(
     }
 
     render_progress_event(
-        ExecutionProgress::percentage(100, "Durée de capture atteinte · finalisation du fichier audio"),
+        ExecutionProgress::percentage(
+            100,
+            "Durée de capture atteinte · finalisation du fichier audio",
+        ),
         started_at,
         &mut tick,
         json,
@@ -366,9 +368,20 @@ fn emit_recorded_capture(
     summary
         .add("Capture", outcome.capture_id.clone())
         .add("Ressource", outcome.ingest.material.id.short_ref())
-        .add("Job / run", format!("{} / {}", outcome.job.id.short_ref(), outcome.run.id.short_ref()))
+        .add(
+            "Job / run",
+            format!("{} / {}", outcome.job.id.short_ref(), outcome.run.id.short_ref()),
+        )
         .add("Périphérique", outcome.audio.device_name.clone())
-        .add("Format", format!("{} Hz · {} canal(aux) · {}", outcome.audio.sample_rate_hz, outcome.audio.channels, outcome.audio.input_sample_format))
+        .add(
+            "Format",
+            format!(
+                "{} Hz · {} canal(aux) · {}",
+                outcome.audio.sample_rate_hz,
+                outcome.audio.channels,
+                outcome.audio.input_sample_format
+            ),
+        )
         .add("Durée", format_duration_ms(outcome.audio.duration_ms))
         .add("Frames", outcome.audio.frames_written.to_string())
         .add("Taille", format_size_bytes(outcome.audio.size_bytes))

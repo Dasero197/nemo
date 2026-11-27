@@ -1,0 +1,326 @@
+# Architecture du dépôt
+
+## Dépendances entre crates
+
+```text
+nemo-cli ───────▶ nemo-app ───────▶ nemo-core ───────▶ nemo-domain
+    │                 │                   ▲                  ▲
+    └──────┐          ├──▶ nemo-store ─────┘                  │
+           ▼          ├──▶ nemo-vault ────────────────────────┤
+      nemo-config ◀───┼──▶ nemo-media ─────┘                  │
+           ▲          ├──▶ nemo-asr ───────┘                  │
+           ├──────────┼──▶ nemo-llm / nemo-export / nemo-web  │
+           └──────────┴──▶ nemo-docs / nemo-quiz              │
+```
+
+- `nemo-config` : parsing, validation et cache process-wide des defaults embarqués/installés ; aucune dépendance vers le domaine.
+- `nemo-domain` : entités, identifiants et invariants. Il ne connaît ni SQLite, ni le système de fichiers, ni le terminal.
+- `nemo-core` : ports de persistance et contrats qui utilisent les types du domaine.
+- `nemo-store` : adaptateur SQLite qui implémente les ports de `nemo-core`.
+- `nemo-vault` : création et accès sûr au stockage de fichiers, configuration non secrète et empreintes.
+- `nemo-media` : adaptateur d'inspection et de normalisation audio via FFmpeg/FFprobe ; dépend du port `nemo-core`, jamais du domaine.
+- `nemo-asr` : adaptateur de transcription local qui exécute `whisper-cli` et traduit son JSON vers les types de `nemo-core` ; aucun binding FFI ni type Whisper ne franchit le port.
+- `nemo-quiz` : moteur métier pur de sélection, diversité et correction QCM ; il reçoit des candidats versionnés et des agrégats d’historique, sans dépendre du stockage ou de l’IA.
+- `nemo-export` : sélection pédagogique, thèmes et rendu Typst/PDF.
+- `nemo-web` : serveur local de quiz et réception temporaire de fichiers depuis un appareil.
+- `nemo-app` : orchestration des cas d'usage ; composition des adaptateurs.
+- `nemo-cli` : parsing, affichage et codes de sortie.
+
+Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, mais les opérations métier s'appuient sur les ports de `nemo-core`. Les crates `nemo-media`, `nemo-asr`, `nemo-docs`, `nemo-llm`, `nemo-export` et `nemo-web` portent les intégrations spécialisées livrées : capture/traitement audio, transcription locale, extraction/OCR, fournisseurs IA, export Typst/PDF et quiz web. Le débruitage dédié et les autres intégrations non présentes restent hors du périmètre livré.
+
+## Contrat unique de sortie CLI
+
+Toutes les sorties du binaire `nemo` passent par `nemo-cli::cli::output`. Les commandes
+construisent des `PresentationModel` (sections, tables, listes, paires clé/valeur et
+badges) ou délèguent leurs messages courts à cette façade. Seuls `PrettyRenderer` et
+`JsonRenderer` de `nemo-core` effectuent le rendu terminal/JSON. Les macros `nemo_print!`,
+`nemo_println!`, `nemo_eprint!` et `nemo_eprintln!` sont des adaptateurs de sortie vers
+cette façade ; les macros natives `print!`, `println!`, `eprint!` et `eprintln!` sont
+interdites dans `nemo-cli` et contrôlées par `scripts/check-cli-renderer.sh`.
+
+Le JSON CLI est une enveloppe `PresentationModel` unique (`title`, `badge`, `sections`,
+et éventuellement `data`). Aucun renderer ou payload JSON historique n'est maintenu.
+Les prompts et les commandes interactives utilisent la même façade de rendu avant la
+lecture d'entrée. Les caractères de contrôle du curseur utilisés pour remplacer une ligne
+de progression ne transportent aucun contenu métier.
+
+Les logs `tracing` sont un flux technique distinct : par défaut, INFO/DEBUG sont archivés
+dans les journaux rotatifs et seuls WARN/ERROR atteignent le terminal. `--info` ou `--debug`
+active explicitement les niveaux correspondants sur stderr en mode humain. En mode JSON,
+les logs techniques restent dans le fichier pour ne pas polluer stdout ni le canal NDJSON
+de progression.
+
+Les interfaces CLI utilisent `nemo-app` pour les opérations académiques, les lectures enrichies et les ressources audio. Le contexte actif est distinct des defaults configurés : `nemo context set` modifie uniquement le contexte courant, tandis que `nemo config defaults` modifie les préférences persistées. `nemo discover` est généré depuis les définitions Clap réelles du binaire et ne maintient pas une liste manuelle de commande.
+
+## Contrats applicatifs
+
+Les cas d'usage reçoivent des entrées typées et retournent des résultats
+`nemo_core::ApplicationResult<T>`. Les contrats couvrent les parcours
+académiques, documents, recherche, audio/transcription, jobs, opérations IA,
+Digest, Topics, Questions, Quiz, revue, export et diagnostic. Les entrées
+sérialisables sont strictes et utilisent des énumérations pour les décisions
+métier.
+
+`nemo_app::run_with_events` adapte les callbacks `ExecutionProgress` vers un flux
+`OperationEvent` indépendant du terminal. Les erreurs internes `AppError` peuvent être
+converties en `ApplicationFailure` avec un code stable et un message générique ; les
+messages détaillés restent disponibles à l'adaptateur natif et ne sont pas recopiés dans
+les événements destinés aux interfaces. Les réponses d'interaction sont désérialisables
+et `InteractionRequest::accepts_action` vérifie l'identifiant, le type et les choix permis.
+
+## Opérations applicatives
+
+- `nemo-core::application` porte les résultats applicatifs structurés, suggestions de commandes, événements d'opération et actions utilisateur typées.
+- `nemo-app::ai_operations` conserve les opérations IA, réponses brutes, tentatives, résultats intermédiaires, corrections et erreurs sous `operations/<operation-id>/`.
+- `nemo ai list|show|retry|repair` utilise l'API commune de reprise locale ; ces commandes ne rappellent pas automatiquement le fournisseur si une réponse locale peut être reparsée ou revalidée.
+- `nemo-app::resource_lifecycle` fournit une détection déterministe des doublons exacts normalisés et des similarités par jetons. Elle signale les ressemblances sans supprimer les formulations existantes.
+- La suite de tests CLI est isolée dans `crates/nemo-cli/src/tests.rs` et la découverte dans `crates/nemo-cli/src/discovery.rs`. Les suites volumineuses de `nemo-app` sont isolées des implémentations dans `src/service/tests.rs` et `src/service/digest_context_tests.rs`.
+
+
+## Cycle de vie des opérations IA
+
+Le manifeste d'opération IA utilise le schéma v3. La migration à la lecture préserve les
+manifestes v1/v2 et transforme leur dernier résultat parsé/validé en première évaluation
+historique. Les anciens pointeurs racine `parsed_result_path` et `validated_result_path`
+restent maintenus pour les consommateurs existants.
+
+Une `AiOperationAttempt` représente exclusivement un appel fournisseur. Chaque tentative
+conserve sa réponse brute JSON et ses artefacts intermédiaires immuables dans
+`operations/<operation-id>/attempt-<n>/`. Digest One-Shot, Digest Map/Reduce, Topics/Suggestions
+et Questions enregistrent la requête structurée exacte dans cet espace, sans y inclure les
+secrets de transport.
+
+Une `AiOperationEvaluation` représente une passe locale de parsing et de validation. Plusieurs
+évaluations peuvent donc réutiliser la même tentative fournisseur sans écraser les anciens
+résultats. Chaque passe possède ses propres fichiers `parsed-result.json` et
+`validated-result.json`, ainsi que son état de fin et son éventuel rapport d'échec. Les
+corrections utilisateur sont conservées sous forme de fichiers versionnés et exposées dans
+l'inspection de l'opération.
+
+`prepare_local_retry` normalise les états interrompus et refuse une reprise sans réponse brute,
+résultat parsé ou correction exploitable. Il ne crée jamais de tentative fournisseur. Il
+récupère également une réponse brute durable écrite avant la mise à jour du manifeste, en
+privilégiant la réponse de la dernière tentative. Les reprises de Digest, Topics et Questions
+vérifient le modèle, la version de prompt, le prompt système et le schéma persistés avant toute
+revalidation locale ; une incompatibilité bloque la reprise plutôt que de réinterpréter un
+résultat avec un contrat différent.
+
+## Organisation interne de `nemo-app`
+
+Les opérations de `NemoApp` sont réparties par responsabilité dans `crates/nemo-app/src/service/` :
+- `lifecycle` : ouverture/initialisation du vault et sauvegardes ;
+- `academic`, `sessions`, `topics`, `questions`, `quiz` : cas d'utilisation académiques ;
+- `ingest`, `materials`, `audio_capture`, `audio`, `processing` : ingestion et traitements locaux ;
+- `digest_context`, `digest_generation`, `digest_resume`, `digest_review`, `digest_artifacts` : étapes du cycle de vie Digest ;
+- `ai` : façade applicative des opérations IA persistantes ;
+- `diagnostics`, `resolvers` : diagnostics et résolution des références.
+
+`service/mod.rs` conserve la composition de `NemoApp`, les types de résultats partagés et les fonctions transversales. Les sous-modules étendent le même type `NemoApp` ; cette séparation est organisationnelle et ne doit pas créer de chemins métier concurrents. Les méthodes publiques restent accessibles par l'API `nemo_app` existante.
+
+La séparation des sous-modules vise à rendre les changements localisés et révisables.
+Les types partagés restent près de leur composition ; leur extraction doit suivre
+les dépendances réelles et être accompagnée de tests.
+
+## Modèle métier et ingestion
+
+- `AcademicYear` : période, libellé, fuseau et activation explicite.
+- `Course` : matière durable dans une année ; le mot « cours » n'est jamais utilisé pour une occurrence.
+- `Session` : occurrence datée d'un cours.
+- `Material` : ressource indépendante des séances, caractérisée par une provenance (`source_kind`) et une modalité (`media_kind`) distinctes. Les ressources conservent leur SHA-256, leur taille et leurs liens many-to-many avec les séances.
+- IDs UUIDv7 : générés à la création ; les préfixes courts sont des références de confort, pas des clés principales.
+
+## SQLite
+
+Les migrations fondatrices et incrémentales couvrent les années, cours, séances, ressources, associations, jobs/runs, blocs extraits, thèmes, digests, preuves, questions, quiz et historique. Le moteur pur `nemo-quiz` reste indépendant de SQLite. Le port `QuizRepository` de `nemo-core` est implémenté par `nemo-store` : plans immuables, sessions, réponses liées à leur version UUID exacte et agrégats d'historique par question/thème. `nemo-app` orchestre ces cas d'usage et la CLI les expose notamment via `nemo questions`, `nemo quiz`, `nemo stats` et `nemo iter`.
+
+`SqliteStore::open` active les clés étrangères, WAL et `synchronous=NORMAL`, applique les migrations et expose des diagnostics d'intégrité et de disponibilité FTS5. `SearchRepository` conserve les documents canoniques dans `search_documents` ; les triggers maintiennent la projection FTS5 utilisée par `nemo find`.
+
+## Vault
+
+Les paramètres propres au vault sont stockés dans ses fichiers TOML versionnés. La base active se trouve dans `.nemo/state.sqlite3`, exclue de Git. La bibliothèque de fichiers s'organise sous `academic-years/<year>/courses/<course>/materials/<material-id>/`. Chaque ressource importée conserve `original.<ext>`, `metadata.json` versionné et un répertoire `extracted/` pour ses dérivations. Les chemins doivent être relatifs au vault et passer par les primitives de validation du crate `nemo-vault`. L'import vérifie la signature, copie vers un fichier temporaire puis renomme atomiquement, recalcule l'empreinte et n'enregistre la ressource qu'après validation du stockage.
+
+## Defaults applicatifs centralisés
+
+`config/defaults.json` est le fichier de référence versionné des valeurs par défaut de l'application. Il regroupe les choix par domaine (`app`, `cli`, `user_defaults`, `quiz`, `audio`, `transcription`, `document_extraction`, `web_quiz`, `processing`, `llm`, `pdf`) et utilise des sous-objets pour conserver une structure lisible. `schemas/defaults.schema.json` décrit son format ; `nemo-config` applique en plus les validations métier et les bornes avant toute exposition.
+
+Au lancement de la CLI, `nemo-config::initialize()` sélectionne et parse le fichier une seule fois, puis conserve une structure immuable dans un `OnceLock`. Tous les crates consommateurs obtiennent une référence à cette même instance avec `nemo_config::defaults()` ; aucun module n'ouvre ou ne reparcourt le JSON lors de chaque lecture. La résolution est : `NEMO_DEFAULTS_PATH` si défini, sinon `defaults.json` dans le répertoire de données propre à Nemo (résolu selon la plateforme), puis copie embarquée au build si le fichier externe est absent. Un fichier explicite invalide provoque un échec clair au démarrage plutôt qu'un fallback silencieux.
+
+`defaults.json` est la configuration des valeurs livrées par Nemo, pas le fichier des préférences personnelles. `nemo config defaults set` continue de gérer les surcharges utilisateur dans `defaults.toml` ; les options explicites de CLI priment sur ces surcharges. Les limites absolues et invariants de sécurité restent dans le code : un default ne peut pas lever un plafond de sécurité.
+
+Le crate `nemo-config` ne dépend pas du domaine et peut être utilisé à la frontière de l'application et par les crates d'infrastructure. `nemo-domain` reste indépendant de la configuration du produit.
+
+## Contrat multi-provider et capacités Digest
+
+Le registre `providers.toml` est la source de vérité des capacités et du comptage propres à chaque modèle. Chaque profil peut déclarer une fenêtre de contexte, une limite d'entrée distincte, une capacité de sortie, le mode de partage de la fenêtre, des pourcentages d'utilisation, un backend tokenizer et les coûts du format de requête. Les valeurs génériques des profils (runtime, tokenizer, comptage, budgets et retry) sont regroupées dans `config/defaults.json` et lues par `nemo-config` ; les profils historiques restent lisibles et reçoivent ces valeurs lors de leur désérialisation.
+
+`nemo-llm` expose le contrat provider, ses backends locaux de tokenisation, la comptabilisation canonique des requêtes structurées et le calcul des budgets sûrs. Les tokenizers fichier sont vérifiés par SHA-256 ; les estimateurs approximatifs conservent leur incertitude déclarée. Les planificateurs Map et Reduce ajustent les unités sur la requête complète et refusent les demandes qui dépassent les limites sûres. Les commandes `digest plan`, `digest estimate`, `digest runs show --budget` et `digest usage` rendent les décisions et usages persistés inspectables. Voir [Fournisseurs IA](./llm-providers.md).
+
+## Décisions non figées
+
+Le débruitage dédié, les embeddings et la gestion académique (devoirs, notes et échéances) ne font pas partie des fonctions livrées. Les fonctionnalités présentes doivent encore être validées sur des environnements réels : qualité ASR, capture microphone, diversité des PDF, rendu Typst, transfert depuis téléphone, coffre système et restauration déplacée. Les versions, licences, features et coûts des intégrations ajoutées doivent être vérifiés avant chaque release ; les performances ne sont jamais extrapolées à partir d'une autre machine.
+
+
+## Recherche documentaire
+
+`nemo-core` expose le port `SearchRepository`. `nemo-store` conserve les documents
+canoniques dans `search_documents` et synchronise leur projection FTS5 à l'aide de
+triggers installés par la migration v2. `nemo-app` orchestre l'indexation locale des
+ressources importées et la recherche ; `nemo-cli` expose `find` et `index rebuild`.
+
+Les contenus texte UTF-8 jusqu'à 2 Mio sont indexés depuis la copie immuable du vault.
+Les transcriptions sont indexées sous une cible `transcript` identifiée par le run ; le titre
+et la provenance restent cherchables lorsque le corps dépasse la limite FTS5. Les autres
+médias ne sont indexés en contenu qu'après leur extraction/transcription. Aucun appel réseau
+ou IA n'est effectué.
+
+## Audio et capture
+
+`nemo-core` définit des contrats indépendants du fournisseur (`AudioEngine`, inspection,
+options et résultat de normalisation). Le nouveau crate `nemo-media` implémente ces contrats
+avec FFprobe pour lire les métadonnées et FFmpeg pour produire une dérivation WAV PCM signé
+16 kHz mono. Les appels utilisent `std::process::Command` avec des arguments séparés (aucun
+shell), des délais, une capture de stderr bornée et une validation de la sortie par FFprobe.
+
+`nemo-app` compose l'adaptateur FFmpeg, vérifie l'empreinte SHA-256 de
+l'original, puis trace la normalisation comme un job et un run immuable. Chaque
+tentative possède son propre dossier `derived/audio/run-<id>/` ; l'original
+n'est jamais utilisé comme destination.
+
+La capture utilise le port `AudioCaptureEngine` et l'adaptateur CPAL.
+`nemo audio devices` énumère les entrées ; un callback convertit les formats
+pris en charge vers PCM16 et pousse les frames dans une file SPSC bornée. Un
+thread writer écrit le WAV et synchronise périodiquement le fichier partiel.
+L'orchestration crée les jobs/runs, le manifeste et les commandes
+`nemo ingest record`/`nemo ingest recover` ; une capture prête peut être importée dans
+le vault. La capture dépend des périphériques et pilotes audio présents sur
+l'hôte.
+
+## Transcription locale
+
+`nemo-core` définit `TranscriptionEngine`, `TranscriptionOptions`, `TranscriptionOutput` et `TranscriptionSegment`. `nemo-asr` fournit `WhisperCliEngine` : il valide les entrées/sorties, passe des arguments séparés à `whisper-cli` (aucun shell), applique un timeout, borne la capture stdout/stderr et parse le JSON généré. Le contrat ASR reste indépendant du schéma JSON upstream.
+
+`nemo-app` compose les ports audio et ASR. `transcribe_audio` crée d'abord une dérivation WAV auditable (job/run de normalisation), puis un job/run ASR distinct. Il conserve le JSON brut et un transcript canonique versionné, les timestamps en millisecondes, la langue détectée, la version du moteur, l'identité et les empreintes du modèle et des sources. Les empreintes du modèle et du WAV sont revérifiées après l'exécution. Le transcript ne remplace ni ne modifie la ressource originale. Le texte des segments est indexé sous `transcript:<run-id>` dans FTS5 afin que `nemo find` puisse le retrouver ; le texte de très grande taille n'est pas copié intégralement dans l'index.
+
+Les options de transcription peuvent inclure un contexte initial et un lexique
+technique bornés ; les options effectives sont conservées avec l'artefact.
+FFmpeg et Whisper publient leur progression native, tandis que les étapes sans
+pourcentage mesurable émettent des événements d'activité. `nemo transcript
+edit` produit une révision approuvée, immuable et chaînée ; le transcript brut
+et les runs antérieurs sont préservés. Le build de whisper.cpp et le
+téléchargement des modèles restent des opérations explicites, hors de Cargo ;
+la version upstream est épinglée dans le script d'installation correspondant.
+
+
+## Présentation commune et événements d'opération
+
+Le helper de sortie générique de la CLI sérialise d'abord le résultat applicatif, enrichit
+les objets d'une référence courte lorsque leur identifiant le permet, puis construit un
+`nemo_core::PresentationModel`. `emit_presentation` délègue au `PrettyRenderer` en mode
+terminal et au `JsonRenderer` en mode automatisation. Le JSON expose directement l'enveloppe
+structurée du modèle (`title`, `badge`, `sections` et `data` facultatif) ; aucun payload de
+compatibilité parallèle n'est conservé. Les tableaux, listes, arbres, panneaux et groupes
+clé-valeur restent des modèles sémantiques ; les renderers ne portent aucune règle métier.
+
+Les opérations longues CLI raccordées publient `Started`, `Progress`, puis `Completed` ou
+`Error` avec un identifiant UUIDv7 et, lorsqu'il est connu, un identifiant de run. La
+progression est masquée via `nemo_core::redact_secrets` avant log et diffusion. L'adaptateur
+local peut conserver l'erreur native pour un diagnostic opérateur ; le contrat événementiel
+n'expose que l'échec normalisé. Les événements sont synchrones et destinés aux adaptateurs locaux ; ils ne
+constituent pas un transport générique asynchrone ou persistant. Le serveur
+web actuellement livré suit ses propres flux HTTP.
+
+Les entrées typées de `nemo-app` couvrent désormais les parcours académiques, documents,
+recherche, audio/transcription, jobs, opérations IA, Digest, Topics, Questions, Quiz,
+revues, export et diagnostic. Les méthodes historiques restent volontairement disponibles
+et sont appelées par les façades ; les adaptateurs ne doivent plus les utiliser directement
+lorsqu'un cas d'usage typé existe. Les accès au vault ou aux handles d'exécution locaux
+(restauration, ouverture d'un fichier, contrôle d'une capture active) restent des
+responsabilités d'adaptateur/infra et doivent être isolés avant d'être exposés à une GUI.
+
+
+## Contrats typés de sauvegarde et continuité de présentation
+
+Les parcours de sauvegarde exposent désormais des entrées applicatives strictes pour le
+catalogue, la création, la vérification par référence/chemin et la prévalidation ou restauration.
+Les commandes CLI appellent ces façades au lieu des méthodes historiques. La restauration
+reste un cas d'usage statique parce qu'elle cible un vault de destination qui n'est pas encore
+ouvert ; ses validations de chemin et d'intégrité restent dans le moteur de sauvegarde.
+
+Le chemin d'export Typst utilise le même cas d'usage de construction du document que l'export
+PDF. Les commandes de sauvegarde et de restauration publient des événements d'opération de
+début et de fin ; les opérations qui exposent déjà un callback continuent de publier leur
+progression réelle, sans inventer de pourcentage lorsqu'il n'est pas disponible.
+
+## Journalisation CLI
+
+Le binaire CLI installe deux couches `tracing` indépendantes. La couche fichier écrit
+les événements INFO par défaut dans `.nemo/logs/` du vault actif (ou dans le dossier
+de données utilisateur avant l'initialisation d'un vault). Les journaux sont quotidiens,
+découpés par segments de 10 Mio et conservés 14 jours. La couche terminale affiche
+WARN/ERROR par défaut ; `--info` active INFO et `--debug` active DEBUG. `RUST_LOG`
+reste disponible pour les filtres avancés. La progression NDJSON demeure sur `stderr`
+et les résultats `--json` sur `stdout`.
+
+## Renderers communs pour les vues métier spécialisées
+
+Les vues de détail de Digest et des comparaisons de runs, les sessions et statistiques
+Quiz, les détails et versions de Questions, les itérations de revue, les listes de documents,
+le catalogue PDF et le catalogue des builds construisent désormais des `PresentationModel`.
+Elles délèguent ainsi leur affichage Pretty/JSON aux mêmes renderers que les sorties génériques.
+Le JSON suit exclusivement l'enveloppe `PresentationModel` ; le payload historique et les
+rendus JSON particuliers ont été supprimés. Les entrées interactives (prompts, réponses de
+quiz, choix d'itération et menus de périphériques) restent dans l'adaptateur CLI, mais leur
+texte visible est rendu par `cli::output` avant la lecture utilisateur.
+
+Toutes les autres sorties textuelles, y compris les erreurs Clap, les sorties d'outils
+externes capturées et les vues de progression, passent par `cli::output`. Les macros Rust
+natives d'écriture terminal sont interdites et vérifiées par `scripts/check-cli-renderer.sh`.
+Les seuls accès explicites à stdout/stderr sont confinés à l'implémentation du renderer,
+aux adaptateurs qui lui transmettent un handle, aux tests de capacité TTY et au canal
+`tracing` réservé aux journaux techniques explicitement demandés. Les macros `nemo_*`
+sont de simples façades vers `cli::output` : elles ne possèdent aucun formatage métier.
+Les caractères de contrôle du curseur ne servent qu'au remplacement d'une ligne transitoire.
+Le crate `nemo-web` ne possède aucun affichage terminal : il remet les informations de
+démarrage aux callbacks de l'adaptateur CLI, qui les transforme en `PresentationModel`.
+
+## Corrélation des opérations et journalisation applicative
+
+`ExecutionProgress` peut transporter les identifiants `operation_id`, `ai_operation_id` et
+`run_id`. Le runner enrichit progressivement le même `OperationEvent` dès que les identifiants
+persistants sont connus ; les événements `Progress`, `Completed` et `Error` gardent ainsi la
+corrélation complète même lorsqu'un ProcessingRun ou une opération IA est créé après le début
+du cas d'utilisation. Les identifiants absents sont omis du JSON plutôt que sérialisés comme
+`null`. La CLI conserve ces métadonnées dans les événements NDJSON de progression sur `stderr`.
+
+Le démarrage d'un `ProcessingRun`, ses changements d'état, ses reprises, ses interruptions et
+son annulation émettent des événements `tracing` structurés avec les identifiants du job et du
+run. La création d'une opération IA enregistre son identifiant dans le span courant. Les
+adaptateurs LLM ajoutent des spans de requête, de fallback et de retry, avec les identifiants
+fournisseur/profil/modèle, les compteurs de jetons disponibles, la durée et les codes d'échec
+stables. Les prompts, corps bruts, corrections, valeurs de secrets et messages de transport ne
+sont pas journalisés. Les tailles de réponses peuvent être enregistrées, jamais leur contenu.
+
+Les générations Topics et Questions utilisent leur callback de progression lorsqu'elles sont
+appelées via leur cas d'utilisation typé ; elles publient l'identifiant d'opération IA et leur
+identifiant de run avant l'appel fournisseur. Les API historiques restent compatibles et
+utilisent un callback silencieux lorsqu'aucun adaptateur de progression n'est fourni.
+
+La journalisation fichier rotative reste indépendante des sorties métier : INFO est écrit dans
+le fichier par défaut, le terminal n'affiche que WARN/ERROR sauf activation explicite, et le
+mode JSON réserve `stdout` au résultat et `stderr` à la progression NDJSON. La corrélation
+ajoutée n'autorise donc aucun log technique à être écrit dans les payloads JSON métier.
+
+Depuis le 27 novembre 2026, les 120 entrées de cas d'utilisation publiques de `NemoApp`
+(y compris la variante avec progression) sont instrumentées par un span portant un nom
+d'opération stable et `skip_all`, ce qui interdit l'enregistrement
+automatique de leurs arguments. Le runner utilise l'`operation_id` comme `correlation_id`
+transversal et ajoute les identifiants de run et d'opération IA lorsqu'ils sont créés.
+
+Le helper `nemo_core::redact_secrets` couvre aussi les champs d'authentification, mots de
+passe, clés API et tokens dans les formats d'en-tête, d'affectation et JSON. Il doit être
+appelé explicitement pour les messages libres ; il ne constitue pas un filtre implicite des
+champs `tracing`. `scripts/check-observability.sh` vérifie que chaque cas d'utilisation
+reste instrumenté avec `skip_all`. Les points d'entrée du serveur Web, la réception d'upload
+et les handlers quiz possèdent également des spans `skip_all`. Le subscriber reste la
+responsabilité de l'hôte : la CLI l'initialise, tandis que les intégrateurs de `nemo-web`
+configurent leur propre subscriber.

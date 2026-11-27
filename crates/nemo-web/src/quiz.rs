@@ -16,16 +16,19 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
-use nemo_app::{
-    AnswerQuizInput, FinishQuizInput, NemoApp, QuizSessionState, ShowQuizSessionInput,
-};
+use nemo_app::{AnswerQuizInput, FinishQuizInput, NemoApp, QuizSessionState, ShowQuizSessionInput};
 use nemo_domain::{QuestionType, QuizSessionId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::{net::TcpListener, sync::{Mutex, watch}};
+use tokio::{
+    net::TcpListener,
+    sync::{Mutex, watch},
+};
 use uuid::Uuid;
 
-use crate::shared::{asset_response, constant_time_eq, detect_lan_ipv4, render_qr, wait_for_shutdown};
+use crate::shared::{
+    asset_response, constant_time_eq, detect_lan_ipv4, render_qr, wait_for_shutdown,
+};
 
 pub(super) const MAX_ANSWER_BODY_BYTES: usize = 8 * 1024;
 
@@ -54,7 +57,6 @@ impl WebQuizOptions {
         Ok(Duration::from_secs(self.ttl_minutes.saturating_mul(60)))
     }
 }
-
 
 /// Informations de démarrage du serveur destinées à l'adaptateur hôte.
 /// `nemo-web` ne formate ni n'écrit directement dans un terminal.
@@ -138,9 +140,8 @@ impl BoundWebQuizServer {
         let app_for_lookup = Arc::clone(&app);
         let reference = session_reference.to_owned();
         let details = tokio::task::spawn_blocking(move || {
-            app_for_lookup.show_quiz_session_use_case(&ShowQuizSessionInput {
-                session_reference: reference,
-            })
+            app_for_lookup
+                .show_quiz_session_use_case(&ShowQuizSessionInput { session_reference: reference })
         })
         .await
         .map_err(|error| WebQuizError::Runtime(error.to_string()))?
@@ -440,13 +441,13 @@ pub(super) async fn submit_answer(
     }))
 }
 
-pub(super) async fn load_session_details(state: &WebState) -> Result<nemo_app::QuizSessionDetails, ApiError> {
+pub(super) async fn load_session_details(
+    state: &WebState,
+) -> Result<nemo_app::QuizSessionDetails, ApiError> {
     let app = Arc::clone(&state.app);
     let reference = state.session_id.to_string();
     tokio::task::spawn_blocking(move || {
-        app.show_quiz_session_use_case(&ShowQuizSessionInput {
-            session_reference: reference,
-        })
+        app.show_quiz_session_use_case(&ShowQuizSessionInput { session_reference: reference })
     })
     .await
     .map_err(|_| ApiError::internal())?

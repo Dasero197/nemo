@@ -27,12 +27,9 @@ fn backup_space_estimate_accounts_for_file_overhead_and_safety_margin() {
 }
 
 #[test]
-fn full_backup_contains_sqlite_and_all_vault_resources()
--> Result<(), Box<dyn std::error::Error>> {
+fn full_backup_contains_sqlite_and_all_vault_resources() -> Result<(), Box<dyn std::error::Error>> {
     let (_directory, vault, store) = fixture()?;
-    fs::create_dir_all(
-        vault.root().join("academic-years/2026-2027/courses/course/materials/one"),
-    )?;
+    fs::create_dir_all(vault.root().join("academic-years/2026-2027/courses/course/materials/one"))?;
     fs::write(
         vault.root().join("academic-years/2026-2027/courses/course/materials/one/original.pdf"),
         b"PDF source",
@@ -87,15 +84,12 @@ fn exclude_media_keeps_text_and_omits_originals_and_audio_derivations()
     );
     assert!(
         !payload
-            .join(
-                "academic-years/year/courses/course/materials/one/derived/audio/normalized.wav"
-            )
+            .join("academic-years/year/courses/course/materials/one/derived/audio/normalized.wav")
             .exists()
     );
     assert_eq!(
         fs::read(
-            payload
-                .join("academic-years/year/courses/course/materials/one/extracted/content.md")
+            payload.join("academic-years/year/courses/course/materials/one/extracted/content.md")
         )?,
         b"Texte extrait"
     );
@@ -107,11 +101,10 @@ fn exclude_media_keeps_text_and_omits_originals_and_audio_derivations()
 }
 
 #[test]
-fn backup_refuses_active_jobs_before_creating_a_snapshot()
--> Result<(), Box<dyn std::error::Error>> {
+fn backup_refuses_active_jobs_before_creating_a_snapshot() -> Result<(), Box<dyn std::error::Error>>
+{
     let (_directory, vault, store) = fixture()?;
-    let error =
-        create_backup(&vault, &store, BackupOptions::default(), &["job-123".to_owned()]);
+    let error = create_backup(&vault, &store, BackupOptions::default(), &["job-123".to_owned()]);
     assert!(matches!(error, Err(BackupError::ActiveJobs(_))));
     assert!(!vault.root().join(".nemo/backups").exists());
     Ok(())
@@ -132,8 +125,7 @@ fn backup_refuses_partial_files_and_cleans_the_incomplete_snapshot()
 }
 
 #[test]
-fn verification_detects_tampering_and_unlisted_files() -> Result<(), Box<dyn std::error::Error>>
-{
+fn verification_detects_tampering_and_unlisted_files() -> Result<(), Box<dyn std::error::Error>> {
     let (_directory, vault, store) = fixture()?;
     fs::write(vault.root().join("notes.md"), b"Notes originales")?;
     let summary = create_backup(&vault, &store, BackupOptions::default(), &[])?;
@@ -220,8 +212,7 @@ fn backup_catalogue_lists_manifests_without_claiming_payload_integrity()
 }
 
 #[test]
-fn backup_catalogue_keeps_invalid_manifests_visible() -> Result<(), Box<dyn std::error::Error>>
-{
+fn backup_catalogue_keeps_invalid_manifests_visible() -> Result<(), Box<dyn std::error::Error>> {
     use super::{BackupManifestStatus, list_backups};
 
     let (_directory, vault, store) = fixture()?;
@@ -303,8 +294,8 @@ fn backup_catalogue_sorts_snapshots_by_manifest_date_descending()
 }
 
 #[test]
-fn backup_catalogue_returns_empty_when_no_snapshot_exists()
--> Result<(), Box<dyn std::error::Error>> {
+fn backup_catalogue_returns_empty_when_no_snapshot_exists() -> Result<(), Box<dyn std::error::Error>>
+{
     use super::list_backups;
 
     let (_directory, vault, _store) = fixture()?;
@@ -366,12 +357,7 @@ fn restore_copies_vault_migrates_sqlite_and_rebuilds_fts_index()
     use nemo_vault::Vault as RestoredVault;
 
     let (directory, vault, store) = fixture()?;
-    store.index_document(
-        "note",
-        "note-restore-1",
-        "Titre restauré",
-        "terme restaurationunique",
-    )?;
+    store.index_document("note", "note-restore-1", "Titre restauré", "terme restaurationunique")?;
     fs::create_dir_all(vault.root().join("academic-years/2026-2027/courses/course"))?;
     fs::write(
         vault.root().join("academic-years/2026-2027/courses/course/notes.md"),
@@ -477,8 +463,7 @@ fn restore_rejects_sqlite_payload_that_is_hash_consistent_but_not_a_database()
 }
 
 #[test]
-fn restore_rejects_manifest_vault_identity_mismatch() -> Result<(), Box<dyn std::error::Error>>
-{
+fn restore_rejects_manifest_vault_identity_mismatch() -> Result<(), Box<dyn std::error::Error>> {
     use super::{BackupError, restore_backup};
 
     let (directory, vault, store) = fixture()?;
@@ -515,8 +500,8 @@ fn restore_rejects_a_missing_destination_parent_without_creating_it()
 }
 
 #[test]
-fn restore_rejects_destination_inside_the_source_snapshot()
--> Result<(), Box<dyn std::error::Error>> {
+fn restore_rejects_destination_inside_the_source_snapshot() -> Result<(), Box<dyn std::error::Error>>
+{
     use super::{BackupError, restore_backup};
 
     let (_directory, vault, store) = fixture()?;
@@ -577,8 +562,7 @@ fn restore_refuses_symlink_in_snapshot_payload() -> Result<(), Box<dyn std::erro
 
 #[cfg(unix)]
 #[test]
-fn backup_reference_never_follows_a_symlinked_snapshot()
--> Result<(), Box<dyn std::error::Error>> {
+fn backup_reference_never_follows_a_symlinked_snapshot() -> Result<(), Box<dyn std::error::Error>> {
     use super::{BackupError, resolve_backup_reference};
     use std::os::unix::fs::symlink;
 
@@ -606,9 +590,7 @@ fn backup_use_cases_keep_listing_creation_verification_and_restore_consistent()
     let initial = app.list_backups_use_case(&crate::ListBackupsInput {})?;
     assert!(initial.data.is_empty());
 
-    let created = app.create_backup_use_case(&crate::CreateBackupInput {
-        exclude_media: false,
-    })?;
+    let created = app.create_backup_use_case(&crate::CreateBackupInput { exclude_media: false })?;
     let listed = app.list_backups_use_case(&crate::ListBackupsInput {})?;
     assert_eq!(listed.data.len(), 1);
     assert_eq!(listed.data[0].backup_id, created.data.backup_id);

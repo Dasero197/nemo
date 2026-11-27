@@ -1,0 +1,209 @@
+//! Dispatch des commandes academic de Nemo.
+use super::*;
+
+pub(super) fn dispatch(
+    app: &NemoApp,
+    cli: &DispatchOptions,
+    command: Command,
+) -> Result<Option<Command>> {
+    match command {
+        Command::Year { command } => {
+            match command {
+                YearCommand::New { label, start, end, timezone } => {
+                    let year = app
+                        .create_year_use_case(&CreateYearInput {
+                            label,
+                            start_date: start,
+                            end_date: end,
+                            timezone,
+                        })?
+                        .data;
+                    app.use_year_use_case(&UseYearInput { year_reference: year.id.to_string() })?;
+                    emit(cli.json, &year)?;
+                }
+                YearCommand::List => {
+                    let result = app.list_years_use_case(&ListYearsInput {})?;
+                    emit(cli.json, &result.data)?;
+                }
+                YearCommand::Use { reference } => emit(
+                    cli.json,
+                    &app.use_year_use_case(&UseYearInput { year_reference: reference })?.data,
+                )?,
+                YearCommand::Show { reference } => emit(
+                    cli.json,
+                    &app.show_year_use_case(&ShowYearInput { year_reference: reference })?.data,
+                )?,
+                YearCommand::Rename { reference, label } => emit(
+                    cli.json,
+                    &app.rename_year_use_case(&RenameYearInput {
+                        year_reference: reference,
+                        label,
+                    })?
+                    .data,
+                )?,
+                YearCommand::Archive { reference } => emit(
+                    cli.json,
+                    &app.archive_year_use_case(&ArchiveYearInput { year_reference: reference })?
+                        .data,
+                )?,
+            };
+            Ok(None)
+        }
+        Command::Course { command } => {
+            match command {
+                CourseCommand::New { name, year } => {
+                    let course = app
+                        .create_course_use_case(&CreateCourseInput { name, year_reference: year })?
+                        .data;
+                    app.use_reference_use_case(&UseReferenceInput {
+                        reference: course.id.to_string(),
+                    })?;
+                    emit(cli.json, &course)?;
+                }
+                CourseCommand::List { year } => {
+                    let input = ListCoursesInput { year_reference: year };
+                    let result = app.list_courses_use_case(&input)?;
+                    // Le contrat applicatif est partagé ; la CLI conserve son format historique.
+                    emit(cli.json, &result.data)?;
+                }
+                CourseCommand::Show { reference } => emit(
+                    cli.json,
+                    &app.show_course_details_use_case(&ShowCourseDetailsInput {
+                        course_reference: reference,
+                    })?
+                    .data,
+                )?,
+                CourseCommand::Rename { reference, name } => emit(
+                    cli.json,
+                    &app.rename_course_use_case(&RenameCourseInput {
+                        course_reference: reference,
+                        name,
+                    })?
+                    .data,
+                )?,
+                CourseCommand::Archive { reference } => emit(
+                    cli.json,
+                    &app.archive_course_use_case(&ArchiveCourseInput {
+                        course_reference: reference,
+                    })?
+                    .data,
+                )?,
+            };
+            Ok(None)
+        }
+        Command::Session { command } => {
+            match command {
+                SessionCommand::New { course, date, title } => {
+                    let session = app
+                        .create_session_use_case(&CreateSessionInput {
+                            course_reference: course,
+                            date,
+                            title,
+                        })?
+                        .data;
+                    app.use_reference_use_case(&UseReferenceInput {
+                        reference: session.id.to_string(),
+                    })?;
+                    emit(cli.json, &session)?;
+                }
+                SessionCommand::List { course } => {
+                    let input = ListSessionsInput { course_reference: course };
+                    let result = app.list_sessions_use_case(&input)?;
+                    emit(cli.json, &result.data)?;
+                }
+                SessionCommand::Show { reference } => {
+                    let session = app
+                        .show_session_use_case(&ShowSessionInput { session_reference: reference })?
+                        .data;
+                    emit(cli.json, &session)?
+                }
+                SessionCommand::Rename { reference, title } => emit(
+                    cli.json,
+                    &app.rename_session_use_case(&RenameSessionInput {
+                        session_reference: reference,
+                        title,
+                    })?
+                    .data,
+                )?,
+                SessionCommand::Archive { reference } => emit(
+                    cli.json,
+                    &app.archive_session_use_case(&ArchiveSessionInput {
+                        session_reference: reference,
+                    })?
+                    .data,
+                )?,
+            };
+            Ok(None)
+        }
+        Command::Context { command } => {
+            match command {
+                ContextCommand::Clear => {
+                    app.clear_current_context_use_case(&ClearCurrentContextInput {})?;
+                    emit(
+                        cli.json,
+                        &serde_json::json!({
+                            "status":"cleared",
+                            "history_preserved": true,
+                            "context":app.current_context_use_case(&CurrentContextInput {})?.data,
+                        }),
+                    )?;
+                }
+                ContextCommand::Set(set) => {
+                    if set.year.is_none() && set.course.is_none() && set.session.is_none() {
+                        bail!("nemo context set exige au moins --year, --course ou --session");
+                    }
+                    if let Some(reference) = set.year.as_deref() {
+                        app.use_year_use_case(&UseYearInput {
+                            year_reference: reference.to_owned(),
+                        })?;
+                    }
+                    if let Some(reference) = set.course.as_deref() {
+                        app.use_reference_use_case(&UseReferenceInput {
+                            reference: reference.to_owned(),
+                        })?;
+                    }
+                    if let Some(reference) = set.session.as_deref() {
+                        app.use_reference_use_case(&UseReferenceInput {
+                            reference: reference.to_owned(),
+                        })?;
+                    }
+                    emit(
+                        cli.json,
+                        &serde_json::json!({
+                            "status":"selected",
+                            "context":app.current_context_use_case(&CurrentContextInput {})?.data,
+                        }),
+                    )?;
+                }
+                ContextCommand::Use { reference } => {
+                    let selected =
+                        app.use_reference_use_case(&UseReferenceInput { reference })?.data;
+                    let result = match selected {
+                        SelectedReference::Course(id) => {
+                            serde_json::json!({"type":"course", "id":id})
+                        }
+                        SelectedReference::Session(id) => {
+                            serde_json::json!({"type":"session", "id":id})
+                        }
+                    };
+                    emit(cli.json, &result)?;
+                }
+                ContextCommand::Show(args) => {
+                    let today = app.today_use_case(&TodayInput {})?.data;
+                    let course = args
+                        .course
+                        .map(|reference| {
+                            app.show_course_use_case(&ShowCourseInput {
+                                course_reference: reference,
+                            })
+                            .map(|res| res.data)
+                        })
+                        .transpose()?;
+                    emit_context_show(cli.json, &today, course.as_ref())?;
+                }
+            };
+            Ok(None)
+        }
+        other => Ok(Some(other)),
+    }
+}

@@ -1,3054 +1,2892 @@
 use super::*;
 
-    use clap::Parser;
-    use nemo_app::{QuestionEvidence, QuestionOption, QuestionType};
-    use nemo_domain::{MaterialId, TopicId};
-    use nemo_llm::{ProviderRegistry, ProviderTokenizerBackend};
-    use std::ffi::OsString;
+use clap::Parser;
+use nemo_app::{QuestionEvidence, QuestionOption, QuestionType};
+use nemo_domain::{MaterialId, TopicId};
+use nemo_llm::{ProviderRegistry, ProviderTokenizerBackend};
+use std::ffi::OsString;
 
-    use super::{
-        Cli, PdfBuildCatalogRecord, PdfTheme, ProviderKind, ProviderProfile, build_file_exists,
-        format_provider_tokens, list_pdf_builds, provider_summary_presentation,
+use super::{
+    Cli, PdfBuildCatalogRecord, PdfTheme, ProviderKind, ProviderProfile, build_file_exists,
+    format_provider_tokens, list_pdf_builds, provider_summary_presentation,
+};
+
+#[test]
+fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::Error>> {
+    let set = Cli::try_parse_from([
+        "nemo",
+        "context",
+        "set",
+        "--year",
+        "2026",
+        "--course",
+        "analyse",
+        "--session",
+        "cours-1",
+    ])?;
+    assert!(matches!(
+        set.command,
+        super::Command::Context { command: super::ContextCommand::Set(_) }
+    ));
+
+    let clear = Cli::try_parse_from(["nemo", "context", "clear"])?;
+    assert!(matches!(
+        clear.command,
+        super::Command::Context { command: super::ContextCommand::Clear }
+    ));
+    let use_reference = Cli::try_parse_from(["nemo", "context", "use", "course-ref"])?;
+    assert!(matches!(
+        use_reference.command,
+        super::Command::Context { command: super::ContextCommand::Use { .. } }
+    ));
+
+    let rename = Cli::try_parse_from(["nemo", "year", "rename", "2026", "2026-2027"])?;
+    assert!(matches!(rename.command, super::Command::Year { .. }));
+
+    let archive = Cli::try_parse_from(["nemo", "year", "archive", "2026"])?;
+    assert!(matches!(archive.command, super::Command::Year { .. }));
+
+    let audio_list = Cli::try_parse_from(["nemo", "audio", "list", "--session", "cours-1"])?;
+    assert!(matches!(audio_list.command, super::Command::Audio { .. }));
+
+    let audio_show =
+        Cli::try_parse_from(["nemo", "audio", "show", "audio-1", "--course", "analyse"])?;
+    assert!(matches!(audio_show.command, super::Command::Audio { .. }));
+
+    let ai_show = Cli::try_parse_from(["nemo", "ai", "show", "operation-1"])?;
+    assert!(matches!(ai_show.command, super::Command::Ai { .. }));
+    let ai_retry = Cli::try_parse_from(["nemo", "ai", "retry", "operation-1"])?;
+    assert!(matches!(ai_retry.command, super::Command::Ai { .. }));
+    Ok(())
+}
+
+#[test]
+fn discover_tree_exposes_commands_arguments_and_subcommands() {
+    let discovery = super::discover_cli_tree(None);
+    assert_eq!(discovery["name"], "nemo");
+    assert!(discovery["subcommands"].as_array().is_some_and(|items| {
+        items.iter().any(|item| item["name"] == "year")
+            && items.iter().any(|item| item["name"] == "audio")
+            && items.iter().any(|item| item["name"] == "discover")
+    }));
+}
+
+#[test]
+fn discovery_uses_one_structured_model_for_pretty_and_json() -> Result<()> {
+    let discovery = super::discover_cli_tree(Some("audio"));
+    let model = super::discovery_presentation_model(&discovery);
+    assert_eq!(model.data(), Some(&discovery));
+
+    let pretty =
+        nemo_core::PresentationRenderer::render(&nemo_core::PrettyRenderer::new(false), &model)?;
+    assert!(pretty.contains("Découverte de la CLI Nemo"));
+    assert!(pretty.contains("audio"));
+    assert!(pretty.contains("Commandes"));
+
+    let json =
+        nemo_core::PresentationRenderer::render(&nemo_core::JsonRenderer::new(false), &model)?;
+    let payload: serde_json::Value = serde_json::from_str(&json)?;
+    assert_eq!(payload["data"]["name"], "audio");
+    assert!(
+        payload["sections"]
+            .as_array()
+            .is_some_and(|sections| { sections.iter().any(|section| section["kind"] == "tree") })
+    );
+    Ok(())
+}
+
+#[test]
+fn discovery_resolves_nested_command_paths_with_multiple_separators() {
+    let dotted = super::discover_cli_tree(Some("digest.runs.list"));
+    assert_eq!(dotted["name"], "list");
+    assert!(dotted["error"].is_null());
+
+    let spaced = super::discover_cli_tree(Some("nemo digest runs list"));
+    assert_eq!(spaced["name"], "list");
+    assert!(spaced["error"].is_null());
+
+    let invalid = super::discover_cli_tree(Some("digest.runs.inconnue"));
+    assert!(invalid["error"].as_str().is_some());
+    assert!(
+        invalid["available_subcommands"]
+            .as_array()
+            .is_some_and(|items| { items.iter().any(|item| item.as_str() == Some("list")) })
+    );
+}
+
+#[test]
+fn discover_command_accepts_a_nested_command_path() -> Result<(), Box<dyn std::error::Error>> {
+    let parsed = Cli::try_parse_from(["nemo", "discover", "--command", "digest.runs.list"])?;
+    assert!(matches!(
+        parsed.command,
+        super::Command::Discover(args)
+            if args.command.as_deref() == Some("digest.runs.list")
+    ));
+    Ok(())
+}
+
+#[test]
+fn unknown_discovery_command_is_a_warning_presentation() -> Result<()> {
+    let discovery = super::discover_cli_tree(Some("commande-inconnue"));
+    let model = super::discovery_presentation_model(&discovery);
+    let rendered =
+        nemo_core::PresentationRenderer::render(&nemo_core::PrettyRenderer::new(false), &model)?;
+    assert!(rendered.contains("Commande inconnue"));
+    assert!(rendered.contains("commande inconnue"));
+    assert!(rendered.contains("Sous-commandes disponibles"));
+    Ok(())
+}
+
+#[test]
+fn provider_presentation_contains_calculated_budgets_and_unavailable_capacities() {
+    let mut configured = ProviderProfile::new(
+        "gemini-main".to_owned(),
+        ProviderKind::Gemini,
+        "gemini-flash".to_owned(),
+    );
+    configured.max_context_tokens = Some(1_000_000);
+    configured.max_input_tokens = Some(1_000_000);
+    configured.max_supported_output_tokens = Some(65_536);
+    let unconfigured = ProviderProfile::new(
+        "openai-missing-limits".to_owned(),
+        ProviderKind::OpenAi,
+        "model-x".to_owned(),
+    );
+
+    let model = provider_summary_presentation(&[configured, unconfigured], Some("GEMINI-MAIN"));
+    let rendered =
+        nemo_core::PresentationRenderer::render(&nemo_core::JsonRenderer::new(true), &model)
+            .unwrap_or_default();
+
+    assert!(rendered.contains("Budgets Digest calculés"));
+    assert!(rendered.contains("Map"));
+    assert!(rendered.contains("1 000 000"));
+    assert!(rendered.contains("65 536"));
+    assert!(rendered.contains("Erreur:"));
+    assert!(rendered.contains("Trousseau système"));
+    assert!(rendered.contains("Oui"));
+}
+
+#[test]
+fn provider_token_counts_are_grouped_without_overflow() {
+    assert_eq!(format_provider_tokens(Some(1_234_567_890), "—"), "1 234 567 890");
+    assert_eq!(format_provider_tokens(None, "non déclaré"), "non déclaré");
+}
+
+#[test]
+fn setup_command_parses_interactive_and_explicit_provider_options()
+-> Result<(), Box<dyn std::error::Error>> {
+    let interactive = Cli::try_parse_from(["nemo", "setup"])?;
+    assert!(matches!(interactive.command, super::Command::Setup(_)));
+
+    let configured = Cli::try_parse_from([
+        "nemo",
+        "--no-interactive",
+        "--vault",
+        "/tmp/nemo-vault",
+        "setup",
+        "--timezone",
+        "Africa/Porto-Novo",
+        "--provider",
+        "openai",
+        "--model",
+        "model-x",
+        "--api-key-env",
+        "OPENAI_API_KEY",
+        "--default-provider",
+    ])?;
+    let super::Command::Setup(args) = configured.command else {
+        return Err("commande setup attendue".into());
     };
-
-    #[test]
-    fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::Error>> {
-        let set = Cli::try_parse_from([
+    assert_eq!(args.provider.as_deref(), Some("openai"));
+    assert_eq!(args.model.as_deref(), Some("model-x"));
+    assert_eq!(args.api_key_env.as_deref(), Some("OPENAI_API_KEY"));
+    assert!(args.default_provider);
+    assert!(Cli::try_parse_from(["nemo", "setup", "--provider", "openai"]).is_err());
+    assert!(
+        Cli::try_parse_from([
             "nemo",
-            "context",
-            "set",
-            "--year",
-            "2026",
-            "--course",
-            "analyse",
-            "--session",
-            "cours-1",
-        ])?;
-        assert!(matches!(
-            set.command,
-            super::Command::Context {
-                command: super::ContextCommand::Set(_)
-            }
-        ));
-
-        let clear = Cli::try_parse_from(["nemo", "context", "clear"])?;
-        assert!(matches!(
-            clear.command,
-            super::Command::Context {
-                command: super::ContextCommand::Clear
-            }
-        ));
-        let use_reference = Cli::try_parse_from(["nemo", "context", "use", "course-ref"])?;
-        assert!(matches!(
-            use_reference.command,
-            super::Command::Context {
-                command: super::ContextCommand::Use { .. }
-            }
-        ));
-
-        let rename = Cli::try_parse_from(["nemo", "year", "rename", "2026", "2026-2027"])?;
-        assert!(matches!(rename.command, super::Command::Year { .. }));
-
-        let archive = Cli::try_parse_from(["nemo", "year", "archive", "2026"])?;
-        assert!(matches!(archive.command, super::Command::Year { .. }));
-
-        let audio_list = Cli::try_parse_from(["nemo", "audio", "list", "--session", "cours-1"])?;
-        assert!(matches!(audio_list.command, super::Command::Audio { .. }));
-
-        let audio_show =
-            Cli::try_parse_from(["nemo", "audio", "show", "audio-1", "--course", "analyse"])?;
-        assert!(matches!(audio_show.command, super::Command::Audio { .. }));
-
-        let ai_show = Cli::try_parse_from(["nemo", "ai", "show", "operation-1"])?;
-        assert!(matches!(ai_show.command, super::Command::Ai { .. }));
-        let ai_retry = Cli::try_parse_from(["nemo", "ai", "retry", "operation-1"])?;
-        assert!(matches!(ai_retry.command, super::Command::Ai { .. }));
-        Ok(())
-    }
-
-    #[test]
-    fn discover_tree_exposes_commands_arguments_and_subcommands() {
-        let discovery = super::discover_cli_tree(None);
-        assert_eq!(discovery["name"], "nemo");
-        assert!(discovery["subcommands"].as_array().is_some_and(|items| {
-            items.iter().any(|item| item["name"] == "year")
-                && items.iter().any(|item| item["name"] == "audio")
-                && items.iter().any(|item| item["name"] == "discover")
-        }));
-    }
-
-    #[test]
-    fn discovery_uses_one_structured_model_for_pretty_and_json() -> Result<()> {
-        let discovery = super::discover_cli_tree(Some("audio"));
-        let model = super::discovery_presentation_model(&discovery);
-        assert_eq!(model.data(), Some(&discovery));
-
-        let pretty = nemo_core::PresentationRenderer::render(
-            &nemo_core::PrettyRenderer::new(false),
-            &model,
-        )?;
-        assert!(pretty.contains("Découverte de la CLI Nemo"));
-        assert!(pretty.contains("audio"));
-        assert!(pretty.contains("Commandes"));
-
-        let json = nemo_core::PresentationRenderer::render(
-            &nemo_core::JsonRenderer::new(false),
-            &model,
-        )?;
-        let payload: serde_json::Value = serde_json::from_str(&json)?;
-        assert_eq!(payload["data"]["name"], "audio");
-        assert!(payload["sections"].as_array().is_some_and(|sections| {
-            sections.iter().any(|section| section["kind"] == "tree")
-        }));
-        Ok(())
-    }
-
-    #[test]
-    fn discovery_resolves_nested_command_paths_with_multiple_separators() {
-        let dotted = super::discover_cli_tree(Some("digest.runs.list"));
-        assert_eq!(dotted["name"], "list");
-        assert!(dotted["error"].is_null());
-
-        let spaced = super::discover_cli_tree(Some("nemo digest runs list"));
-        assert_eq!(spaced["name"], "list");
-        assert!(spaced["error"].is_null());
-
-        let invalid = super::discover_cli_tree(Some("digest.runs.inconnue"));
-        assert!(invalid["error"].as_str().is_some());
-        assert!(invalid["available_subcommands"].as_array().is_some_and(|items| {
-            items.iter().any(|item| item.as_str() == Some("list"))
-        }));
-    }
-
-    #[test]
-    fn discover_command_accepts_a_nested_command_path() -> Result<(), Box<dyn std::error::Error>> {
-        let parsed = Cli::try_parse_from([
-            "nemo",
-            "discover",
-            "--command",
-            "digest.runs.list",
-        ])?;
-        assert!(matches!(
-            parsed.command,
-            super::Command::Discover(args)
-                if args.command.as_deref() == Some("digest.runs.list")
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn unknown_discovery_command_is_a_warning_presentation() -> Result<()> {
-        let discovery = super::discover_cli_tree(Some("commande-inconnue"));
-        let model = super::discovery_presentation_model(&discovery);
-        let rendered = nemo_core::PresentationRenderer::render(
-            &nemo_core::PrettyRenderer::new(false),
-            &model,
-        )?;
-        assert!(rendered.contains("Commande inconnue"));
-        assert!(rendered.contains("commande inconnue"));
-        assert!(rendered.contains("Sous-commandes disponibles"));
-        Ok(())
-    }
-
-    #[test]
-    fn provider_presentation_contains_calculated_budgets_and_unavailable_capacities() {
-        let mut configured = ProviderProfile::new(
-            "gemini-main".to_owned(),
-            ProviderKind::Gemini,
-            "gemini-flash".to_owned(),
-        );
-        configured.max_context_tokens = Some(1_000_000);
-        configured.max_input_tokens = Some(1_000_000);
-        configured.max_supported_output_tokens = Some(65_536);
-        let unconfigured = ProviderProfile::new(
-            "openai-missing-limits".to_owned(),
-            ProviderKind::OpenAi,
-            "model-x".to_owned(),
-        );
-
-        let model =
-            provider_summary_presentation(&[configured, unconfigured], Some("GEMINI-MAIN"));
-        let rendered = nemo_core::PresentationRenderer::render(
-            &nemo_core::JsonRenderer::new(true),
-            &model,
-        )
-        .unwrap_or_default();
-
-        assert!(rendered.contains("Budgets Digest calculés"));
-        assert!(rendered.contains("Map"));
-        assert!(rendered.contains("1 000 000"));
-        assert!(rendered.contains("65 536"));
-        assert!(rendered.contains("Erreur:"));
-        assert!(rendered.contains("Trousseau système"));
-        assert!(rendered.contains("Oui"));
-    }
-
-    #[test]
-    fn provider_token_counts_are_grouped_without_overflow() {
-        assert_eq!(format_provider_tokens(Some(1_234_567_890), "—"), "1 234 567 890");
-        assert_eq!(format_provider_tokens(None, "non déclaré"), "non déclaré");
-    }
-
-    #[test]
-    fn setup_command_parses_interactive_and_explicit_provider_options()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let interactive = Cli::try_parse_from(["nemo", "setup"])?;
-        assert!(matches!(interactive.command, super::Command::Setup(_)));
-
-        let configured = Cli::try_parse_from([
-            "nemo",
-            "--no-interactive",
-            "--vault",
-            "/tmp/nemo-vault",
             "setup",
-            "--timezone",
-            "Africa/Porto-Novo",
+            "--skip-provider",
             "--provider",
             "openai",
             "--model",
-            "model-x",
-            "--api-key-env",
-            "OPENAI_API_KEY",
-            "--default-provider",
-        ])?;
-        let super::Command::Setup(args) = configured.command else {
-            return Err("commande setup attendue".into());
-        };
-        assert_eq!(args.provider.as_deref(), Some("openai"));
-        assert_eq!(args.model.as_deref(), Some("model-x"));
-        assert_eq!(args.api_key_env.as_deref(), Some("OPENAI_API_KEY"));
-        assert!(args.default_provider);
-        assert!(Cli::try_parse_from(["nemo", "setup", "--provider", "openai"]).is_err());
-        assert!(
-            Cli::try_parse_from([
-                "nemo",
-                "setup",
-                "--skip-provider",
-                "--provider",
-                "openai",
-                "--model",
-                "x"
-            ])
-            .is_err()
-        );
-        Ok(())
-    }
+            "x"
+        ])
+        .is_err()
+    );
+    Ok(())
+}
 
-    #[test]
-    fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let config_directory = directory.path().join("config");
-        let providers_path = config_directory.join("providers.toml");
-        let mut profile = ProviderProfile::new(
-            "local-tokenizer".to_owned(),
-            ProviderKind::OpenAiCompatible,
-            "test-model".to_owned(),
-        );
-        profile.model_contract.tokenizer.backend = ProviderTokenizerBackend::HuggingFace;
-        profile.model_contract.tokenizer.tokenizer_file = Some("models/tokenizer.json".to_owned());
-        profile.model_contract.tokenizer.sha256 = Some("a".repeat(64));
-        let registry = ProviderRegistry {
-            schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
-            default_provider: Some(profile.id.clone()),
-            providers: vec![profile],
-        };
-        super::save_provider_registry(&providers_path, &registry)?;
-        let loaded = super::load_provider_registry(&providers_path)?;
-        assert_eq!(
-            loaded.providers[0].model_contract.tokenizer.tokenizer_file.as_deref(),
-            Some(config_directory.join("models/tokenizer.json").to_string_lossy().as_ref())
-        );
-        super::save_provider_registry(&providers_path, &loaded)?;
-        let persisted = std::fs::read_to_string(&providers_path)?;
-        assert!(persisted.contains("tokenizer_file = \"models/tokenizer.json\""));
-        Ok(())
-    }
+#[test]
+fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let config_directory = directory.path().join("config");
+    let providers_path = config_directory.join("providers.toml");
+    let mut profile = ProviderProfile::new(
+        "local-tokenizer".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "test-model".to_owned(),
+    );
+    profile.model_contract.tokenizer.backend = ProviderTokenizerBackend::HuggingFace;
+    profile.model_contract.tokenizer.tokenizer_file = Some("models/tokenizer.json".to_owned());
+    profile.model_contract.tokenizer.sha256 = Some("a".repeat(64));
+    let registry = ProviderRegistry {
+        schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
+        default_provider: Some(profile.id.clone()),
+        providers: vec![profile],
+    };
+    super::save_provider_registry(&providers_path, &registry)?;
+    let loaded = super::load_provider_registry(&providers_path)?;
+    assert_eq!(
+        loaded.providers[0].model_contract.tokenizer.tokenizer_file.as_deref(),
+        Some(config_directory.join("models/tokenizer.json").to_string_lossy().as_ref())
+    );
+    super::save_provider_registry(&providers_path, &loaded)?;
+    let persisted = std::fs::read_to_string(&providers_path)?;
+    assert!(persisted.contains("tokenizer_file = \"models/tokenizer.json\""));
+    Ok(())
+}
 
-    #[test]
-    fn logging_verbosity_flags_are_explicit_and_mutually_exclusive()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let info = Cli::try_parse_from(["nemo", "--info", "discover"])?;
-        assert!(info.info);
-        assert!(!info.debug);
+#[test]
+fn logging_verbosity_flags_are_explicit_and_mutually_exclusive()
+-> Result<(), Box<dyn std::error::Error>> {
+    let info = Cli::try_parse_from(["nemo", "--info", "discover"])?;
+    assert!(info.info);
+    assert!(!info.debug);
 
-        let debug = Cli::try_parse_from(["nemo", "--debug", "discover"])?;
-        assert!(debug.debug);
+    let debug = Cli::try_parse_from(["nemo", "--debug", "discover"])?;
+    assert!(debug.debug);
 
-        let quiet = Cli::try_parse_from(["nemo", "--quiet", "discover"])?;
-        assert!(quiet.quiet);
+    let quiet = Cli::try_parse_from(["nemo", "--quiet", "discover"])?;
+    assert!(quiet.quiet);
 
-        assert!(Cli::try_parse_from(["nemo", "--info", "--debug", "discover"]).is_err());
-        assert!(Cli::try_parse_from(["nemo", "--quiet", "--info", "discover"]).is_err());
-        Ok(())
-    }
+    assert!(Cli::try_parse_from(["nemo", "--info", "--debug", "discover"]).is_err());
+    assert!(Cli::try_parse_from(["nemo", "--quiet", "--info", "discover"]).is_err());
+    Ok(())
+}
 
-    #[test]
-    fn open_command_parses_a_resource_reference_or_legacy_path()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let parsed = Cli::try_parse_from(["nemo", "--json", "open", "/tmp/course.pdf"])?;
-        assert!(parsed.json);
-        assert!(matches!(
-            parsed.command,
-            super::Command::Open { target } if target == "/tmp/course.pdf"
-        ));
-        Ok(())
-    }
+#[test]
+fn open_command_parses_a_resource_reference_or_legacy_path()
+-> Result<(), Box<dyn std::error::Error>> {
+    let parsed = Cli::try_parse_from(["nemo", "--json", "open", "/tmp/course.pdf"])?;
+    assert!(parsed.json);
+    assert!(matches!(
+        parsed.command,
+        super::Command::Open { target } if target == "/tmp/course.pdf"
+    ));
+    Ok(())
+}
 
-    #[test]
-    fn open_target_must_be_a_regular_non_symlink_file() -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let file_path = directory.path().join("report.txt");
-        std::fs::write(&file_path, "rapport")?;
-        assert_eq!(super::validate_open_target(&file_path)?, std::fs::canonicalize(&file_path)?);
-        assert!(super::validate_open_target(directory.path()).is_err());
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            let link_path = directory.path().join("report-link.txt");
-            symlink(&file_path, &link_path)?;
-            assert!(super::validate_open_target(&link_path).is_err());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn history_passthrough_requires_separator_and_preserves_git_arguments()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let parsed = Cli::try_parse_from([
-            "nemo",
-            "history",
-            "--",
-            "status",
-            "--short",
-            "path with spaces",
-        ])?;
-        let super::Command::History(args) = parsed.command else {
-            return Err("commande history attendue".into());
-        };
-        assert_eq!(
-            args.git_args,
-            [
-                OsString::from("status"),
-                OsString::from("--short"),
-                OsString::from("path with spaces")
-            ]
-        );
-        assert!(args.command.is_none());
-        assert!(matches!(
-            Cli::try_parse_from(["nemo", "history", "status"])?.command,
-            super::Command::History(super::history::HistoryArgs {
-                command: Some(super::history::HistoryCommand::Status),
-                ..
-            })
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn history_high_level_commands_parse_with_expected_options()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let log = Cli::try_parse_from(["nemo", "history", "log", "--limit", "25"])?;
-        assert!(matches!(
-            log.command,
-            super::Command::History(super::history::HistoryArgs {
-                command: Some(super::history::HistoryCommand::Log { limit: 25 }),
-                ..
-            })
-        ));
-        let diff = Cli::try_parse_from(["nemo", "history", "diff", "HEAD~2"])?;
-        assert!(matches!(
-            diff.command,
-            super::Command::History(super::history::HistoryArgs {
-                command: Some(super::history::HistoryCommand::Diff { reference: Some(ref value) }),
-                ..
-            }) if value == "HEAD~2"
-        ));
-        let restore = Cli::try_parse_from([
-            "nemo",
-            "history",
-            "restore",
-            "HEAD",
-            "prompts/digest.md",
-            "--to",
-            "/tmp/digest.md",
-        ])?;
-        assert!(matches!(
-            restore.command,
-            super::Command::History(super::history::HistoryArgs {
-                command: Some(super::history::HistoryCommand::Restore { .. }),
-                ..
-            })
-        ));
-        assert!(Cli::try_parse_from(["nemo", "history", "log", "--limit", "101"]).is_err());
-        Ok(())
-    }
+#[test]
+fn open_target_must_be_a_regular_non_symlink_file() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let file_path = directory.path().join("report.txt");
+    std::fs::write(&file_path, "rapport")?;
+    assert_eq!(super::validate_open_target(&file_path)?, std::fs::canonicalize(&file_path)?);
+    assert!(super::validate_open_target(directory.path()).is_err());
 
     #[cfg(unix)]
-    #[test]
-    fn history_passthrough_uses_vault_root_and_relays_git_exit_code()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use std::os::unix::fs::PermissionsExt;
-
-        let directory = tempfile::tempdir()?;
-        let vault_root = directory.path().join("vault");
-        std::fs::create_dir(&vault_root)?;
-        let fake_git = directory.path().join("git-fixture");
-        std::fs::write(
-            &fake_git,
-            "#!/bin/sh\n{\n  printf 'cwd=%s\\n' \"$PWD\"\n  for argument do printf 'arg=%s\\n' \"$argument\"; done\n} > invocation.txt\nexit 37\n",
-        )?;
-        let mut permissions = std::fs::metadata(&fake_git)?.permissions();
-        permissions.set_mode(0o700);
-        std::fs::set_permissions(&fake_git, permissions)?;
-
-        let git_args = [
-            OsString::from("status"),
-            OsString::from("--short"),
-            OsString::from("argument with spaces; still one argument"),
-        ];
-        let exit_code =
-            super::run_git_history_with_binary(&vault_root, &git_args, fake_git.as_os_str())?;
-        assert_eq!(exit_code, super::ExitCode::from(37));
-        assert_eq!(
-            std::fs::read_to_string(vault_root.join("invocation.txt"))?,
-            format!(
-                "cwd={}\narg=status\narg=--short\narg=argument with spaces; still one argument\n",
-                vault_root.display()
-            )
-        );
-        Ok(())
+    {
+        use std::os::unix::fs::symlink;
+        let link_path = directory.path().join("report-link.txt");
+        symlink(&file_path, &link_path)?;
+        assert!(super::validate_open_target(&link_path).is_err());
     }
+    Ok(())
+}
 
-    fn empty_setup_args() -> super::SetupArgs {
-        super::SetupArgs {
-            timezone: None,
-            provider: None,
-            model: None,
-            provider_id: None,
+#[test]
+fn history_passthrough_requires_separator_and_preserves_git_arguments()
+-> Result<(), Box<dyn std::error::Error>> {
+    let parsed =
+        Cli::try_parse_from(["nemo", "history", "--", "status", "--short", "path with spaces"])?;
+    let super::Command::History(args) = parsed.command else {
+        return Err("commande history attendue".into());
+    };
+    assert_eq!(
+        args.git_args,
+        [OsString::from("status"), OsString::from("--short"), OsString::from("path with spaces")]
+    );
+    assert!(args.command.is_none());
+    assert!(matches!(
+        Cli::try_parse_from(["nemo", "history", "status"])?.command,
+        super::Command::History(super::history::HistoryArgs {
+            command: Some(super::history::HistoryCommand::Status),
+            ..
+        })
+    ));
+    Ok(())
+}
+
+#[test]
+fn history_high_level_commands_parse_with_expected_options()
+-> Result<(), Box<dyn std::error::Error>> {
+    let log = Cli::try_parse_from(["nemo", "history", "log", "--limit", "25"])?;
+    assert!(matches!(
+        log.command,
+        super::Command::History(super::history::HistoryArgs {
+            command: Some(super::history::HistoryCommand::Log { limit: 25 }),
+            ..
+        })
+    ));
+    let diff = Cli::try_parse_from(["nemo", "history", "diff", "HEAD~2"])?;
+    assert!(matches!(
+        diff.command,
+        super::Command::History(super::history::HistoryArgs {
+            command: Some(super::history::HistoryCommand::Diff { reference: Some(ref value) }),
+            ..
+        }) if value == "HEAD~2"
+    ));
+    let restore = Cli::try_parse_from([
+        "nemo",
+        "history",
+        "restore",
+        "HEAD",
+        "prompts/digest.md",
+        "--to",
+        "/tmp/digest.md",
+    ])?;
+    assert!(matches!(
+        restore.command,
+        super::Command::History(super::history::HistoryArgs {
+            command: Some(super::history::HistoryCommand::Restore { .. }),
+            ..
+        })
+    ));
+    assert!(Cli::try_parse_from(["nemo", "history", "log", "--limit", "101"]).is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn history_passthrough_uses_vault_root_and_relays_git_exit_code()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir()?;
+    let vault_root = directory.path().join("vault");
+    std::fs::create_dir(&vault_root)?;
+    let fake_git = directory.path().join("git-fixture");
+    std::fs::write(
+        &fake_git,
+        "#!/bin/sh\n{\n  printf 'cwd=%s\\n' \"$PWD\"\n  for argument do printf 'arg=%s\\n' \"$argument\"; done\n} > invocation.txt\nexit 37\n",
+    )?;
+    let mut permissions = std::fs::metadata(&fake_git)?.permissions();
+    permissions.set_mode(0o700);
+    std::fs::set_permissions(&fake_git, permissions)?;
+
+    let git_args = [
+        OsString::from("status"),
+        OsString::from("--short"),
+        OsString::from("argument with spaces; still one argument"),
+    ];
+    let exit_code =
+        super::run_git_history_with_binary(&vault_root, &git_args, fake_git.as_os_str())?;
+    assert_eq!(exit_code, super::ExitCode::from(37));
+    assert_eq!(
+        std::fs::read_to_string(vault_root.join("invocation.txt"))?,
+        format!(
+            "cwd={}\narg=status\narg=--short\narg=argument with spaces; still one argument\n",
+            vault_root.display()
+        )
+    );
+    Ok(())
+}
+
+fn empty_setup_args() -> super::SetupArgs {
+    super::SetupArgs {
+        timezone: None,
+        provider: None,
+        model: None,
+        provider_id: None,
+        base_url: None,
+        api_key_env: None,
+        default_provider: false,
+        skip_provider: false,
+    }
+}
+
+#[test]
+fn doc_list_respects_context_all_and_archived_filters() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.id.to_string())?;
+    let course = app.create_course("Systèmes distribués", None)?;
+    let session = app.create_session(
+        &course.id.to_string(),
+        chrono::NaiveDate::from_ymd_opt(2026, 11, 26),
+        Some("Réplication".to_owned()),
+    )?;
+
+    let session_source = directory.path().join("session-notes.txt");
+    std::fs::write(&session_source, "Notes associées à la séance.")?;
+    let session_material = app.ingest_add(
+        &session_source,
+        "professor_material",
+        Some(&course.id.to_string()),
+        Some(&session.id.to_string()),
+    )?;
+    let course_source = directory.path().join("course-reference.txt");
+    std::fs::write(&course_source, "Référence générale du cours.")?;
+    let _course_material =
+        app.ingest_add(&course_source, "professor_material", Some(&course.id.to_string()), None)?;
+    app.use_reference(&session.id.to_string())?;
+
+    let current_entries = super::list_doc_entries(
+        &app,
+        &super::DocListArgs { all: false, archived: false, course: None, session: None },
+    )?;
+    assert_eq!(current_entries.len(), 1);
+    assert_eq!(current_entries[0].id, session_material.material.id.to_string());
+    assert_eq!(current_entries[0].sessions.len(), 1);
+    assert_eq!(current_entries[0].sessions[0].id, session.id.to_string());
+
+    let all_entries = super::list_doc_entries(
+        &app,
+        &super::DocListArgs { all: true, archived: false, course: None, session: None },
+    )?;
+    assert_eq!(all_entries.len(), 2);
+
+    app.remove_material(&session_material.material.id.to_string())?;
+    let archived_entries = super::list_doc_entries(
+        &app,
+        &super::DocListArgs {
+            all: false,
+            archived: true,
+            course: None,
+            session: Some(session.id.to_string()),
+        },
+    )?;
+    assert_eq!(archived_entries.len(), 1);
+    assert_eq!(archived_entries[0].id, session_material.material.id.to_string());
+    assert!(archived_entries[0].archived_at.is_some());
+    assert!(archived_entries[0].open_command.is_none());
+    assert!(archived_entries[0].sessions.iter().any(|item| item.id == session.id.to_string()));
+    Ok(())
+}
+
+#[test]
+fn initialization_creates_an_empty_vault() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;
+    assert!(app.list_years()?.is_empty());
+    assert!(app.list_courses(None)?.is_empty());
+    assert!(app.list_sessions(None)?.is_empty());
+    assert!(app.list_materials(None, None)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn non_interactive_setup_creates_a_vault_without_requiring_an_ai_provider()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let vault_path = directory.path().join("vault");
+    let config_directory = directory.path().join("config");
+    super::run_setup_with_config_directory(
+        empty_setup_args(),
+        true,
+        false,
+        Some(vault_path.clone()),
+        &config_directory,
+    )?;
+    let app = nemo_app::NemoApp::open(&vault_path)?;
+    assert_eq!(app.config().timezone, "Africa/Porto-Novo");
+    assert!(!config_directory.join("providers.toml").exists());
+    Ok(())
+}
+
+#[test]
+fn non_interactive_setup_configures_local_provider_and_is_safe_to_rerun()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let vault_path = directory.path().join("vault");
+    let config_directory = directory.path().join("config");
+    let mut args = empty_setup_args();
+    args.provider = Some("ollama".to_owned());
+    args.model = Some("qwen-local".to_owned());
+    args.provider_id = Some("ollama-local".to_owned());
+    super::run_setup_with_config_directory(
+        args,
+        true,
+        false,
+        Some(vault_path.clone()),
+        &config_directory,
+    )?;
+
+    let vault_id = nemo_app::NemoApp::open(&vault_path)?.config().vault_id.clone();
+    let registry = super::load_provider_registry(&config_directory.join("providers.toml"))?;
+    let defaults = super::load_defaults(&config_directory.join("defaults.toml"))?;
+    assert_eq!(registry.providers.len(), 1);
+    assert_eq!(registry.default_provider.as_deref(), Some("ollama-local"));
+    assert_eq!(defaults.values.get("digest.provider").map(String::as_str), Some("ollama-local"));
+
+    let mut rerun_args = empty_setup_args();
+    rerun_args.skip_provider = true;
+    super::run_setup_with_config_directory(
+        rerun_args,
+        true,
+        false,
+        Some(vault_path.clone()),
+        &config_directory,
+    )?;
+    assert_eq!(nemo_app::NemoApp::open(&vault_path)?.config().vault_id, vault_id);
+    let after = super::load_provider_registry(&config_directory.join("providers.toml"))?;
+    assert_eq!(after, registry);
+    Ok(())
+}
+
+#[test]
+fn setup_vault_creation_is_idempotent_and_preserves_existing_vaults()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let vault_path = directory.path().join("vault");
+    let first = super::ensure_setup_vault(&vault_path, "Africa/Porto-Novo", false)?;
+    let vault_id = first.config().vault_id.clone();
+    drop(first);
+
+    let second = super::ensure_setup_vault(&vault_path, "Europe/Paris", false)?;
+    assert_eq!(second.config().vault_id, vault_id);
+    assert_eq!(second.config().timezone, "Africa/Porto-Novo");
+    Ok(())
+}
+
+#[test]
+fn setup_refuses_non_empty_non_vault_directories_without_confirmation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let vault_path = directory.path().join("existing");
+    std::fs::create_dir(&vault_path)?;
+    std::fs::write(vault_path.join("keep.txt"), "keep")?;
+    assert!(super::ensure_setup_vault(&vault_path, "Africa/Porto-Novo", false).is_err());
+    assert!(!vault_path.join("nemo-vault.toml").exists());
+
+    let app = super::ensure_setup_vault(&vault_path, "Africa/Porto-Novo", true)?;
+    assert_eq!(std::fs::read_to_string(vault_path.join("keep.txt"))?, "keep");
+    assert_eq!(app.config().timezone, "Africa/Porto-Novo");
+    Ok(())
+}
+
+#[test]
+fn setup_provider_configuration_preserves_existing_profiles_and_never_stores_secret_values()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    let mut defaults = nemo_llm::DefaultsRegistry::default();
+    let existing = ProviderProfile::new(
+        "ollama-local".to_owned(),
+        ProviderKind::Ollama,
+        "qwen-local".to_owned(),
+    );
+    registry.upsert(existing)?;
+    registry.set_default("ollama-local")?;
+    defaults.set("digest.provider", "ollama-local")?;
+
+    let profile = super::configure_setup_provider(
+        &mut registry,
+        &mut defaults,
+        super::SetupProviderOptions {
+            id: "openai-main".to_owned(),
+            kind: ProviderKind::OpenAi,
+            model: "model-x".to_owned(),
             base_url: None,
-            api_key_env: None,
-            default_provider: false,
-            skip_provider: false,
-        }
-    }
+            credential_env: Some("OPENAI_API_KEY".to_owned()),
+        },
+        false,
+    )?;
+    assert_eq!(registry.providers.len(), 2);
+    assert_eq!(registry.default_provider.as_deref(), Some("ollama-local"));
+    assert_eq!(defaults.values.get("digest.provider").map(String::as_str), Some("ollama-local"));
+    assert_eq!(profile.credential_env.as_deref(), Some("OPENAI_API_KEY"));
+    let serialized = toml::to_string(&registry)?;
+    assert!(!serialized.contains("sk-secret"));
+    assert!(serialized.contains("OPENAI_API_KEY"));
+    Ok(())
+}
 
-    #[test]
-    fn doc_list_respects_context_all_and_archived_filters() -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;
-        let year = app.create_year("2026-2027", None, None, None)?;
-        app.use_year(&year.id.to_string())?;
-        let course = app.create_course("Systèmes distribués", None)?;
-        let session = app.create_session(
-            &course.id.to_string(),
-            chrono::NaiveDate::from_ymd_opt(2026, 11, 26),
-            Some("Réplication".to_owned()),
-        )?;
+#[test]
+fn setup_can_select_a_new_provider_as_default_for_the_digest()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    let mut defaults = nemo_llm::DefaultsRegistry::default();
+    super::configure_setup_provider(
+        &mut registry,
+        &mut defaults,
+        super::SetupProviderOptions {
+            id: "gemini-main".to_owned(),
+            kind: ProviderKind::Gemini,
+            model: "gemini-model".to_owned(),
+            base_url: None,
+            credential_env: Some("GEMINI_API_KEY".to_owned()),
+        },
+        true,
+    )?;
+    assert_eq!(registry.default_provider.as_deref(), Some("gemini-main"));
+    assert_eq!(defaults.values.get("digest.provider").map(String::as_str), Some("gemini-main"));
+    Ok(())
+}
 
-        let session_source = directory.path().join("session-notes.txt");
-        std::fs::write(&session_source, "Notes associées à la séance.")?;
-        let session_material = app.ingest_add(
-            &session_source,
-            "professor_material",
-            Some(&course.id.to_string()),
-            Some(&session.id.to_string()),
-        )?;
-        let course_source = directory.path().join("course-reference.txt");
-        std::fs::write(&course_source, "Référence générale du cours.")?;
-        let _course_material = app.ingest_add(
-            &course_source,
-            "professor_material",
-            Some(&course.id.to_string()),
-            None,
-        )?;
-        app.use_reference(&session.id.to_string())?;
-
-        let current_entries = super::list_doc_entries(
-            &app,
-            &super::DocListArgs {
-                all: false,
-                archived: false,
-                course: None,
-                session: None,
-            },
-        )?;
-        assert_eq!(current_entries.len(), 1);
-        assert_eq!(current_entries[0].id, session_material.material.id.to_string());
-        assert_eq!(current_entries[0].sessions.len(), 1);
-        assert_eq!(current_entries[0].sessions[0].id, session.id.to_string());
-
-        let all_entries = super::list_doc_entries(
-            &app,
-            &super::DocListArgs {
-                all: true,
-                archived: false,
-                course: None,
-                session: None,
-            },
-        )?;
-        assert_eq!(all_entries.len(), 2);
-
-        app.remove_material(&session_material.material.id.to_string())?;
-        let archived_entries = super::list_doc_entries(
-            &app,
-            &super::DocListArgs {
-                all: false,
-                archived: true,
-                course: None,
-                session: Some(session.id.to_string()),
-            },
-        )?;
-        assert_eq!(archived_entries.len(), 1);
-        assert_eq!(archived_entries[0].id, session_material.material.id.to_string());
-        assert!(archived_entries[0].archived_at.is_some());
-        assert!(archived_entries[0].open_command.is_none());
-        assert!(archived_entries[0].sessions.iter().any(|item| item.id == session.id.to_string()));
-        Ok(())
-    }
-
-    #[test]
-    fn initialization_creates_an_empty_vault() -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;
-        assert!(app.list_years()?.is_empty());
-        assert!(app.list_courses(None)?.is_empty());
-        assert!(app.list_sessions(None)?.is_empty());
-        assert!(app.list_materials(None, None)?.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn non_interactive_setup_creates_a_vault_without_requiring_an_ai_provider()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let vault_path = directory.path().join("vault");
-        let config_directory = directory.path().join("config");
-        super::run_setup_with_config_directory(
-            empty_setup_args(),
-            true,
-            false,
-            Some(vault_path.clone()),
-            &config_directory,
-        )?;
-        let app = nemo_app::NemoApp::open(&vault_path)?;
-        assert_eq!(app.config().timezone, "Africa/Porto-Novo");
-        assert!(!config_directory.join("providers.toml").exists());
-        Ok(())
-    }
-
-    #[test]
-    fn non_interactive_setup_configures_local_provider_and_is_safe_to_rerun()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let vault_path = directory.path().join("vault");
-        let config_directory = directory.path().join("config");
-        let mut args = empty_setup_args();
-        args.provider = Some("ollama".to_owned());
-        args.model = Some("qwen-local".to_owned());
-        args.provider_id = Some("ollama-local".to_owned());
-        super::run_setup_with_config_directory(
-            args,
-            true,
-            false,
-            Some(vault_path.clone()),
-            &config_directory,
-        )?;
-
-        let vault_id = nemo_app::NemoApp::open(&vault_path)?.config().vault_id.clone();
-        let registry = super::load_provider_registry(&config_directory.join("providers.toml"))?;
-        let defaults = super::load_defaults(&config_directory.join("defaults.toml"))?;
-        assert_eq!(registry.providers.len(), 1);
-        assert_eq!(registry.default_provider.as_deref(), Some("ollama-local"));
-        assert_eq!(
-            defaults.values.get("digest.provider").map(String::as_str),
-            Some("ollama-local")
-        );
-
-        let mut rerun_args = empty_setup_args();
-        rerun_args.skip_provider = true;
-        super::run_setup_with_config_directory(
-            rerun_args,
-            true,
-            false,
-            Some(vault_path.clone()),
-            &config_directory,
-        )?;
-        assert_eq!(nemo_app::NemoApp::open(&vault_path)?.config().vault_id, vault_id);
-        let after = super::load_provider_registry(&config_directory.join("providers.toml"))?;
-        assert_eq!(after, registry);
-        Ok(())
-    }
-
-    #[test]
-    fn setup_vault_creation_is_idempotent_and_preserves_existing_vaults()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let vault_path = directory.path().join("vault");
-        let first = super::ensure_setup_vault(&vault_path, "Africa/Porto-Novo", false)?;
-        let vault_id = first.config().vault_id.clone();
-        drop(first);
-
-        let second = super::ensure_setup_vault(&vault_path, "Europe/Paris", false)?;
-        assert_eq!(second.config().vault_id, vault_id);
-        assert_eq!(second.config().timezone, "Africa/Porto-Novo");
-        Ok(())
-    }
-
-    #[test]
-    fn setup_refuses_non_empty_non_vault_directories_without_confirmation()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let vault_path = directory.path().join("existing");
-        std::fs::create_dir(&vault_path)?;
-        std::fs::write(vault_path.join("keep.txt"), "keep")?;
-        assert!(super::ensure_setup_vault(&vault_path, "Africa/Porto-Novo", false).is_err());
-        assert!(!vault_path.join("nemo-vault.toml").exists());
-
-        let app = super::ensure_setup_vault(&vault_path, "Africa/Porto-Novo", true)?;
-        assert_eq!(std::fs::read_to_string(vault_path.join("keep.txt"))?, "keep");
-        assert_eq!(app.config().timezone, "Africa/Porto-Novo");
-        Ok(())
-    }
-
-    #[test]
-    fn setup_provider_configuration_preserves_existing_profiles_and_never_stores_secret_values()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut registry = ProviderRegistry::default();
-        let mut defaults = nemo_llm::DefaultsRegistry::default();
-        let existing = ProviderProfile::new(
-            "ollama-local".to_owned(),
-            ProviderKind::Ollama,
-            "qwen-local".to_owned(),
-        );
-        registry.upsert(existing)?;
-        registry.set_default("ollama-local")?;
-        defaults.set("digest.provider", "ollama-local")?;
-
-        let profile = super::configure_setup_provider(
-            &mut registry,
-            &mut defaults,
-            super::SetupProviderOptions {
-                id: "openai-main".to_owned(),
-                kind: ProviderKind::OpenAi,
-                model: "model-x".to_owned(),
-                base_url: None,
-                credential_env: Some("OPENAI_API_KEY".to_owned()),
-            },
-            false,
-        )?;
-        assert_eq!(registry.providers.len(), 2);
-        assert_eq!(registry.default_provider.as_deref(), Some("ollama-local"));
-        assert_eq!(
-            defaults.values.get("digest.provider").map(String::as_str),
-            Some("ollama-local")
-        );
-        assert_eq!(profile.credential_env.as_deref(), Some("OPENAI_API_KEY"));
-        let serialized = toml::to_string(&registry)?;
-        assert!(!serialized.contains("sk-secret"));
-        assert!(serialized.contains("OPENAI_API_KEY"));
-        Ok(())
-    }
-
-    #[test]
-    fn setup_can_select_a_new_provider_as_default_for_the_digest()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut registry = ProviderRegistry::default();
-        let mut defaults = nemo_llm::DefaultsRegistry::default();
+#[test]
+fn setup_provider_configuration_rejects_invalid_profile_without_mutating_registries()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    let mut defaults = nemo_llm::DefaultsRegistry::default();
+    let before_registry = registry.clone();
+    let before_defaults = defaults.clone();
+    assert!(
         super::configure_setup_provider(
             &mut registry,
             &mut defaults,
             super::SetupProviderOptions {
-                id: "gemini-main".to_owned(),
+                id: "invalid id".to_owned(),
                 kind: ProviderKind::Gemini,
-                model: "gemini-model".to_owned(),
+                model: "model-x".to_owned(),
                 base_url: None,
-                credential_env: Some("GEMINI_API_KEY".to_owned()),
+                credential_env: Some("INVALID-NAME".to_owned()),
             },
             true,
-        )?;
-        assert_eq!(registry.default_provider.as_deref(), Some("gemini-main"));
-        assert_eq!(defaults.values.get("digest.provider").map(String::as_str), Some("gemini-main"));
-        Ok(())
-    }
+        )
+        .is_err()
+    );
+    assert_eq!(registry, before_registry);
+    assert_eq!(defaults, before_defaults);
+    Ok(())
+}
 
-    #[test]
-    fn setup_provider_configuration_rejects_invalid_profile_without_mutating_registries()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut registry = ProviderRegistry::default();
-        let mut defaults = nemo_llm::DefaultsRegistry::default();
-        let before_registry = registry.clone();
-        let before_defaults = defaults.clone();
-        assert!(
-            super::configure_setup_provider(
-                &mut registry,
-                &mut defaults,
-                super::SetupProviderOptions {
-                    id: "invalid id".to_owned(),
-                    kind: ProviderKind::Gemini,
-                    model: "model-x".to_owned(),
-                    base_url: None,
-                    credential_env: Some("INVALID-NAME".to_owned()),
-                },
-                true,
-            )
-            .is_err()
-        );
-        assert_eq!(registry, before_registry);
-        assert_eq!(defaults, before_defaults);
-        Ok(())
-    }
+#[test]
+fn setup_prevalidates_provider_configuration_before_creating_vault_or_defaults()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
 
-    #[test]
-    fn setup_prevalidates_provider_configuration_before_creating_vault_or_defaults()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-
-        let invalid_kind_vault = directory.path().join("invalid-kind-vault");
-        let invalid_kind_config = directory.path().join("invalid-kind-config");
-        let mut invalid_kind = empty_setup_args();
-        invalid_kind.provider = Some("unknown-provider".to_owned());
-        invalid_kind.model = Some("model-x".to_owned());
-        assert!(super::run_setup_with_config_directory(
+    let invalid_kind_vault = directory.path().join("invalid-kind-vault");
+    let invalid_kind_config = directory.path().join("invalid-kind-config");
+    let mut invalid_kind = empty_setup_args();
+    invalid_kind.provider = Some("unknown-provider".to_owned());
+    invalid_kind.model = Some("model-x".to_owned());
+    assert!(
+        super::run_setup_with_config_directory(
             invalid_kind,
             true,
             false,
             Some(invalid_kind_vault.clone()),
             &invalid_kind_config,
         )
-        .is_err());
-        assert!(!invalid_kind_vault.exists());
-        assert!(!invalid_kind_config.exists());
+        .is_err()
+    );
+    assert!(!invalid_kind_vault.exists());
+    assert!(!invalid_kind_config.exists());
 
-        let invalid_profile_vault = directory.path().join("invalid-profile-vault");
-        let invalid_profile_config = directory.path().join("invalid-profile-config");
-        let mut invalid_profile = empty_setup_args();
-        invalid_profile.provider = Some("openai".to_owned());
-        invalid_profile.model = Some("model-x".to_owned());
-        invalid_profile.provider_id = Some("invalid id".to_owned());
-        assert!(super::run_setup_with_config_directory(
+    let invalid_profile_vault = directory.path().join("invalid-profile-vault");
+    let invalid_profile_config = directory.path().join("invalid-profile-config");
+    let mut invalid_profile = empty_setup_args();
+    invalid_profile.provider = Some("openai".to_owned());
+    invalid_profile.model = Some("model-x".to_owned());
+    invalid_profile.provider_id = Some("invalid id".to_owned());
+    assert!(
+        super::run_setup_with_config_directory(
             invalid_profile,
             true,
             false,
             Some(invalid_profile_vault.clone()),
             &invalid_profile_config,
         )
-        .is_err());
-        assert!(!invalid_profile_vault.exists());
-        assert!(!invalid_profile_config.exists());
-        Ok(())
-    }
+        .is_err()
+    );
+    assert!(!invalid_profile_vault.exists());
+    assert!(!invalid_profile_config.exists());
+    Ok(())
+}
 
-    #[test]
-    fn setup_validates_existing_provider_registry_before_creating_vault()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let vault_path = directory.path().join("vault");
-        let config_directory = directory.path().join("config");
-        std::fs::create_dir_all(&config_directory)?;
-        std::fs::write(config_directory.join("providers.toml"), "providers = [not-valid\n")?;
+#[test]
+fn setup_validates_existing_provider_registry_before_creating_vault()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let vault_path = directory.path().join("vault");
+    let config_directory = directory.path().join("config");
+    std::fs::create_dir_all(&config_directory)?;
+    std::fs::write(config_directory.join("providers.toml"), "providers = [not-valid\n")?;
 
-        assert!(super::run_setup_with_config_directory(
+    assert!(
+        super::run_setup_with_config_directory(
             empty_setup_args(),
             true,
             false,
             Some(vault_path.clone()),
             &config_directory,
         )
-        .is_err());
-        assert!(!vault_path.exists());
+        .is_err()
+    );
+    assert!(!vault_path.exists());
 
-        let defaults_vault = directory.path().join("defaults-vault");
-        let defaults_config = directory.path().join("defaults-config");
-        std::fs::create_dir_all(&defaults_config)?;
-        std::fs::write(defaults_config.join("defaults.toml"), "values = [not-valid\n")?;
-        assert!(super::run_setup_with_config_directory(
+    let defaults_vault = directory.path().join("defaults-vault");
+    let defaults_config = directory.path().join("defaults-config");
+    std::fs::create_dir_all(&defaults_config)?;
+    std::fs::write(defaults_config.join("defaults.toml"), "values = [not-valid\n")?;
+    assert!(
+        super::run_setup_with_config_directory(
             empty_setup_args(),
             true,
             false,
             Some(defaults_vault.clone()),
             &defaults_config,
         )
-        .is_err());
-        assert!(!defaults_vault.exists());
-        Ok(())
+        .is_err()
+    );
+    assert!(!defaults_vault.exists());
+    Ok(())
+}
+
+#[test]
+fn setup_timezone_validation_accepts_iana_and_rejects_unknown_values() {
+    assert!(super::validate_setup_timezone("Africa/Porto-Novo").is_ok());
+    assert!(super::validate_setup_timezone("UTC").is_ok());
+    assert!(super::validate_setup_timezone("Mars/Olympus").is_err());
+    assert!(super::validate_setup_timezone(" ").is_err());
+}
+
+#[test]
+fn setup_interactive_provider_wizard_reprompts_and_uses_safe_defaults()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scripted = "7\n5\n\n\nqwen-local\n\n\n";
+    let mut input = std::io::Cursor::new(scripted.as_bytes());
+    let mut output = Vec::new();
+    let options = super::prompt_provider_profile_from(&mut input, &mut output)?;
+    assert_eq!(options.kind, ProviderKind::Ollama);
+    assert_eq!(options.id, "ollama-main");
+    assert_eq!(options.model, "qwen-local");
+    assert_eq!(options.base_url, None);
+    assert_eq!(options.credential_env, None);
+    let output = String::from_utf8(output)?;
+    assert!(output.contains("Choix invalide"));
+    assert!(output.contains("Ollama local"));
+    Ok(())
+}
+
+#[test]
+fn setup_interactive_gemini_prompt_distinguishes_environment_name_from_api_key()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scripted = "2\n\ngemini-flash-latest\n\n\n";
+    let mut input = std::io::Cursor::new(scripted.as_bytes());
+    let mut output = Vec::new();
+    let options = super::prompt_provider_profile_from(&mut input, &mut output)?;
+    assert_eq!(options.kind, ProviderKind::Gemini);
+    assert_eq!(options.credential_env.as_deref(), Some("GEMINI_API_KEY"));
+    let output = String::from_utf8(output)?;
+    assert!(output.contains("Nom de variable d'environnement"));
+    assert!(output.contains("pas la clé elle-même"));
+    assert!(output.contains("[GEMINI_API_KEY]"));
+    Ok(())
+}
+
+#[test]
+fn setup_interactive_prompts_validate_timezone_and_retry_yes_no()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut timezone_input = std::io::Cursor::new("Mars/Olympus\nAfrica/Porto-Novo\n".as_bytes());
+    let mut timezone_output = Vec::new();
+    let timezone = super::prompt_timezone_from(&mut timezone_input, &mut timezone_output, "UTC")?;
+    assert_eq!(timezone, "Africa/Porto-Novo");
+    assert!(String::from_utf8(timezone_output)?.contains("fuseau horaire IANA inconnu"));
+
+    let mut yes_no_input = std::io::Cursor::new("peut-être\noui\n".as_bytes());
+    let mut yes_no_output = Vec::new();
+    assert!(super::prompt_yes_no_from(&mut yes_no_input, &mut yes_no_output, "Continuer ?")?);
+    assert!(String::from_utf8(yes_no_output)?.contains("Répondez par oui ou non"));
+    Ok(())
+}
+
+#[test]
+fn setup_prompt_reports_end_of_input_without_silently_accepting_defaults() {
+    let mut input = std::io::Cursor::new(b"");
+    let mut output = Vec::new();
+    assert!(super::prompt_line_from(&mut input, &mut output, "Question > ").is_err());
+}
+
+#[test]
+fn setup_provider_menu_choices_are_complete_and_unambiguous() {
+    let choices = [
+        ("1", ProviderKind::Anthropic),
+        ("2", ProviderKind::Gemini),
+        ("3", ProviderKind::OpenAi),
+        ("4", ProviderKind::OpenAiCompatible),
+        ("5", ProviderKind::Ollama),
+        ("6", ProviderKind::LlamaCpp),
+    ];
+    for (choice, expected) in choices {
+        assert_eq!(super::provider_kind_from_setup_choice(choice), Some(expected));
     }
+    assert_eq!(super::provider_kind_from_setup_choice("7"), None);
+    assert_eq!(super::provider_kind_from_setup_choice("openai"), None);
+}
 
-    #[test]
-    fn setup_timezone_validation_accepts_iana_and_rejects_unknown_values() {
-        assert!(super::validate_setup_timezone("Africa/Porto-Novo").is_ok());
-        assert!(super::validate_setup_timezone("UTC").is_ok());
-        assert!(super::validate_setup_timezone("Mars/Olympus").is_err());
-        assert!(super::validate_setup_timezone(" ").is_err());
-    }
+#[test]
+fn setup_credential_check_reports_presence_without_returning_secret_contents() {
+    assert!(!super::credential_env_available("NEMO_TEST_SETUP_MISSING_SECRET_9F41"));
+}
 
-    #[test]
-    fn setup_interactive_provider_wizard_reprompts_and_uses_safe_defaults()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let scripted = "7\n5\n\n\nqwen-local\n\n\n";
-        let mut input = std::io::Cursor::new(scripted.as_bytes());
-        let mut output = Vec::new();
-        let options = super::prompt_provider_profile_from(&mut input, &mut output)?;
-        assert_eq!(options.kind, ProviderKind::Ollama);
-        assert_eq!(options.id, "ollama-main");
-        assert_eq!(options.model, "qwen-local");
-        assert_eq!(options.base_url, None);
-        assert_eq!(options.credential_env, None);
-        let output = String::from_utf8(output)?;
-        assert!(output.contains("Choix invalide"));
-        assert!(output.contains("Ollama local"));
-        Ok(())
-    }
+#[test]
+fn setup_default_credential_environment_names_match_provider_families() {
+    assert_eq!(super::default_credential_env(ProviderKind::Anthropic), Some("ANTHROPIC_API_KEY"));
+    assert_eq!(super::default_credential_env(ProviderKind::Gemini), Some("GEMINI_API_KEY"));
+    assert_eq!(super::default_credential_env(ProviderKind::OpenAi), Some("OPENAI_API_KEY"));
+    assert_eq!(super::default_credential_env(ProviderKind::Ollama), None);
+    assert_eq!(super::default_credential_env(ProviderKind::LlamaCpp), None);
+}
 
-    #[test]
-    fn setup_interactive_gemini_prompt_distinguishes_environment_name_from_api_key()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let scripted = "2\n\ngemini-flash-latest\n\n\n";
-        let mut input = std::io::Cursor::new(scripted.as_bytes());
-        let mut output = Vec::new();
-        let options = super::prompt_provider_profile_from(&mut input, &mut output)?;
-        assert_eq!(options.kind, ProviderKind::Gemini);
-        assert_eq!(options.credential_env.as_deref(), Some("GEMINI_API_KEY"));
-        let output = String::from_utf8(output)?;
-        assert!(output.contains("Nom de variable d'environnement"));
-        assert!(output.contains("pas la clé elle-même"));
-        assert!(output.contains("[GEMINI_API_KEY]"));
-        Ok(())
-    }
+#[test]
+fn setup_offers_keyring_input_for_remote_profiles_and_configured_local_credentials() {
+    let remote = ProviderProfile::new(
+        "remote".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "remote-model".to_owned(),
+    );
+    assert!(super::setup_should_offer_credential_prompt(true, &remote));
+    assert!(!super::setup_should_offer_credential_prompt(false, &remote));
 
-    #[test]
-    fn setup_interactive_prompts_validate_timezone_and_retry_yes_no()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut timezone_input =
-            std::io::Cursor::new("Mars/Olympus\nAfrica/Porto-Novo\n".as_bytes());
-        let mut timezone_output = Vec::new();
-        let timezone =
-            super::prompt_timezone_from(&mut timezone_input, &mut timezone_output, "UTC")?;
-        assert_eq!(timezone, "Africa/Porto-Novo");
-        assert!(String::from_utf8(timezone_output)?.contains("fuseau horaire IANA inconnu"));
+    let mut local =
+        ProviderProfile::new("local".to_owned(), ProviderKind::Ollama, "local-model".to_owned());
+    assert!(!super::setup_should_offer_credential_prompt(true, &local));
+    local.credential_env = Some("LOCAL_API_KEY".to_owned());
+    assert!(super::setup_should_offer_credential_prompt(true, &local));
+}
 
-        let mut yes_no_input = std::io::Cursor::new("peut-être\noui\n".as_bytes());
-        let mut yes_no_output = Vec::new();
-        assert!(super::prompt_yes_no_from(&mut yes_no_input, &mut yes_no_output, "Continuer ?")?);
-        assert!(String::from_utf8(yes_no_output)?.contains("Répondez par oui ou non"));
-        Ok(())
-    }
+#[cfg(unix)]
+#[test]
+fn setup_refuses_a_symlink_vault_path() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::symlink;
+    let directory = tempfile::tempdir()?;
+    let target = directory.path().join("target");
+    std::fs::create_dir(&target)?;
+    let link = directory.path().join("vault-link");
+    symlink(&target, &link)?;
+    assert!(super::ensure_setup_vault(&link, "Africa/Porto-Novo", false).is_err());
+    assert!(!target.join("nemo-vault.toml").exists());
+    Ok(())
+}
 
-    #[test]
-    fn setup_prompt_reports_end_of_input_without_silently_accepting_defaults() {
-        let mut input = std::io::Cursor::new(b"");
-        let mut output = Vec::new();
-        assert!(super::prompt_line_from(&mut input, &mut output, "Question > ").is_err());
-    }
+#[test]
+fn quiz_and_stats_commands_parse_the_phase_five_contract() -> Result<(), Box<dyn std::error::Error>>
+{
+    let start = Cli::try_parse_from([
+        "nemo",
+        "quiz",
+        "--course",
+        "course-ref",
+        "--topic",
+        "regularisation",
+        "--resource",
+        "support.txt",
+        "--resource",
+        "notes.pdf",
+        "--mode",
+        "deterministic",
+        "--count",
+        "2",
+        "--repeat-after-days",
+        "7",
+        "--answer",
+        "a",
+        "--answer",
+        "b,c",
+    ])?;
+    let super::Command::Quiz(args) = start.command else {
+        return Err("commande quiz attendue".into());
+    };
+    assert!(args.action.is_none());
+    assert_eq!(args.course.as_deref(), Some("course-ref"));
+    assert_eq!(args.topics, vec!["regularisation"]);
+    assert_eq!(args.resources, vec!["support.txt", "notes.pdf"]);
+    assert_eq!(args.mode, super::QuizMode::Deterministic);
+    assert_eq!(args.count, Some(2));
+    assert_eq!(args.repeat_after_days, Some(7));
+    assert_eq!(args.answers, vec!["a", "b,c"]);
 
-    #[test]
-    fn setup_provider_menu_choices_are_complete_and_unambiguous() {
-        let choices = [
-            ("1", ProviderKind::Anthropic),
-            ("2", ProviderKind::Gemini),
-            ("3", ProviderKind::OpenAi),
-            ("4", ProviderKind::OpenAiCompatible),
-            ("5", ProviderKind::Ollama),
-            ("6", ProviderKind::LlamaCpp),
-        ];
-        for (choice, expected) in choices {
-            assert_eq!(super::provider_kind_from_setup_choice(choice), Some(expected));
+    let defaults = nemo_llm::DefaultsRegistry::default();
+    let omitted = Cli::try_parse_from(["nemo", "quiz"])?;
+    let super::Command::Quiz(omitted_args) = omitted.command else {
+        return Err("commande quiz attendue".into());
+    };
+    assert_eq!(super::resolve_quiz_settings(&omitted_args, &defaults)?, (5, 0));
+
+    let resume =
+        Cli::try_parse_from(["nemo", "quiz", "resume", "01a1b163fd385b85", "--answer", "a"])?;
+    assert!(matches!(
+        resume.command,
+        super::Command::Quiz(super::QuizArgs {
+            action: Some(super::QuizCommand::Resume { .. }),
+            ..
+        })
+    ));
+
+    let abandon = Cli::try_parse_from(["nemo", "quiz", "abandon", "session-ref"])?;
+    assert!(matches!(
+        abandon.command,
+        super::Command::Quiz(super::QuizArgs {
+            action: Some(super::QuizCommand::Abandon { .. }),
+            ..
+        })
+    ));
+
+    let export = Cli::try_parse_from([
+        "nemo",
+        "quiz",
+        "export-anki",
+        "--course",
+        "course-ref",
+        "--output",
+        "/tmp/cards.tsv",
+    ])?;
+    assert!(matches!(
+        export.command,
+        super::Command::Quiz(super::QuizArgs {
+            action: Some(super::QuizCommand::ExportAnki(_)),
+            ..
+        })
+    ));
+
+    let web = Cli::try_parse_from([
+        "nemo",
+        "quiz",
+        "web",
+        "--lan",
+        "--ttl",
+        "45",
+        "--resource",
+        "support.txt",
+    ])?;
+    let super::Command::Quiz(web_args) = web.command else {
+        return Err("commande quiz web attendue".into());
+    };
+    assert!(matches!(web_args.action, Some(super::QuizCommand::Web { lan: true, ttl: 45 })));
+    assert_eq!(web_args.resources, vec!["support.txt"]);
+
+    let stats = Cli::try_parse_from([
+        "nemo",
+        "stats",
+        "--course",
+        "course-ref",
+        "--topic",
+        "regularisation",
+        "--sessions",
+    ])?;
+    let super::Command::Stats(args) = stats.command else {
+        return Err("commande stats attendue".into());
+    };
+    assert!(args.sessions);
+    assert_eq!(args.topics, vec!["regularisation"]);
+    Ok(())
+}
+
+#[test]
+fn scripted_quiz_cli_flow_completes_and_persists_a_session()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Apprentissage automatique", None)?;
+    app.use_reference(&course.id.short_ref())?;
+    let topic =
+        app.create_topic("Régularisation", Some(&course.id.short_ref()), None, Vec::new(), None)?;
+    let source_path = directory.path().join("support.txt");
+    std::fs::write(&source_path, "La régularisation L2 pénalise les coefficients élevés.")?;
+    let material =
+        app.ingest_add(&source_path, "professor_material", Some(&course.id.short_ref()), None)?;
+    let payload = nemo_app::QuestionPayload::new(
+        QuestionType::SingleChoice,
+        "Quel est l'effet de la régularisation L2 ?",
+        vec![
+            QuestionOption::new("a", "Pénaliser les coefficients élevés", true)?,
+            QuestionOption::new("b", "Supprimer les variables", false)?,
+        ],
+        "La pénalité L2 limite l'amplitude des coefficients.",
+        vec![topic.id],
+        vec![QuestionEvidence::new(
+            material.material.id,
+            None,
+            Some(0),
+            Some(1_000),
+            Some("pénalise les coefficients élevés".to_owned()),
+        )?],
+    )?;
+    let (question, version) = app.create_question_draft(payload, Some(&course.id.short_ref()))?;
+    app.start_question_review_iteration(Some(&course.id.short_ref()))?;
+    app.choose_review_iteration_item(&version.id.to_string(), "approve", None)?;
+    app.confirm_review_iteration()?;
+
+    let details =
+        app.start_quiz(Some(&course.id.short_ref()), &["regularisation".to_owned()], 1, 0)?;
+    let session_id = details.session.id;
+    super::run_quiz_flow(&app, details, &["A".to_owned()], false, false)?;
+
+    let persisted = app.show_quiz_session(&session_id.short_ref())?;
+    assert_eq!(persisted.session.state, nemo_app::QuizSessionState::Completed);
+    let grade = persisted.session.grade.as_ref().ok_or("correction persistée absente")?;
+    assert_eq!(grade.correct_count, 1);
+    assert_eq!(grade.total_count, 1);
+    assert_eq!(persisted.answers.len(), 1);
+    assert_eq!(persisted.answers[0].question_id, question.id);
+    assert_eq!(persisted.answers[0].version_id, version.id);
+    Ok(())
+}
+
+#[test]
+fn quiz_answer_and_anki_tsv_fields_are_normalized() {
+    assert_eq!(super::parse_quiz_answer(" a, B ,, c "), vec!["a", "b", "c"]);
+    assert!(super::parse_quiz_answer("pass").is_empty());
+    assert_eq!(super::anki_tsv_field("a\tb\nc"), "a b<br>c");
+    assert_eq!(super::anki_tsv_field("<x> & y"), "&lt;x&gt; &amp; y");
+}
+
+#[test]
+fn anki_export_does_not_overwrite_an_existing_file() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("cards.tsv");
+    let cards = vec![nemo_app::AnkiExportCard {
+        front: "Recto".to_owned(),
+        back: "Verso".to_owned(),
+        tags: vec!["notion".to_owned()],
+    }];
+    super::write_anki_export(&path, &cards)?;
+    assert_eq!(std::fs::read_to_string(&path)?, "Recto\tVerso\tnotion\n");
+    assert!(super::write_anki_export(&path, &cards).is_err());
+    assert_eq!(std::fs::read_to_string(&path)?, "Recto\tVerso\tnotion\n");
+    Ok(())
+}
+
+#[test]
+fn configured_boolean_defaults_respect_explicit_cli_overrides()
+-> Result<(), Box<dyn std::error::Error>> {
+    assert!(super::resolve_boolean_option(false, false, Some("true"), false)?);
+    assert!(!super::resolve_boolean_option(false, false, Some("false"), true)?);
+    assert!(!super::resolve_boolean_option(false, true, Some("true"), false)?);
+    assert!(super::resolve_boolean_option(true, false, Some("false"), false)?);
+    assert!(super::resolve_boolean_option(false, false, None, true)?);
+    Ok(())
+}
+
+#[test]
+fn defaults_validate_known_option_values() {
+    let registry = ProviderRegistry::default();
+    assert!(super::validate_default_value("digest.detail_level", "concise", &registry).is_ok());
+    assert!(super::validate_default_value("digest.detail_level", "verbose", &registry).is_err());
+    assert!(
+        super::validate_default_value("question_generation.max_questions", "500", &registry)
+            .is_ok()
+    );
+    assert!(
+        super::validate_default_value("question_generation.max_questions", "501", &registry)
+            .is_err()
+    );
+    assert!(super::validate_default_value("quiz.count", "100", &registry).is_ok());
+    assert!(super::validate_default_value("quiz.count", "101", &registry).is_err());
+    assert!(super::validate_default_value("quiz.repeat_after_days", "365", &registry).is_ok());
+    assert!(super::validate_default_value("quiz.repeat_after_days", "366", &registry).is_err());
+    assert!(super::validate_default_value("extract.ocr", "true", &registry).is_ok());
+    assert!(super::validate_default_value("extract.ocr", "yes", &registry).is_err());
+    assert!(super::validate_default_value("extract.ocr_languages", "fra+eng", &registry).is_ok());
+    assert!(super::validate_default_value("transcription.threads", "64", &registry).is_ok());
+    assert!(super::validate_default_value("transcription.threads", "65", &registry).is_err());
+    assert!(super::validate_default_value("digest.temperature", "0.7", &registry).is_ok());
+    assert!(super::validate_default_value("digest.temperature", "2.1", &registry).is_err());
+    assert!(super::validate_default_value("digest.max_output_tokens", "8192", &registry).is_err());
+    assert!(super::validate_default_value("digest.max_output_tokens", "0", &registry).is_err());
+    assert!(super::validate_default_value("digest.timeout_seconds", "240", &registry).is_ok());
+    assert!(super::validate_default_value("digest.timeout_seconds", "601", &registry).is_err());
+}
+
+#[test]
+fn digest_profile_keeps_model_bound_to_its_provider_capabilities()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut profile = ProviderProfile::new(
+        "claude-main".to_owned(),
+        ProviderKind::Anthropic,
+        "profile-model".to_owned(),
+    );
+    let mut defaults = nemo_llm::DefaultsRegistry::default();
+    defaults.set("digest.temperature", "0.6")?;
+    defaults.set("digest.max_output_tokens", "8192")?;
+    defaults.set("digest.timeout_seconds", "240")?;
+
+    super::apply_digest_profile_defaults(&mut profile, None, &defaults)?;
+    assert_eq!(profile.model, "profile-model");
+    assert!((profile.temperature - 0.6).abs() < f32::EPSILON);
+    assert_eq!(profile.legacy_max_output_tokens, None);
+    assert_eq!(profile.timeout_seconds, 240);
+
+    assert!(
+        super::apply_digest_profile_defaults(&mut profile, Some("explicit-model"), &defaults)
+            .is_err()
+    );
+    assert!(
+        super::validate_default_value(
+            "digest.model",
+            "configured-model",
+            &ProviderRegistry::default()
+        )
+        .is_err()
+    );
+
+    let mut fallback = ProviderProfile::new(
+        "fallback-profile".to_owned(),
+        ProviderKind::Gemini,
+        "fallback-model".to_owned(),
+    );
+    super::apply_digest_non_model_defaults(&mut fallback, &defaults)?;
+    assert_eq!(
+        fallback.model, "fallback-model",
+        "les defaults ne doivent pas remplacer le modèle de fallback"
+    );
+    assert_eq!(
+        fallback.legacy_max_output_tokens, None,
+        "le legacy max_output_tokens ne doit plus piloter le budget Digest"
+    );
+    assert_eq!(fallback.timeout_seconds, 240);
+    Ok(())
+}
+
+#[test]
+fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn std::error::Error>>
+{
+    let add = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "add",
+        "claude-main",
+        "--kind",
+        "anthropic",
+        "--model",
+        "claude-sonnet-latest",
+        "--api-key-env",
+        "ANTHROPIC_API_KEY",
+        "--max-context-tokens",
+        "200000",
+        "--default",
+    ])?;
+    assert!(matches!(
+        add.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Add { .. }
+            }
         }
-        assert_eq!(super::provider_kind_from_setup_choice("7"), None);
-        assert_eq!(super::provider_kind_from_setup_choice("openai"), None);
-    }
+    ));
 
-    #[test]
-    fn setup_credential_check_reports_presence_without_returning_secret_contents() {
-        assert!(!super::credential_env_available("NEMO_TEST_SETUP_MISSING_SECRET_9F41"));
-    }
-
-    #[test]
-    fn setup_default_credential_environment_names_match_provider_families() {
-        assert_eq!(
-            super::default_credential_env(ProviderKind::Anthropic),
-            Some("ANTHROPIC_API_KEY")
-        );
-        assert_eq!(super::default_credential_env(ProviderKind::Gemini), Some("GEMINI_API_KEY"));
-        assert_eq!(super::default_credential_env(ProviderKind::OpenAi), Some("OPENAI_API_KEY"));
-        assert_eq!(super::default_credential_env(ProviderKind::Ollama), None);
-        assert_eq!(super::default_credential_env(ProviderKind::LlamaCpp), None);
-    }
-
-    #[test]
-    fn setup_offers_keyring_input_for_remote_profiles_and_configured_local_credentials() {
-        let remote = ProviderProfile::new(
-            "remote".to_owned(),
-            ProviderKind::OpenAiCompatible,
-            "remote-model".to_owned(),
-        );
-        assert!(super::setup_should_offer_credential_prompt(true, &remote));
-        assert!(!super::setup_should_offer_credential_prompt(false, &remote));
-
-        let mut local = ProviderProfile::new(
-            "local".to_owned(),
-            ProviderKind::Ollama,
-            "local-model".to_owned(),
-        );
-        assert!(!super::setup_should_offer_credential_prompt(true, &local));
-        local.credential_env = Some("LOCAL_API_KEY".to_owned());
-        assert!(super::setup_should_offer_credential_prompt(true, &local));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn setup_refuses_a_symlink_vault_path() -> Result<(), Box<dyn std::error::Error>> {
-        use std::os::unix::fs::symlink;
-        let directory = tempfile::tempdir()?;
-        let target = directory.path().join("target");
-        std::fs::create_dir(&target)?;
-        let link = directory.path().join("vault-link");
-        symlink(&target, &link)?;
-        assert!(super::ensure_setup_vault(&link, "Africa/Porto-Novo", false).is_err());
-        assert!(!target.join("nemo-vault.toml").exists());
-        Ok(())
-    }
-
-    #[test]
-    fn quiz_and_stats_commands_parse_the_phase_five_contract()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let start = Cli::try_parse_from([
-            "nemo",
-            "quiz",
-            "--course",
-            "course-ref",
-            "--topic",
-            "regularisation",
-            "--resource",
-            "support.txt",
-            "--resource",
-            "notes.pdf",
-            "--mode",
-            "deterministic",
-            "--count",
-            "2",
-            "--repeat-after-days",
-            "7",
-            "--answer",
-            "a",
-            "--answer",
-            "b,c",
-        ])?;
-        let super::Command::Quiz(args) = start.command else {
-            return Err("commande quiz attendue".into());
-        };
-        assert!(args.action.is_none());
-        assert_eq!(args.course.as_deref(), Some("course-ref"));
-        assert_eq!(args.topics, vec!["regularisation"]);
-        assert_eq!(args.resources, vec!["support.txt", "notes.pdf"]);
-        assert_eq!(args.mode, super::QuizMode::Deterministic);
-        assert_eq!(args.count, Some(2));
-        assert_eq!(args.repeat_after_days, Some(7));
-        assert_eq!(args.answers, vec!["a", "b,c"]);
-
-        let defaults = nemo_llm::DefaultsRegistry::default();
-        let omitted = Cli::try_parse_from(["nemo", "quiz"])?;
-        let super::Command::Quiz(omitted_args) = omitted.command else {
-            return Err("commande quiz attendue".into());
-        };
-        assert_eq!(super::resolve_quiz_settings(&omitted_args, &defaults)?, (5, 0));
-
-        let resume =
-            Cli::try_parse_from(["nemo", "quiz", "resume", "01a1b163fd385b85", "--answer", "a"])?;
-        assert!(matches!(
-            resume.command,
-            super::Command::Quiz(super::QuizArgs {
-                action: Some(super::QuizCommand::Resume { .. }),
-                ..
-            })
-        ));
-
-        let abandon = Cli::try_parse_from(["nemo", "quiz", "abandon", "session-ref"])?;
-        assert!(matches!(
-            abandon.command,
-            super::Command::Quiz(super::QuizArgs {
-                action: Some(super::QuizCommand::Abandon { .. }),
-                ..
-            })
-        ));
-
-        let export = Cli::try_parse_from([
-            "nemo",
-            "quiz",
-            "export-anki",
-            "--course",
-            "course-ref",
-            "--output",
-            "/tmp/cards.tsv",
-        ])?;
-        assert!(matches!(
-            export.command,
-            super::Command::Quiz(super::QuizArgs {
-                action: Some(super::QuizCommand::ExportAnki(_)),
-                ..
-            })
-        ));
-
-        let web = Cli::try_parse_from([
-            "nemo",
-            "quiz",
-            "web",
-            "--lan",
-            "--ttl",
-            "45",
-            "--resource",
-            "support.txt",
-        ])?;
-        let super::Command::Quiz(web_args) = web.command else {
-            return Err("commande quiz web attendue".into());
-        };
-        assert!(matches!(
-            web_args.action,
-            Some(super::QuizCommand::Web { lan: true, ttl: 45 })
-        ));
-        assert_eq!(web_args.resources, vec!["support.txt"]);
-
-        let stats = Cli::try_parse_from([
-            "nemo",
-            "stats",
-            "--course",
-            "course-ref",
-            "--topic",
-            "regularisation",
-            "--sessions",
-        ])?;
-        let super::Command::Stats(args) = stats.command else {
-            return Err("commande stats attendue".into());
-        };
-        assert!(args.sessions);
-        assert_eq!(args.topics, vec!["regularisation"]);
-        Ok(())
-    }
-
-    #[test]
-    fn scripted_quiz_cli_flow_completes_and_persists_a_session()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;
-        let year = app.create_year("2026-2027", None, None, None)?;
-        app.use_year(&year.label)?;
-        let course = app.create_course("Apprentissage automatique", None)?;
-        app.use_reference(&course.id.short_ref())?;
-        let topic = app.create_topic(
-            "Régularisation",
-            Some(&course.id.short_ref()),
-            None,
-            Vec::new(),
-            None,
-        )?;
-        let source_path = directory.path().join("support.txt");
-        std::fs::write(&source_path, "La régularisation L2 pénalise les coefficients élevés.")?;
-        let material =
-            app.ingest_add(&source_path, "professor_material", Some(&course.id.short_ref()), None)?;
-        let payload = nemo_app::QuestionPayload::new(
-            QuestionType::SingleChoice,
-            "Quel est l'effet de la régularisation L2 ?",
-            vec![
-                QuestionOption::new("a", "Pénaliser les coefficients élevés", true)?,
-                QuestionOption::new("b", "Supprimer les variables", false)?,
-            ],
-            "La pénalité L2 limite l'amplitude des coefficients.",
-            vec![topic.id],
-            vec![QuestionEvidence::new(
-                material.material.id,
-                None,
-                Some(0),
-                Some(1_000),
-                Some("pénalise les coefficients élevés".to_owned()),
-            )?],
-        )?;
-        let (question, version) =
-            app.create_question_draft(payload, Some(&course.id.short_ref()))?;
-        app.start_question_review_iteration(Some(&course.id.short_ref()))?;
-        app.choose_review_iteration_item(&version.id.to_string(), "approve", None)?;
-        app.confirm_review_iteration()?;
-
-        let details =
-            app.start_quiz(Some(&course.id.short_ref()), &["regularisation".to_owned()], 1, 0)?;
-        let session_id = details.session.id;
-        super::run_quiz_flow(&app, details, &["A".to_owned()], false, false)?;
-
-        let persisted = app.show_quiz_session(&session_id.short_ref())?;
-        assert_eq!(persisted.session.state, nemo_app::QuizSessionState::Completed);
-        let grade = persisted.session.grade.as_ref().ok_or("correction persistée absente")?;
-        assert_eq!(grade.correct_count, 1);
-        assert_eq!(grade.total_count, 1);
-        assert_eq!(persisted.answers.len(), 1);
-        assert_eq!(persisted.answers[0].question_id, question.id);
-        assert_eq!(persisted.answers[0].version_id, version.id);
-        Ok(())
-    }
-
-    #[test]
-    fn quiz_answer_and_anki_tsv_fields_are_normalized() {
-        assert_eq!(super::parse_quiz_answer(" a, B ,, c "), vec!["a", "b", "c"]);
-        assert!(super::parse_quiz_answer("pass").is_empty());
-        assert_eq!(super::anki_tsv_field("a\tb\nc"), "a b<br>c");
-        assert_eq!(super::anki_tsv_field("<x> & y"), "&lt;x&gt; &amp; y");
-    }
-
-    #[test]
-    fn anki_export_does_not_overwrite_an_existing_file() -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("cards.tsv");
-        let cards = vec![nemo_app::AnkiExportCard {
-            front: "Recto".to_owned(),
-            back: "Verso".to_owned(),
-            tags: vec!["notion".to_owned()],
-        }];
-        super::write_anki_export(&path, &cards)?;
-        assert_eq!(std::fs::read_to_string(&path)?, "Recto\tVerso\tnotion\n");
-        assert!(super::write_anki_export(&path, &cards).is_err());
-        assert_eq!(std::fs::read_to_string(&path)?, "Recto\tVerso\tnotion\n");
-        Ok(())
-    }
-
-    #[test]
-    fn configured_boolean_defaults_respect_explicit_cli_overrides()
-    -> Result<(), Box<dyn std::error::Error>> {
-        assert!(super::resolve_boolean_option(false, false, Some("true"), false)?);
-        assert!(!super::resolve_boolean_option(false, false, Some("false"), true)?);
-        assert!(!super::resolve_boolean_option(false, true, Some("true"), false)?);
-        assert!(super::resolve_boolean_option(true, false, Some("false"), false)?);
-        assert!(super::resolve_boolean_option(false, false, None, true)?);
-        Ok(())
-    }
-
-    #[test]
-    fn defaults_validate_known_option_values() {
-        let registry = ProviderRegistry::default();
-        assert!(super::validate_default_value("digest.detail_level", "concise", &registry).is_ok());
-        assert!(super::validate_default_value("digest.detail_level", "verbose", &registry).is_err());
-        assert!(
-            super::validate_default_value("question_generation.max_questions", "500", &registry)
-                .is_ok()
-        );
-        assert!(
-            super::validate_default_value("question_generation.max_questions", "501", &registry)
-                .is_err()
-        );
-        assert!(super::validate_default_value("quiz.count", "100", &registry).is_ok());
-        assert!(super::validate_default_value("quiz.count", "101", &registry).is_err());
-        assert!(super::validate_default_value("quiz.repeat_after_days", "365", &registry).is_ok());
-        assert!(super::validate_default_value("quiz.repeat_after_days", "366", &registry).is_err());
-        assert!(super::validate_default_value("extract.ocr", "true", &registry).is_ok());
-        assert!(super::validate_default_value("extract.ocr", "yes", &registry).is_err());
-        assert!(
-            super::validate_default_value("extract.ocr_languages", "fra+eng", &registry).is_ok()
-        );
-        assert!(super::validate_default_value("transcription.threads", "64", &registry).is_ok());
-        assert!(super::validate_default_value("transcription.threads", "65", &registry).is_err());
-        assert!(super::validate_default_value("digest.temperature", "0.7", &registry).is_ok());
-        assert!(super::validate_default_value("digest.temperature", "2.1", &registry).is_err());
-        assert!(
-            super::validate_default_value("digest.max_output_tokens", "8192", &registry).is_err()
-        );
-        assert!(super::validate_default_value("digest.max_output_tokens", "0", &registry).is_err());
-        assert!(super::validate_default_value("digest.timeout_seconds", "240", &registry).is_ok());
-        assert!(super::validate_default_value("digest.timeout_seconds", "601", &registry).is_err());
-    }
-
-    #[test]
-    fn digest_profile_keeps_model_bound_to_its_provider_capabilities()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut profile = ProviderProfile::new(
-            "claude-main".to_owned(),
-            ProviderKind::Anthropic,
-            "profile-model".to_owned(),
-        );
-        let mut defaults = nemo_llm::DefaultsRegistry::default();
-        defaults.set("digest.temperature", "0.6")?;
-        defaults.set("digest.max_output_tokens", "8192")?;
-        defaults.set("digest.timeout_seconds", "240")?;
-
-        super::apply_digest_profile_defaults(&mut profile, None, &defaults)?;
-        assert_eq!(profile.model, "profile-model");
-        assert!((profile.temperature - 0.6).abs() < f32::EPSILON);
-        assert_eq!(profile.legacy_max_output_tokens, None);
-        assert_eq!(profile.timeout_seconds, 240);
-
-        assert!(
-            super::apply_digest_profile_defaults(&mut profile, Some("explicit-model"), &defaults)
-                .is_err()
-        );
-        assert!(
-            super::validate_default_value(
-                "digest.model",
-                "configured-model",
-                &ProviderRegistry::default()
-            )
-            .is_err()
-        );
-
-        let mut fallback = ProviderProfile::new(
-            "fallback-profile".to_owned(),
-            ProviderKind::Gemini,
-            "fallback-model".to_owned(),
-        );
-        super::apply_digest_non_model_defaults(&mut fallback, &defaults)?;
-        assert_eq!(
-            fallback.model, "fallback-model",
-            "les defaults ne doivent pas remplacer le modèle de fallback"
-        );
-        assert_eq!(
-            fallback.legacy_max_output_tokens, None,
-            "le legacy max_output_tokens ne doit plus piloter le budget Digest"
-        );
-        assert_eq!(fallback.timeout_seconds, 240);
-        Ok(())
-    }
-
-    #[test]
-    fn provider_configuration_commands_parse_without_a_vault()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let add = Cli::try_parse_from([
-            "nemo",
-            "config",
-            "providers",
-            "add",
-            "claude-main",
-            "--kind",
-            "anthropic",
-            "--model",
-            "claude-sonnet-latest",
-            "--api-key-env",
-            "ANTHROPIC_API_KEY",
-            "--max-context-tokens",
-            "200000",
-            "--default",
-        ])?;
-        assert!(matches!(
-            add.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Providers {
-                    command: super::ProviderConfigCommand::Add { .. }
-                }
+    let fallbacks = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "set-fallbacks",
+        "claude-main",
+        "--fallback",
+        "gemini-backup",
+        "--fallback",
+        "local-ollama",
+    ])?;
+    assert!(matches!(
+        fallbacks.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::SetFallbacks { .. }
             }
-        ));
+        }
+    ));
 
-        let fallbacks = Cli::try_parse_from([
-            "nemo",
-            "config",
-            "providers",
-            "set-fallbacks",
-            "claude-main",
-            "--fallback",
-            "gemini-backup",
-            "--fallback",
-            "local-ollama",
-        ])?;
-        assert!(matches!(
-            fallbacks.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Providers {
-                    command: super::ProviderConfigCommand::SetFallbacks { .. }
-                }
+    let context_limit = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "set-context-limit",
+        "gemini-backup",
+        "--tokens",
+        "128000",
+    ])?;
+    assert!(matches!(
+        context_limit.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::SetContextLimit { .. }
             }
-        ));
+        }
+    ));
 
-        let context_limit = Cli::try_parse_from([
-            "nemo",
-            "config",
-            "providers",
-            "set-context-limit",
-            "gemini-backup",
-            "--tokens",
-            "128000",
-        ])?;
-        assert!(matches!(
-            context_limit.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Providers {
-                    command: super::ProviderConfigCommand::SetContextLimit { .. }
-                }
+    let model_limits = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "set-model-limits",
+        "gemini-main",
+        "--max-context-tokens",
+        "1048576",
+        "--max-output-capacity-tokens",
+        "65536",
+        "--max-input-tokens",
+        "1048576",
+        "--context-accounting",
+        "shared-window",
+        "--context-utilization-percent",
+        "85",
+        "--output-utilization-percent",
+        "85",
+    ])?;
+    assert!(matches!(
+        model_limits.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::SetModelLimits { .. }
             }
-        ));
+        }
+    ));
 
-        let model_limits = Cli::try_parse_from([
-            "nemo",
-            "config",
-            "providers",
-            "set-model-limits",
-            "gemini-main",
-            "--max-context-tokens",
-            "1048576",
-            "--max-output-capacity-tokens",
-            "65536",
-            "--max-input-tokens",
-            "1048576",
-            "--context-accounting",
-            "shared-window",
-            "--context-utilization-percent",
-            "85",
-            "--output-utilization-percent",
-            "85",
-        ])?;
-        assert!(matches!(
-            model_limits.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Providers {
-                    command: super::ProviderConfigCommand::SetModelLimits { .. }
-                }
+    let tokenizer = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "set-tokenizer",
+        "gemini-main",
+        "--backend",
+        "hugging-face",
+        "--tokenizer-file",
+        "models/gemini/tokenizer.json",
+        "--sha256",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "--counting-scope",
+        "provider-specific",
+    ])?;
+    assert!(matches!(
+        tokenizer.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::SetTokenizer { .. }
             }
-        ));
+        }
+    ));
 
-        let tokenizer = Cli::try_parse_from([
-            "nemo",
-            "config",
-            "providers",
-            "set-tokenizer",
-            "gemini-main",
-            "--backend",
-            "hugging-face",
-            "--tokenizer-file",
-            "models/gemini/tokenizer.json",
-            "--sha256",
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "--counting-scope",
-            "provider-specific",
-        ])?;
-        assert!(matches!(
-            tokenizer.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Providers {
-                    command: super::ProviderConfigCommand::SetTokenizer { .. }
-                }
+    let accounting = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "set-request-accounting",
+        "gemini-main",
+        "--fixed-overhead-tokens",
+        "12",
+        "--per-message-overhead-tokens",
+        "4",
+        "--multimodal-accounting",
+        "provider-reported",
+    ])?;
+    assert!(matches!(
+        accounting.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::SetRequestAccounting { .. }
             }
-        ));
+        }
+    ));
 
-        let accounting = Cli::try_parse_from([
-            "nemo",
-            "config",
-            "providers",
-            "set-request-accounting",
-            "gemini-main",
-            "--fixed-overhead-tokens",
-            "12",
-            "--per-message-overhead-tokens",
-            "4",
-            "--multimodal-accounting",
-            "provider-reported",
-        ])?;
-        assert!(matches!(
-            accounting.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Providers {
-                    command: super::ProviderConfigCommand::SetRequestAccounting { .. }
-                }
+    let digest_ratios = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "set-digest-ratios",
+        "gemini-main",
+        "--map-input-context-divisor",
+        "32",
+        "--reduce-input-context-divisor",
+        "8",
+        "--reduce-output-capacity-divisor",
+        "4",
+        "--single-shot-output-compression-divisor",
+        "4",
+        "--reduce-fan-in-divisor",
+        "2",
+    ])?;
+    assert!(matches!(
+        digest_ratios.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::SetDigestRatios { .. }
             }
-        ));
+        }
+    ));
 
-        let digest_ratios = Cli::try_parse_from([
-            "nemo",
-            "config",
-            "providers",
-            "set-digest-ratios",
-            "gemini-main",
-            "--map-input-context-divisor",
-            "32",
-            "--reduce-input-context-divisor",
-            "8",
-            "--reduce-output-capacity-divisor",
-            "4",
-            "--single-shot-output-compression-divisor",
-            "4",
-            "--reduce-fan-in-divisor",
-            "2",
-        ])?;
-        assert!(matches!(
-            digest_ratios.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Providers {
-                    command: super::ProviderConfigCommand::SetDigestRatios { .. }
-                }
+    let runtime = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "set-runtime",
+        "openai-main",
+        "--rpm",
+        "60",
+        "--tpm",
+        "90000",
+        "--concurrency",
+        "2",
+        "--cooldown-base-seconds",
+        "30",
+        "--cooldown-max-seconds",
+        "300",
+    ])?;
+    assert!(matches!(
+        runtime.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::SetRuntime { .. }
             }
-        ));
+        }
+    ));
 
-        let runtime = Cli::try_parse_from([
-            "nemo",
-            "config",
-            "providers",
-            "set-runtime",
-            "openai-main",
-            "--rpm",
-            "60",
-            "--tpm",
-            "90000",
-            "--concurrency",
-            "2",
-            "--cooldown-base-seconds",
-            "30",
-            "--cooldown-max-seconds",
-            "300",
-        ])?;
-        assert!(matches!(
-            runtime.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Providers {
-                    command: super::ProviderConfigCommand::SetRuntime { .. }
-                }
-            }
-        ));
-
-        let clear_runtime = Cli::try_parse_from([
-            "nemo",
-            "config",
-            "providers",
-            "set-runtime",
-            "openai-main",
-            "--clear-rpm",
-            "--clear-tpm",
-        ])?;
-        assert!(matches!(
-            clear_runtime.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Providers {
-                    command: super::ProviderConfigCommand::SetRuntime {
-                        clear_rpm: true,
-                        clear_tpm: true,
-                        ..
-                    }
-                }
-            }
-        ));
-
-        let list = Cli::try_parse_from(["nemo", "config", "providers", "list"])?;
-        assert!(matches!(
-            list.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Providers {
-                    command: super::ProviderConfigCommand::List
-                }
-            }
-        ));
-
-        let selected = Cli::try_parse_from(["nemo", "config", "providers", "use", "ollama-local"])?;
-        assert!(matches!(
-            selected.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Providers {
-                    command: super::ProviderConfigCommand::Use { .. }
-                }
-            }
-        ));
-
-        let set_credential =
-            Cli::try_parse_from(["nemo", "config", "providers", "set-credential", "claude-main"])?;
-        assert!(matches!(
-            set_credential.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Providers {
-                    command: super::ProviderConfigCommand::SetCredential { .. }
-                }
-            }
-        ));
-
-        let credential_status = Cli::try_parse_from([
-            "nemo",
-            "config",
-            "providers",
-            "credential-status",
-            "claude-main",
-        ])?;
-        assert!(matches!(
-            credential_status.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Providers {
-                    command: super::ProviderConfigCommand::CredentialStatus { .. }
-                }
-            }
-        ));
-
-        let remove_credential = Cli::try_parse_from([
-            "nemo",
-            "config",
-            "providers",
-            "remove-credential",
-            "claude-main",
-        ])?;
-        assert!(matches!(
-            remove_credential.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Providers {
-                    command: super::ProviderConfigCommand::RemoveCredential { .. }
-                }
-            }
-        ));
-        assert!(
-            Cli::try_parse_from([
-                "nemo",
-                "config",
-                "providers",
-                "set-credential",
-                "claude-main",
-                "plain-text-secret",
-            ])
-            .is_err()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn lexicon_parser_trims_empty_lines_and_deduplicates_case_insensitively()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let terms = super::parse_lexicon_contents("\n  QoS  \nVoIP\nqos\nMikroTik\n")?;
-        assert_eq!(terms, vec!["QoS", "VoIP", "MikroTik"]);
-        Ok(())
-    }
-
-    #[test]
-    fn lexicon_parser_rejects_empty_oversized_and_controlled_entries() {
-        assert!(super::parse_lexicon_contents("  \n\t\n").is_err());
-        assert!(super::parse_lexicon_contents(&"x".repeat(65)).is_err());
-        assert!(super::parse_lexicon_contents("terme\u{0000}invalide").is_err());
-        let too_many = (0..33).map(|index| format!("term-{index}\n")).collect::<String>();
-        assert!(super::parse_lexicon_contents(&too_many).is_err());
-    }
-
-    #[test]
-    fn ingest_record_and_recover_parse_explicit_contract_options()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let local_import = Cli::try_parse_from([
-            "nemo",
-            "ingest",
-            "add",
-            "/tmp/support.pdf",
-            "--source",
-            "professor_material",
-        ])?;
-        assert!(matches!(
-            local_import.command,
-            super::Command::Ingest {
-                command: super::IngestCommand::Add(super::IngestAddArgs {
-                    path: Some(_),
-                    upload: false,
+    let clear_runtime = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "set-runtime",
+        "openai-main",
+        "--clear-rpm",
+        "--clear-tpm",
+    ])?;
+    assert!(matches!(
+        clear_runtime.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::SetRuntime {
+                    clear_rpm: true,
+                    clear_tpm: true,
                     ..
-                })
+                }
             }
-        ));
+        }
+    ));
 
-        let remote_report = Cli::try_parse_from([
+    let list = Cli::try_parse_from(["nemo", "config", "providers", "list"])?;
+    assert!(matches!(
+        list.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::List
+            }
+        }
+    ));
+
+    let selected = Cli::try_parse_from(["nemo", "config", "providers", "use", "ollama-local"])?;
+    assert!(matches!(
+        selected.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Use { .. }
+            }
+        }
+    ));
+
+    let set_credential =
+        Cli::try_parse_from(["nemo", "config", "providers", "set-credential", "claude-main"])?;
+    assert!(matches!(
+        set_credential.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::SetCredential { .. }
+            }
+        }
+    ));
+
+    let credential_status =
+        Cli::try_parse_from(["nemo", "config", "providers", "credential-status", "claude-main"])?;
+    assert!(matches!(
+        credential_status.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::CredentialStatus { .. }
+            }
+        }
+    ));
+
+    let remove_credential =
+        Cli::try_parse_from(["nemo", "config", "providers", "remove-credential", "claude-main"])?;
+    assert!(matches!(
+        remove_credential.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::RemoveCredential { .. }
+            }
+        }
+    ));
+    assert!(
+        Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "set-credential",
+            "claude-main",
+            "plain-text-secret",
+        ])
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn lexicon_parser_trims_empty_lines_and_deduplicates_case_insensitively()
+-> Result<(), Box<dyn std::error::Error>> {
+    let terms = super::parse_lexicon_contents("\n  QoS  \nVoIP\nqos\nMikroTik\n")?;
+    assert_eq!(terms, vec!["QoS", "VoIP", "MikroTik"]);
+    Ok(())
+}
+
+#[test]
+fn lexicon_parser_rejects_empty_oversized_and_controlled_entries() {
+    assert!(super::parse_lexicon_contents("  \n\t\n").is_err());
+    assert!(super::parse_lexicon_contents(&"x".repeat(65)).is_err());
+    assert!(super::parse_lexicon_contents("terme\u{0000}invalide").is_err());
+    let too_many = (0..33).map(|index| format!("term-{index}\n")).collect::<String>();
+    assert!(super::parse_lexicon_contents(&too_many).is_err());
+}
+
+#[test]
+fn ingest_record_and_recover_parse_explicit_contract_options()
+-> Result<(), Box<dyn std::error::Error>> {
+    let local_import = Cli::try_parse_from([
+        "nemo",
+        "ingest",
+        "add",
+        "/tmp/support.pdf",
+        "--source",
+        "professor_material",
+    ])?;
+    assert!(matches!(
+        local_import.command,
+        super::Command::Ingest {
+            command: super::IngestCommand::Add(super::IngestAddArgs {
+                path: Some(_),
+                upload: false,
+                ..
+            })
+        }
+    ));
+
+    let remote_report = Cli::try_parse_from([
+        "nemo",
+        "ingest",
+        "add",
+        "--upload",
+        "--source",
+        "lab_report",
+        "--session",
+        "session-ref",
+    ])?;
+    match remote_report.command {
+        super::Command::Ingest {
+            command:
+                super::IngestCommand::Add(super::IngestAddArgs {
+                    path: None, upload: true, source, ..
+                }),
+        } => assert_eq!(source, "lab_report"),
+        _ => panic!("remote report import did not parse to the expected command"),
+    }
+    assert!(Cli::try_parse_from(["nemo", "ingest", "add", "--source", "exercise",]).is_err());
+    assert!(
+        Cli::try_parse_from([
             "nemo",
             "ingest",
             "add",
+            "/tmp/tp.pdf",
             "--upload",
             "--source",
-            "lab_report",
-            "--session",
-            "session-ref",
-        ])?;
-        match remote_report.command {
-            super::Command::Ingest {
-                command:
-                    super::IngestCommand::Add(super::IngestAddArgs {
-                        path: None,
-                        upload: true,
-                        source,
-                        ..
-                    }),
-            } => assert_eq!(source, "lab_report"),
-            _ => panic!("remote report import did not parse to the expected command"),
+            "exercise",
+        ])
+        .is_err()
+    );
+
+    let remote_doc =
+        Cli::try_parse_from(["nemo", "doc", "add", "--upload", "--source", "exercise"])?;
+    assert!(matches!(
+        remote_doc.command,
+        super::Command::Doc {
+            command: super::DocCommand::Add(super::IngestAddArgs { path: None, upload: true, .. })
         }
-        assert!(Cli::try_parse_from(["nemo", "ingest", "add", "--source", "exercise",]).is_err());
-        assert!(
-            Cli::try_parse_from([
-                "nemo",
-                "ingest",
-                "add",
-                "/tmp/tp.pdf",
-                "--upload",
-                "--source",
-                "exercise",
-            ])
-            .is_err()
-        );
+    ));
 
-        let remote_doc =
-            Cli::try_parse_from(["nemo", "doc", "add", "--upload", "--source", "exercise"])?;
-        assert!(matches!(
-            remote_doc.command,
-            super::Command::Doc {
-                command: super::DocCommand::Add(super::IngestAddArgs {
-                    path: None,
-                    upload: true,
-                    ..
-                })
-            }
-        ));
+    let tunnel_report = Cli::try_parse_from([
+        "nemo",
+        "ingest",
+        "add",
+        "--upload",
+        "--upload-tunnel",
+        "--source",
+        "lab_report",
+    ])?;
+    assert!(matches!(
+        tunnel_report.command,
+        super::Command::Ingest {
+            command: super::IngestCommand::Add(super::IngestAddArgs {
+                upload: true,
+                upload_tunnel: true,
+                path: None,
+                ..
+            })
+        }
+    ));
 
-        let tunnel_report = Cli::try_parse_from([
+    let record = Cli::try_parse_from([
+        "nemo",
+        "ingest",
+        "record",
+        "--session",
+        "01a1b163fd385b85",
+        "--source",
+        "professor_lecture",
+        "--device",
+        "alsa:default",
+    ])?;
+    assert!(matches!(
+        record.command,
+        super::Command::Ingest {
+            command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
+                args: super::IngestRecordArgs { source: Some(_), .. },
+                ..
+            })
+        }
+    ));
+    let bounded_record = Cli::try_parse_from([
+        "nemo",
+        "--json",
+        "ingest",
+        "record",
+        "--duration",
+        "90",
+        "--source",
+        "professor_lecture",
+        "--session",
+        "01a1b163fd385b85",
+    ])?;
+    assert!(matches!(
+        bounded_record.command,
+        super::Command::Ingest {
+            command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
+                args: super::IngestRecordArgs { duration_seconds: Some(90), .. },
+                ..
+            })
+        }
+    ));
+    let bounded_record_legacy_alias = Cli::try_parse_from([
+        "nemo",
+        "ingest",
+        "record",
+        "--duration-seconds",
+        "90",
+        "--source",
+        "professor_lecture",
+        "--session",
+        "01a1b163fd385b85",
+    ])?;
+    assert!(matches!(
+        bounded_record_legacy_alias.command,
+        super::Command::Ingest {
+            command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
+                args: super::IngestRecordArgs { duration_seconds: Some(90), .. },
+                ..
+            })
+        }
+    ));
+    assert!(
+        Cli::try_parse_from([
             "nemo",
-            "ingest",
-            "add",
-            "--upload",
-            "--upload-tunnel",
-            "--source",
-            "lab_report",
-        ])?;
-        assert!(matches!(
-            tunnel_report.command,
-            super::Command::Ingest {
-                command: super::IngestCommand::Add(super::IngestAddArgs {
-                    upload: true,
-                    upload_tunnel: true,
-                    path: None,
-                    ..
-                })
-            }
-        ));
-
-        let record = Cli::try_parse_from([
-            "nemo",
-            "ingest",
-            "record",
-            "--session",
-            "01a1b163fd385b85",
-            "--source",
-            "professor_lecture",
-            "--device",
-            "alsa:default",
-        ])?;
-        assert!(matches!(
-            record.command,
-            super::Command::Ingest {
-                command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
-                    args: super::IngestRecordArgs { source: Some(_), .. },
-                    ..
-                })
-            }
-        ));
-        let bounded_record = Cli::try_parse_from([
-            "nemo",
-            "--json",
             "ingest",
             "record",
             "--duration",
-            "90",
+            "0",
             "--source",
-            "professor_lecture",
-            "--session",
-            "01a1b163fd385b85",
-        ])?;
-        assert!(matches!(
-            bounded_record.command,
-            super::Command::Ingest {
-                command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
-                    args: super::IngestRecordArgs { duration_seconds: Some(90), .. },
-                    ..
-                })
-            }
-        ));
-        let bounded_record_legacy_alias = Cli::try_parse_from([
+            "exercise"
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from([
             "nemo",
             "ingest",
             "record",
-            "--duration-seconds",
-            "90",
+            "--duration",
+            "86401",
             "--source",
-            "professor_lecture",
-            "--session",
-            "01a1b163fd385b85",
-        ])?;
-        assert!(matches!(
-            bounded_record_legacy_alias.command,
-            super::Command::Ingest {
-                command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
-                    args: super::IngestRecordArgs { duration_seconds: Some(90), .. },
-                    ..
-                })
-            }
-        ));
-        assert!(Cli::try_parse_from([
-            "nemo", "ingest", "record", "--duration", "0", "--source", "exercise"
+            "exercise"
         ])
-        .is_err());
-        assert!(Cli::try_parse_from([
-            "nemo", "ingest", "record", "--duration", "86401", "--source", "exercise"
-        ])
-        .is_err());
-        let record_without_source =
-            Cli::try_parse_from(["nemo", "ingest", "record", "--session", "01a1b163fd385b85"])?;
-        assert!(matches!(
-            record_without_source.command,
-            super::Command::Ingest {
-                command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
-                    args: super::IngestRecordArgs { source: None, .. },
-                    ..
-                })
-            }
-        ));
-        let record_from_context = Cli::try_parse_from(["nemo", "ingest", "record"])?;
-        assert!(matches!(
-            record_from_context.command,
-            super::Command::Ingest {
-                command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
-                    args: super::IngestRecordArgs { session: None, .. },
-                    ..
-                })
-            }
-        ));
-        let record_devices = Cli::try_parse_from(["nemo", "ingest", "record", "devices"])?;
-        assert!(matches!(
-            record_devices.command,
-            super::Command::Ingest {
-                command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
-                    command: Some(super::IngestRecordCommand::Devices),
-                    ..
-                })
-            }
-        ));
+        .is_err()
+    );
+    let record_without_source =
+        Cli::try_parse_from(["nemo", "ingest", "record", "--session", "01a1b163fd385b85"])?;
+    assert!(matches!(
+        record_without_source.command,
+        super::Command::Ingest {
+            command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
+                args: super::IngestRecordArgs { source: None, .. },
+                ..
+            })
+        }
+    ));
+    let record_from_context = Cli::try_parse_from(["nemo", "ingest", "record"])?;
+    assert!(matches!(
+        record_from_context.command,
+        super::Command::Ingest {
+            command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
+                args: super::IngestRecordArgs { session: None, .. },
+                ..
+            })
+        }
+    ));
+    let record_devices = Cli::try_parse_from(["nemo", "ingest", "record", "devices"])?;
+    assert!(matches!(
+        record_devices.command,
+        super::Command::Ingest {
+            command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
+                command: Some(super::IngestRecordCommand::Devices),
+                ..
+            })
+        }
+    ));
 
-        let recover =
-            Cli::try_parse_from(["nemo", "ingest", "recover", "--session", "01a1b163fd385b85"])?;
-        assert!(matches!(
-            recover.command,
-            super::Command::Ingest {
-                command: super::IngestCommand::Recover(super::IngestRecoverArgs {
-                    import: None,
-                    ..
-                })
-            }
-        ));
+    let recover =
+        Cli::try_parse_from(["nemo", "ingest", "recover", "--session", "01a1b163fd385b85"])?;
+    assert!(matches!(
+        recover.command,
+        super::Command::Ingest {
+            command: super::IngestCommand::Recover(super::IngestRecoverArgs { import: None, .. })
+        }
+    ));
 
-        let import = Cli::try_parse_from([
-            "nemo",
-            "--json",
-            "ingest",
-            "recover",
-            "--import",
-            "capture-uuid",
-        ])?;
-        assert!(import.json);
-        assert!(matches!(
-            import.command,
-            super::Command::Ingest {
-                command: super::IngestCommand::Recover(super::IngestRecoverArgs {
-                    import: Some(_),
-                    ..
-                })
-            }
-        ));
-        let discard = Cli::try_parse_from(["nemo", "ingest", "discard", "01a1b163fd385b85"])?;
-        assert!(matches!(discard.command, super::Command::Ingest {
+    let import =
+        Cli::try_parse_from(["nemo", "--json", "ingest", "recover", "--import", "capture-uuid"])?;
+    assert!(import.json);
+    assert!(matches!(
+        import.command,
+        super::Command::Ingest {
+            command: super::IngestCommand::Recover(super::IngestRecoverArgs {
+                import: Some(_),
+                ..
+            })
+        }
+    ));
+    let discard = Cli::try_parse_from(["nemo", "ingest", "discard", "01a1b163fd385b85"])?;
+    assert!(matches!(discard.command, super::Command::Ingest {
             command: super::IngestCommand::Discard { capture_id }
         } if capture_id == "01a1b163fd385b85"));
-        let archived_list = Cli::try_parse_from([
-            "nemo",
-            "doc",
-            "list",
-            "--archived",
-            "--session",
-            "session-1",
-        ])?;
-        assert!(matches!(
-            archived_list.command,
-            super::Command::Doc {
-                command: super::DocCommand::List(super::DocListArgs {
-                    archived: true,
-                    session: Some(session),
-                    ..
-                })
-            } if session == "session-1"
-        ));
-        assert!(Cli::try_parse_from(["nemo", "doc", "list", "--archived", "--all"]).is_err());
-        let remove = Cli::try_parse_from(["nemo", "--yes", "doc", "remove", "01a1b163fd385b85"])?;
-        assert!(remove.yes);
-        assert!(matches!(remove.command, super::Command::Doc {
+    let archived_list =
+        Cli::try_parse_from(["nemo", "doc", "list", "--archived", "--session", "session-1"])?;
+    assert!(matches!(
+        archived_list.command,
+        super::Command::Doc {
+            command: super::DocCommand::List(super::DocListArgs {
+                archived: true,
+                session: Some(session),
+                ..
+            })
+        } if session == "session-1"
+    ));
+    assert!(Cli::try_parse_from(["nemo", "doc", "list", "--archived", "--all"]).is_err());
+    let remove = Cli::try_parse_from(["nemo", "--yes", "doc", "remove", "01a1b163fd385b85"])?;
+    assert!(remove.yes);
+    assert!(matches!(remove.command, super::Command::Doc {
             command: super::DocCommand::Remove { reference }
         } if reference == "01a1b163fd385b85"));
-        Ok(())
-    }
+    Ok(())
+}
 
-    #[test]
-    fn ingest_record_source_validation_uses_known_provenance_values() {
-        assert!(matches!(
-            super::validate_ingest_source("  PROFESSOR_LECTURE "),
-            Ok(source) if source == "professor_lecture"
-        ));
-        assert!(matches!(
-            super::validate_ingest_source("lab_report"),
-            Ok(source) if source == "lab_report"
-        ));
-        assert!(super::validate_ingest_source("audio_recording").is_err());
-    }
+#[test]
+fn ingest_record_source_validation_uses_known_provenance_values() {
+    assert!(matches!(
+        super::validate_ingest_source("  PROFESSOR_LECTURE "),
+        Ok(source) if source == "professor_lecture"
+    ));
+    assert!(matches!(
+        super::validate_ingest_source("lab_report"),
+        Ok(source) if source == "lab_report"
+    ));
+    assert!(super::validate_ingest_source("audio_recording").is_err());
+}
 
-    #[test]
-    fn ingest_record_requires_a_bounded_duration_for_non_interactive_modes() -> Result<()> {
-        let duration = super::validate_ingest_record_mode(
-            Some(90),
-            true,
-            true,
-            true,
-            false,
-        )?;
-        assert_eq!(duration, Some(std::time::Duration::from_secs(90)));
+#[test]
+fn ingest_record_requires_a_bounded_duration_for_non_interactive_modes() -> Result<()> {
+    let duration = super::validate_ingest_record_mode(Some(90), true, true, true, false)?;
+    assert_eq!(duration, Some(std::time::Duration::from_secs(90)));
 
-        assert!(super::validate_ingest_record_mode(
-            Some(90), false, true, true, false,
-        )
-        .is_err());
-        assert!(super::validate_ingest_record_mode(
-            Some(0), true, true, true, false,
-        )
-        .is_err());
-        assert!(super::validate_ingest_record_mode(
-            None, true, true, false, false,
-        )
-        .is_err());
-        assert!(super::validate_ingest_record_mode(
-            None, true, false, true, true,
-        )
-        .is_err());
-        assert_eq!(
-            super::validate_ingest_record_mode(None, true, false, false, true)?,
-            None,
-        );
-        Ok(())
-    }
+    assert!(super::validate_ingest_record_mode(Some(90), false, true, true, false,).is_err());
+    assert!(super::validate_ingest_record_mode(Some(0), true, true, true, false,).is_err());
+    assert!(super::validate_ingest_record_mode(None, true, true, false, false,).is_err());
+    assert!(super::validate_ingest_record_mode(None, true, false, true, true,).is_err());
+    assert_eq!(super::validate_ingest_record_mode(None, true, false, false, true)?, None,);
+    Ok(())
+}
 
-    #[test]
-    fn bounded_capture_progress_is_monotonic_and_reaches_completion() {
-        let duration = std::time::Duration::from_secs(100);
-        assert_eq!(
-            super::bounded_capture_percent(std::time::Duration::ZERO, duration),
-            0,
-        );
-        assert_eq!(
-            super::bounded_capture_percent(std::time::Duration::from_secs(50), duration),
-            50,
-        );
-        assert_eq!(
-            super::bounded_capture_percent(std::time::Duration::from_secs(100), duration),
-            100,
-        );
-        assert_eq!(
-            super::bounded_capture_percent(std::time::Duration::ZERO, std::time::Duration::ZERO),
-            100,
-        );
-    }
+#[test]
+fn bounded_capture_progress_is_monotonic_and_reaches_completion() {
+    let duration = std::time::Duration::from_secs(100);
+    assert_eq!(super::bounded_capture_percent(std::time::Duration::ZERO, duration), 0,);
+    assert_eq!(super::bounded_capture_percent(std::time::Duration::from_secs(50), duration), 50,);
+    assert_eq!(super::bounded_capture_percent(std::time::Duration::from_secs(100), duration), 100,);
+    assert_eq!(
+        super::bounded_capture_percent(std::time::Duration::ZERO, std::time::Duration::ZERO),
+        100,
+    );
+}
 
-    #[test]
-    fn digest_prepare_parses_session_and_ocr_options() -> Result<(), Box<dyn std::error::Error>> {
-        let parsed = Cli::try_parse_from([
-            "nemo",
-            "digest",
-            "prepare",
-            "session-ref",
-            "--ocr",
-            "--ocr-languages",
-            "fra+eng",
-            "--exclude",
-            "material-one",
-            "--exclude",
-            "material-two",
-        ])?;
-        let super::Command::Digest { command: super::DigestCommand::Prepare(args) } =
-            parsed.command
-        else {
-            return Err("commande digest prepare attendue".into());
-        };
-        assert_eq!(args.session.as_deref(), Some("session-ref"));
-        assert!(args.ocr);
-        assert_eq!(args.ocr_languages.as_deref(), Some("fra+eng"));
-        assert_eq!(args.excluded_materials, vec!["material-one", "material-two"]);
-        Ok(())
-    }
+#[test]
+fn digest_prepare_parses_session_and_ocr_options() -> Result<(), Box<dyn std::error::Error>> {
+    let parsed = Cli::try_parse_from([
+        "nemo",
+        "digest",
+        "prepare",
+        "session-ref",
+        "--ocr",
+        "--ocr-languages",
+        "fra+eng",
+        "--exclude",
+        "material-one",
+        "--exclude",
+        "material-two",
+    ])?;
+    let super::Command::Digest { command: super::DigestCommand::Prepare(args) } = parsed.command
+    else {
+        return Err("commande digest prepare attendue".into());
+    };
+    assert_eq!(args.session.as_deref(), Some("session-ref"));
+    assert!(args.ocr);
+    assert_eq!(args.ocr_languages.as_deref(), Some("fra+eng"));
+    assert_eq!(args.excluded_materials, vec!["material-one", "material-two"]);
+    Ok(())
+}
 
-    #[test]
-    fn digest_run_parses_provider_and_packet_selection() -> Result<(), Box<dyn std::error::Error>> {
-        let parsed = Cli::try_parse_from([
-            "nemo",
-            "digest",
-            "run",
-            "session-ref",
-            "--provider",
-            "claude",
-            "--model",
-            "claude-latest",
-            "--detail-level",
-            "concise",
-            "--packet",
-            "packet-ref",
-        ])?;
-        let super::Command::Digest { command: super::DigestCommand::Run(args) } = parsed.command
-        else {
-            return Err("commande digest run attendue".into());
-        };
-        assert_eq!(args.session.as_deref(), Some("session-ref"));
-        assert_eq!(args.provider.as_deref(), Some("claude"));
-        assert_eq!(args.model.as_deref(), Some("claude-latest"));
-        assert_eq!(args.detail_level.as_deref(), Some("concise"));
-        assert_eq!(args.packet_reference.as_deref(), Some("packet-ref"));
-        let mut defaults = nemo_llm::DefaultsRegistry::default();
-        defaults.set("digest.detail_level", "concise")?;
-        assert_eq!(
-            super::resolve_digest_detail_level(None, &defaults)?,
-            nemo_app::DigestDetailLevel::Concise
-        );
-        assert_eq!(
-            super::resolve_digest_detail_level(Some("standard"), &defaults)?,
-            nemo_app::DigestDetailLevel::Standard
-        );
-        Ok(())
-    }
+#[test]
+fn digest_run_parses_provider_and_packet_selection() -> Result<(), Box<dyn std::error::Error>> {
+    let parsed = Cli::try_parse_from([
+        "nemo",
+        "digest",
+        "run",
+        "session-ref",
+        "--provider",
+        "claude",
+        "--model",
+        "claude-latest",
+        "--detail-level",
+        "concise",
+        "--packet",
+        "packet-ref",
+    ])?;
+    let super::Command::Digest { command: super::DigestCommand::Run(args) } = parsed.command else {
+        return Err("commande digest run attendue".into());
+    };
+    assert_eq!(args.session.as_deref(), Some("session-ref"));
+    assert_eq!(args.provider.as_deref(), Some("claude"));
+    assert_eq!(args.model.as_deref(), Some("claude-latest"));
+    assert_eq!(args.detail_level.as_deref(), Some("concise"));
+    assert_eq!(args.packet_reference.as_deref(), Some("packet-ref"));
+    let mut defaults = nemo_llm::DefaultsRegistry::default();
+    defaults.set("digest.detail_level", "concise")?;
+    assert_eq!(
+        super::resolve_digest_detail_level(None, &defaults)?,
+        nemo_app::DigestDetailLevel::Concise
+    );
+    assert_eq!(
+        super::resolve_digest_detail_level(Some("standard"), &defaults)?,
+        nemo_app::DigestDetailLevel::Standard
+    );
+    Ok(())
+}
 
-    #[test]
-    fn digest_runs_list_and_resume_parse() -> Result<(), Box<dyn std::error::Error>> {
-        let list = Cli::try_parse_from(["nemo", "digest", "runs", "list", "--limit", "12"])?;
-        assert!(matches!(
-            list.command,
-            super::Command::Digest {
-                command: super::DigestCommand::Runs {
-                    command: super::DigestRunsCommand::List { limit: 12 }
-                }
+#[test]
+fn digest_runs_list_and_resume_parse() -> Result<(), Box<dyn std::error::Error>> {
+    let list = Cli::try_parse_from(["nemo", "digest", "runs", "list", "--limit", "12"])?;
+    assert!(matches!(
+        list.command,
+        super::Command::Digest {
+            command: super::DigestCommand::Runs {
+                command: super::DigestRunsCommand::List { limit: 12 }
             }
-        ));
-        let resume = Cli::try_parse_from(["nemo", "digest", "resume", "01a1b163fd385b86"])?;
-        assert!(matches!(resume.command, super::Command::Digest {
+        }
+    ));
+    let resume = Cli::try_parse_from(["nemo", "digest", "resume", "01a1b163fd385b86"])?;
+    assert!(matches!(resume.command, super::Command::Digest {
             command: super::DigestCommand::Resume(super::DigestResumeArgs { run_reference, force: false })
         } if run_reference == "01a1b163fd385b86"));
-        let forced =
-            Cli::try_parse_from(["nemo", "digest", "resume", "01a1b163fd385b86", "--force"])?;
-        assert!(matches!(forced.command, super::Command::Digest {
+    let forced = Cli::try_parse_from(["nemo", "digest", "resume", "01a1b163fd385b86", "--force"])?;
+    assert!(matches!(forced.command, super::Command::Digest {
             command: super::DigestCommand::Resume(super::DigestResumeArgs { run_reference, force: true })
         } if run_reference == "01a1b163fd385b86"));
-        Ok(())
-    }
+    Ok(())
+}
 
-    #[test]
-    fn extract_parses_ocr_languages_and_output() -> Result<(), Box<dyn std::error::Error>> {
-        let parsed = Cli::try_parse_from([
-            "nemo",
-            "extract",
-            "pdf-ref",
-            "--ocr",
-            "--ocr-languages",
-            "fra+eng",
-            "--output",
-            "/tmp/extraction.txt",
-        ])?;
-        let super::Command::Extract(args) = parsed.command else {
-            return Err("commande extract attendue".into());
-        };
-        assert!(args.ocr);
-        assert_eq!(args.ocr_languages.as_deref(), Some("fra+eng"));
-        assert_eq!(args.output, Some(std::path::PathBuf::from("/tmp/extraction.txt")));
-        Ok(())
-    }
+#[test]
+fn extract_parses_ocr_languages_and_output() -> Result<(), Box<dyn std::error::Error>> {
+    let parsed = Cli::try_parse_from([
+        "nemo",
+        "extract",
+        "pdf-ref",
+        "--ocr",
+        "--ocr-languages",
+        "fra+eng",
+        "--output",
+        "/tmp/extraction.txt",
+    ])?;
+    let super::Command::Extract(args) = parsed.command else {
+        return Err("commande extract attendue".into());
+    };
+    assert!(args.ocr);
+    assert_eq!(args.ocr_languages.as_deref(), Some("fra+eng"));
+    assert_eq!(args.output, Some(std::path::PathBuf::from("/tmp/extraction.txt")));
+    Ok(())
+}
 
-    #[test]
-    fn pdf_build_parses_profile_filters_and_detail_level() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let parsed = Cli::try_parse_from([
-            "nemo",
-            "build",
-            "session-ref",
-            "--format",
-            "pdf",
-            "--profile",
-            "exam",
-            "--run",
-            "digest-run-ref",
-            "--include",
-            "definition,formula",
-            "--resource",
-            "support.txt",
-            "--resource",
-            "notes.pdf",
-            "--detail-level",
-            "compact",
-        ])?;
-        let super::Command::Build { command, args } = parsed.command else {
-            return Err("commande build attendue".into());
-        };
-        assert_eq!(args.session.as_deref(), Some("session-ref"));
-        assert_eq!(args.run.as_deref(), Some("digest-run-ref"));
-        assert!(matches!(args.format, super::PdfBuildFormat::Pdf));
-        assert!(matches!(args.profile, super::PdfBuildProfile::Exam));
-        assert_eq!(args.include.as_deref(), Some("definition,formula"));
-        assert_eq!(args.exclude, None);
-        assert_eq!(args.resources, vec!["support.txt", "notes.pdf"]);
-        assert!(matches!(args.detail_level, super::PdfBuildDetailLevel::Compact));
-        assert!(!args.open);
-        assert!(command.is_none());
-        Ok(())
-    }
+#[test]
+fn pdf_build_parses_profile_filters_and_detail_level() -> Result<(), Box<dyn std::error::Error>> {
+    let parsed = Cli::try_parse_from([
+        "nemo",
+        "build",
+        "session-ref",
+        "--format",
+        "pdf",
+        "--profile",
+        "exam",
+        "--run",
+        "digest-run-ref",
+        "--include",
+        "definition,formula",
+        "--resource",
+        "support.txt",
+        "--resource",
+        "notes.pdf",
+        "--detail-level",
+        "compact",
+    ])?;
+    let super::Command::Build { command, args } = parsed.command else {
+        return Err("commande build attendue".into());
+    };
+    assert_eq!(args.session.as_deref(), Some("session-ref"));
+    assert_eq!(args.run.as_deref(), Some("digest-run-ref"));
+    assert!(matches!(args.format, super::PdfBuildFormat::Pdf));
+    assert!(matches!(args.profile, super::PdfBuildProfile::Exam));
+    assert_eq!(args.include.as_deref(), Some("definition,formula"));
+    assert_eq!(args.exclude, None);
+    assert_eq!(args.resources, vec!["support.txt", "notes.pdf"]);
+    assert!(matches!(args.detail_level, super::PdfBuildDetailLevel::Compact));
+    assert!(!args.open);
+    assert!(command.is_none());
+    Ok(())
+}
 
-    #[test]
-    fn pdf_build_listing_commands_parse() -> Result<(), Box<dyn std::error::Error>> {
-        let elements = Cli::try_parse_from(["nemo", "build", "list-elements", "session-ref"])?;
-        assert!(matches!(
-            elements.command,
-            super::Command::Build {
-                command: Some(super::PdfBuildCommand::ListElements {
-                    session: Some(session),
-                    ..
-                }),
+#[test]
+fn pdf_build_listing_commands_parse() -> Result<(), Box<dyn std::error::Error>> {
+    let elements = Cli::try_parse_from(["nemo", "build", "list-elements", "session-ref"])?;
+    assert!(matches!(
+        elements.command,
+        super::Command::Build {
+            command: Some(super::PdfBuildCommand::ListElements {
+                session: Some(session),
                 ..
-            } if session == "session-ref"
-        ));
-        let filtered = Cli::try_parse_from([
-            "nemo",
-            "build",
-            "list-elements",
-            "--profile",
-            "exam",
-            "--run",
-            "digest-run-ref",
-            "--include",
-            "definition,formula",
-            "--resource",
-            "support.txt",
-            "--detail-level",
-            "compact",
-        ])?;
-        assert!(matches!(
-            filtered.command,
-            super::Command::Build {
-                command: Some(super::PdfBuildCommand::ListElements {
-                    profile: Some(super::PdfBuildProfile::Exam),
-                    run: Some(run),
-                    include: Some(include),
-                    resources,
-                    detail_level: Some(super::PdfBuildDetailLevel::Compact),
-                    ..
-                }),
-                ..
-            } if include == "definition,formula"
-                && run == "digest-run-ref"
-                && resources == vec!["support.txt"]
-        ));
-        let builds =
-            Cli::try_parse_from(["nemo", "build", "list-builds", "--course", "course-ref"])?;
-        assert!(matches!(
-            builds.command,
-            super::Command::Build {
-                command: Some(super::PdfBuildCommand::ListBuilds { course }),
-                ..
-            } if course == "course-ref"
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn pdf_build_parses_explicit_open_option() -> Result<(), Box<dyn std::error::Error>> {
-        let parsed = Cli::try_parse_from([
-            "nemo",
-            "build",
-            "session-ref",
-            "--format",
-            "pdf",
-            "--output",
-            "support.pdf",
-            "--open",
-        ])?;
-        let super::Command::Build { args, .. } = parsed.command else {
-            return Err("commande build attendue".into());
-        };
-        assert!(args.open);
-        assert_eq!(args.output, Some(std::path::PathBuf::from("support.pdf")));
-        Ok(())
-    }
-
-    #[test]
-    fn pdf_build_parses_course_build_listing() -> Result<(), Box<dyn std::error::Error>> {
-        let parsed =
-            Cli::try_parse_from(["nemo", "build", "list-builds", "--course", "course-ref"])?;
-        assert!(matches!(
-            parsed.command,
-            super::Command::Build {
-                command: Some(super::PdfBuildCommand::ListBuilds { course }),
-                ..
-            } if course == "course-ref"
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn build_catalog_lists_outputs_by_course() -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;
-        let year = app.create_year("2026-2027", None, None, None)?;
-        app.use_year(&year.label)?;
-        let course = app.create_course("Cours avec builds", None)?;
-        let course_id = course.id.to_string();
-        let output = directory.path().join("cours.pdf");
-        std::fs::write(&output, b"%PDF-1.7\n")?;
-        let record = PdfBuildCatalogRecord {
-            schema_version: 1,
-            artifact_kind: "nemo_build".to_owned(),
-            course_id: course_id.clone(),
-            course_title: course.name,
-            session_id: "session-id".to_owned(),
-            session_title: "Séance 1".to_owned(),
-            format: "pdf".to_owned(),
-            output_path: output.canonicalize()?.display().to_string(),
-            manifest_path: None,
-            digest_run_reference: "run-ref".to_owned(),
-            review_revision: 1,
-            profile: "understanding".to_owned(),
-            detail_level: "standard".to_owned(),
-            generated_at: "2026-11-23T12:00:00+01:00".to_owned(),
-        };
-        let course_directory =
-            std::path::PathBuf::from(super::PDF_BUILD_CATALOG_DIRECTORY).join(&course_id);
-        app.vault().ensure_directory(&course_directory)?;
-        app.vault()
-            .write_atomic(course_directory.join("fixture.json"), &serde_json::to_vec(&record)?)?;
-
-        let records = list_pdf_builds(&app, &course_id)?;
-        assert_eq!(records, vec![record]);
-        assert!(build_file_exists(&records[0].output_path)?);
-        assert!(
-            super::open_command(std::path::Path::new(&records[0].output_path))
-                .starts_with("nemo open ")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn typst_build_parses_output_and_theme_file() -> Result<(), Box<dyn std::error::Error>> {
-        let parsed = Cli::try_parse_from([
-            "nemo",
-            "build",
-            "session-ref",
-            "--format",
-            "typst",
-            "--output",
-            "support.typ",
-            "--theme-file",
-            "theme.toml",
-        ])?;
-        let super::Command::Build { args, .. } = parsed.command else {
-            return Err("commande build attendue".into());
-        };
-        assert!(matches!(args.format, super::PdfBuildFormat::Typst));
-        assert_eq!(args.output, Some(std::path::PathBuf::from("support.typ")));
-        assert_eq!(args.theme_file, Some(std::path::PathBuf::from("theme.toml")));
-        assert!(!args.open);
-        Ok(())
-    }
-
-    #[test]
-    fn pdf_build_and_theme_commands_parse() -> Result<(), Box<dyn std::error::Error>> {
-        let parsed = Cli::try_parse_from([
-            "nemo",
-            "build",
-            "session-ref",
-            "--format",
-            "pdf",
-            "--theme",
-            "academic",
-            "--output",
-            "support.pdf",
-        ])?;
-        let super::Command::Build { args, .. } = parsed.command else {
-            return Err("commande build attendue".into());
-        };
-        assert_eq!(args.theme.as_deref(), Some("academic"));
-        assert_eq!(args.output, Some(std::path::PathBuf::from("support.pdf")));
-        let list = Cli::try_parse_from(["nemo", "pdf", "theme", "list"])?;
-        assert!(matches!(
-            list.command,
-            super::Command::Pdf {
-                command: super::PdfCommand::Theme { command: super::PdfThemeCommand::List }
-            }
-        ));
-        let init = Cli::try_parse_from(["nemo", "pdf", "theme", "init", "academic"])?;
-        assert!(matches!(
-            init.command,
-            super::Command::Pdf {
-                command: super::PdfCommand::Theme { command: super::PdfThemeCommand::Init { .. } }
-            }
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn pdf_theme_file_is_bounded_and_validated() -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("theme.toml");
-        let serialized = toml::to_string(&PdfTheme::default())?;
-        std::fs::write(&path, &serialized)?;
-        assert_eq!(super::read_pdf_theme_file(&path)?, PdfTheme::default());
-
-        std::fs::write(&path, "[theme]\nname = 'bad'\nversion = 2\n")?;
-        assert!(super::read_pdf_theme_file(&path).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn digest_commands_allow_the_current_context_to_supply_the_session()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let prepare = Cli::try_parse_from(["nemo", "digest", "prepare"])?;
-        assert!(matches!(
-            prepare.command,
-            super::Command::Digest {
-                command: super::DigestCommand::Prepare(super::DigestPrepareArgs {
-                    session: None,
-                    ..
-                })
-            }
-        ));
-        let run = Cli::try_parse_from(["nemo", "digest", "run", "--provider", "local"])?;
-        assert!(matches!(
-            run.command,
-            super::Command::Digest {
-                command: super::DigestCommand::Run(super::DigestRunArgs { session: None, .. })
-            }
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn defaults_and_context_commands_parse_separately() -> Result<(), Box<dyn std::error::Error>> {
-        let set = Cli::try_parse_from([
-            "nemo",
-            "config",
-            "defaults",
-            "set",
-            "digest.provider",
-            "gemini-main",
-        ])?;
-        assert!(matches!(
-            set.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Defaults {
-                    command: super::DefaultsCommand::Set { .. }
-                }
-            }
-        ));
-        let clear_defaults = Cli::try_parse_from(["nemo", "config", "defaults", "reset"])?;
-        assert!(matches!(
-            clear_defaults.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Defaults {
-                    command: super::DefaultsCommand::Reset { key: None }
-                }
-            }
-        ));
-        let list_defaults = Cli::try_parse_from(["nemo", "config", "defaults", "list"])?;
-        assert!(matches!(
-            list_defaults.command,
-            super::Command::Config {
-                command: super::ConfigCommand::Defaults {
-                    command: super::DefaultsCommand::List
-                }
-            }
-        ));
-        let show_context = Cli::try_parse_from(["nemo", "context", "show"])?;
-        assert!(matches!(
-            show_context.command,
-            super::Command::Context {
-                command: super::ContextCommand::Show(_)
-            }
-        ));
-        let clear_context = Cli::try_parse_from(["nemo", "context", "clear"])?;
-        assert!(matches!(
-            clear_context.command,
-            super::Command::Context {
-                command: super::ContextCommand::Clear
-            }
-        ));
-        let open_resource = Cli::try_parse_from(["nemo", "open", "short-resource-id"])?;
-        assert!(matches!(
-            open_resource.command,
-            super::Command::Open { target } if target == "short-resource-id"
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn review_commands_parse_show_approve_reject_edit_and_adopt()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let show = Cli::try_parse_from(["nemo", "review", "01a1b163fd385b85"])?;
-        let super::Command::Review(args) = show.command else {
-            return Err("commande review attendue".into());
-        };
-        assert!(args.action.is_none());
-
-        let approve =
-            Cli::try_parse_from(["nemo", "review", "run-ref", "approve", "definition-1"])?;
-        assert!(matches!(
-            approve.command,
-            super::Command::Review(super::ReviewArgs {
-                action: Some(super::ReviewAction::Approve { .. }),
-                ..
-            })
-        ));
-
-        let reject = Cli::try_parse_from([
-            "nemo",
-            "review",
-            "run-ref",
-            "reject",
-            "definition-1",
-            "--reason",
-            "non conforme",
-        ])?;
-        let super::Command::Review(super::ReviewArgs {
-            action: Some(super::ReviewAction::Reject { reason, .. }),
+            }),
             ..
-        }) = reject.command
-        else {
-            return Err("commande review reject attendue".into());
-        };
-        assert_eq!(reason.as_deref(), Some("non conforme"));
+        } if session == "session-ref"
+    ));
+    let filtered = Cli::try_parse_from([
+        "nemo",
+        "build",
+        "list-elements",
+        "--profile",
+        "exam",
+        "--run",
+        "digest-run-ref",
+        "--include",
+        "definition,formula",
+        "--resource",
+        "support.txt",
+        "--detail-level",
+        "compact",
+    ])?;
+    assert!(matches!(
+        filtered.command,
+        super::Command::Build {
+            command: Some(super::PdfBuildCommand::ListElements {
+                profile: Some(super::PdfBuildProfile::Exam),
+                run: Some(run),
+                include: Some(include),
+                resources,
+                detail_level: Some(super::PdfBuildDetailLevel::Compact),
+                ..
+            }),
+            ..
+        } if include == "definition,formula"
+            && run == "digest-run-ref"
+            && resources == vec!["support.txt"]
+    ));
+    let builds = Cli::try_parse_from(["nemo", "build", "list-builds", "--course", "course-ref"])?;
+    assert!(matches!(
+        builds.command,
+        super::Command::Build {
+            command: Some(super::PdfBuildCommand::ListBuilds { course }),
+            ..
+        } if course == "course-ref"
+    ));
+    Ok(())
+}
 
-        let edit = Cli::try_parse_from([
-            "nemo",
-            "review",
-            "run-ref",
-            "edit",
-            "definition-1",
-            "--content",
-            "Texte corrigé",
-        ])?;
-        assert!(matches!(
-            edit.command,
-            super::Command::Review(super::ReviewArgs {
-                action: Some(super::ReviewAction::Edit { .. }),
+#[test]
+fn pdf_build_parses_explicit_open_option() -> Result<(), Box<dyn std::error::Error>> {
+    let parsed = Cli::try_parse_from([
+        "nemo",
+        "build",
+        "session-ref",
+        "--format",
+        "pdf",
+        "--output",
+        "support.pdf",
+        "--open",
+    ])?;
+    let super::Command::Build { args, .. } = parsed.command else {
+        return Err("commande build attendue".into());
+    };
+    assert!(args.open);
+    assert_eq!(args.output, Some(std::path::PathBuf::from("support.pdf")));
+    Ok(())
+}
+
+#[test]
+fn pdf_build_parses_course_build_listing() -> Result<(), Box<dyn std::error::Error>> {
+    let parsed = Cli::try_parse_from(["nemo", "build", "list-builds", "--course", "course-ref"])?;
+    assert!(matches!(
+        parsed.command,
+        super::Command::Build {
+            command: Some(super::PdfBuildCommand::ListBuilds { course }),
+            ..
+        } if course == "course-ref"
+    ));
+    Ok(())
+}
+
+#[test]
+fn build_catalog_lists_outputs_by_course() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Cours avec builds", None)?;
+    let course_id = course.id.to_string();
+    let output = directory.path().join("cours.pdf");
+    std::fs::write(&output, b"%PDF-1.7\n")?;
+    let record = PdfBuildCatalogRecord {
+        schema_version: 1,
+        artifact_kind: "nemo_build".to_owned(),
+        course_id: course_id.clone(),
+        course_title: course.name,
+        session_id: "session-id".to_owned(),
+        session_title: "Séance 1".to_owned(),
+        format: "pdf".to_owned(),
+        output_path: output.canonicalize()?.display().to_string(),
+        manifest_path: None,
+        digest_run_reference: "run-ref".to_owned(),
+        review_revision: 1,
+        profile: "understanding".to_owned(),
+        detail_level: "standard".to_owned(),
+        generated_at: "2026-11-23T12:00:00+01:00".to_owned(),
+    };
+    let course_directory =
+        std::path::PathBuf::from(super::PDF_BUILD_CATALOG_DIRECTORY).join(&course_id);
+    app.vault().ensure_directory(&course_directory)?;
+    app.vault()
+        .write_atomic(course_directory.join("fixture.json"), &serde_json::to_vec(&record)?)?;
+
+    let records = list_pdf_builds(&app, &course_id)?;
+    assert_eq!(records, vec![record]);
+    assert!(build_file_exists(&records[0].output_path)?);
+    assert!(
+        super::open_command(std::path::Path::new(&records[0].output_path))
+            .starts_with("nemo open ")
+    );
+    Ok(())
+}
+
+#[test]
+fn typst_build_parses_output_and_theme_file() -> Result<(), Box<dyn std::error::Error>> {
+    let parsed = Cli::try_parse_from([
+        "nemo",
+        "build",
+        "session-ref",
+        "--format",
+        "typst",
+        "--output",
+        "support.typ",
+        "--theme-file",
+        "theme.toml",
+    ])?;
+    let super::Command::Build { args, .. } = parsed.command else {
+        return Err("commande build attendue".into());
+    };
+    assert!(matches!(args.format, super::PdfBuildFormat::Typst));
+    assert_eq!(args.output, Some(std::path::PathBuf::from("support.typ")));
+    assert_eq!(args.theme_file, Some(std::path::PathBuf::from("theme.toml")));
+    assert!(!args.open);
+    Ok(())
+}
+
+#[test]
+fn pdf_build_and_theme_commands_parse() -> Result<(), Box<dyn std::error::Error>> {
+    let parsed = Cli::try_parse_from([
+        "nemo",
+        "build",
+        "session-ref",
+        "--format",
+        "pdf",
+        "--theme",
+        "academic",
+        "--output",
+        "support.pdf",
+    ])?;
+    let super::Command::Build { args, .. } = parsed.command else {
+        return Err("commande build attendue".into());
+    };
+    assert_eq!(args.theme.as_deref(), Some("academic"));
+    assert_eq!(args.output, Some(std::path::PathBuf::from("support.pdf")));
+    let list = Cli::try_parse_from(["nemo", "pdf", "theme", "list"])?;
+    assert!(matches!(
+        list.command,
+        super::Command::Pdf {
+            command: super::PdfCommand::Theme { command: super::PdfThemeCommand::List }
+        }
+    ));
+    let init = Cli::try_parse_from(["nemo", "pdf", "theme", "init", "academic"])?;
+    assert!(matches!(
+        init.command,
+        super::Command::Pdf {
+            command: super::PdfCommand::Theme { command: super::PdfThemeCommand::Init { .. } }
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn pdf_theme_file_is_bounded_and_validated() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("theme.toml");
+    let serialized = toml::to_string(&PdfTheme::default())?;
+    std::fs::write(&path, &serialized)?;
+    assert_eq!(super::read_pdf_theme_file(&path)?, PdfTheme::default());
+
+    std::fs::write(&path, "[theme]\nname = 'bad'\nversion = 2\n")?;
+    assert!(super::read_pdf_theme_file(&path).is_err());
+    Ok(())
+}
+
+#[test]
+fn digest_commands_allow_the_current_context_to_supply_the_session()
+-> Result<(), Box<dyn std::error::Error>> {
+    let prepare = Cli::try_parse_from(["nemo", "digest", "prepare"])?;
+    assert!(matches!(
+        prepare.command,
+        super::Command::Digest {
+            command: super::DigestCommand::Prepare(super::DigestPrepareArgs { session: None, .. })
+        }
+    ));
+    let run = Cli::try_parse_from(["nemo", "digest", "run", "--provider", "local"])?;
+    assert!(matches!(
+        run.command,
+        super::Command::Digest {
+            command: super::DigestCommand::Run(super::DigestRunArgs { session: None, .. })
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn defaults_and_context_commands_parse_separately() -> Result<(), Box<dyn std::error::Error>> {
+    let set = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "defaults",
+        "set",
+        "digest.provider",
+        "gemini-main",
+    ])?;
+    assert!(matches!(
+        set.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Defaults { command: super::DefaultsCommand::Set { .. } }
+        }
+    ));
+    let clear_defaults = Cli::try_parse_from(["nemo", "config", "defaults", "reset"])?;
+    assert!(matches!(
+        clear_defaults.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Defaults {
+                command: super::DefaultsCommand::Reset { key: None }
+            }
+        }
+    ));
+    let list_defaults = Cli::try_parse_from(["nemo", "config", "defaults", "list"])?;
+    assert!(matches!(
+        list_defaults.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Defaults { command: super::DefaultsCommand::List }
+        }
+    ));
+    let show_context = Cli::try_parse_from(["nemo", "context", "show"])?;
+    assert!(matches!(
+        show_context.command,
+        super::Command::Context { command: super::ContextCommand::Show(_) }
+    ));
+    let clear_context = Cli::try_parse_from(["nemo", "context", "clear"])?;
+    assert!(matches!(
+        clear_context.command,
+        super::Command::Context { command: super::ContextCommand::Clear }
+    ));
+    let open_resource = Cli::try_parse_from(["nemo", "open", "short-resource-id"])?;
+    assert!(matches!(
+        open_resource.command,
+        super::Command::Open { target } if target == "short-resource-id"
+    ));
+    Ok(())
+}
+
+#[test]
+fn review_commands_parse_show_approve_reject_edit_and_adopt()
+-> Result<(), Box<dyn std::error::Error>> {
+    let show = Cli::try_parse_from(["nemo", "review", "01a1b163fd385b85"])?;
+    let super::Command::Review(args) = show.command else {
+        return Err("commande review attendue".into());
+    };
+    assert!(args.action.is_none());
+
+    let approve = Cli::try_parse_from(["nemo", "review", "run-ref", "approve", "definition-1"])?;
+    assert!(matches!(
+        approve.command,
+        super::Command::Review(super::ReviewArgs {
+            action: Some(super::ReviewAction::Approve { .. }),
+            ..
+        })
+    ));
+
+    let reject = Cli::try_parse_from([
+        "nemo",
+        "review",
+        "run-ref",
+        "reject",
+        "definition-1",
+        "--reason",
+        "non conforme",
+    ])?;
+    let super::Command::Review(super::ReviewArgs {
+        action: Some(super::ReviewAction::Reject { reason, .. }),
+        ..
+    }) = reject.command
+    else {
+        return Err("commande review reject attendue".into());
+    };
+    assert_eq!(reason.as_deref(), Some("non conforme"));
+
+    let edit = Cli::try_parse_from([
+        "nemo",
+        "review",
+        "run-ref",
+        "edit",
+        "definition-1",
+        "--content",
+        "Texte corrigé",
+    ])?;
+    assert!(matches!(
+        edit.command,
+        super::Command::Review(super::ReviewArgs {
+            action: Some(super::ReviewAction::Edit { .. }),
+            ..
+        })
+    ));
+    let formula_edit = Cli::try_parse_from([
+        "nemo",
+        "review",
+        "run-ref",
+        "edit",
+        "formula-1",
+        "--latex",
+        r"\beta_0 + \beta_1 x",
+        "--explanation",
+        "Explication corrigée",
+    ])?;
+    assert!(matches!(
+        formula_edit.command,
+        super::Command::Review(super::ReviewArgs {
+            action: Some(super::ReviewAction::Edit {
+                content: None,
+                latex: Some(_),
+                explanation: Some(_),
+                ..
+            }),
+            ..
+        })
+    ));
+
+    let adopt = Cli::try_parse_from(["nemo", "review", "run-ref", "adopt"])?;
+    assert!(matches!(
+        adopt.command,
+        super::Command::Review(super::ReviewArgs { action: Some(super::ReviewAction::Adopt), .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn runs_diff_parses_automatic_and_explicit_base_references()
+-> Result<(), Box<dyn std::error::Error>> {
+    let automatic = Cli::try_parse_from(["nemo", "runs", "diff", "run-ref"])?;
+    assert!(matches!(
+        automatic.command,
+        super::Command::Runs {
+            command: super::RunsCommand::Diff { reference, against: None }
+        } if reference == "run-ref"
+    ));
+
+    let explicit =
+        Cli::try_parse_from(["nemo", "runs", "diff", "target-run", "--against", "base-run"])?;
+    assert!(matches!(
+        explicit.command,
+        super::Command::Runs {
+            command: super::RunsCommand::Diff { reference, against: Some(against) }
+        } if reference == "target-run" && against == "base-run"
+    ));
+
+    let previous_alias =
+        Cli::try_parse_from(["nemo", "runs", "diff", "target-run", "--previous", "base-run"])?;
+    assert!(matches!(
+        previous_alias.command,
+        super::Command::Runs {
+            command: super::RunsCommand::Diff { reference, against: Some(against) }
+        } if reference == "target-run" && against == "base-run"
+    ));
+    Ok(())
+}
+
+#[test]
+fn iterative_review_commands_parse_resume_pause_and_bulk_choice()
+-> Result<(), Box<dyn std::error::Error>> {
+    let start = super::Cli::try_parse_from([
+        "nemo",
+        "iter",
+        "start",
+        "topics",
+        "--session",
+        "session-ref",
+    ])?;
+    assert!(matches!(
+        start.command,
+        super::Command::Iter { command: Some(super::IterCommand::Start { .. }) }
+    ));
+    let pause = super::Cli::try_parse_from(["nemo", "iter", "pause"])?;
+    assert!(matches!(
+        pause.command,
+        super::Command::Iter { command: Some(super::IterCommand::Pause) }
+    ));
+    let all = super::Cli::try_parse_from(["nemo", "iter", "all", "accept"])?;
+    assert!(
+        matches!(all.command, super::Command::Iter { command: Some(super::IterCommand::All { option }) } if option == "accept")
+    );
+    let digest = super::Cli::try_parse_from(["nemo", "iter", "start", "digest", "--run", "run-1"])?;
+    assert!(
+        matches!(digest.command, super::Command::Iter { command: Some(super::IterCommand::Start { kind, run: Some(run), .. }) } if kind == "digest" && run == "run-1")
+    );
+    let questions =
+        super::Cli::try_parse_from(["nemo", "iter", "start", "questions", "--course", "ml"])?;
+    assert!(
+        matches!(questions.command, super::Command::Iter { command: Some(super::IterCommand::Start { kind, course: Some(course), session: None, run: None }) } if kind == "questions" && course == "ml")
+    );
+    let response =
+        super::Cli::try_parse_from(["nemo", "iter", "respond", "item-1", "Explication utile"])?;
+    assert!(
+        matches!(response.command, super::Command::Iter { command: Some(super::IterCommand::Respond { item, text }) } if item == "item-1" && text == "Explication utile")
+    );
+    let history = super::Cli::try_parse_from(["nemo", "iter", "history", "--limit", "15"])?;
+    assert!(matches!(
+        history.command,
+        super::Command::Iter { command: Some(super::IterCommand::History { limit: 15 }) }
+    ));
+    Ok(())
+}
+
+#[test]
+fn question_commands_parse_crud_and_version_workflow() -> Result<(), Box<dyn std::error::Error>> {
+    let generate = Cli::try_parse_from([
+        "nemo",
+        "questions",
+        "generate",
+        "--run",
+        "run-ref",
+        "--topic",
+        "topic-ref",
+        "--max-questions",
+        "12",
+    ])?;
+    assert!(matches!(
+        generate.command,
+        super::Command::Questions {
+            command: super::QuestionsCommand::Generate(super::QuestionGenerateArgs {
+                run,
+                topics,
+                max_questions,
                 ..
             })
-        ));
-        let formula_edit = Cli::try_parse_from([
-            "nemo",
-            "review",
-            "run-ref",
-            "edit",
-            "formula-1",
-            "--latex",
-            r"\beta_0 + \beta_1 x",
-            "--explanation",
-            "Explication corrigée",
-        ])?;
-        assert!(matches!(
-            formula_edit.command,
-            super::Command::Review(super::ReviewArgs {
-                action: Some(super::ReviewAction::Edit {
-                    content: None,
-                    latex: Some(_),
-                    explanation: Some(_),
-                    ..
-                }),
-                ..
-            })
-        ));
+        } if run == "run-ref" && topics == ["topic-ref"] && max_questions == Some(12)
+    ));
+    assert_eq!(
+        super::effective_default_value(
+            &nemo_llm::DefaultsRegistry::default(),
+            "question_generation.max_questions"
+        )?,
+        "50"
+    );
 
-        let adopt = Cli::try_parse_from(["nemo", "review", "run-ref", "adopt"])?;
-        assert!(matches!(
-            adopt.command,
-            super::Command::Review(super::ReviewArgs {
-                action: Some(super::ReviewAction::Adopt),
-                ..
-            })
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn runs_diff_parses_automatic_and_explicit_base_references()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let automatic = Cli::try_parse_from(["nemo", "runs", "diff", "run-ref"])?;
-        assert!(matches!(
-            automatic.command,
-            super::Command::Runs {
-                command: super::RunsCommand::Diff { reference, against: None }
-            } if reference == "run-ref"
-        ));
-
-        let explicit = Cli::try_parse_from([
-            "nemo", "runs", "diff", "target-run", "--against", "base-run",
-        ])?;
-        assert!(matches!(
-            explicit.command,
-            super::Command::Runs {
-                command: super::RunsCommand::Diff { reference, against: Some(against) }
-            } if reference == "target-run" && against == "base-run"
-        ));
-
-        let previous_alias = Cli::try_parse_from([
-            "nemo", "runs", "diff", "target-run", "--previous", "base-run",
-        ])?;
-        assert!(matches!(
-            previous_alias.command,
-            super::Command::Runs {
-                command: super::RunsCommand::Diff { reference, against: Some(against) }
-            } if reference == "target-run" && against == "base-run"
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn iterative_review_commands_parse_resume_pause_and_bulk_choice()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let start = super::Cli::try_parse_from([
-            "nemo",
-            "iter",
-            "start",
-            "topics",
-            "--session",
-            "session-ref",
-        ])?;
-        assert!(matches!(
-            start.command,
-            super::Command::Iter { command: Some(super::IterCommand::Start { .. }) }
-        ));
-        let pause = super::Cli::try_parse_from(["nemo", "iter", "pause"])?;
-        assert!(matches!(
-            pause.command,
-            super::Command::Iter { command: Some(super::IterCommand::Pause) }
-        ));
-        let all = super::Cli::try_parse_from(["nemo", "iter", "all", "accept"])?;
-        assert!(
-            matches!(all.command, super::Command::Iter { command: Some(super::IterCommand::All { option }) } if option == "accept")
-        );
-        let digest =
-            super::Cli::try_parse_from(["nemo", "iter", "start", "digest", "--run", "run-1"])?;
-        assert!(
-            matches!(digest.command, super::Command::Iter { command: Some(super::IterCommand::Start { kind, run: Some(run), .. }) } if kind == "digest" && run == "run-1")
-        );
-        let questions =
-            super::Cli::try_parse_from(["nemo", "iter", "start", "questions", "--course", "ml"])?;
-        assert!(
-            matches!(questions.command, super::Command::Iter { command: Some(super::IterCommand::Start { kind, course: Some(course), session: None, run: None }) } if kind == "questions" && course == "ml")
-        );
-        let response =
-            super::Cli::try_parse_from(["nemo", "iter", "respond", "item-1", "Explication utile"])?;
-        assert!(
-            matches!(response.command, super::Command::Iter { command: Some(super::IterCommand::Respond { item, text }) } if item == "item-1" && text == "Explication utile")
-        );
-        let history = super::Cli::try_parse_from(["nemo", "iter", "history", "--limit", "15"])?;
-        assert!(matches!(
-            history.command,
-            super::Command::Iter { command: Some(super::IterCommand::History { limit: 15 }) }
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn question_commands_parse_crud_and_version_workflow() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let generate = Cli::try_parse_from([
-            "nemo",
-            "questions",
-            "generate",
-            "--run",
-            "run-ref",
-            "--topic",
-            "topic-ref",
-            "--max-questions",
-            "12",
-        ])?;
-        assert!(matches!(
-            generate.command,
-            super::Command::Questions {
-                command: super::QuestionsCommand::Generate(super::QuestionGenerateArgs {
-                    run,
-                    topics,
-                    max_questions,
-                    ..
-                })
-            } if run == "run-ref" && topics == ["topic-ref"] && max_questions == Some(12)
-        ));
-        assert_eq!(
-            super::effective_default_value(
-                &nemo_llm::DefaultsRegistry::default(),
-                "question_generation.max_questions"
-            )?,
-            "50"
-        );
-
-        let new = Cli::try_parse_from([
-            "nemo",
-            "questions",
-            "new",
-            "--input",
-            "question.json",
-            "--course",
-            "ml",
-        ])?;
-        assert!(matches!(new.command, super::Command::Questions {
+    let new = Cli::try_parse_from([
+        "nemo",
+        "questions",
+        "new",
+        "--input",
+        "question.json",
+        "--course",
+        "ml",
+    ])?;
+    assert!(matches!(new.command, super::Command::Questions {
             command: super::QuestionsCommand::New(super::QuestionCreateArgs { course: Some(course), .. })
         } if course == "ml"));
-        let new_example = Cli::try_parse_from(["nemo", "questions", "new", "--example"])?;
-        assert!(matches!(
-            new_example.command,
-            super::Command::Questions {
-                command: super::QuestionsCommand::New(super::QuestionCreateArgs {
-                    example: true,
-                    ..
-                })
-            }
-        ));
+    let new_example = Cli::try_parse_from(["nemo", "questions", "new", "--example"])?;
+    assert!(matches!(
+        new_example.command,
+        super::Command::Questions {
+            command: super::QuestionsCommand::New(super::QuestionCreateArgs { example: true, .. })
+        }
+    ));
 
-        let list = Cli::try_parse_from([
-            "nemo",
-            "questions",
-            "list",
-            "--state",
-            "active",
-            "--limit",
-            "25",
-        ])?;
-        assert!(matches!(list.command, super::Command::Questions {
+    let list =
+        Cli::try_parse_from(["nemo", "questions", "list", "--state", "active", "--limit", "25"])?;
+    assert!(matches!(list.command, super::Command::Questions {
             command: super::QuestionsCommand::List(super::QuestionListArgs { state: Some(state), limit: 25, .. })
         } if state == "active"));
 
-        let show = Cli::try_parse_from(["nemo", "questions", "show", "question-ref"])?;
-        assert!(
-            matches!(show.command, super::Command::Questions { command: super::QuestionsCommand::Show { reference, .. } } if reference == "question-ref")
-        );
+    let show = Cli::try_parse_from(["nemo", "questions", "show", "question-ref"])?;
+    assert!(
+        matches!(show.command, super::Command::Questions { command: super::QuestionsCommand::Show { reference, .. } } if reference == "question-ref")
+    );
 
-        let revise = Cli::try_parse_from([
-            "nemo",
-            "questions",
-            "revise",
-            "question-ref",
-            "--input",
-            "revised.json",
-        ])?;
-        assert!(matches!(revise.command, super::Command::Questions {
+    let revise = Cli::try_parse_from([
+        "nemo",
+        "questions",
+        "revise",
+        "question-ref",
+        "--input",
+        "revised.json",
+    ])?;
+    assert!(matches!(revise.command, super::Command::Questions {
             command: super::QuestionsCommand::Revise(super::QuestionReviseArgs {
                 reference: Some(reference),
                 ..
             })
         } if reference == "question-ref"));
-        let revise_example = Cli::try_parse_from(["nemo", "questions", "revise", "--example"])?;
-        assert!(matches!(
-            revise_example.command,
-            super::Command::Questions {
-                command: super::QuestionsCommand::Revise(super::QuestionReviseArgs {
-                    example: true,
-                    reference: None,
-                    ..
-                })
-            }
-        ));
+    let revise_example = Cli::try_parse_from(["nemo", "questions", "revise", "--example"])?;
+    assert!(matches!(
+        revise_example.command,
+        super::Command::Questions {
+            command: super::QuestionsCommand::Revise(super::QuestionReviseArgs {
+                example: true,
+                reference: None,
+                ..
+            })
+        }
+    ));
 
-        let archive =
-            Cli::try_parse_from(["nemo", "questions", "archive", "question-ref", "--yes"])?;
-        assert!(matches!(archive.command, super::Command::Questions {
+    let archive = Cli::try_parse_from(["nemo", "questions", "archive", "question-ref", "--yes"])?;
+    assert!(matches!(archive.command, super::Command::Questions {
             command: super::QuestionsCommand::Archive { reference, .. }
         } if reference == "question-ref"));
-        Ok(())
-    }
+    Ok(())
+}
 
-    #[test]
-    fn question_input_reader_validates_json_and_refuses_symlinks()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("question.json");
-        let input = serde_json::json!({
-            "question_type": "single_choice",
-            "prompt": "Quelle option est correcte ?",
-            "options": [
-                {"key": "a", "text": "A", "is_correct": true},
-                {"key": "b", "text": "B", "is_correct": false}
-            ],
-            "explanation": "La première option est correcte.",
-            "topic_ids": ["00000000-0000-7000-8000-000000000001"],
-            "evidence": [{
-                "material_id": "00000000-0000-7000-8000-000000000002",
-                "page_number": 1
-            }]
-        });
-        std::fs::write(&path, serde_json::to_vec(&input)?)?;
-        let payload = super::read_question_payload(&path)?;
-        assert_eq!(payload.correct_option_ids, vec!["a"]);
+#[test]
+fn question_input_reader_validates_json_and_refuses_symlinks()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("question.json");
+    let input = serde_json::json!({
+        "question_type": "single_choice",
+        "prompt": "Quelle option est correcte ?",
+        "options": [
+            {"key": "a", "text": "A", "is_correct": true},
+            {"key": "b", "text": "B", "is_correct": false}
+        ],
+        "explanation": "La première option est correcte.",
+        "topic_ids": ["00000000-0000-7000-8000-000000000001"],
+        "evidence": [{
+            "material_id": "00000000-0000-7000-8000-000000000002",
+            "page_number": 1
+        }]
+    });
+    std::fs::write(&path, serde_json::to_vec(&input)?)?;
+    let payload = super::read_question_payload(&path)?;
+    assert_eq!(payload.correct_option_ids, vec!["a"]);
 
-        let oversized_path = directory.path().join("oversized-question.json");
-        let oversized_len = usize::try_from(super::MAX_QUESTION_INPUT_BYTES + 1)?;
-        std::fs::write(&oversized_path, vec![b' '; oversized_len])?;
-        assert!(super::read_question_payload(&oversized_path).is_err());
+    let oversized_path = directory.path().join("oversized-question.json");
+    let oversized_len = usize::try_from(super::MAX_QUESTION_INPUT_BYTES + 1)?;
+    std::fs::write(&oversized_path, vec![b' '; oversized_len])?;
+    assert!(super::read_question_payload(&oversized_path).is_err());
 
-        #[cfg(unix)]
-        {
-            let link = directory.path().join("question-link.json");
-            std::os::unix::fs::symlink(&path, &link)?;
-            assert!(super::read_question_payload(&link).is_err());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn question_examples_are_valid_for_every_supported_type()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let examples = super::question_input_examples();
-        let items = examples["examples"].as_array().ok_or("examples must be an array")?;
-        assert_eq!(items.len(), 3);
-        for item in items {
-            let input: super::QuestionInputFile = serde_json::from_value(item.clone())?;
-            input.into_payload()?;
-        }
-        assert_eq!(
-            examples["accepted_values"][0]["values"],
-            serde_json::json!(["single_choice", "multi_select", "true_false"])
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn open_target_resolves_resource_ids_and_existing_paths()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let vault_path = directory.path().join("vault");
-        let app = nemo_app::NemoApp::initialize(&vault_path, None)?;
-        let year = app.create_year("2026-2027", None, None, None)?;
-        app.use_year(&year.label)?;
-        let course = app.create_course("Cours de test", None)?;
-        let source_path = directory.path().join("support.txt");
-        std::fs::write(&source_path, "contenu de test")?;
-        let material = app.ingest_add(
-            &source_path,
-            "professor_material",
-            Some(&course.id.short_ref()),
-            None,
-        )?;
-
-        let (resolved_short, short_id) =
-            super::resolve_open_target(&material.material.id.short_ref(), Some(&vault_path))?;
-        let (resolved_long, long_id) =
-            super::resolve_open_target(&material.material.id.to_string(), Some(&vault_path))?;
-        let (resolved_path, path_id) =
-            super::resolve_open_target(&source_path.display().to_string(), Some(&vault_path))?;
-        assert_eq!(
-            resolved_short,
-            app.vault().resolve_relative(&material.material.stored_path)?
-        );
-        assert_eq!(resolved_long, resolved_short);
-        let expected_id = material.material.id.to_string();
-        assert_eq!(short_id.as_deref(), Some(expected_id.as_str()));
-        assert_eq!(long_id, short_id);
-        assert_eq!(resolved_path, source_path);
-        assert_eq!(path_id, None);
-        Ok(())
-    }
-
-    #[test]
-    fn question_input_file_builds_derived_correct_option_ids()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let input = super::QuestionInputFile {
-            question_type: QuestionType::SingleChoice,
-            prompt: "Quelle option est correcte ?".to_owned(),
-            options: vec![
-                QuestionOption::new("a", "A", true)?,
-                QuestionOption::new("b", "B", false)?,
-            ],
-            explanation: "La première option est correcte.".to_owned(),
-            topic_ids: vec![TopicId::new()],
-            evidence: vec![QuestionEvidence::new(MaterialId::new(), Some(1), None, None, None)?],
-        };
-        let payload = input.into_payload()?;
-        assert_eq!(payload.correct_option_ids, vec!["a"]);
-        assert!(payload.validate().is_ok());
-        Ok(())
-    }
-
-    #[test]
-    fn topic_commands_parse_taxonomy_and_target_contracts() -> Result<(), Box<dyn std::error::Error>>
+    #[cfg(unix)]
     {
-        let new = Cli::try_parse_from([
-            "nemo",
-            "topics",
-            "new",
-            "Régularisation",
-            "--course",
-            "ml",
-            "--alias",
-            "penalty",
-            "--alias",
-            "regularization",
-            "--description",
-            "Contrôle de complexité",
-        ])?;
-        let super::Command::Topics { command: super::TopicsCommand::New(args) } = new.command
-        else {
-            return Err("topics new attendu".into());
-        };
-        assert_eq!(args.name, "Régularisation");
-        assert_eq!(args.course.as_deref(), Some("ml"));
-        assert_eq!(args.aliases, vec!["penalty", "regularization"]);
+        let link = directory.path().join("question-link.json");
+        std::os::unix::fs::symlink(&path, &link)?;
+        assert!(super::read_question_payload(&link).is_err());
+    }
+    Ok(())
+}
 
-        let relate = Cli::try_parse_from([
-            "nemo",
-            "topics",
-            "relate",
-            "regularisation",
-            "validation",
-            "--kind",
-            "related_to",
-        ])?;
-        let kind = match relate.command {
-            super::Command::Topics { command: super::TopicsCommand::Relate { kind, .. } } => kind,
-            _ => return Err("topics relate attendu".into()),
-        };
-        assert_eq!(kind, "related_to");
+#[test]
+fn question_examples_are_valid_for_every_supported_type() -> Result<(), Box<dyn std::error::Error>>
+{
+    let examples = super::question_input_examples();
+    let items = examples["examples"].as_array().ok_or("examples must be an array")?;
+    assert_eq!(items.len(), 3);
+    for item in items {
+        let input: super::QuestionInputFile = serde_json::from_value(item.clone())?;
+        input.into_payload()?;
+    }
+    assert_eq!(
+        examples["accepted_values"][0]["values"],
+        serde_json::json!(["single_choice", "multi_select", "true_false"])
+    );
+    Ok(())
+}
 
-        let attach = Cli::try_parse_from([
+#[test]
+fn open_target_resolves_resource_ids_and_existing_paths() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let vault_path = directory.path().join("vault");
+    let app = nemo_app::NemoApp::initialize(&vault_path, None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Cours de test", None)?;
+    let source_path = directory.path().join("support.txt");
+    std::fs::write(&source_path, "contenu de test")?;
+    let material =
+        app.ingest_add(&source_path, "professor_material", Some(&course.id.short_ref()), None)?;
+
+    let (resolved_short, short_id) =
+        super::resolve_open_target(&material.material.id.short_ref(), Some(&vault_path))?;
+    let (resolved_long, long_id) =
+        super::resolve_open_target(&material.material.id.to_string(), Some(&vault_path))?;
+    let (resolved_path, path_id) =
+        super::resolve_open_target(&source_path.display().to_string(), Some(&vault_path))?;
+    assert_eq!(resolved_short, app.vault().resolve_relative(&material.material.stored_path)?);
+    assert_eq!(resolved_long, resolved_short);
+    let expected_id = material.material.id.to_string();
+    assert_eq!(short_id.as_deref(), Some(expected_id.as_str()));
+    assert_eq!(long_id, short_id);
+    assert_eq!(resolved_path, source_path);
+    assert_eq!(path_id, None);
+    Ok(())
+}
+
+#[test]
+fn question_input_file_builds_derived_correct_option_ids() -> Result<(), Box<dyn std::error::Error>>
+{
+    let input = super::QuestionInputFile {
+        question_type: QuestionType::SingleChoice,
+        prompt: "Quelle option est correcte ?".to_owned(),
+        options: vec![QuestionOption::new("a", "A", true)?, QuestionOption::new("b", "B", false)?],
+        explanation: "La première option est correcte.".to_owned(),
+        topic_ids: vec![TopicId::new()],
+        evidence: vec![QuestionEvidence::new(MaterialId::new(), Some(1), None, None, None)?],
+    };
+    let payload = input.into_payload()?;
+    assert_eq!(payload.correct_option_ids, vec!["a"]);
+    assert!(payload.validate().is_ok());
+    Ok(())
+}
+
+#[test]
+fn topic_commands_parse_taxonomy_and_target_contracts() -> Result<(), Box<dyn std::error::Error>> {
+    let new = Cli::try_parse_from([
+        "nemo",
+        "topics",
+        "new",
+        "Régularisation",
+        "--course",
+        "ml",
+        "--alias",
+        "penalty",
+        "--alias",
+        "regularization",
+        "--description",
+        "Contrôle de complexité",
+    ])?;
+    let super::Command::Topics { command: super::TopicsCommand::New(args) } = new.command else {
+        return Err("topics new attendu".into());
+    };
+    assert_eq!(args.name, "Régularisation");
+    assert_eq!(args.course.as_deref(), Some("ml"));
+    assert_eq!(args.aliases, vec!["penalty", "regularization"]);
+
+    let relate = Cli::try_parse_from([
+        "nemo",
+        "topics",
+        "relate",
+        "regularisation",
+        "validation",
+        "--kind",
+        "related_to",
+    ])?;
+    let kind = match relate.command {
+        super::Command::Topics { command: super::TopicsCommand::Relate { kind, .. } } => kind,
+        _ => return Err("topics relate attendu".into()),
+    };
+    assert_eq!(kind, "related_to");
+
+    let attach = Cli::try_parse_from([
+        "nemo",
+        "topics",
+        "attach",
+        "regularisation",
+        "--session",
+        "session-ref",
+    ])?;
+    assert!(matches!(
+        attach.command,
+        super::Command::Topics {
+            command: super::TopicsCommand::Attach(super::TopicTargetArgs {
+                session: Some(_),
+                material: None,
+                ..
+            })
+        }
+    ));
+    let detach = Cli::try_parse_from([
+        "nemo",
+        "topics",
+        "detach",
+        "regularisation",
+        "--material",
+        "material-ref",
+    ])?;
+    assert!(matches!(
+        detach.command,
+        super::Command::Topics {
+            command: super::TopicsCommand::Detach(super::TopicTargetArgs {
+                session: None,
+                material: Some(_),
+                ..
+            })
+        }
+    ));
+    let attach_from_context = Cli::try_parse_from(["nemo", "topics", "attach", "regularisation"])?;
+    assert!(matches!(
+        attach_from_context.command,
+        super::Command::Topics {
+            command: super::TopicsCommand::Attach(super::TopicTargetArgs {
+                session: None,
+                material: None,
+                ..
+            })
+        }
+    ));
+    assert!(
+        Cli::try_parse_from([
             "nemo",
             "topics",
             "attach",
             "regularisation",
             "--session",
-            "session-ref",
-        ])?;
-        assert!(matches!(
-            attach.command,
-            super::Command::Topics {
-                command: super::TopicsCommand::Attach(super::TopicTargetArgs {
-                    session: Some(_),
-                    material: None,
-                    ..
-                })
-            }
-        ));
-        let detach = Cli::try_parse_from([
-            "nemo",
-            "topics",
-            "detach",
-            "regularisation",
+            "s",
             "--material",
-            "material-ref",
-        ])?;
-        assert!(matches!(
-            detach.command,
-            super::Command::Topics {
-                command: super::TopicsCommand::Detach(super::TopicTargetArgs {
-                    session: None,
-                    material: Some(_),
-                    ..
-                })
-            }
-        ));
-        let attach_from_context =
-            Cli::try_parse_from(["nemo", "topics", "attach", "regularisation"])?;
-        assert!(matches!(
-            attach_from_context.command,
-            super::Command::Topics {
-                command: super::TopicsCommand::Attach(super::TopicTargetArgs {
-                    session: None,
-                    material: None,
-                    ..
-                })
-            }
-        ));
-        assert!(
-            Cli::try_parse_from([
-                "nemo",
-                "topics",
-                "attach",
-                "regularisation",
-                "--session",
-                "s",
-                "--material",
-                "m"
-            ])
-            .is_err()
-        );
-        let suggest = Cli::try_parse_from([
-            "nemo",
-            "topics",
-            "suggest",
-            "session-ref",
-            "--provider",
-            "local",
-            "--model",
-            "gemma4:e2b",
-        ])?;
-        assert!(matches!(
-            suggest.command,
-            super::Command::Topics { command: super::TopicsCommand::Suggest { .. } }
-        ));
-        let suggest_from_context = Cli::try_parse_from(["nemo", "topics", "suggest"])?;
-        assert!(matches!(
-            suggest_from_context.command,
-            super::Command::Topics { command: super::TopicsCommand::Suggest { session: None, .. } }
-        ));
-        let list = Cli::try_parse_from(["nemo", "topics", "suggestions", "--state", "pending"])?;
-        assert!(matches!(
-            list.command,
-            super::Command::Topics { command: super::TopicsCommand::Suggestions { .. } }
-        ));
-        assert!(matches!(
-            Cli::try_parse_from(["nemo", "topics", "accept", "suggestion-ref"])?.command,
-            super::Command::Topics { command: super::TopicsCommand::Accept { .. } }
-        ));
-        assert!(matches!(
-            Cli::try_parse_from(["nemo", "topics", "reject", "suggestion-ref"])?.command,
-            super::Command::Topics { command: super::TopicsCommand::Reject { .. } }
-        ));
-        Ok(())
-    }
+            "m"
+        ])
+        .is_err()
+    );
+    let suggest = Cli::try_parse_from([
+        "nemo",
+        "topics",
+        "suggest",
+        "session-ref",
+        "--provider",
+        "local",
+        "--model",
+        "gemma4:e2b",
+    ])?;
+    assert!(matches!(
+        suggest.command,
+        super::Command::Topics { command: super::TopicsCommand::Suggest { .. } }
+    ));
+    let suggest_from_context = Cli::try_parse_from(["nemo", "topics", "suggest"])?;
+    assert!(matches!(
+        suggest_from_context.command,
+        super::Command::Topics { command: super::TopicsCommand::Suggest { session: None, .. } }
+    ));
+    let list = Cli::try_parse_from(["nemo", "topics", "suggestions", "--state", "pending"])?;
+    assert!(matches!(
+        list.command,
+        super::Command::Topics { command: super::TopicsCommand::Suggestions { .. } }
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["nemo", "topics", "accept", "suggestion-ref"])?.command,
+        super::Command::Topics { command: super::TopicsCommand::Accept { .. } }
+    ));
+    assert!(matches!(
+        Cli::try_parse_from(["nemo", "topics", "reject", "suggestion-ref"])?.command,
+        super::Command::Topics { command: super::TopicsCommand::Reject { .. } }
+    ));
+    Ok(())
+}
 
-    #[test]
-    fn transcript_show_parses_format_and_output_options() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let parsed = Cli::try_parse_from([
-            "nemo",
-            "transcript",
-            "show",
-            "job-ref",
-            "run-ref",
-            "--format",
-            "srt",
-            "--output",
-            "/tmp/course.srt",
-            "--open",
-        ])?;
-        let super::Command::Transcript { command: super::TranscriptCommand::Show(args) } =
-            parsed.command
-        else {
-            return Err("commande transcript show attendue".into());
-        };
-        assert!(matches!(args.format, super::TranscriptFormat::Srt));
-        assert_eq!(args.output, Some(std::path::PathBuf::from("/tmp/course.srt")));
-        assert!(args.open);
-        Ok(())
-    }
+#[test]
+fn transcript_show_parses_format_and_output_options() -> Result<(), Box<dyn std::error::Error>> {
+    let parsed = Cli::try_parse_from([
+        "nemo",
+        "transcript",
+        "show",
+        "job-ref",
+        "run-ref",
+        "--format",
+        "srt",
+        "--output",
+        "/tmp/course.srt",
+        "--open",
+    ])?;
+    let super::Command::Transcript { command: super::TranscriptCommand::Show(args) } =
+        parsed.command
+    else {
+        return Err("commande transcript show attendue".into());
+    };
+    assert!(matches!(args.format, super::TranscriptFormat::Srt));
+    assert_eq!(args.output, Some(std::path::PathBuf::from("/tmp/course.srt")));
+    assert!(args.open);
+    Ok(())
+}
 
-    #[test]
-    fn transcript_export_formats_preserve_timestamps_and_clean_segment_lines() {
-        let draft = nemo_app::TranscriptionEditDraft {
-            job_reference: "job-ref".to_owned(),
-            run_reference: "run-ref".to_owned(),
-            run_id: "run-id".to_owned(),
-            material_id: "material-id".to_owned(),
-            transcript_path: "derived/transcripts/run/transcript.json".to_owned(),
-            transcript_sha256: "a".repeat(64),
-            parent_revision_id: None,
-            detected_language: Some("fr".to_owned()),
-            segments: vec![nemo_app::TranscriptionSegmentEdit {
-                start_ms: 1_250,
-                end_ms: 2_480,
-                text: "Bonjour\n tout le monde".to_owned(),
-                speaker_label: Some("Professeur".to_owned()),
-                confidence: Some(0.9),
-            }],
-        };
-        let srt = match super::render_transcript(&draft, super::TranscriptFormat::Srt) {
-            Ok(value) => value,
-            Err(error) => panic!("format SRT valide attendu : {error}"),
-        };
-        assert!(srt.contains("00:00:01,250 --> 00:00:02,480"));
-        assert!(srt.contains("[Professeur] Bonjour tout le monde"));
+#[test]
+fn transcript_export_formats_preserve_timestamps_and_clean_segment_lines() {
+    let draft = nemo_app::TranscriptionEditDraft {
+        job_reference: "job-ref".to_owned(),
+        run_reference: "run-ref".to_owned(),
+        run_id: "run-id".to_owned(),
+        material_id: "material-id".to_owned(),
+        transcript_path: "derived/transcripts/run/transcript.json".to_owned(),
+        transcript_sha256: "a".repeat(64),
+        parent_revision_id: None,
+        detected_language: Some("fr".to_owned()),
+        segments: vec![nemo_app::TranscriptionSegmentEdit {
+            start_ms: 1_250,
+            end_ms: 2_480,
+            text: "Bonjour\n tout le monde".to_owned(),
+            speaker_label: Some("Professeur".to_owned()),
+            confidence: Some(0.9),
+        }],
+    };
+    let srt = match super::render_transcript(&draft, super::TranscriptFormat::Srt) {
+        Ok(value) => value,
+        Err(error) => panic!("format SRT valide attendu : {error}"),
+    };
+    assert!(srt.contains("00:00:01,250 --> 00:00:02,480"));
+    assert!(srt.contains("[Professeur] Bonjour tout le monde"));
 
-        let vtt = match super::render_transcript(&draft, super::TranscriptFormat::Vtt) {
-            Ok(value) => value,
-            Err(error) => panic!("format VTT valide attendu : {error}"),
-        };
-        assert!(vtt.starts_with("WEBVTT\n\n"));
-        assert!(vtt.contains("00:00:01.250 --> 00:00:02.480"));
+    let vtt = match super::render_transcript(&draft, super::TranscriptFormat::Vtt) {
+        Ok(value) => value,
+        Err(error) => panic!("format VTT valide attendu : {error}"),
+    };
+    assert!(vtt.starts_with("WEBVTT\n\n"));
+    assert!(vtt.contains("00:00:01.250 --> 00:00:02.480"));
 
-        let text = match super::render_transcript(&draft, super::TranscriptFormat::Text) {
-            Ok(value) => value,
-            Err(error) => panic!("format texte valide attendu : {error}"),
-        };
-        assert!(text.contains("Langue : fr"));
-        assert!(text.contains("[00:00:01.250 → 00:00:02.480] [Professeur] Bonjour tout le monde"));
-    }
+    let text = match super::render_transcript(&draft, super::TranscriptFormat::Text) {
+        Ok(value) => value,
+        Err(error) => panic!("format texte valide attendu : {error}"),
+    };
+    assert!(text.contains("Langue : fr"));
+    assert!(text.contains("[00:00:01.250 → 00:00:02.480] [Professeur] Bonjour tout le monde"));
+}
 
-    #[test]
-    fn transcript_export_refuses_to_overwrite_an_existing_file()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
-        let directory = std::env::temp_dir().join(format!("nemo-transcript-export-test-{nonce}"));
-        std::fs::create_dir(&directory)?;
-        let path = directory.join("transcript.txt");
-        super::write_new_export(&path, b"premier export")?;
-        let second = super::write_new_export(&path, b"ne doit pas remplacer le premier");
-        assert!(second.is_err());
-        assert_eq!(std::fs::read(&path)?, b"premier export");
-        std::fs::remove_dir_all(directory)?;
-        Ok(())
-    }
+#[test]
+fn transcript_export_refuses_to_overwrite_an_existing_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let directory = std::env::temp_dir().join(format!("nemo-transcript-export-test-{nonce}"));
+    std::fs::create_dir(&directory)?;
+    let path = directory.join("transcript.txt");
+    super::write_new_export(&path, b"premier export")?;
+    let second = super::write_new_export(&path, b"ne doit pas remplacer le premier");
+    assert!(second.is_err());
+    assert_eq!(std::fs::read(&path)?, b"premier export");
+    std::fs::remove_dir_all(directory)?;
+    Ok(())
+}
 
-    #[test]
-    fn restore_command_requires_source_destination_and_parses_dry_run()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dry_run = Cli::try_parse_from([
-            "nemo",
-            "restore",
-            "/media/backup-snapshot",
-            "--to",
-            "/tmp/nemo-restored",
-            "--dry-run",
-        ])?;
-        assert!(matches!(
-            dry_run.command,
-            super::Command::Restore(super::RestoreArgs { backup_path, destination, dry_run: true })
-                if backup_path.as_path() == std::path::Path::new("/media/backup-snapshot")
-                    && destination.as_path() == std::path::Path::new("/tmp/nemo-restored")
-        ));
-        assert!(Cli::try_parse_from(["nemo", "restore", "/media/backup-snapshot"]).is_err());
-        Ok(())
-    }
+#[test]
+fn restore_command_requires_source_destination_and_parses_dry_run()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dry_run = Cli::try_parse_from([
+        "nemo",
+        "restore",
+        "/media/backup-snapshot",
+        "--to",
+        "/tmp/nemo-restored",
+        "--dry-run",
+    ])?;
+    assert!(matches!(
+        dry_run.command,
+        super::Command::Restore(super::RestoreArgs { backup_path, destination, dry_run: true })
+            if backup_path.as_path() == std::path::Path::new("/media/backup-snapshot")
+                && destination.as_path() == std::path::Path::new("/tmp/nemo-restored")
+    ));
+    assert!(Cli::try_parse_from(["nemo", "restore", "/media/backup-snapshot"]).is_err());
+    Ok(())
+}
 
-    #[test]
-    fn backup_command_parses_creation_catalogue_and_targeted_verification()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let backup = Cli::try_parse_from([
-            "nemo",
-            "--vault",
-            "/tmp/nemo-vault",
-            "backup",
-            "--exclude-media",
-            "--verify",
-        ])?;
-        let super::Command::Backup(args) = backup.command else {
-            return Err("commande backup attendue".into());
-        };
-        assert!(args.exclude_media);
-        assert!(args.verify);
-        assert!(args.command.is_none());
+#[test]
+fn backup_command_parses_creation_catalogue_and_targeted_verification()
+-> Result<(), Box<dyn std::error::Error>> {
+    let backup = Cli::try_parse_from([
+        "nemo",
+        "--vault",
+        "/tmp/nemo-vault",
+        "backup",
+        "--exclude-media",
+        "--verify",
+    ])?;
+    let super::Command::Backup(args) = backup.command else {
+        return Err("commande backup attendue".into());
+    };
+    assert!(args.exclude_media);
+    assert!(args.verify);
+    assert!(args.command.is_none());
 
-        let default_backup = Cli::try_parse_from(["nemo", "backup"])?;
-        let super::Command::Backup(args) = default_backup.command else {
-            return Err("commande backup attendue".into());
-        };
-        assert!(!args.exclude_media);
-        assert!(!args.verify);
-        assert!(args.command.is_none());
+    let default_backup = Cli::try_parse_from(["nemo", "backup"])?;
+    let super::Command::Backup(args) = default_backup.command else {
+        return Err("commande backup attendue".into());
+    };
+    assert!(!args.exclude_media);
+    assert!(!args.verify);
+    assert!(args.command.is_none());
 
-        let list = Cli::try_parse_from(["nemo", "backup", "list"])?;
-        assert!(matches!(
-            list.command,
-            super::Command::Backup(super::BackupArgs {
-                command: Some(super::BackupCommand::List),
-                ..
-            })
-        ));
+    let list = Cli::try_parse_from(["nemo", "backup", "list"])?;
+    assert!(matches!(
+        list.command,
+        super::Command::Backup(super::BackupArgs { command: Some(super::BackupCommand::List), .. })
+    ));
 
-        let verify = Cli::try_parse_from(["nemo", "backup", "verify", "01a2b3c4"])?;
-        assert!(matches!(
-            verify.command,
-            super::Command::Backup(super::BackupArgs {
-                command: Some(super::BackupCommand::Verify { reference }),
-                ..
-            }) if reference == "01a2b3c4"
-        ));
-        Ok(())
-    }
+    let verify = Cli::try_parse_from(["nemo", "backup", "verify", "01a2b3c4"])?;
+    assert!(matches!(
+        verify.command,
+        super::Command::Backup(super::BackupArgs {
+            command: Some(super::BackupCommand::Verify { reference }),
+            ..
+        }) if reference == "01a2b3c4"
+    ));
+    Ok(())
+}
 
-    #[test]
-    fn jobs_subcommands_parse_contract_options() -> Result<(), Box<dyn std::error::Error>> {
-        let list = Cli::try_parse_from([
-            "nemo",
-            "--vault",
-            "/tmp/nemo-vault",
-            "jobs",
-            "list",
-            "--state",
-            "failed",
-            "--limit",
-            "10",
-        ])?;
-        assert!(matches!(
-            list.command,
-            super::Command::Jobs { command: super::JobsCommand::List(_) }
-        ));
+#[test]
+fn jobs_subcommands_parse_contract_options() -> Result<(), Box<dyn std::error::Error>> {
+    let list = Cli::try_parse_from([
+        "nemo",
+        "--vault",
+        "/tmp/nemo-vault",
+        "jobs",
+        "list",
+        "--state",
+        "failed",
+        "--limit",
+        "10",
+    ])?;
+    assert!(matches!(list.command, super::Command::Jobs { command: super::JobsCommand::List(_) }));
 
-        let retry = Cli::try_parse_from(["nemo", "jobs", "retry", "01a1b163fd385b85"])?;
-        assert!(matches!(
-            retry.command,
-            super::Command::Jobs { command: super::JobsCommand::Retry { .. } }
-        ));
+    let retry = Cli::try_parse_from(["nemo", "jobs", "retry", "01a1b163fd385b85"])?;
+    assert!(matches!(
+        retry.command,
+        super::Command::Jobs { command: super::JobsCommand::Retry { .. } }
+    ));
 
-        let devices = Cli::try_parse_from(["nemo", "audio", "devices"])?;
-        assert!(matches!(
-            devices.command,
-            super::Command::Audio { command: super::AudioCommand::Devices }
-        ));
+    let devices = Cli::try_parse_from(["nemo", "audio", "devices"])?;
+    assert!(matches!(
+        devices.command,
+        super::Command::Audio { command: super::AudioCommand::Devices }
+    ));
 
-        let json_devices = Cli::try_parse_from(["nemo", "--json", "audio", "devices"])?;
-        assert!(json_devices.json);
-        assert!(matches!(
-            json_devices.command,
-            super::Command::Audio { command: super::AudioCommand::Devices }
-        ));
+    let json_devices = Cli::try_parse_from(["nemo", "--json", "audio", "devices"])?;
+    assert!(json_devices.json);
+    assert!(matches!(
+        json_devices.command,
+        super::Command::Audio { command: super::AudioCommand::Devices }
+    ));
 
-        let inspect = Cli::try_parse_from(["nemo", "audio", "inspect", "01a1b163fd385b85"])?;
-        assert!(matches!(
-            inspect.command,
-            super::Command::Audio { command: super::AudioCommand::Inspect { .. } }
-        ));
+    let inspect = Cli::try_parse_from(["nemo", "audio", "inspect", "01a1b163fd385b85"])?;
+    assert!(matches!(
+        inspect.command,
+        super::Command::Audio { command: super::AudioCommand::Inspect { .. } }
+    ));
 
-        let normalize = Cli::try_parse_from(["nemo", "audio", "normalize", "01a1b163fd385b85"])?;
-        assert!(matches!(
-            normalize.command,
-            super::Command::Audio { command: super::AudioCommand::Normalize { .. } }
-        ));
+    let normalize = Cli::try_parse_from(["nemo", "audio", "normalize", "01a1b163fd385b85"])?;
+    assert!(matches!(
+        normalize.command,
+        super::Command::Audio { command: super::AudioCommand::Normalize { .. } }
+    ));
 
-        let play_original = Cli::try_parse_from(["nemo", "audio", "play", "01a1b163fd385b85"])?;
-        assert!(matches!(
-            play_original.command,
-            super::Command::Audio { command: super::AudioCommand::Play { normalized: false, .. } }
-        ));
-        let play_normalized =
-            Cli::try_parse_from(["nemo", "audio", "play", "01a1b163fd385b85", "--normalized"])?;
-        assert!(matches!(
-            play_normalized.command,
-            super::Command::Audio { command: super::AudioCommand::Play { normalized: true, .. } }
-        ));
+    let play_original = Cli::try_parse_from(["nemo", "audio", "play", "01a1b163fd385b85"])?;
+    assert!(matches!(
+        play_original.command,
+        super::Command::Audio { command: super::AudioCommand::Play { normalized: false, .. } }
+    ));
+    let play_normalized =
+        Cli::try_parse_from(["nemo", "audio", "play", "01a1b163fd385b85", "--normalized"])?;
+    assert!(matches!(
+        play_normalized.command,
+        super::Command::Audio { command: super::AudioCommand::Play { normalized: true, .. } }
+    ));
 
-        let transcribe = Cli::try_parse_from([
-            "nemo",
-            "transcribe",
-            "01a1b163fd385b85",
-            "--model",
-            "/models/ggml-small-q5_1.bin",
-            "--language",
-            "fr",
-            "--threads",
-            "4",
-            "--prompt",
-            "Cours de sécurité réseau",
-            "--lexicon",
-            "/tmp/nemo-lexicon.txt",
-        ])?;
-        let super::Command::Transcribe(args) = transcribe.command else {
-            return Err("commande transcribe attendue".into());
-        };
-        assert_eq!(args.prompt.as_deref(), Some("Cours de sécurité réseau"));
-        assert_eq!(args.lexicon, Some(std::path::PathBuf::from("/tmp/nemo-lexicon.txt")));
+    let transcribe = Cli::try_parse_from([
+        "nemo",
+        "transcribe",
+        "01a1b163fd385b85",
+        "--model",
+        "/models/ggml-small-q5_1.bin",
+        "--language",
+        "fr",
+        "--threads",
+        "4",
+        "--prompt",
+        "Cours de sécurité réseau",
+        "--lexicon",
+        "/tmp/nemo-lexicon.txt",
+    ])?;
+    let super::Command::Transcribe(args) = transcribe.command else {
+        return Err("commande transcribe attendue".into());
+    };
+    assert_eq!(args.prompt.as_deref(), Some("Cours de sécurité réseau"));
+    assert_eq!(args.lexicon, Some(std::path::PathBuf::from("/tmp/nemo-lexicon.txt")));
 
-        let edit = Cli::try_parse_from([
-            "nemo",
-            "transcript",
-            "edit",
-            "01a1b163fd385b85",
-            "01a1b163fd385b86",
-            "--editor",
-            "/usr/bin/nano",
-        ])?;
-        let super::Command::Transcript { command: super::TranscriptCommand::Edit(args) } =
-            edit.command
-        else {
-            return Err("commande transcript edit attendue".into());
-        };
-        assert_eq!(args.reference, "01a1b163fd385b85");
-        assert_eq!(args.legacy_run_reference.as_deref(), Some("01a1b163fd385b86"));
-        assert_eq!(args.editor, Some(std::path::PathBuf::from("/usr/bin/nano")));
-        let by_material = Cli::try_parse_from([
-            "nemo",
-            "transcript",
-            "edit",
-            "01a1b163fd385b85",
-            "--editor",
-            "/usr/bin/nano",
-        ])?;
-        let super::Command::Transcript { command: super::TranscriptCommand::Edit(args) } =
-            by_material.command
-        else {
-            return Err("commande transcript edit par ressource attendue".into());
-        };
-        assert_eq!(args.reference, "01a1b163fd385b85");
-        assert_eq!(args.legacy_run_reference, None);
-        Ok(())
-    }
+    let edit = Cli::try_parse_from([
+        "nemo",
+        "transcript",
+        "edit",
+        "01a1b163fd385b85",
+        "01a1b163fd385b86",
+        "--editor",
+        "/usr/bin/nano",
+    ])?;
+    let super::Command::Transcript { command: super::TranscriptCommand::Edit(args) } = edit.command
+    else {
+        return Err("commande transcript edit attendue".into());
+    };
+    assert_eq!(args.reference, "01a1b163fd385b85");
+    assert_eq!(args.legacy_run_reference.as_deref(), Some("01a1b163fd385b86"));
+    assert_eq!(args.editor, Some(std::path::PathBuf::from("/usr/bin/nano")));
+    let by_material = Cli::try_parse_from([
+        "nemo",
+        "transcript",
+        "edit",
+        "01a1b163fd385b85",
+        "--editor",
+        "/usr/bin/nano",
+    ])?;
+    let super::Command::Transcript { command: super::TranscriptCommand::Edit(args) } =
+        by_material.command
+    else {
+        return Err("commande transcript edit par ressource attendue".into());
+    };
+    assert_eq!(args.reference, "01a1b163fd385b85");
+    assert_eq!(args.legacy_run_reference, None);
+    Ok(())
+}

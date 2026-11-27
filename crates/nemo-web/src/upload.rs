@@ -31,7 +31,9 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::shared::{asset_response, constant_time_eq, detect_lan_ipv4, render_qr, wait_for_shutdown};
+use crate::shared::{
+    asset_response, constant_time_eq, detect_lan_ipv4, render_qr, wait_for_shutdown,
+};
 
 pub const MAX_DEVICE_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_DEVICE_UPLOAD_FILENAME_BYTES: usize = 255;
@@ -118,7 +120,8 @@ pub fn receive_file_over_lan(
         .build()
         .map_err(|error| WebUploadError::Runtime(error.to_string()))?;
     let staging_directory_for_server = staging_directory.clone();
-    let upload_ttl = Duration::from_secs(nemo_config::defaults().web_quiz.device_upload_ttl_seconds);
+    let upload_ttl =
+        Duration::from_secs(nemo_config::defaults().web_quiz.device_upload_ttl_seconds);
 
     let original_name = runtime.block_on(async move {
         let mut server =

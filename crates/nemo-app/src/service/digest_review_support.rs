@@ -1,0 +1,560 @@
+// Internal helpers for the service layer.
+use super::*;
+
+pub(super) fn digest_evidence_sources(
+    packet: &DigestPreparedPacket,
+) -> Result<Vec<DigestEvidenceSource>, AppError> {
+    let mut sources = BTreeMap::<String, DigestEvidenceSource>::new();
+    let mut chunk_ids = HashSet::with_capacity(packet.chunks.len());
+    for chunk in &packet.chunks {
+        if chunk.chunk_id.trim().is_empty()
+            || !chunk_ids.insert(chunk.chunk_id.as_str())
+            || chunk.source_id.trim().is_empty()
+            || chunk.source_kind.trim().is_empty()
+            || chunk.source_title.trim().is_empty()
+            || chunk.source_media_kind.trim().is_empty()
+            || chunk.content.trim().is_empty()
+        {
+            return Err(CoreError::Conflict(
+                "le paquet digest contient un extrait vide ou dupliqué".to_owned(),
+            )
+            .into());
+        }
+        let resource_id = chunk.source_id.clone();
+        let allow_resource_only = chunk.source_format == "text_file";
+        let source = sources.entry(resource_id.clone()).or_insert_with(|| DigestEvidenceSource {
+            resource_id,
+            session_id: Some(packet.session_id.clone()),
+            page_numbers: Vec::new(),
+            time_ranges: Vec::new(),
+            text_chunks: Vec::new(),
+            allow_resource_only,
+        });
+        if source.allow_resource_only != allow_resource_only {
+            return Err(CoreError::Conflict(format!(
+                "les formats de provenance de la ressource `{}` sont incohérents",
+                chunk.source_id
+            ))
+            .into());
+        }
+        match (chunk.source_format.as_str(), chunk.page_number, chunk.start_ms, chunk.end_ms) {
+            ("pdf_page", Some(page), None, None)
+                if page > 0 && chunk.source_revision_id.is_none() =>
+            {
+                source.page_numbers.push(page);
+            }
+            ("approved_transcript", None, Some(start_ms), Some(end_ms))
+                if start_ms < end_ms
+                    && chunk
+                        .source_revision_id
+                        .as_deref()
+                        .is_some_and(|value| !value.trim().is_empty()) =>
+            {
+                source.time_ranges.push(DigestTimeRange { start_ms, end_ms });
+            }
+            ("text_file", None, None, None) if chunk.source_revision_id.is_none() => {
+                source.text_chunks.push(chunk.content.clone());
+            }
+            _ => {
+                return Err(CoreError::Conflict(format!(
+                    "les coordonnées de provenance de l'extrait `{}` sont invalides",
+                    chunk.chunk_id
+                ))
+                .into());
+            }
+        }
+    }
+    let mut result = sources.into_values().collect::<Vec<_>>();
+    for source in &mut result {
+        source.page_numbers.sort_unstable();
+        source.page_numbers.dedup();
+        source.time_ranges.sort_by_key(|range| (range.start_ms, range.end_ms));
+        source.time_ranges.dedup();
+    }
+    Ok(result)
+}
+
+pub(super) fn export_reviewed_items(
+    review: &DigestReviewDraft,
+) -> Result<Vec<ReviewedDigestItem>, AppError> {
+    review
+        .items
+        .iter()
+        .map(|reviewed| {
+            let review_state = match reviewed.review_state.as_str() {
+                "approved" => ExportReviewState::Approved,
+                "rejected" => ExportReviewState::Rejected,
+                "needs_review" => ExportReviewState::Pending,
+                "unsupported" => ExportReviewState::Unsupported,
+                state => {
+                    return Err(CoreError::Conflict(format!(
+                        "état de revue digest inconnu pour l'export : {state}"
+                    ))
+                    .into());
+                }
+            };
+            Ok(ReviewedDigestItem { item: reviewed.item.clone(), review_state })
+        })
+        .collect()
+}
+
+pub(super) fn validate_review_item_ids(
+    items: &[StoredDigestReviewItem],
+    digest: &nemo_llm::DigestDraft,
+) -> Result<(), AppError> {
+    let known_ids = digest.items.iter().map(|item| item.id.as_str()).collect::<HashSet<_>>();
+    if items.iter().any(|item| !known_ids.contains(item.item_id.as_str())) {
+        return Err(CoreError::Conflict(
+            "l'historique de revue référence un élément absent du digest immuable".to_owned(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+pub(super) fn validate_stored_review_items(
+    items: &[StoredDigestReviewItem],
+) -> Result<(), AppError> {
+    let mut seen = HashSet::with_capacity(items.len());
+    for item in items {
+        if item.item_id.trim().is_empty()
+            || item.item_id.chars().count() > 128
+            || !seen.insert(item.item_id.as_str())
+            || !matches!(item.review_state.as_str(), "needs_review" | "approved" | "rejected")
+            || !matches!(
+                item.last_action.as_str(),
+                "approve" | "reject" | "edit" | "correct_and_approve"
+            )
+            || (item.review_state == "approved"
+                && !matches!(item.last_action.as_str(), "approve" | "correct_and_approve"))
+            || (item.review_state == "rejected"
+                && (item.last_action != "reject" || item.reason.is_none()))
+            || (item.review_state != "rejected" && item.reason.is_some())
+            || (item.last_action == "reject" && item.review_state != "rejected")
+            || (item.last_action == "approve" && item.review_state != "approved")
+            || (item.last_action == "edit"
+                && (item.review_state != "needs_review"
+                    || (item.content_override.is_none()
+                        && item.latex_override.is_none()
+                        && item.explanation_override.is_none())))
+            || (item.last_action == "correct_and_approve"
+                && (item.review_state != "approved"
+                    || (item.content_override.is_none()
+                        && item.latex_override.is_none()
+                        && item.explanation_override.is_none())))
+            || DateTime::parse_from_rfc3339(&item.updated_at).is_err()
+            || item.content_override.as_ref().is_some_and(|content| {
+                content.trim().is_empty()
+                    || content.chars().count() > MAX_DIGEST_REVIEW_CONTENT_CHARS
+                    || content.chars().any(|character| {
+                        character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+                    })
+            })
+            || item.latex_override.as_ref().is_some_and(|latex| {
+                latex.trim().is_empty()
+                    || latex.chars().count() > 20_000
+                    || latex.chars().any(|character| {
+                        character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+                    })
+            })
+            || item.explanation_override.as_ref().is_some_and(|explanation| {
+                explanation.trim().is_empty()
+                    || explanation.chars().count() > 20_000
+                    || explanation.chars().any(|character| {
+                        character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+                    })
+            })
+            || item.reason.as_ref().is_some_and(|reason| {
+                reason.trim().is_empty()
+                    || reason.chars().count() > MAX_DIGEST_REVIEW_REASON_CHARS
+                    || reason.chars().any(char::is_control)
+            })
+        {
+            return Err(CoreError::Conflict(
+                "entrée de revue stockée invalide ou dupliquée".to_owned(),
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_digest_review_reason(reason: &str) -> Result<(), AppError> {
+    if reason.trim().is_empty()
+        || reason.chars().count() > MAX_DIGEST_REVIEW_REASON_CHARS
+        || reason.chars().any(char::is_control)
+    {
+        return Err(CoreError::Conflict(format!(
+            "le motif de rejet doit contenir entre 1 et {MAX_DIGEST_REVIEW_REASON_CHARS} caractères sans caractères de contrôle"
+        )).into());
+    }
+    Ok(())
+}
+
+pub(super) fn validate_digest_correction_fields(
+    content: Option<&str>,
+    latex: Option<&str>,
+    explanation: Option<&str>,
+) -> Result<(), AppError> {
+    if content.is_none() && latex.is_none() && explanation.is_none() {
+        return Err(CoreError::Conflict(
+            "une correction doit renseigner au moins un champ".to_owned(),
+        )
+        .into());
+    }
+    if content.is_some_and(|value| {
+        value.is_empty()
+            || value.chars().count() > MAX_DIGEST_REVIEW_CONTENT_CHARS
+            || value
+                .chars()
+                .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+    }) {
+        return Err(CoreError::Conflict(format!(
+            "le contenu corrigé doit contenir entre 1 et {MAX_DIGEST_REVIEW_CONTENT_CHARS} caractères sans caractères de contrôle"
+        )).into());
+    }
+    for (field, value) in [("LaTeX", latex), ("l'explication", explanation)] {
+        if value.is_some_and(|value| {
+            value.is_empty()
+                || value.chars().count() > 20_000
+                || value.chars().any(|character| {
+                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+                })
+        }) {
+            return Err(CoreError::Conflict(format!("{field} corrigé doit contenir entre 1 et 20000 caractères sans caractères de contrôle")).into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn digest_item_kind_label(kind: nemo_llm::DigestItemKind) -> &'static str {
+    match kind {
+        nemo_llm::DigestItemKind::CourseOutline => "Plan du cours",
+        nemo_llm::DigestItemKind::Section => "Section",
+        nemo_llm::DigestItemKind::Summary => "Résumé",
+        nemo_llm::DigestItemKind::Definition => "Définition",
+        nemo_llm::DigestItemKind::Formula => "Formule",
+        nemo_llm::DigestItemKind::Example => "Exemple",
+        nemo_llm::DigestItemKind::Exercise => "Exercice",
+        nemo_llm::DigestItemKind::ProfessorEmphasis => "Point souligné par le professeur",
+        nemo_llm::DigestItemKind::Uncertainty => "Point à clarifier",
+        nemo_llm::DigestItemKind::GlossaryEntry => "Entrée de glossaire",
+        nemo_llm::DigestItemKind::FlashcardDraft => "Carte mémoire proposée",
+        nemo_llm::DigestItemKind::QuestionDraft => "Question proposée",
+        nemo_llm::DigestItemKind::EssentialPoint => "Point essentiel",
+        nemo_llm::DigestItemKind::ComprehensionQuestion => "Question de compréhension",
+        nemo_llm::DigestItemKind::Application => "Application pratique",
+        nemo_llm::DigestItemKind::KeyCommand => "Commande clé",
+        nemo_llm::DigestItemKind::Comparison => "Comparaison",
+        nemo_llm::DigestItemKind::ExamGuidance => "Préparation à l'évaluation",
+        nemo_llm::DigestItemKind::RevisionChecklist => "Liste de révision",
+    }
+}
+
+pub(super) fn render_approved_digest_markdown(
+    session: &Session,
+    course: &Course,
+    year: &AcademicYear,
+    run_id: &str,
+    review_revision: u64,
+    items: &[&DigestReviewItem],
+) -> String {
+    use std::fmt::Write as _;
+    let mut markdown = String::new();
+    let _ = writeln!(markdown, "# {}", session.title);
+    let _ = writeln!(markdown);
+    let _ = writeln!(markdown, "- **Cours :** {}", course.name);
+    let _ = writeln!(markdown, "- **Année académique :** {}", year.label);
+    let _ = writeln!(markdown, "- **Date :** {}", session.session_date);
+    let _ = writeln!(markdown, "- **Run digest :** {}", run_id);
+    let _ = writeln!(markdown, "- **Révision de revue :** {}", review_revision);
+    let _ = writeln!(markdown);
+    let _ = writeln!(
+        markdown,
+        "<!-- Generated by Nemo; source digest run {run_id}; review revision {review_revision}. -->"
+    );
+    for reviewed in items {
+        let item = &reviewed.item;
+        let _ = writeln!(markdown, "## {} — `{}`", digest_item_kind_label(item.kind), item.id);
+        let _ = writeln!(markdown);
+        let _ = writeln!(markdown, "{}", item.content.trim());
+        if let Some(importance) = item.importance {
+            let label = match importance {
+                nemo_llm::DigestImportance::Essential => "essentielle",
+                nemo_llm::DigestImportance::Important => "importante",
+                nemo_llm::DigestImportance::Supplementary => "complémentaire",
+            };
+            let _ = writeln!(markdown, "\n**Importance :** {label}");
+        }
+        if !item.purposes.is_empty() {
+            let purposes = item
+                .purposes
+                .iter()
+                .map(|purpose| match purpose {
+                    nemo_llm::DigestPurpose::Memorize => "mémoriser",
+                    nemo_llm::DigestPurpose::Understand => "comprendre",
+                    nemo_llm::DigestPurpose::Apply => "appliquer",
+                    nemo_llm::DigestPurpose::Revise => "réviser",
+                    nemo_llm::DigestPurpose::PrepareExam => "préparer une évaluation",
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(markdown, "**Finalités :** {purposes}");
+        }
+        if let Some(presentation) = item.presentation.as_ref() {
+            if let Some(compact) = presentation.compact.as_deref() {
+                let _ = writeln!(markdown, "\n**Version compacte :** {compact}");
+            }
+            if let Some(detailed) = presentation.detailed.as_deref() {
+                let _ = writeln!(markdown, "\n**Version développée :** {detailed}");
+            }
+        }
+        if let Some(latex) = item.latex.as_deref() {
+            let _ = writeln!(markdown);
+            let _ = writeln!(markdown, "$$");
+            let _ = writeln!(markdown, "{latex}");
+            let _ = writeln!(markdown, "$$");
+        }
+        if let Some(explanation) = item.explanation.as_deref() {
+            let _ = writeln!(markdown);
+            let _ = writeln!(markdown, "**Explication :** {explanation}");
+        }
+        if !item.topic_ids.is_empty() {
+            let _ = writeln!(markdown);
+            let _ = writeln!(markdown, "**Topics :** {}", item.topic_ids.join(", "));
+        }
+        if !item.evidence.is_empty() {
+            let _ = writeln!(markdown);
+            let _ = writeln!(markdown, "**Sources :**");
+            for evidence in &item.evidence {
+                let resource = nemo_domain::short_ref_from_str(&evidence.resource_id)
+                    .unwrap_or_else(|| evidence.resource_id.clone());
+                let mut reference = format!("ressource `{resource}`");
+                if let Some(session_id) = evidence.session_id.as_deref() {
+                    let session_reference = nemo_domain::short_ref_from_str(session_id)
+                        .unwrap_or_else(|| session_id.to_owned());
+                    reference.push_str(&format!(", séance `{session_reference}`"));
+                }
+                if let Some(page) = evidence.page_number {
+                    reference.push_str(&format!(", page {page}"));
+                }
+                if let (Some(start), Some(end)) = (evidence.start_ms, evidence.end_ms) {
+                    reference.push_str(&format!(", {}–{} ms", start, end));
+                }
+                let _ = writeln!(markdown, "- {reference}");
+                if let Some(quote) = evidence.quote_or_excerpt.as_deref() {
+                    let _ = writeln!(markdown, "  > {}", quote.replace('\n', " "));
+                }
+            }
+        }
+        let _ = writeln!(markdown);
+    }
+    markdown
+}
+
+pub(super) fn validate_digest_topics(draft: &DigestDraft) -> Result<(), nemo_llm::LlmError> {
+    if draft.items.iter().any(|item| !item.topic_ids.is_empty()) {
+        return Err(nemo_llm::LlmError::InvalidDigest(
+            "le paquet courant ne fournit aucun identifiant de topic approuvé ; topic_ids doit rester vide".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn digest_run_summary(location: &DigestRunLocation) -> DigestRunSummary {
+    DigestRunSummary {
+        run_id: location.run_id.to_string(),
+        run_reference: location.run_id.short_ref(),
+        created_at: location.created_at.to_rfc3339(),
+        provider_profile_id: location.provider_profile_id.clone(),
+        provider_kind: location.provider_kind.clone(),
+        model: location.model.clone(),
+        item_count: location.digest.items.len(),
+    }
+}
+
+pub(super) fn diff_digest_items(
+    before: &DigestDraft,
+    after: &DigestDraft,
+) -> (Vec<DigestItem>, Vec<DigestItem>, Vec<DigestItemChange>, usize) {
+    let before_by_id =
+        before.items.iter().map(|item| (item.id.clone(), item)).collect::<BTreeMap<_, _>>();
+    let after_by_id =
+        after.items.iter().map(|item| (item.id.clone(), item)).collect::<BTreeMap<_, _>>();
+    let mut all_ids = BTreeMap::<String, ()>::new();
+    for id in before_by_id.keys().chain(after_by_id.keys()) {
+        all_ids.insert(id.clone(), ());
+    }
+
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut changed = Vec::new();
+    let mut unchanged = 0_usize;
+    for item_id in all_ids.keys() {
+        match (before_by_id.get(item_id), after_by_id.get(item_id)) {
+            (None, Some(item)) => added.push((**item).clone()),
+            (Some(item), None) => removed.push((**item).clone()),
+            (Some(before_item), Some(after_item)) => {
+                let mut changed_fields = Vec::new();
+                if before_item.kind != after_item.kind {
+                    changed_fields.push("kind".to_owned());
+                }
+                if before_item.content != after_item.content {
+                    changed_fields.push("content".to_owned());
+                }
+                if before_item.latex != after_item.latex {
+                    changed_fields.push("latex".to_owned());
+                }
+                if before_item.explanation != after_item.explanation {
+                    changed_fields.push("explanation".to_owned());
+                }
+                if before_item.purposes != after_item.purposes {
+                    changed_fields.push("purposes".to_owned());
+                }
+                if before_item.importance != after_item.importance {
+                    changed_fields.push("importance".to_owned());
+                }
+                if before_item.presentation != after_item.presentation {
+                    changed_fields.push("presentation".to_owned());
+                }
+                if before_item.topic_ids != after_item.topic_ids {
+                    changed_fields.push("topic_ids".to_owned());
+                }
+                if before_item.evidence != after_item.evidence {
+                    changed_fields.push("evidence".to_owned());
+                }
+                if before_item.review_state != after_item.review_state {
+                    changed_fields.push("review_state".to_owned());
+                }
+                if changed_fields.is_empty() {
+                    unchanged = unchanged.saturating_add(1);
+                } else {
+                    changed.push(DigestItemChange {
+                        item_id: item_id.clone(),
+                        changed_fields,
+                        before: (**before_item).clone(),
+                        after: (**after_item).clone(),
+                    });
+                }
+            }
+            (None, None) => {}
+        }
+    }
+    (added, removed, changed, unchanged)
+}
+
+pub(super) fn digest_source_coverage_snapshot(
+    draft: &DigestDraft,
+    available_source_ids: &[String],
+) -> Result<(DigestSourceCoverageSnapshot, BTreeMap<String, usize>), AppError> {
+    let available = available_source_ids.iter().cloned().collect::<HashSet<_>>();
+    let mut evidence_counts = BTreeMap::<String, usize>::new();
+    for item in &draft.items {
+        for evidence in &item.evidence {
+            if !available.contains(&evidence.resource_id) {
+                return Err(CoreError::Conflict(format!(
+                    "la preuve de l'élément `{}` référence une ressource absente du manifeste du run",
+                    item.id
+                ))
+                .into());
+            }
+            let count = evidence_counts.entry(evidence.resource_id.clone()).or_default();
+            *count = count.saturating_add(1);
+        }
+    }
+    let cited_source_ids = evidence_counts.keys().cloned().collect::<Vec<_>>();
+    let uncited_source_ids = available_source_ids
+        .iter()
+        .filter(|source_id| !evidence_counts.contains_key(*source_id))
+        .cloned()
+        .collect::<Vec<_>>();
+    let coverage_percent = if available_source_ids.is_empty() {
+        None
+    } else {
+        Some((cited_source_ids.len().saturating_mul(100) / available_source_ids.len()) as u8)
+    };
+    let evidence_reference_count = evidence_counts.values().copied().sum();
+    Ok((
+        DigestSourceCoverageSnapshot {
+            available_source_ids: available_source_ids.to_vec(),
+            cited_source_ids,
+            uncited_source_ids,
+            evidence_reference_count,
+            coverage_percent,
+        },
+        evidence_counts,
+    ))
+}
+
+pub(super) fn diff_digest_source_coverage(
+    before: &DigestDraft,
+    before_source_ids: &[String],
+    after: &DigestDraft,
+    after_source_ids: &[String],
+) -> Result<DigestSourceCoverageDiff, AppError> {
+    let (before_snapshot, before_counts) =
+        digest_source_coverage_snapshot(before, before_source_ids)?;
+    let (after_snapshot, after_counts) = digest_source_coverage_snapshot(after, after_source_ids)?;
+    let before_available =
+        before_snapshot.available_source_ids.iter().cloned().collect::<HashSet<_>>();
+    let after_available =
+        after_snapshot.available_source_ids.iter().cloned().collect::<HashSet<_>>();
+    let before_cited = before_snapshot.cited_source_ids.iter().cloned().collect::<HashSet<_>>();
+    let after_cited = after_snapshot.cited_source_ids.iter().cloned().collect::<HashSet<_>>();
+
+    let added_source_ids = after_snapshot
+        .available_source_ids
+        .iter()
+        .filter(|id| !before_available.contains(*id))
+        .cloned()
+        .collect();
+    let removed_source_ids = before_snapshot
+        .available_source_ids
+        .iter()
+        .filter(|id| !after_available.contains(*id))
+        .cloned()
+        .collect();
+    let newly_cited_source_ids = after_snapshot
+        .cited_source_ids
+        .iter()
+        .filter(|id| !before_cited.contains(*id))
+        .cloned()
+        .collect();
+    let no_longer_cited_source_ids = before_snapshot
+        .cited_source_ids
+        .iter()
+        .filter(|id| !after_cited.contains(*id))
+        .cloned()
+        .collect();
+
+    let mut all_resource_ids = BTreeMap::<String, ()>::new();
+    for id in before_counts.keys().chain(after_counts.keys()) {
+        all_resource_ids.insert((*id).clone(), ());
+    }
+    let mut evidence_count_deltas = Vec::new();
+    for resource_id in all_resource_ids.keys() {
+        let before_count = before_counts.get(resource_id).copied().unwrap_or(0);
+        let after_count = after_counts.get(resource_id).copied().unwrap_or(0);
+        if before_count == after_count {
+            continue;
+        }
+        let delta = i64::try_from(after_count).unwrap_or(i64::MAX)
+            - i64::try_from(before_count).unwrap_or(i64::MAX);
+        evidence_count_deltas.push(DigestEvidenceCountDelta {
+            resource_id: resource_id.clone(),
+            before_count,
+            after_count,
+            delta,
+        });
+    }
+
+    Ok(DigestSourceCoverageDiff {
+        before: before_snapshot,
+        after: after_snapshot,
+        added_source_ids,
+        removed_source_ids,
+        newly_cited_source_ids,
+        no_longer_cited_source_ids,
+        evidence_count_deltas,
+    })
+}

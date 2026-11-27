@@ -25,10 +25,7 @@ pub struct PresentationBadge {
 
 impl PresentationBadge {
     pub fn new(label: impl Into<String>, tone: BadgeTone) -> Self {
-        Self {
-            label: label.into(),
-            tone,
-        }
+        Self { label: label.into(), tone }
     }
 
     pub fn success(label: impl Into<String>) -> Self {
@@ -62,11 +59,7 @@ pub struct KeyValuePair {
 
 impl KeyValuePair {
     pub fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
-        Self {
-            key: key.into(),
-            value: value.into(),
-            badge: None,
-        }
+        Self { key: key.into(), value: value.into(), badge: None }
     }
 
     pub fn with_badge(mut self, badge: PresentationBadge) -> Self {
@@ -88,10 +81,7 @@ impl KeyValueGroup {
     }
 
     pub fn with_title(title: impl Into<String>) -> Self {
-        Self {
-            title: Some(title.into()),
-            pairs: Vec::new(),
-        }
+        Self { title: Some(title.into()), pairs: Vec::new() }
     }
 
     pub fn add(&mut self, key: impl Into<String>, value: impl Into<String>) -> &mut Self {
@@ -142,17 +132,11 @@ pub struct PresentationList {
 
 impl PresentationList {
     pub fn bullet(items: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self {
-            ordered: false,
-            items: items.into_iter().map(Into::into).collect(),
-        }
+        Self { ordered: false, items: items.into_iter().map(Into::into).collect() }
     }
 
     pub fn numbered(items: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self {
-            ordered: true,
-            items: items.into_iter().map(Into::into).collect(),
-        }
+        Self { ordered: true, items: items.into_iter().map(Into::into).collect() }
     }
 }
 
@@ -166,11 +150,7 @@ pub struct TreeNode {
 
 impl TreeNode {
     pub fn new(label: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            badge: None,
-            children: Vec::new(),
-        }
+        Self { label: label.into(), badge: None, children: Vec::new() }
     }
 
     pub fn with_badge(mut self, badge: PresentationBadge) -> Self {
@@ -211,11 +191,7 @@ pub struct PresentationPanel {
 
 impl PresentationPanel {
     pub fn new(title: impl Into<String>) -> Self {
-        Self {
-            title: title.into(),
-            badge: None,
-            sections: Vec::new(),
-        }
+        Self { title: title.into(), badge: None, sections: Vec::new() }
     }
 
     pub fn with_badge(mut self, badge: PresentationBadge) -> Self {
@@ -287,12 +263,7 @@ impl PresentationModel {
     }
 
     pub fn with_title(title: impl Into<String>) -> Self {
-        Self {
-            title: Some(title.into()),
-            badge: None,
-            sections: Vec::new(),
-            data: None,
-        }
+        Self { title: Some(title.into()), badge: None, sections: Vec::new(), data: None }
     }
 
     pub fn with_badge(mut self, badge: PresentationBadge) -> Self {

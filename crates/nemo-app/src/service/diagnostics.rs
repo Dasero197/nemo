@@ -84,5 +84,4 @@ impl NemoApp {
     pub fn doctor_use_case(&self, input: &crate::DoctorInput) -> ApplicationResult<DoctorReport> {
         ApplicationResult::ok(self.doctor(input.full))
     }
-
 }

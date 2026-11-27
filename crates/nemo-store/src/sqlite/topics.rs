@@ -978,7 +978,10 @@ fn validate_topic_terms_unique(
     Ok(())
 }
 
-pub(super) fn validate_topic_course_active(connection: &Connection, course_id: CourseId) -> CoreResult<()> {
+pub(super) fn validate_topic_course_active(
+    connection: &Connection,
+    course_id: CourseId,
+) -> CoreResult<()> {
     let status: Option<String> = connection
         .query_row(
             "SELECT status FROM courses WHERE id=?1",

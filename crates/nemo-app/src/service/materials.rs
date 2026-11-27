@@ -35,11 +35,7 @@ impl NemoApp {
             let stored_path = self.vault.resolve_relative(&material.stored_path)?;
             self.index_material(material, &stored_path)?;
             let percent = u8::try_from(
-                (index + 1)
-                    .saturating_mul(90)
-                    .checked_div(total)
-                    .unwrap_or(90)
-                    .min(90),
+                (index + 1).saturating_mul(90).checked_div(total).unwrap_or(90).min(90),
             )
             .unwrap_or(90);
             progress(ExecutionProgress::percentage(
@@ -72,7 +68,11 @@ impl NemoApp {
         self.rebuild_search_index_with_progress(progress).map(ApplicationResult::ok)
     }
 
-    pub(super) fn index_material(&self, material: &Material, stored_path: &Path) -> Result<(), AppError> {
+    pub(super) fn index_material(
+        &self,
+        material: &Material,
+        stored_path: &Path,
+    ) -> Result<(), AppError> {
         const MAX_INDEXED_TEXT_BYTES: u64 = 2 * 1024 * 1024;
         let mut content = format!(
             "{}\n{}\n{}",
@@ -130,14 +130,12 @@ impl NemoApp {
                 "utilise --course ou --session, pas les deux simultanément".to_owned(),
             )
             .into()),
-            (Some(reference), None) => Ok(self.repository.list_archived_materials(
-                Some(self.resolve_course(reference)?.id),
-                None,
-            )?),
-            (None, Some(reference)) => Ok(self.repository.list_archived_materials(
-                None,
-                Some(self.resolve_session(reference)?.id),
-            )?),
+            (Some(reference), None) => Ok(self
+                .repository
+                .list_archived_materials(Some(self.resolve_course(reference)?.id), None)?),
+            (None, Some(reference)) => Ok(self
+                .repository
+                .list_archived_materials(None, Some(self.resolve_session(reference)?.id))?),
             (None, None) => Ok(self.repository.list_archived_materials(None, None)?),
         }
     }
@@ -161,11 +159,8 @@ impl NemoApp {
         &self,
         input: &crate::ListMaterialsInput,
     ) -> Result<ApplicationResult<Vec<Material>>, AppError> {
-        self.list_materials(
-            input.course_reference.as_deref(),
-            input.session_reference.as_deref(),
-        )
-        .map(ApplicationResult::ok)
+        self.list_materials(input.course_reference.as_deref(), input.session_reference.as_deref())
+            .map(ApplicationResult::ok)
     }
 
     /// Extrait un PDF et conserve un artefact immuable, un job et un run traçables.

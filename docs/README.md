@@ -1,0 +1,31 @@
+# Documentation Nemo
+
+## Utiliser Nemo
+
+- [Démarrage rapide](./getting-started.md)
+- [Référence des commandes CLI](./cli-reference.md)
+- [Questions et quiz](./questions-and-quizzes.md)
+- [Taxonomie des topics](./topics.md)
+- [Révisions de transcription](./transcription-revisions.md)
+- [Fournisseurs IA](./llm-providers.md)
+- [Export PDF et personnalisation Typst](./pdf-export.md)
+- [Defaults et contexte CLI](./cli-defaults-and-context.md)
+
+## Développer Nemo
+
+- [Guide du développeur](./developer-guide.md)
+- [Architecture](./architecture.md)
+- [Valeurs par défaut de l'application](./defaults-configuration.md)
+- [Dépendances et licences](./dependencies.md)
+- [Budgets adaptatifs des digests](./digest-adaptive-budget.md)
+- [Revue humaine interactive](./review-iterations.md)
+- [Spécification d'implémentation](./specification/nemo-specification-implementation-v1.0.md)
+
+## Tester et publier
+
+- [Validation de bout en bout](./e2e-validation.md)
+- [Checklist de publication open source](./open-source-release-checklist.md)
+
+Pour les contributions, la sécurité et la licence, voir aussi
+[CONTRIBUTING.md](../CONTRIBUTING.md), [SECURITY.md](../SECURITY.md) et
+[LICENSE](../LICENSE) à la racine du dépôt.

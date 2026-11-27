@@ -1,0 +1,105 @@
+//! Dispatch des commandes operations de Nemo.
+use super::*;
+
+pub(super) fn dispatch(
+    app: &NemoApp,
+    cli: &DispatchOptions,
+    command: Command,
+) -> Result<Option<Command>> {
+    match command {
+        Command::Jobs { command } => {
+            match command {
+                JobsCommand::List(args) => {
+                    emit(
+                        cli.json,
+                        &app.list_processing_jobs_use_case(&ListProcessingJobsInput {
+                            state: args.state,
+                            limit: args.limit,
+                        })?
+                        .data,
+                    )?;
+                }
+                JobsCommand::Show { reference } => {
+                    emit(
+                        cli.json,
+                        &app.show_processing_job_use_case(&ShowProcessingJobInput { reference })?
+                            .data,
+                    )?;
+                }
+                JobsCommand::Retry { reference } => {
+                    emit(
+                        cli.json,
+                        &app.retry_processing_job_use_case(&RetryProcessingJobInput { reference })?
+                            .data,
+                    )?;
+                }
+                JobsCommand::Cancel { reference } => {
+                    emit(
+                        cli.json,
+                        &app.cancel_processing_job_use_case(&CancelProcessingJobInput {
+                            reference,
+                        })?
+                        .data,
+                    )?;
+                }
+            };
+            Ok(None)
+        }
+        Command::Backup(args) => {
+            match args.command {
+                Some(BackupCommand::List) => {
+                    if args.exclude_media || args.verify {
+                        bail!(
+                            "--exclude-media et --verify ne s'appliquent qu'à `nemo backup` sans sous-commande"
+                        );
+                    }
+                    let backups = app.list_backups_use_case(&ListBackupsInput {})?.data;
+                    emit_backups_list(cli.json, &backups)?;
+                }
+                Some(BackupCommand::Verify { reference }) => {
+                    if args.exclude_media || args.verify {
+                        bail!(
+                            "--exclude-media et --verify ne s'appliquent qu'à `nemo backup` sans sous-commande"
+                        );
+                    }
+                    let verification =
+                        run_with_cli_operation_events("backup.verify", cli.json, |_progress| {
+                            app.verify_backup_use_case(&VerifyBackupInput { reference })
+                                .map(|result| result.data)
+                        })?;
+                    emit_backup_verification(cli.json, &verification)?;
+                }
+                None => {
+                    let summary =
+                        run_with_cli_operation_events("backup.create", cli.json, |_progress| {
+                            app.create_backup_use_case(&CreateBackupInput {
+                                exclude_media: args.exclude_media,
+                            })
+                            .map(|result| result.data)
+                        })?;
+                    let verification = if args.verify {
+                        Some(run_with_cli_operation_events(
+                            "backup.verify",
+                            cli.json,
+                            |_progress| {
+                                app.verify_backup_path_use_case(&VerifyBackupPathInput {
+                                    path: summary.path.clone(),
+                                })
+                                .map(|result| result.data)
+                            },
+                        )?)
+                    } else {
+                        None
+                    };
+                    emit_backup_created(cli.json, &summary, verification.as_ref())?;
+                }
+            };
+            Ok(None)
+        }
+        Command::Today => {
+            emit(cli.json, &app.today_use_case(&TodayInput {})?.data)?;
+            Ok(None)
+        }
+        other => Ok(Some(other)),
+    }
+}

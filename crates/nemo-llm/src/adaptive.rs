@@ -1,5 +1,5 @@
-use sha2::{Digest, Sha256};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -14,7 +14,12 @@ use tokenizers::Tokenizer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TokenPrecision { Exact, Reported, Calibrated, Approximate }
+pub enum TokenPrecision {
+    Exact,
+    Reported,
+    Calibrated,
+    Approximate,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenCount {
@@ -36,13 +41,21 @@ pub struct LocalTokenizer {
 }
 
 impl Default for LocalTokenizer {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl LocalTokenizer {
-    pub fn new() -> Self { Self { backends: HashMap::new() } }
+    pub fn new() -> Self {
+        Self { backends: HashMap::new() }
+    }
 
-    pub fn count_text(&mut self, profile: &ProviderProfile, text: &str) -> Result<TokenCount, String> {
+    pub fn count_text(
+        &mut self,
+        profile: &ProviderProfile,
+        text: &str,
+    ) -> Result<TokenCount, String> {
         let tokenizer = &profile.model_contract.tokenizer;
         let (nominal, precision, backend) = match tokenizer.backend {
             ProviderTokenizerBackend::ProviderEstimate => (
@@ -56,42 +69,51 @@ impl LocalTokenizer {
                 "provider_reported_fallback".to_owned(),
             ),
             ProviderTokenizerBackend::ProviderReported => {
-                return Err("provider_reported ne fournit pas de comptage local avant l'appel".to_owned());
+                return Err(
+                    "provider_reported ne fournit pas de comptage local avant l'appel".to_owned()
+                );
             }
             ProviderTokenizerBackend::Tiktoken => {
-                let encoding = tokenizer.encoding.as_deref()
+                let encoding = tokenizer
+                    .encoding
+                    .as_deref()
                     .ok_or_else(|| "tokenizer.encoding absent".to_owned())?;
                 let cache_key = format!("tiktoken:{encoding}");
                 if !self.backends.contains_key(&cache_key) {
                     let backend = match encoding {
-                        "cl100k_base" => LocalTokenizerBackend::Tiktoken(
-                            Box::new(tiktoken_rs::cl100k_base().map_err(|error| error.to_string())?),
-                        ),
-                        "p50k_base" => LocalTokenizerBackend::Tiktoken(
-                            Box::new(tiktoken_rs::p50k_base().map_err(|error| error.to_string())?),
-                        ),
-                        "p50k_edit" => LocalTokenizerBackend::Tiktoken(
-                            Box::new(tiktoken_rs::p50k_edit().map_err(|error| error.to_string())?),
-                        ),
-                        "r50k_base" => LocalTokenizerBackend::Tiktoken(
-                            Box::new(tiktoken_rs::r50k_base().map_err(|error| error.to_string())?),
-                        ),
-                        "o200k_base" => LocalTokenizerBackend::Tiktoken(
-                            Box::new(tiktoken_rs::o200k_base().map_err(|error| error.to_string())?),
-                        ),
+                        "cl100k_base" => LocalTokenizerBackend::Tiktoken(Box::new(
+                            tiktoken_rs::cl100k_base().map_err(|error| error.to_string())?,
+                        )),
+                        "p50k_base" => LocalTokenizerBackend::Tiktoken(Box::new(
+                            tiktoken_rs::p50k_base().map_err(|error| error.to_string())?,
+                        )),
+                        "p50k_edit" => LocalTokenizerBackend::Tiktoken(Box::new(
+                            tiktoken_rs::p50k_edit().map_err(|error| error.to_string())?,
+                        )),
+                        "r50k_base" => LocalTokenizerBackend::Tiktoken(Box::new(
+                            tiktoken_rs::r50k_base().map_err(|error| error.to_string())?,
+                        )),
+                        "o200k_base" => LocalTokenizerBackend::Tiktoken(Box::new(
+                            tiktoken_rs::o200k_base().map_err(|error| error.to_string())?,
+                        )),
                         _ => return Err(format!("encodage tiktoken local inconnu: `{encoding}`")),
                     };
                     self.backends.insert(cache_key.clone(), backend);
                 }
-                let Some(LocalTokenizerBackend::Tiktoken(bpe)) = self.backends.get(&cache_key) else {
+                let Some(LocalTokenizerBackend::Tiktoken(bpe)) = self.backends.get(&cache_key)
+                else {
                     return Err("backend tiktoken local incohérent".to_owned());
                 };
                 (bpe.encode_ordinary(text).len() as u64, TokenPrecision::Exact, encoding.to_owned())
             }
             ProviderTokenizerBackend::HuggingFace | ProviderTokenizerBackend::SentencePiece => {
-                let file = tokenizer.tokenizer_file.as_deref()
+                let file = tokenizer
+                    .tokenizer_file
+                    .as_deref()
                     .ok_or_else(|| "fichier de tokenizer absent".to_owned())?;
-                let expected_hash = tokenizer.sha256.as_deref()
+                let expected_hash = tokenizer
+                    .sha256
+                    .as_deref()
                     .ok_or_else(|| "empreinte SHA-256 du tokenizer absente".to_owned())?;
                 let backend_name = if tokenizer.backend == ProviderTokenizerBackend::HuggingFace {
                     "hugging_face"
@@ -102,11 +124,11 @@ impl LocalTokenizer {
                 if !self.backends.contains_key(&cache_key) {
                     self.verify_vocab(file, expected_hash)?;
                     let backend = if tokenizer.backend == ProviderTokenizerBackend::HuggingFace {
-                        LocalTokenizerBackend::HuggingFace(
-                            Box::new(Tokenizer::from_file(file).map_err(|error| {
+                        LocalTokenizerBackend::HuggingFace(Box::new(
+                            Tokenizer::from_file(file).map_err(|error| {
                                 format!("chargement du tokenizer.json `{file}` impossible: {error}")
-                            })?),
-                        )
+                            })?,
+                        ))
                     } else {
                         let bytes = fs::read(Path::new(file)).map_err(|error| {
                             format!("impossible de lire le modèle SentencePiece `{file}`: {error}")
@@ -156,8 +178,9 @@ impl LocalTokenizer {
     }
 
     fn verify_vocab(&mut self, file: &str, expected: &str) -> Result<(), String> {
-        let bytes = fs::read(Path::new(file))
-            .map_err(|error| format!("impossible de lire le vocabulaire local `{file}`: {error}"))?;
+        let bytes = fs::read(Path::new(file)).map_err(|error| {
+            format!("impossible de lire le vocabulaire local `{file}`: {error}")
+        })?;
         let hash = format!("{:x}", Sha256::digest(&bytes));
         if !hash.eq_ignore_ascii_case(expected) {
             return Err("empreinte SHA-256 du vocabulaire incompatible".to_owned());
@@ -172,7 +195,8 @@ pub fn estimate_utf8(text: &str) -> u64 {
 }
 
 fn estimate_profile_ratio(profile: &ProviderProfile, text: &str) -> Result<u64, String> {
-    profile.digest_budget_ratios
+    profile
+        .digest_budget_ratios
         .estimate_tokens_for_bytes(text.len())
         .map_err(|error| error.to_string())
 }
@@ -225,13 +249,19 @@ impl CanonicalPrompt {
         let multimodal = count(&self.multimodal_descriptors)?;
         // Source and metadata counts are diagnostic subsets of the rendered user
         // prompt, so they must not be added a second time to the wire request.
-        let nominal = system.nominal.saturating_add(user.nominal)
+        let nominal = system
+            .nominal
+            .saturating_add(user.nominal)
             .saturating_add(schema.nominal)
-            .saturating_add(tools.nominal).saturating_add(overhead.nominal)
+            .saturating_add(tools.nominal)
+            .saturating_add(overhead.nominal)
             .saturating_add(multimodal.nominal);
-        let upper = system.upper_bound.saturating_add(user.upper_bound)
+        let upper = system
+            .upper_bound
+            .saturating_add(user.upper_bound)
             .saturating_add(schema.upper_bound)
-            .saturating_add(tools.upper_bound).saturating_add(overhead.upper_bound)
+            .saturating_add(tools.upper_bound)
+            .saturating_add(overhead.upper_bound)
             .saturating_add(multimodal.upper_bound);
         Ok(PromptComponentAccounting {
             system_instructions_tokens: system.nominal,
@@ -298,16 +328,20 @@ pub struct BudgetEngine;
 impl BudgetEngine {
     pub fn usable(profile: &ProviderProfile) -> Result<UsableBudgets, String> {
         profile.validate().map_err(|error| error.to_string())?;
-        let context = profile.max_context_tokens.ok_or_else(|| "max_context_tokens requis".to_owned())?;
-        let output = profile.max_supported_output_tokens
+        let context =
+            profile.max_context_tokens.ok_or_else(|| "max_context_tokens requis".to_owned())?;
+        let output = profile
+            .max_supported_output_tokens
             .ok_or_else(|| "max_supported_output_tokens requis".to_owned())?;
         let contract = &profile.model_contract;
         let safe_context = percent(context, contract.context_utilization_percent)
             .saturating_sub(contract.context_safety_reserve_tokens);
-        let nominal_input = percent(profile.max_input_tokens.unwrap_or(context).min(context),
-            contract.context_utilization_percent)
-            .saturating_sub(contract.context_safety_reserve_tokens)
-            .min(safe_context);
+        let nominal_input = percent(
+            profile.max_input_tokens.unwrap_or(context).min(context),
+            contract.context_utilization_percent,
+        )
+        .saturating_sub(contract.context_safety_reserve_tokens)
+        .min(safe_context);
         let nominal_output = percent(output, contract.output_utilization_percent)
             .saturating_sub(contract.output_safety_reserve_tokens);
         if nominal_input == 0 || nominal_output == 0 {
@@ -330,18 +364,21 @@ impl BudgetEngine {
         let budgets = Self::usable(profile)?;
         let safe = match profile.model_contract.context_accounting {
             ProviderContextAccounting::SharedWindow => {
-                let context = profile.max_context_tokens
+                let context = profile
+                    .max_context_tokens
                     .ok_or_else(|| "max_context_tokens requis".to_owned())?;
-                let safe_context = percent(context, profile.model_contract.context_utilization_percent)
-                    .saturating_sub(profile.model_contract.context_safety_reserve_tokens);
+                let safe_context =
+                    percent(context, profile.model_contract.context_utilization_percent)
+                        .saturating_sub(profile.model_contract.context_safety_reserve_tokens);
                 accounting.upper_bound_total_tokens <= u64::from(budgets.safe_input_tokens)
                     && accounting.upper_bound_total_tokens.saturating_add(estimated_output_tokens)
                         <= u64::from(safe_context)
                     && estimated_output_tokens <= u64::from(budgets.safe_output_tokens)
             }
-            ProviderContextAccounting::SeparateInputOutput =>
+            ProviderContextAccounting::SeparateInputOutput => {
                 accounting.upper_bound_total_tokens <= u64::from(budgets.safe_input_tokens)
-                    && estimated_output_tokens <= u64::from(budgets.safe_output_tokens),
+                    && estimated_output_tokens <= u64::from(budgets.safe_output_tokens)
+            }
         };
         Ok((safe, accounting, budgets))
     }
@@ -359,8 +396,7 @@ impl BudgetEngine {
         request: &StructuredRequest,
         tokenizer: &mut LocalTokenizer,
     ) -> Result<(bool, PromptComponentAccounting, UsableBudgets), String> {
-        let accounting =
-            account_structured_request_with_tokenizer(request, profile, tokenizer)?;
+        let accounting = account_structured_request_with_tokenizer(request, profile, tokenizer)?;
         let budgets = Self::usable(profile)?;
         let output_capacity = profile
             .max_supported_output_tokens
@@ -369,22 +405,25 @@ impl BudgetEngine {
             && request.max_output_tokens <= output_capacity
             && match profile.model_contract.context_accounting {
                 ProviderContextAccounting::SharedWindow => {
-                    let context = profile.max_context_tokens
+                    let context = profile
+                        .max_context_tokens
                         .ok_or_else(|| "max_context_tokens requis".to_owned())?;
-                    accounting.upper_bound_total_tokens
-                        <= u64::from(budgets.safe_input_tokens)
-                        && accounting.upper_bound_total_tokens
+                    accounting.upper_bound_total_tokens <= u64::from(budgets.safe_input_tokens)
+                        && accounting
+                            .upper_bound_total_tokens
                             .saturating_add(u64::from(request.max_output_tokens))
                             <= u64::from(
-                                percent(context, profile.model_contract.context_utilization_percent)
-                                    .saturating_sub(
-                                        profile.model_contract.context_safety_reserve_tokens,
-                                    ),
+                                percent(
+                                    context,
+                                    profile.model_contract.context_utilization_percent,
+                                )
+                                .saturating_sub(
+                                    profile.model_contract.context_safety_reserve_tokens,
+                                ),
                             )
                 }
                 ProviderContextAccounting::SeparateInputOutput => {
-                    accounting.upper_bound_total_tokens
-                        <= u64::from(budgets.safe_input_tokens)
+                    accounting.upper_bound_total_tokens <= u64::from(budgets.safe_input_tokens)
                 }
             };
         Ok((safe, accounting, budgets))
@@ -404,7 +443,9 @@ pub struct PercentileStats {
 }
 
 pub fn percentile_stats(samples: &[u64]) -> Option<PercentileStats> {
-    if samples.is_empty() { return None; }
+    if samples.is_empty() {
+        return None;
+    }
     let mut sorted = samples.to_vec();
     sorted.sort_unstable();
     let percentile = |p: u8| {
@@ -414,7 +455,9 @@ pub fn percentile_stats(samples: &[u64]) -> Option<PercentileStats> {
         sorted[index]
     };
     Some(PercentileStats {
-        p50: percentile(50), p90: percentile(90), p95: percentile(95),
+        p50: percentile(50),
+        p90: percentile(90),
+        p95: percentile(95),
         samples: u32::try_from(samples.len()).unwrap_or(u32::MAX),
     })
 }
@@ -559,8 +602,7 @@ mod tests {
             "test-model".to_owned(),
         );
         profile.model_contract.tokenizer.backend = ProviderTokenizerBackend::ProviderReported;
-        profile.model_contract.tokenizer.counting_scope =
-            ProviderTokenCountingScope::ChatMessages;
+        profile.model_contract.tokenizer.counting_scope = ProviderTokenCountingScope::ChatMessages;
         profile.model_contract.tokenizer.allow_estimator_fallback = false;
         let mut tokenizer = LocalTokenizer::new();
         assert!(tokenizer.count_text(&profile, "hello").is_err());

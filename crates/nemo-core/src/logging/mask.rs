@@ -82,9 +82,7 @@ fn redact_sensitive_assignments(input: &str) -> String {
     let mut copied_until = 0;
     let mut cursor = 0;
 
-    while let Some((key_start, value_start, value_end)) =
-        find_sensitive_assignment(input, cursor)
-    {
+    while let Some((key_start, value_start, value_end)) = find_sensitive_assignment(input, cursor) {
         if value_start == value_end {
             cursor = next_char_boundary(input, key_start);
             continue;
@@ -104,10 +102,7 @@ fn find_sensitive_assignment(input: &str, from: usize) -> Option<(usize, usize, 
     let mut cursor = from;
 
     while cursor < input.len() {
-        let previous_is_key_part = input[..cursor]
-            .chars()
-            .next_back()
-            .is_some_and(is_key_part);
+        let previous_is_key_part = input[..cursor].chars().next_back().is_some_and(is_key_part);
 
         if !previous_is_key_part {
             for key in SENSITIVE_KEYS {
@@ -149,8 +144,7 @@ fn find_sensitive_assignment(input: &str, from: usize) -> Option<(usize, usize, 
                 } else if matches!(*key, "authorization" | "proxy-authorization") {
                     let scheme_end = find_unquoted_value_end(input, value_start);
                     let scheme = &input[value_start..scheme_end];
-                    if scheme.eq_ignore_ascii_case("bearer")
-                        || scheme.eq_ignore_ascii_case("basic")
+                    if scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic")
                     {
                         let mut credential_start = scheme_end;
                         skip_whitespace(input, &mut credential_start);
@@ -159,8 +153,7 @@ fn find_sensitive_assignment(input: &str, from: usize) -> Option<(usize, usize, 
                                 input[credential_start..].chars().next()
                             {
                                 value_start = credential_start + quote.len_utf8();
-                                find_closing_quote(input, value_start, quote)
-                                    .unwrap_or(input.len())
+                                find_closing_quote(input, value_start, quote).unwrap_or(input.len())
                             } else {
                                 value_start = credential_start;
                                 find_unquoted_value_end(input, credential_start)
@@ -174,8 +167,7 @@ fn find_sensitive_assignment(input: &str, from: usize) -> Option<(usize, usize, 
                 } else {
                     let scheme_end = find_unquoted_value_end(input, value_start);
                     let scheme = &input[value_start..scheme_end];
-                    if scheme.eq_ignore_ascii_case("bearer")
-                        || scheme.eq_ignore_ascii_case("basic")
+                    if scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic")
                     {
                         let mut credential_start = scheme_end;
                         skip_whitespace(input, &mut credential_start);
@@ -207,13 +199,9 @@ fn redact_bearer_tokens(input: &str) -> String {
     const BEARER: &str = "Bearer";
 
     while cursor < input.len() {
-        let previous_is_key_part = input[..cursor]
-            .chars()
-            .next_back()
-            .is_some_and(is_key_part);
+        let previous_is_key_part = input[..cursor].chars().next_back().is_some_and(is_key_part);
         let candidate = input.get(cursor..cursor + BEARER.len());
-        let matches_bearer = candidate
-            .is_some_and(|value| value.eq_ignore_ascii_case(BEARER));
+        let matches_bearer = candidate.is_some_and(|value| value.eq_ignore_ascii_case(BEARER));
 
         if !previous_is_key_part && matches_bearer {
             let keyword_end = cursor + BEARER.len();
@@ -271,10 +259,7 @@ fn skip_whitespace(input: &str, cursor: &mut usize) {
 }
 
 fn next_char_boundary(input: &str, cursor: usize) -> usize {
-    input[cursor..]
-        .chars()
-        .next()
-        .map_or(input.len(), |character| cursor + character.len_utf8())
+    input[cursor..].chars().next().map_or(input.len(), |character| cursor + character.len_utf8())
 }
 
 fn find_closing_quote(input: &str, from: usize, quote: char) -> Option<usize> {
@@ -302,7 +287,6 @@ fn find_unquoted_value_end(input: &str, from: usize) -> usize {
         })
         .map_or(input.len(), |(offset, _)| from + offset)
 }
-
 
 /// Enveloppe protégeant une valeur contre l'affichage accidentel via `Debug` ou `Display`.
 #[derive(Clone, PartialEq, Eq)]
@@ -334,7 +318,8 @@ mod tests {
 
     #[test]
     fn redact_bearer_and_headers_in_text() {
-        let log = "Requête vers https://api.openai.com avec Bearer sk-proj-1234567890abcdef123 terminé";
+        let log =
+            "Requête vers https://api.openai.com avec Bearer sk-proj-1234567890abcdef123 terminé";
         let redacted = redact_secrets(log);
         assert!(!redacted.contains("sk-proj-1234567890abcdef123"));
         assert!(redacted.contains("Bearer sk-***123"));
@@ -352,22 +337,10 @@ mod tests {
             ("apikey : api_key_secret_value_123", "api_key_secret_value_123"),
             ("API-KEY=api_key_secret_value_123", "api_key_secret_value_123"),
             ("password = 'password_secret_value_123'", "password_secret_value_123"),
-            (
-                "{\"password\":\"password_secret_value_123\"}",
-                "password_secret_value_123",
-            ),
-            (
-                "{\"API-KEY\" : \"quoted_json_secret_value_123\"}",
-                "quoted_json_secret_value_123",
-            ),
-            (
-                "{\"client_secret\": \"client_secret_value_123\"}",
-                "client_secret_value_123",
-            ),
-            (
-                "{\"api_secret\": \"api_secret_value_123\"}",
-                "api_secret_value_123",
-            ),
+            ("{\"password\":\"password_secret_value_123\"}", "password_secret_value_123"),
+            ("{\"API-KEY\" : \"quoted_json_secret_value_123\"}", "quoted_json_secret_value_123"),
+            ("{\"client_secret\": \"client_secret_value_123\"}", "client_secret_value_123"),
+            ("{\"api_secret\": \"api_secret_value_123\"}", "api_secret_value_123"),
             ("clientSecret=camel_secret_value_123", "camel_secret_value_123"),
             ("sessionToken=session_token_secret_123", "session_token_secret_123"),
             ("privateKey=private_key_secret_value_123", "private_key_secret_value_123"),
@@ -393,10 +366,7 @@ mod tests {
                 "Authorization: Basic \"basic_authorization_secret_123\"",
                 "basic_authorization_secret_123",
             ),
-            (
-                "Proxy-Authorization: Bearer proxy_secret_value_123",
-                "proxy_secret_value_123",
-            ),
+            ("Proxy-Authorization: Bearer proxy_secret_value_123", "proxy_secret_value_123"),
         ];
 
         for (sample, secret) in cases {
@@ -412,7 +382,8 @@ mod tests {
 
     #[test]
     fn redact_secrets_without_corrupting_unicode_or_neighboring_field_names() {
-        let sample = "étiquette password=秘密のパスワード not_password=ordinary passwordless=public";
+        let sample =
+            "étiquette password=秘密のパスワード not_password=ordinary passwordless=public";
         let redacted = redact_secrets(sample);
         assert!(!redacted.contains("秘密のパスワード"));
         assert!(redacted.contains("not_password=ordinary"));

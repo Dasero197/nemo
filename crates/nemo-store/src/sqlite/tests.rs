@@ -18,8 +18,8 @@ use nemo_domain::{
     TopicSuggestionEvidence, TopicSuggestionState,
 };
 use nemo_quiz::{
-    QuizAnswer, QuizCandidate, QuizPlanRecord, QuizSelectionRequest, QuizSession,
-    QuizSessionState, build_deterministic_plan,
+    QuizAnswer, QuizCandidate, QuizPlanRecord, QuizSelectionRequest, QuizSession, QuizSessionState,
+    build_deterministic_plan,
 };
 use std::fs;
 
@@ -44,9 +44,8 @@ fn processing_job_lifecycle_persists_attempts_and_progress_atomically()
     store.create_year(&year)?;
     let course = Course::new(year.id, "Traitements", "traitements")?;
     store.create_course(&course)?;
-    let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
-    })?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 7)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
     let session = Session::new(course.id, date, None)?;
     store.create_session(&session)?;
     let mut job = ProcessingJob::with_max_attempts(
@@ -100,10 +99,8 @@ fn processing_job_lifecycle_persists_attempts_and_progress_atomically()
         store.list_processing_runs(job.id)?.into_iter().last().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, "second run absent")
         })?;
-    completed_run.mark_succeeded(
-        Some("outputs/transcript.json".to_owned()),
-        RunValidationState::Valid,
-    )?;
+    completed_run
+        .mark_succeeded(Some("outputs/transcript.json".to_owned()), RunValidationState::Valid)?;
     store.persist_processing_job(&completed_job, JobState::Running, Some(&completed_run))?;
 
     let final_job = store
@@ -125,8 +122,8 @@ fn processing_job_lifecycle_persists_attempts_and_progress_atomically()
 }
 
 #[test]
-fn processing_job_migration_backfills_legacy_run_attempts()
--> Result<(), Box<dyn std::error::Error>> {
+fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dyn std::error::Error>>
+{
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("state.sqlite3");
     {
@@ -405,20 +402,17 @@ fn migration_v1_rebuilds_existing_search_documents() -> Result<(), Box<dyn std::
 }
 
 #[test]
-fn academic_entities_and_current_context_round_trip() -> Result<(), Box<dyn std::error::Error>>
-{
+fn academic_entities_and_current_context_round_trip() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
     store.set_active_year(year.id)?;
     assert_eq!(store.current_context()?.academic_year_id, Some(year.id));
-    let course =
-        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
     store.create_course(&course)?;
-    let date = NaiveDate::from_ymd_opt(2026, 11, 6).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
-    })?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 6)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
     let session = Session::new(course.id, date, None)?;
     store.create_session(&session)?;
     store.set_current_session(session.id)?;
@@ -448,9 +442,8 @@ fn selecting_course_or_session_also_activates_its_academic_year()
     assert_eq!(store.active_year()?.map(|year| year.id), Some(second_year.id));
     assert_eq!(store.current_context()?.academic_year_id, Some(second_year.id));
 
-    let date = NaiveDate::from_ymd_opt(2026, 11, 11).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
-    })?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 11)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
     let session = Session::new(course.id, date, None)?;
     store.create_session(&session)?;
     store.set_active_year(first_year.id)?;
@@ -470,9 +463,8 @@ fn clearing_current_context_keeps_recent_selection_history()
     store.set_active_year(year.id)?;
     let course = Course::new(year.id, "Réseaux", "reseaux")?;
     store.create_course(&course)?;
-    let date = NaiveDate::from_ymd_opt(2026, 11, 11).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
-    })?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 11)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
     let session = Session::new(course.id, date, None)?;
     store.create_session(&session)?;
     store.set_current_session(session.id)?;
@@ -494,9 +486,8 @@ fn material_registration_deduplicates_and_links_many_to_many()
     store.create_year(&year)?;
     let course = Course::new(year.id, "Réseaux", "reseaux")?;
     store.create_course(&course)?;
-    let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
-    })?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 7)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
     let first_session = Session::new(course.id, date, None)?;
     let second_session = Session::new(course.id, date, Some("Deuxième séance".to_owned()))?;
     store.create_session(&first_session)?;
@@ -550,9 +541,8 @@ fn archived_material_is_hidden_but_can_be_reactivated_with_the_same_identity()
     store.create_year(&year)?;
     let course = Course::new(year.id, "Réseaux", "reseaux")?;
     store.create_course(&course)?;
-    let date = NaiveDate::from_ymd_opt(2026, 11, 26).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
-    })?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 26)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
     let session = Session::new(course.id, date, None)?;
     store.create_session(&session)?;
 
@@ -639,9 +629,8 @@ fn archive_material_rejects_resources_with_queued_or_running_jobs()
     store.create_year(&year)?;
     let course = Course::new(year.id, "Réseaux", "reseaux")?;
     store.create_course(&course)?;
-    let date = NaiveDate::from_ymd_opt(2026, 11, 26).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
-    })?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 26)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
     let session = Session::new(course.id, date, None)?;
     store.create_session(&session)?;
     let material = Material::new(
@@ -690,10 +679,7 @@ fn archive_material_rejects_resources_with_queued_or_running_jobs()
     store.persist_processing_job(&session_job, JobState::Running, Some(&session_run))?;
 
     store.archive_material(material.id, &Utc::now())?;
-    assert_eq!(
-        store.get_session(session.id)?.ok_or("séance absente")?.status,
-        SessionStatus::New
-    );
+    assert_eq!(store.get_session(session.id)?.ok_or("séance absente")?.status, SessionStatus::New);
     let another_job = ProcessingJob::with_max_attempts(
         ProcessingTarget::Material(material.id),
         ProcessingJobType::Extraction,
@@ -707,8 +693,8 @@ fn archive_material_rejects_resources_with_queued_or_running_jobs()
 }
 
 #[test]
-fn batch_link_is_atomic_when_a_later_session_is_invalid()
--> Result<(), Box<dyn std::error::Error>> {
+fn batch_link_is_atomic_when_a_later_session_is_invalid() -> Result<(), Box<dyn std::error::Error>>
+{
     let dir = tempfile::tempdir()?;
     let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
@@ -717,9 +703,8 @@ fn batch_link_is_atomic_when_a_later_session_is_invalid()
     let course_b = Course::new(year.id, "Statistiques", "statistiques")?;
     store.create_course(&course_a)?;
     store.create_course(&course_b)?;
-    let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
-    })?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 7)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
     let valid_session = Session::new(course_a.id, date, None)?;
     let invalid_session = Session::new(course_b.id, date, None)?;
     store.create_session(&valid_session)?;
@@ -745,8 +730,7 @@ fn batch_link_is_atomic_when_a_later_session_is_invalid()
 }
 
 #[test]
-fn archived_course_cannot_receive_new_material_links() -> Result<(), Box<dyn std::error::Error>>
-{
+fn archived_course_cannot_receive_new_material_links() -> Result<(), Box<dyn std::error::Error>> {
     use nemo_domain::CourseStatus;
 
     let dir = tempfile::tempdir()?;
@@ -755,9 +739,8 @@ fn archived_course_cannot_receive_new_material_links() -> Result<(), Box<dyn std
     store.create_year(&year)?;
     let mut course = Course::new(year.id, "Analyse", "analyse")?;
     store.create_course(&course)?;
-    let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
-    })?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 7)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
     let session = Session::new(course.id, date, None)?;
     store.create_session(&session)?;
     let material = Material::new(
@@ -791,9 +774,8 @@ fn material_cannot_be_linked_to_a_session_from_another_course()
     let course_b = Course::new(year.id, "Statistiques", "statistiques")?;
     store.create_course(&course_a)?;
     store.create_course(&course_b)?;
-    let date = NaiveDate::from_ymd_opt(2026, 11, 7).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
-    })?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 7)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
     let session_b = Session::new(course_b.id, date, None)?;
     store.create_session(&session_b)?;
     let material = Material::new(
@@ -819,12 +801,10 @@ fn topic_suggestion_acceptance_is_atomic_and_preserves_manual_association()
     let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
-    let course =
-        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
     store.create_course(&course)?;
-    let date = NaiveDate::from_ymd_opt(2026, 11, 13).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
-    })?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 13)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
     let session = Session::new(course.id, date, None)?;
     let other_session = Session::new(course.id, date, Some("Autre séance".to_owned()))?;
     store.create_session(&session)?;
@@ -840,8 +820,7 @@ fn topic_suggestion_acceptance_is_atomic_and_preserves_manual_association()
         serde_json::json!({}),
     )?;
     store.register_material(&material, Some(session.id))?;
-    let topic =
-        Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
+    let topic = Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
     store.create_topic(&topic)?;
 
     let run_id = uuid::Uuid::now_v7().to_string();
@@ -873,9 +852,7 @@ fn topic_suggestion_acceptance_is_atomic_and_preserves_manual_association()
         std::slice::from_ref(&suggestion),
     )?;
     assert_eq!(
-        store
-            .list_topic_suggestions(Some(course.id), Some(TopicSuggestionState::Pending))?
-            .len(),
+        store.list_topic_suggestions(Some(course.id), Some(TopicSuggestionState::Pending))?.len(),
         1
     );
 
@@ -951,12 +928,10 @@ fn topics_round_trip_associations_relations_and_merge_atomically()
     let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
-    let course =
-        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
     store.create_course(&course)?;
-    let date = NaiveDate::from_ymd_opt(2026, 11, 13).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
-    })?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 13)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
     let session = Session::new(course.id, date, None)?;
     store.create_session(&session)?;
     let second_session = Session::new(course.id, date, None)?;
@@ -1123,8 +1098,7 @@ fn topic_hierarchy_rejects_cycles_and_direct_child_merge_preserves_description()
     let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
-    let course =
-        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
     store.create_course(&course)?;
     let root = Topic::new(
         course.id,
@@ -1151,9 +1125,9 @@ fn topic_hierarchy_rejects_cycles_and_direct_child_merge_preserves_description()
     assert_eq!(merged.id, middle.id);
     assert_eq!(merged.description.as_deref(), Some("Famille de modèles"));
     assert_eq!(store.list_topics(course.id)?.len(), 2);
-    let remaining_leaf = store.get_topic(leaf.id)?.ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "topic enfant absent")
-    })?;
+    let remaining_leaf = store
+        .get_topic(leaf.id)?
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "topic enfant absent"))?;
     assert_eq!(remaining_leaf.parent_id, Some(middle.id));
     Ok(())
 }
@@ -1170,8 +1144,7 @@ fn archived_course_topic_taxonomy_is_read_only() -> Result<(), Box<dyn std::erro
     store.create_topic(&topic)?;
     course.status = nemo_domain::CourseStatus::Archived;
     store.update_course(&course)?;
-    let second =
-        Topic::new(course.id, "Classification", "classification", None, Vec::new(), None)?;
+    let second = Topic::new(course.id, "Classification", "classification", None, Vec::new(), None)?;
     assert!(store.create_topic(&second).is_err());
     let mut renamed = topic;
     renamed.rename("Régression linéaire", "regression-lineaire")?;
@@ -1190,9 +1163,8 @@ fn topic_links_and_relations_cannot_cross_course_boundaries()
     let course_b = Course::new(year.id, "Statistiques", "statistiques")?;
     store.create_course(&course_a)?;
     store.create_course(&course_b)?;
-    let date = NaiveDate::from_ymd_opt(2026, 11, 13).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
-    })?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 13)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
     let session_b = Session::new(course_b.id, date, None)?;
     store.create_session(&session_b)?;
     let material_b = Material::new(
@@ -1207,18 +1179,11 @@ fn topic_links_and_relations_cannot_cross_course_boundaries()
     )?;
     store.register_material(&material_b, None)?;
     let topic_a = Topic::new(course_a.id, "Régression", "regression", None, Vec::new(), None)?;
-    let topic_b =
-        Topic::new(course_b.id, "Probabilité", "probabilite", None, Vec::new(), None)?;
+    let topic_b = Topic::new(course_b.id, "Probabilité", "probabilite", None, Vec::new(), None)?;
     store.create_topic(&topic_a)?;
     store.create_topic(&topic_b)?;
-    let invalid_child = Topic::new(
-        course_b.id,
-        "Sous-notion",
-        "sous-notion",
-        Some(topic_a.id),
-        Vec::new(),
-        None,
-    )?;
+    let invalid_child =
+        Topic::new(course_b.id, "Sous-notion", "sous-notion", Some(topic_a.id), Vec::new(), None)?;
     assert!(store.create_topic(&invalid_child).is_err());
     assert!(store.attach_topic_to_session(topic_a.id, session_b.id).is_err());
     assert!(store.attach_topic_to_material(topic_a.id, material_b.id).is_err());
@@ -1237,17 +1202,15 @@ fn topic_links_and_relations_cannot_cross_course_boundaries()
 }
 
 #[test]
-fn question_drafts_and_versions_are_persisted_immutably()
--> Result<(), Box<dyn std::error::Error>> {
+fn question_drafts_and_versions_are_persisted_immutably() -> Result<(), Box<dyn std::error::Error>>
+{
     let dir = tempfile::tempdir()?;
     let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
-    let course =
-        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
     store.create_course(&course)?;
-    let topic =
-        Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
+    let topic = Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
     store.create_topic(&topic)?;
     let material = Material::new(
         course.id,
@@ -1324,15 +1287,14 @@ fn question_drafts_and_versions_are_persisted_immutably()
     );
     drop(connection);
 
-    let mut submitted = store
-        .transition_question_version(first_version.id, QuestionVersionState::PendingReview)?;
+    let mut submitted =
+        store.transition_question_version(first_version.id, QuestionVersionState::PendingReview)?;
     assert_eq!(submitted.state, QuestionVersionState::PendingReview);
     let approved =
         store.transition_question_version(first_version.id, QuestionVersionState::Approved)?;
     assert_eq!(approved.state, QuestionVersionState::Approved);
     assert!(approved.approved_at.is_some());
-    let active =
-        store.get_question(question.id)?.ok_or("question absente après approbation")?;
+    let active = store.get_question(question.id)?.ok_or("question absente après approbation")?;
     assert_eq!(active.state, QuestionState::Active);
     assert_eq!(active.active_version_id, Some(first_version.id));
 
@@ -1388,11 +1350,9 @@ fn quiz_plans_sessions_answers_and_history_are_persisted_with_exact_versions()
     let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
-    let course =
-        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
     store.create_course(&course)?;
-    let topic =
-        Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
+    let topic = Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
     store.create_topic(&topic)?;
     let material = Material::new(
         course.id,
@@ -1424,8 +1384,7 @@ fn quiz_plans_sessions_answers_and_history_are_persisted_with_exact_versions()
     let selected_at = Utc::now();
     let request = QuizSelectionRequest::new(course.id, vec![topic.id], 1, 0, None)?;
     let candidate = QuizCandidate::new(question, approved.clone());
-    let plan =
-        build_deterministic_plan(&request, &[candidate], &Default::default(), selected_at)?;
+    let plan = build_deterministic_plan(&request, &[candidate], &Default::default(), selected_at)?;
     let plan_record = QuizPlanRecord::new(plan, Utc::now())?;
     store.create_quiz_plan(&plan_record)?;
     // La répétition du même identifiant et du même snapshot ne crée pas un doublon.
@@ -1634,7 +1593,12 @@ fn quiz_persistence_migration_keeps_legacy_sessions_unresumable()
         connection.execute(
             "INSERT INTO academic_years(id,label,start_date,end_date,timezone,is_active,created_at)
              VALUES (?1,?2,NULL,NULL,?3,0,?4)",
-            rusqlite::params![year.id.to_string(), year.label, year.timezone, year.created_at.to_rfc3339()],
+            rusqlite::params![
+                year.id.to_string(),
+                year.label,
+                year.timezone,
+                year.created_at.to_rfc3339()
+            ],
         )?;
         connection.execute(
             "INSERT INTO courses(id,academic_year_id,name,slug,status,created_at,updated_at)
@@ -1715,17 +1679,15 @@ fn quiz_persistence_migration_keeps_legacy_sessions_unresumable()
     assert_eq!(exact_version, version_id.to_string());
     let plan_column_exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('quiz_sessions') WHERE name='quiz_plan_id')",
-        [], |row| row.get(0),
+        [],
+        |row| row.get(0),
     )?;
     assert!(plan_column_exists);
     let history = store.quiz_history(course.id)?;
     assert_eq!(history.questions.len(), 1);
     assert_eq!(history.questions[0].question_id, question_id);
     assert_eq!(history.questions[0].version_id, version_id);
-    assert_eq!(
-        history.questions[0].attempts, 1,
-        "la réponse terminée historique est conservée"
-    );
+    assert_eq!(history.questions[0].attempts, 1, "la réponse terminée historique est conservée");
     assert_eq!(history.questions[0].correct_answers, 1);
     assert_eq!(history.topics.len(), 1);
     assert_eq!(history.topics[0].topic_id, topic_id);
@@ -1743,11 +1705,9 @@ fn question_review_actions_are_atomic_and_reject_stale_versions()
     let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
     let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
     store.create_year(&year)?;
-    let course =
-        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
     store.create_course(&course)?;
-    let topic =
-        Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
+    let topic = Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
     store.create_topic(&topic)?;
     let material = Material::new(
         course.id,
@@ -1772,10 +1732,8 @@ fn question_review_actions_are_atomic_and_reject_stale_versions()
         vec![QuestionEvidence::new(material.id, Some(2), None, None, None)?],
     )?;
 
-    let (approved_question, approved_draft) =
-        store.create_question_draft(course.id, &payload)?;
-    let (rejected_question, rejected_draft) =
-        store.create_question_draft(course.id, &payload)?;
+    let (approved_question, approved_draft) = store.create_question_draft(course.id, &payload)?;
+    let (rejected_question, rejected_draft) = store.create_question_draft(course.id, &payload)?;
     let (stale_question, stale_draft) = store.create_question_draft(course.id, &payload)?;
     let newer_draft = store.create_question_revision(stale_question.id, &payload)?;
 
@@ -1796,9 +1754,7 @@ fn question_review_actions_are_atomic_and_reject_stale_versions()
         "une décision précédente du lot doit être annulée si une version plus récente est détectée",
     );
     assert_eq!(
-        store
-            .get_question(approved_question.id)?
-            .and_then(|question| question.active_version_id),
+        store.get_question(approved_question.id)?.and_then(|question| question.active_version_id),
         None,
     );
 
@@ -1819,12 +1775,10 @@ fn question_review_actions_are_atomic_and_reject_stale_versions()
     assert_eq!(reviewed[1].state, QuestionVersionState::Rejected);
     assert_eq!(reviewed[1].approved_at, None);
 
-    let active =
-        store.get_question(approved_question.id)?.ok_or("question approuvée absente")?;
+    let active = store.get_question(approved_question.id)?.ok_or("question approuvée absente")?;
     assert_eq!(active.state, QuestionState::Active);
     assert_eq!(active.active_version_id, Some(approved_draft.id));
-    let rejected =
-        store.get_question(rejected_question.id)?.ok_or("question rejetée absente")?;
+    let rejected = store.get_question(rejected_question.id)?.ok_or("question rejetée absente")?;
     assert_eq!(rejected.state, QuestionState::Draft);
     assert_eq!(rejected.active_version_id, None);
 
@@ -1848,9 +1802,7 @@ fn question_review_actions_are_atomic_and_reject_stale_versions()
     }];
     store.apply_question_version_review_actions(&newest_decision)?;
     assert_eq!(
-        store
-            .get_question(approved_question.id)?
-            .and_then(|question| question.active_version_id),
+        store.get_question(approved_question.id)?.and_then(|question| question.active_version_id),
         Some(newest_revision.id),
     );
     // La reprise de l'ancienne approbation ne doit pas réactiver une version obsolète.
@@ -1860,9 +1812,7 @@ fn question_review_actions_are_atomic_and_reject_stale_versions()
     }];
     store.apply_question_version_review_actions(&retry_old_approval)?;
     assert_eq!(
-        store
-            .get_question(approved_question.id)?
-            .and_then(|question| question.active_version_id),
+        store.get_question(approved_question.id)?.and_then(|question| question.active_version_id),
         Some(newest_revision.id),
     );
 
@@ -1886,8 +1836,7 @@ fn question_evidence_and_topics_must_belong_to_question_course()
     let course_b = Course::new(year.id, "Statistiques", "statistiques")?;
     store.create_course(&course_a)?;
     store.create_course(&course_b)?;
-    let topic_b =
-        Topic::new(course_b.id, "Probabilité", "probabilite", None, Vec::new(), None)?;
+    let topic_b = Topic::new(course_b.id, "Probabilité", "probabilite", None, Vec::new(), None)?;
     store.create_topic(&topic_b)?;
     let material_b = Material::new(
         course_b.id,

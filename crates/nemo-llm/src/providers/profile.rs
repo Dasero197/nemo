@@ -7,17 +7,17 @@ use serde::{Deserialize, Serialize};
 use crate::RetryPolicy;
 
 use super::{
-    percent_of, MAX_FALLBACK_PROFILES, ProviderConfigError,
+    MAX_FALLBACK_PROFILES, ProviderConfigError,
     model::{
         ProviderContextAccounting, ProviderDigestBudgetRatios, ProviderDigestTokenBudgets,
         ProviderModelContract, ProviderRuntimeConfig, ProviderTokenizerBackend,
     },
+    percent_of,
 };
 
 const MAX_PROVIDER_ID_CHARS: usize = 64;
 const MAX_MODEL_ID_CHARS: usize = 256;
 const MAX_TIMEOUT_SECONDS: u64 = 600;
-
 
 /// Protocole d'adaptation vers lequel le profil sera routé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

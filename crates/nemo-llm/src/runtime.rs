@@ -15,9 +15,8 @@ use std::{
 };
 
 use crate::{
-    LlmError, LlmProvider, ProviderCapabilities, ProviderDigestBudgetRatios,
-    ProviderRuntimeConfig, RetryPolicy, RetryStats, RetryingProvider, StructuredRequest,
-    StructuredResponse, TokenUsage,
+    LlmError, LlmProvider, ProviderCapabilities, ProviderDigestBudgetRatios, ProviderRuntimeConfig,
+    RetryPolicy, RetryStats, RetryingProvider, StructuredRequest, StructuredResponse, TokenUsage,
 };
 
 const RATE_WINDOW: Duration = Duration::from_secs(60);
@@ -355,13 +354,7 @@ impl<'a> QuotaManagedProvider<'a> {
         digest_budget_ratios
             .validate()
             .map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
-        Ok(Self {
-            inner,
-            profile_id: profile_id.into(),
-            config,
-            digest_budget_ratios,
-            manager,
-        })
+        Ok(Self { inner, profile_id: profile_id.into(), config, digest_budget_ratios, manager })
     }
 }
 
@@ -656,9 +649,8 @@ mod tests {
         let request = request();
         let default_ratios = ProviderDigestBudgetRatios::default();
         let mut denser_ratio = default_ratios.clone();
-        denser_ratio.tokens_per_byte_numerator = denser_ratio
-            .tokens_per_byte_denominator
-            .saturating_mul(2);
+        denser_ratio.tokens_per_byte_numerator =
+            denser_ratio.tokens_per_byte_denominator.saturating_mul(2);
         denser_ratio.tokens_per_byte_denominator = default_ratios.tokens_per_byte_denominator;
 
         let default_estimate = estimate_request_tokens(&request, &default_ratios);

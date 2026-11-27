@@ -479,9 +479,11 @@ impl QuizPlan {
                 ))
             })?;
             if !self.requested_material_ids.is_empty()
-                && !item.payload.evidence.iter().any(|evidence| {
-                    self.requested_material_ids.contains(&evidence.material_id)
-                })
+                && !item
+                    .payload
+                    .evidence
+                    .iter()
+                    .any(|evidence| self.requested_material_ids.contains(&evidence.material_id))
             {
                 return Err(QuizError::InvalidProposal(format!(
                     "la question {} ne respecte pas le filtre de ressources du plan",
@@ -592,8 +594,7 @@ pub fn build_deterministic_plan(
     }
 
     let requested_topics: HashSet<TopicId> = request.topic_ids.iter().copied().collect();
-    let requested_materials: HashSet<MaterialId> =
-        request.material_ids.iter().copied().collect();
+    let requested_materials: HashSet<MaterialId> = request.material_ids.iter().copied().collect();
     let mut seen_candidates = HashSet::with_capacity(candidates.len());
     let mut eligible = Vec::new();
     let mut excluded = Vec::new();
@@ -672,9 +673,12 @@ pub fn build_deterministic_plan(
         }
 
         if !requested_materials.is_empty()
-            && !candidate.version.payload.evidence.iter().any(|evidence| {
-                requested_materials.contains(&evidence.material_id)
-            })
+            && !candidate
+                .version
+                .payload
+                .evidence
+                .iter()
+                .any(|evidence| requested_materials.contains(&evidence.material_id))
         {
             excluded.push(ExcludedQuestion {
                 question_id,

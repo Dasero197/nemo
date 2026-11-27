@@ -7,10 +7,14 @@ fn presentation_models_round_trip_through_json() -> Result<(), Box<dyn std::erro
 
     let mut kv = KeyValueGroup::with_title("Informations générales");
     kv.add("Cours", "Algèbre Linéaire");
-    kv.add_pair(KeyValuePair::new("Statut", "En cours").with_badge(PresentationBadge::warning("En attente")));
+    kv.add_pair(
+        KeyValuePair::new("Statut", "En cours")
+            .with_badge(PresentationBadge::warning("En attente")),
+    );
     model.add_key_values(kv);
 
-    let mut table = PresentationTable::new(vec!["ID", "Titre", "État"]).with_status_columns(vec![2]);
+    let mut table =
+        PresentationTable::new(vec!["ID", "Titre", "État"]).with_status_columns(vec![2]);
     table.add_row(vec!["1", "Séance 1", "completed"]);
     table.add_row(vec!["2", "Séance 2", "pending"]);
     model.add_table(table);
@@ -35,8 +39,8 @@ fn presentation_models_round_trip_through_json() -> Result<(), Box<dyn std::erro
 
     // Test PrettyRenderer
     let pretty_renderer = PrettyRenderer::new(false);
-    let rendered_pretty = pretty_renderer.render(&model)
-        .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+    let rendered_pretty =
+        pretty_renderer.render(&model).map_err(|e| std::io::Error::other(format!("{e:?}")))?;
     assert!(rendered_pretty.contains("Tableau de bord"));
     assert!(rendered_pretty.contains("[Actif]"));
     assert!(rendered_pretty.contains("Informations générales"));
@@ -51,16 +55,16 @@ fn presentation_models_round_trip_through_json() -> Result<(), Box<dyn std::erro
 
 #[test]
 fn presentation_panel_structure() {
-    let mut panel = PresentationPanel::new("Panneau de contrôle")
-        .with_badge(PresentationBadge::info("v1.0"));
+    let mut panel =
+        PresentationPanel::new("Panneau de contrôle").with_badge(PresentationBadge::info("v1.0"));
     panel.add_section(PresentationSection::Heading("Sous-système A".to_owned()));
     assert_eq!(panel.title, "Panneau de contrôle");
     assert_eq!(panel.sections.len(), 1);
 }
 
-
 #[test]
-fn json_renderer_exposes_the_shared_model_data_without_leaking_it_into_pretty_output() -> Result<(), Box<dyn std::error::Error>> {
+fn json_renderer_exposes_the_shared_model_data_without_leaking_it_into_pretty_output()
+-> Result<(), Box<dyn std::error::Error>> {
     let payload = serde_json::json!({
         "id": "00000000-0000-7000-8000-000000000001",
         "ref": "00000000",
@@ -84,10 +88,10 @@ fn json_renderer_exposes_the_shared_model_data_without_leaking_it_into_pretty_ou
 }
 
 #[test]
-fn pretty_renderer_wraps_cells_and_keeps_status_semantics() -> Result<(), Box<dyn std::error::Error>> {
+fn pretty_renderer_wraps_cells_and_keeps_status_semantics() -> Result<(), Box<dyn std::error::Error>>
+{
     let mut model = PresentationModel::new();
-    let mut table = PresentationTable::new(["Nom", "État"])
-        .with_status_columns([1]);
+    let mut table = PresentationTable::new(["Nom", "État"]).with_status_columns([1]);
     table.add_row(["Une ressource dont le nom est particulièrement long", "completed"]);
     model.add_table(table);
 
@@ -102,7 +106,8 @@ fn pretty_renderer_wraps_cells_and_keeps_status_semantics() -> Result<(), Box<dy
 }
 
 #[test]
-fn pretty_renderer_strips_ansi_sequences_from_paragraphs_and_cells() -> Result<(), Box<dyn std::error::Error>> {
+fn pretty_renderer_strips_ansi_sequences_from_paragraphs_and_cells()
+-> Result<(), Box<dyn std::error::Error>> {
     let mut model = PresentationModel::new();
     model.add_paragraph("Texte \u{1b}[31mrouge\u{1b}[0m sans code ANSI.");
     let mut table = PresentationTable::new(["Valeur"]);
@@ -120,9 +125,9 @@ fn pretty_renderer_strips_ansi_sequences_from_paragraphs_and_cells() -> Result<(
     Ok(())
 }
 
-
 #[test]
-fn presentation_panels_and_interactions_are_renderable_and_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+fn presentation_panels_and_interactions_are_renderable_and_round_trip()
+-> Result<(), Box<dyn std::error::Error>> {
     use crate::{InteractionKind, InteractionRequest, OperationAction};
 
     let request = InteractionRequest {
@@ -163,7 +168,8 @@ fn presentation_panels_and_interactions_are_renderable_and_round_trip() -> Resul
     assert_eq!(value["sections"][0]["kind"], "panel");
     assert_eq!(value["sections"][0]["data"]["sections"][1]["kind"], "interaction");
 
-    let pretty = PrettyRenderer::new(false).render(&model)
+    let pretty = PrettyRenderer::new(false)
+        .render(&model)
         .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
     assert!(pretty.contains("Contrôle de revue"));
     assert!(pretty.contains("Choisissez la décision à appliquer"));

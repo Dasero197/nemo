@@ -145,8 +145,9 @@ fn ensure_directory(path: &Path) -> Result<PathBuf> {
         let private_mode = permissions.mode() & !0o077;
         if permissions.mode() != private_mode {
             permissions.set_mode(private_mode);
-            fs::set_permissions(&canonical, permissions)
-                .with_context(|| format!("protection du répertoire de logs {}", canonical.display()))?;
+            fs::set_permissions(&canonical, permissions).with_context(|| {
+                format!("protection du répertoire de logs {}", canonical.display())
+            })?;
         }
     }
     Ok(canonical)
@@ -155,11 +156,8 @@ fn ensure_directory(path: &Path) -> Result<PathBuf> {
 fn daily_log_path(directory: &Path, date: NaiveDate, max_bytes: u64) -> io::Result<PathBuf> {
     let stem = format!("{LOG_FILE_PREFIX}{}", date.format("%Y-%m-%d"));
     for index in 0_u16..=999 {
-        let filename = if index == 0 {
-            format!("{stem}.log")
-        } else {
-            format!("{stem}.{index}.log")
-        };
+        let filename =
+            if index == 0 { format!("{stem}.log") } else { format!("{stem}.{index}.log") };
         let path = directory.join(filename);
         match fs::symlink_metadata(&path) {
             Ok(metadata) => {
@@ -249,16 +247,23 @@ mod tests {
         let first = daily_log_path(directory.path(), date, 4)?;
         fs::write(&first, b"1234")?;
         let second = daily_log_path(directory.path(), date, 4)?;
-        assert_eq!(second.file_name().and_then(|name| name.to_str()), Some("nemo-2026-11-26.1.log"));
+        assert_eq!(
+            second.file_name().and_then(|name| name.to_str()),
+            Some("nemo-2026-11-26.1.log")
+        );
 
         let next_day = NaiveDate::from_ymd_opt(2026, 11, 27).ok_or("date invalide")?;
         let next_day_path = daily_log_path(directory.path(), next_day, 4)?;
-        assert_eq!(next_day_path.file_name().and_then(|name| name.to_str()), Some("nemo-2026-11-27.log"));
+        assert_eq!(
+            next_day_path.file_name().and_then(|name| name.to_str()),
+            Some("nemo-2026-11-27.log")
+        );
         Ok(())
     }
 
     #[test]
-    fn active_vault_logs_are_stored_under_nemo_metadata_directory() -> Result<(), Box<dyn std::error::Error>> {
+    fn active_vault_logs_are_stored_under_nemo_metadata_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         fs::create_dir(directory.path().join(".nemo"))?;
         let path = vault_log_directory(directory.path())?.ok_or("répertoire de logs absent")?;

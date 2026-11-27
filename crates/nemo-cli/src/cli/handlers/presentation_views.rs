@@ -10,22 +10,12 @@ pub(crate) fn emit_restore_report(
         "Restauration terminée"
     };
     let mut model = presentation_from_data(title, report)?
-        .with_badge(PresentationBadge::success(if report.dry_run {
-            "DRY-RUN"
-        } else {
-            "OK"
-        }));
+        .with_badge(PresentationBadge::success(if report.dry_run { "DRY-RUN" } else { "OK" }));
     let mut kv = KeyValueGroup::new();
     kv.add("Sauvegarde", report.backup_id.clone())
         .add("Destination", report.destination.display().to_string())
-        .add(
-            "Fichiers",
-            format!("{} · {} octets", report.files_count, report.total_bytes),
-        )
-        .add(
-            "Médias",
-            if report.media_included { "inclus" } else { "exclus" },
-        )
+        .add("Fichiers", format!("{} · {} octets", report.files_count, report.total_bytes))
+        .add("Médias", if report.media_included { "inclus" } else { "exclus" })
         .add(
             "SQLite",
             format!(
@@ -44,13 +34,9 @@ pub(crate) fn emit_restore_report(
 
 pub(crate) fn emit_doctor_report(json: bool, report: &nemo_app::DoctorReport) -> Result<()> {
     let mut model = presentation_from_data(
-        format!(
-            "Nemo {} — doctor {}",
-            report.version,
-            if report.full { "--full" } else { "" }
-        )
-        .trim_end()
-        .to_owned(),
+        format!("Nemo {} — doctor {}", report.version, if report.full { "--full" } else { "" })
+            .trim_end()
+            .to_owned(),
         report,
     )?
     .with_badge(if report.has_errors() {
@@ -59,7 +45,8 @@ pub(crate) fn emit_doctor_report(json: bool, report: &nemo_app::DoctorReport) ->
         PresentationBadge::success("OK")
     });
 
-    let mut table = PresentationTable::new(["État", "Vérification", "Détail"]).with_status_columns([0]);
+    let mut table =
+        PresentationTable::new(["État", "Vérification", "Détail"]).with_status_columns([0]);
     for check in &report.checks {
         let marker = match check.status {
             nemo_app::CheckStatus::Ok => "OK",
@@ -112,15 +99,11 @@ pub(crate) fn emit_audio_devices(
     if devices.is_empty() {
         model.add_paragraph("Aucun périphérique d'entrée audio détecté.");
     } else {
-        let mut table = PresentationTable::new(["#", "Périphérique", "Défaut", "ID", "Configuration"]);
+        let mut table =
+            PresentationTable::new(["#", "Périphérique", "Défaut", "ID", "Configuration"]);
         for (index, device) in devices.iter().enumerate() {
             let configuration = device.default_config.as_ref().map_or_else(
-                || {
-                    device
-                        .configuration_error
-                        .clone()
-                        .unwrap_or_else(|| "indisponible".to_owned())
-                },
+                || device.configuration_error.clone().unwrap_or_else(|| "indisponible".to_owned()),
                 |config| {
                     format!(
                         "{} Hz · {} canal(aux) · {}",
@@ -149,8 +132,8 @@ pub(crate) fn emit_audio_resources(
     if resources.is_empty() {
         model.add_paragraph("Aucune ressource audio trouvée.");
     } else {
-        let mut table =
-            PresentationTable::new(["ID", "Nom", "Format", "Chemin", "Séances"]).with_status_columns([1]);
+        let mut table = PresentationTable::new(["ID", "Nom", "Format", "Chemin", "Séances"])
+            .with_status_columns([1]);
         for entry in resources {
             table.add_row([
                 entry.material.id.short_ref(),
@@ -190,7 +173,10 @@ pub(crate) fn emit_audio_normalize_outcome(
     let mut kv = KeyValueGroup::new();
     kv.add("Ressource", outcome.material_id.short_ref())
         .add("Sortie", outcome.output_path.clone())
-        .add("Job / run", format!("{} · {}", outcome.job.id.short_ref(), outcome.run.id.short_ref()));
+        .add(
+            "Job / run",
+            format!("{} · {}", outcome.job.id.short_ref(), outcome.run.id.short_ref()),
+        );
     model.add_key_values(kv);
     emit_presentation(json, &model)
 }
@@ -232,10 +218,7 @@ pub(crate) fn emit_pdf_extraction(
             extraction.empty_pages
         ),
     )
-    .add(
-        "Job / run",
-        format!("{} / {}", result.job.id.short_ref(), result.run.id.short_ref()),
-    )
+    .add("Job / run", format!("{} / {}", result.job.id.short_ref(), result.run.id.short_ref()))
     .add("Artefact Nemo", result.output_path.clone());
     model.add_key_values(kv);
 
@@ -264,7 +247,8 @@ pub(crate) fn emit_build_output(
     theme_name: &str,
     opened: bool,
 ) -> Result<()> {
-    let mut model = presentation_from_data(title, data)?.with_badge(PresentationBadge::success("OK"));
+    let mut model =
+        presentation_from_data(title, data)?.with_badge(PresentationBadge::success("OK"));
     let mut kv = KeyValueGroup::new();
     kv.add("Fichier", output_path.display().to_string());
     if let Some(manifest) = manifest_path {
@@ -348,38 +332,29 @@ fn digest_run_outcome_presentation_model(
     let mut model =
         presentation_from_data(title, outcome)?.with_badge(PresentationBadge::info("À RELIRE"));
     let mut kv = KeyValueGroup::new();
-    kv.add(
-        "Séance",
-        format!("{} · {}", outcome.session_title, outcome.session_id),
-    )
-    .add(
-        "Fournisseur demandé",
-        format!(
-            "{} / {} / {}",
-            outcome.provider_profile_id, outcome.provider_kind, outcome.model
-        ),
-    )
-    .add(
-        "Profils utilisés",
-        if outcome.provider_profiles_used.is_empty() {
-            "aucun".to_owned()
-        } else {
-            outcome.provider_profiles_used.join(", ")
-        },
-    )
-    .add(
-        "Éléments / état",
-        format!("{} · {}", outcome.item_count, outcome.review_state),
-    )
-    .add(
-        "Job / run",
-        format!("{} · {}", outcome.job_reference, outcome.run_reference),
-    )
-    .add("Paquet source", outcome.packet_id.clone())
-    .add("Digest", outcome.digest_path.clone())
-    .add("Requête envoyée", outcome.request_path.clone())
-    .add("Réponse brute", outcome.raw_response_path.clone())
-    .add("Manifeste du run", outcome.manifest_path.clone());
+    kv.add("Séance", format!("{} · {}", outcome.session_title, outcome.session_id))
+        .add(
+            "Fournisseur demandé",
+            format!(
+                "{} / {} / {}",
+                outcome.provider_profile_id, outcome.provider_kind, outcome.model
+            ),
+        )
+        .add(
+            "Profils utilisés",
+            if outcome.provider_profiles_used.is_empty() {
+                "aucun".to_owned()
+            } else {
+                outcome.provider_profiles_used.join(", ")
+            },
+        )
+        .add("Éléments / état", format!("{} · {}", outcome.item_count, outcome.review_state))
+        .add("Job / run", format!("{} · {}", outcome.job_reference, outcome.run_reference))
+        .add("Paquet source", outcome.packet_id.clone())
+        .add("Digest", outcome.digest_path.clone())
+        .add("Requête envoyée", outcome.request_path.clone())
+        .add("Réponse brute", outcome.raw_response_path.clone())
+        .add("Manifeste du run", outcome.manifest_path.clone());
     model.add_key_values(kv);
     model.add_paragraph(format!(
         "Revue humaine : nemo review {} approve <item-id> · reject <item-id> [--reason TEXT] · edit <item-id>",
@@ -423,9 +398,8 @@ pub(crate) fn emit_resumable_digest_runs(
     }
     model.add_table(table);
 
-    for run in runs
-        .iter()
-        .filter(|run| run.failure_message.is_some() || run.map_unit_error.is_some())
+    for run in
+        runs.iter().filter(|run| run.failure_message.is_some() || run.map_unit_error.is_some())
     {
         model.add_heading(format!("Diagnostic du run {}", run.run_reference));
         let mut diag = KeyValueGroup::new();
@@ -441,10 +415,7 @@ pub(crate) fn emit_resumable_digest_runs(
         if let Some(message) = run.map_unit_error.as_deref() {
             diag.add("Détail Map", message.to_owned());
         }
-        diag.add(
-            "Détails complets",
-            format!("nemo jobs show {}", run.job_reference),
-        );
+        diag.add("Détails complets", format!("nemo jobs show {}", run.job_reference));
         model.add_key_values(diag);
     }
 
@@ -489,41 +460,29 @@ pub(crate) fn emit_topic_suggestions_outcome(
     json: bool,
     outcome: &nemo_app::TopicSuggestionRunOutcome,
 ) -> Result<()> {
-    let mut model = presentation_from_data(
-        "Suggestions de notions générées — revue humaine requise",
-        outcome,
-    )?
-    .with_badge(PresentationBadge::info("REVUE"));
+    let mut model =
+        presentation_from_data("Suggestions de notions générées — revue humaine requise", outcome)?
+            .with_badge(PresentationBadge::info("REVUE"));
     let mut kv = KeyValueGroup::new();
-    kv.add(
-        "Séance",
-        format!("{} · {}", outcome.session_title, outcome.session_id),
-    )
-    .add(
-        "Fournisseur",
-        format!(
-            "{} / {} / {}",
-            outcome.provider_profile_id, outcome.provider_kind, outcome.model
-        ),
-    )
-    .add(
-        "Suggestions / run",
-        format!("{} · {}", outcome.suggestion_count, outcome.run_id),
-    )
-    .add("Artefact", outcome.output_path.clone());
+    kv.add("Séance", format!("{} · {}", outcome.session_title, outcome.session_id))
+        .add(
+            "Fournisseur",
+            format!(
+                "{} / {} / {}",
+                outcome.provider_profile_id, outcome.provider_kind, outcome.model
+            ),
+        )
+        .add("Suggestions / run", format!("{} · {}", outcome.suggestion_count, outcome.run_id))
+        .add("Artefact", outcome.output_path.clone());
     model.add_key_values(kv);
 
     if !outcome.suggestions.is_empty() {
-        let mut table =
-            PresentationTable::new(["Réf.", "Notion proposée", "Confiance", "État"])
-                .with_status_columns([3]);
+        let mut table = PresentationTable::new(["Réf.", "Notion proposée", "Confiance", "État"])
+            .with_status_columns([3]);
         for suggestion in &outcome.suggestions {
             table.add_row([
                 suggestion.id.short_ref(),
-                suggestion
-                    .suggested_label
-                    .clone()
-                    .unwrap_or_else(|| "notion existante".to_owned()),
+                suggestion.suggested_label.clone().unwrap_or_else(|| "notion existante".to_owned()),
                 format!("{:.0} %", suggestion.confidence * 100.0),
                 topic_suggestion_state_label(suggestion.state).to_owned(),
             ]);
@@ -558,12 +517,16 @@ fn add_topic_suggestion_details(
         }
         model.add_heading("Preuves et provenance");
         for proof in &suggestion.evidence {
-            let resource = short_ref_from_str(&proof.resource_id)
-                .unwrap_or_else(|| proof.resource_id.clone());
+            let resource =
+                short_ref_from_str(&proof.resource_id).unwrap_or_else(|| proof.resource_id.clone());
             let position = if let Some(page) = proof.page_number {
                 format!("page {page}")
             } else if let (Some(start), Some(end)) = (proof.start_ms, proof.end_ms) {
-                format!("{}–{}", format_transcript_timestamp(start, '.'), format_transcript_timestamp(end, '.'))
+                format!(
+                    "{}–{}",
+                    format_transcript_timestamp(start, '.'),
+                    format_transcript_timestamp(end, '.')
+                )
             } else {
                 "extrait texte".to_owned()
             };
@@ -587,42 +550,33 @@ pub(crate) fn emit_questions_generated_outcome(
     json: bool,
     outcome: &nemo_app::QuestionDraftGenerationOutcome,
 ) -> Result<()> {
-    let mut model =
-        presentation_from_data("Questions générées — brouillons à relire", outcome)?
-            .with_badge(PresentationBadge::info("BROUILLONS"));
+    let mut model = presentation_from_data("Questions générées — brouillons à relire", outcome)?
+        .with_badge(PresentationBadge::info("BROUILLONS"));
     let mut kv = KeyValueGroup::new();
-    kv.add(
-        "Digest",
-        format!("{} · {}", outcome.session_title, outcome.digest_run_reference),
-    )
-    .add(
-        "Questions / doublons ignorés",
-        format!("{} / {}", outcome.generated_count, outcome.duplicate_count),
-    )
-    .add("Maximum configuré", outcome.max_questions.to_string())
-    .add(
-        "Fournisseur",
-        format!(
-            "{} / {} / {}",
-            outcome.provider_profile_id, outcome.provider_kind, outcome.model
-        ),
-    )
-    .add("Manifeste", outcome.manifest_path.clone());
+    kv.add("Digest", format!("{} · {}", outcome.session_title, outcome.digest_run_reference))
+        .add(
+            "Questions / doublons ignorés",
+            format!("{} / {}", outcome.generated_count, outcome.duplicate_count),
+        )
+        .add("Maximum configuré", outcome.max_questions.to_string())
+        .add(
+            "Fournisseur",
+            format!(
+                "{} / {} / {}",
+                outcome.provider_profile_id, outcome.provider_kind, outcome.model
+            ),
+        )
+        .add("Manifeste", outcome.manifest_path.clone());
     model.add_key_values(kv);
 
     if outcome.questions.is_empty() {
         model.add_paragraph("Aucune nouvelle question distincte et exploitable n'a été créée.");
     } else {
-        model.add_paragraph(format!(
-            "Référence du cours : {}",
-            outcome.course_reference
-        ));
+        model.add_paragraph(format!("Référence du cours : {}", outcome.course_reference));
         for question in &outcome.questions {
             model.add_heading(format!(
                 "Question {} · version {} · {}",
-                question.question_reference,
-                question.version_reference,
-                question.question_type
+                question.question_reference, question.version_reference, question.question_type
             ));
             model.add_paragraph(question.prompt.clone());
         }
@@ -684,10 +638,9 @@ pub(crate) fn emit_question_list(
             format!(
                 "v{} · {}",
                 entry.latest_version_no.unwrap_or(0),
-                entry.latest_version_state.map_or_else(
-                    || "sans version".to_owned(),
-                    |value| value.to_string()
-                )
+                entry
+                    .latest_version_state
+                    .map_or_else(|| "sans version".to_owned(), |value| value.to_string())
             ),
         ]);
     }
@@ -711,10 +664,7 @@ pub(crate) fn emit_question_revised(
     let mut model = presentation_from_data("Nouvelle version créée", version)?
         .with_badge(PresentationBadge::info("BROUILLON"));
     let mut kv = KeyValueGroup::new();
-    kv.add(
-        "Version",
-        format!("{} · v{} · brouillon", version.id.short_ref(), version.version_no),
-    );
+    kv.add("Version", format!("{} · v{} · brouillon", version.id.short_ref(), version.version_no));
     model.add_key_values(kv);
     super::questions::add_question_versions(&mut model, std::slice::from_ref(version));
     model.add_paragraph(
@@ -723,22 +673,17 @@ pub(crate) fn emit_question_revised(
     emit_presentation(json, &model)
 }
 
-pub(crate) fn emit_anki_exported(
-    json: bool,
-    cards_count: usize,
-    output_path: &Path,
-) -> Result<()> {
+pub(crate) fn emit_anki_exported(json: bool, cards_count: usize, output_path: &Path) -> Result<()> {
     let data = serde_json::json!({
         "status": "exported",
         "format": "anki_tsv",
         "cards": cards_count,
         "path": output_path,
     });
-    let mut model =
-        presentation_from_data("Export Anki créé", &data)?.with_badge(PresentationBadge::success("OK"));
+    let mut model = presentation_from_data("Export Anki créé", &data)?
+        .with_badge(PresentationBadge::success("OK"));
     let mut kv = KeyValueGroup::new();
-    kv.add("Cartes", cards_count.to_string())
-        .add("Fichier", output_path.display().to_string());
+    kv.add("Cartes", cards_count.to_string()).add("Fichier", output_path.display().to_string());
     model.add_key_values(kv);
     model.add_paragraph(
         "Importe le fichier dans Anki avec le séparateur tabulation et les champs recto, verso, tags.",
@@ -746,10 +691,7 @@ pub(crate) fn emit_anki_exported(
     emit_presentation(json, &model)
 }
 
-pub(crate) fn emit_backups_list(
-    json: bool,
-    backups: &[nemo_app::BackupListEntry],
-) -> Result<()> {
+pub(crate) fn emit_backups_list(json: bool, backups: &[nemo_app::BackupListEntry]) -> Result<()> {
     let mut model = presentation_from_data("Sauvegardes locales", backups)?;
     if backups.is_empty() {
         model.add_paragraph("Aucune sauvegarde dans ce vault.");
@@ -757,15 +699,9 @@ pub(crate) fn emit_backups_list(
     }
 
     model.add_paragraph("Le contenu n'est pas intégralement vérifié par cette liste.");
-    let mut table = PresentationTable::new([
-        "Réf.",
-        "Créée le",
-        "Fichiers",
-        "Octets",
-        "Médias",
-        "Manifest",
-    ])
-    .with_status_columns([5]);
+    let mut table =
+        PresentationTable::new(["Réf.", "Créée le", "Fichiers", "Octets", "Médias", "Manifest"])
+            .with_status_columns([5]);
     let mut issues = Vec::new();
     for backup in backups {
         let status = match backup.manifest_status {
@@ -777,14 +713,10 @@ pub(crate) fn emit_backups_list(
             .created_at
             .map(|value| value.to_rfc3339())
             .unwrap_or_else(|| "date inconnue".to_owned());
-        let files = backup
-            .files_count
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "?".to_owned());
-        let bytes = backup
-            .total_bytes
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "?".to_owned());
+        let files =
+            backup.files_count.map(|value| value.to_string()).unwrap_or_else(|| "?".to_owned());
+        let bytes =
+            backup.total_bytes.map(|value| value.to_string()).unwrap_or_else(|| "?".to_owned());
         let media = match backup.media_included {
             Some(true) => "médias inclus",
             Some(false) => "médias exclus",
@@ -814,9 +746,8 @@ pub(crate) fn emit_backup_verification(
     json: bool,
     verification: &nemo_app::BackupVerification,
 ) -> Result<()> {
-    let mut model =
-        presentation_from_data("Intégrité de la sauvegarde vérifiée", verification)?
-            .with_badge(PresentationBadge::success("OK"));
+    let mut model = presentation_from_data("Intégrité de la sauvegarde vérifiée", verification)?
+        .with_badge(PresentationBadge::success("OK"));
     let mut kv = KeyValueGroup::new();
     kv.add("Référence", verification.backup_id.clone())
         .add(
@@ -837,15 +768,12 @@ pub(crate) fn emit_backup_created(
         "backup": summary,
         "verification": verification,
     });
-    let mut model =
-        presentation_from_data("Sauvegarde créée", &data)?.with_badge(PresentationBadge::success("OK"));
+    let mut model = presentation_from_data("Sauvegarde créée", &data)?
+        .with_badge(PresentationBadge::success("OK"));
     let mut kv = KeyValueGroup::new();
     kv.add("Fichier", summary.path.display().to_string())
         .add("Identifiant", summary.backup_id.clone())
-        .add(
-            "Fichiers",
-            format!("{} · {} octets", summary.files_count, summary.total_bytes),
-        )
+        .add("Fichiers", format!("{} · {} octets", summary.files_count, summary.total_bytes))
         .add(
             "Médias",
             if summary.media_included {
@@ -876,7 +804,10 @@ pub(crate) fn emit_digest_run_selected(
         .add("Créé le", summary.created_at.clone())
         .add(
             "Fournisseur",
-            format!("{} / {} / {}", summary.provider_profile_id, summary.provider_kind, summary.model),
+            format!(
+                "{} / {} / {}",
+                summary.provider_profile_id, summary.provider_kind, summary.model
+            ),
         )
         .add("Éléments", summary.item_count.to_string());
     model.add_key_values(kv);
@@ -924,13 +855,8 @@ pub(crate) fn emit_accumulated_questions(
     if outcome.questions.is_empty() {
         model.add_paragraph("Aucune question validée trouvée pour les runs demandés.");
     } else {
-        let mut table = PresentationTable::new([
-            "Type",
-            "Version",
-            "Énoncé",
-            "Run source",
-            "Doublon",
-        ]);
+        let mut table =
+            PresentationTable::new(["Type", "Version", "Énoncé", "Run source", "Doublon"]);
         for entry in &outcome.questions {
             table.add_row([
                 entry.question_type.clone(),
@@ -945,16 +871,13 @@ pub(crate) fn emit_accumulated_questions(
     emit_presentation(json, &model)
 }
 
-
 #[cfg(test)]
 mod specialized_output_tests {
     use std::io::Cursor;
 
     use super::{add_topic_suggestion_details, digest_run_outcome_presentation_model};
     use nemo_core::PresentationModel;
-    use nemo_domain::{
-        MaterialId, SessionId, TopicSuggestion, TopicSuggestionEvidence,
-    };
+    use nemo_domain::{MaterialId, SessionId, TopicSuggestion, TopicSuggestionEvidence};
 
     #[test]
     fn digest_run_summary_exposes_replay_artifacts_and_review_command()

@@ -39,7 +39,9 @@ fn run_nemo(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Result<Val
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     if stderr.contains(" INFO operation") || stderr.contains(" DEBUG operation") {
-        bail!("les logs INFO/DEBUG ne doivent pas atteindre stderr sans option explicite : {stderr}");
+        bail!(
+            "les logs INFO/DEBUG ne doivent pas atteindre stderr sans option explicite : {stderr}"
+        );
     }
     let envelope: Value = serde_json::from_slice(&output.stdout).with_context(|| {
         format!("sortie JSON Nemo invalide : {}", String::from_utf8_lossy(&output.stdout))
@@ -49,10 +51,7 @@ fn run_nemo(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Result<Val
     {
         bail!("sortie JSON sans enveloppe PresentationModel : {envelope}");
     }
-    envelope
-        .get("data")
-        .cloned()
-        .context("sortie JSON PresentationModel sans données métier")
+    envelope.get("data").cloned().context("sortie JSON PresentationModel sans données métier")
 }
 
 fn run_nemo_human(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Result<String> {
@@ -268,11 +267,7 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
     )?;
     assert!(empty_archived_human.contains("Aucune ressource archivée."));
 
-    run_nemo(
-        &vault,
-        &config_home,
-        string_args(&["--yes", "doc", "remove", report_id]),
-    )?;
+    run_nemo(&vault, &config_home, string_args(&["--yes", "doc", "remove", report_id]))?;
     let archived_documents = run_nemo(
         &vault,
         &config_home,
@@ -298,11 +293,8 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
     reactivate_args.extend(string_args(&["--source", "lab_report", "--session", session_id]));
     let reactivated = run_nemo(&vault, &config_home, reactivate_args)?;
     assert_eq!(required_string(&reactivated["material"], "id")?, report_id);
-    let active_after_reactivation = run_nemo(
-        &vault,
-        &config_home,
-        string_args(&["doc", "list", "--session", session_id]),
-    )?;
+    let active_after_reactivation =
+        run_nemo(&vault, &config_home, string_args(&["doc", "list", "--session", session_id]))?;
     assert!(active_after_reactivation.as_array().is_some_and(|items| {
         items.iter().any(|item| item["id"] == report_id && item.get("archived_at").is_none())
     }));
@@ -482,7 +474,6 @@ fn cli_setup_creates_and_reopens_a_vault_and_configures_a_local_provider() -> Re
     Ok(())
 }
 
-
 #[test]
 fn cli_logs_to_rotating_vault_file_and_console_is_opt_in() -> Result<()> {
     let workspace = tempfile::tempdir()?;
@@ -520,7 +511,11 @@ fn cli_logs_to_rotating_vault_file_and_console_is_opt_in() -> Result<()> {
     let log_file = fs::read_dir(&log_directory)?
         .filter_map(std::result::Result::ok)
         .map(|entry| entry.path())
-        .find(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("nemo-") && name.ends_with(".log")))
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("nemo-") && name.ends_with(".log"))
+        })
         .context("fichier journal quotidien absent dans .nemo/logs")?;
     let log_contents = fs::read_to_string(log_file)?;
     assert!(log_contents.contains("démarrage de l'opération"));

@@ -111,12 +111,7 @@ where
             journal_error = journal.record(event).err();
         }
     };
-    let result = run_with_operation_events_with_id(
-        operation_id,
-        run_id,
-        &mut callback,
-        execute,
-    );
+    let result = run_with_operation_events_with_id(operation_id, run_id, &mut callback, execute);
     if let Some(error) = journal_error {
         return Err(OperationJournalRunError::Journal(error));
     }
@@ -157,10 +152,8 @@ where
     let mut event_sequence = 0_u64;
     // L'identifiant d'opération sert aussi de corrélation transversale : il est
     // partagé par les événements applicatifs et tous les spans enfants.
-    let operation_name = operation_id
-        .split_once(':')
-        .map_or("operation", |(name, _)| name)
-        .to_owned();
+    let operation_name =
+        operation_id.split_once(':').map_or("operation", |(name, _)| name).to_owned();
     let mut correlation = nemo_core::CorrelationContext {
         correlation_id: operation_id.clone(),
         operation: operation_name,
@@ -224,9 +217,7 @@ where
                 ExecutionProgressKind::Warning => {
                     OperationEventKind::Warning { message: safe_message }
                 }
-                ExecutionProgressKind::Error => {
-                    OperationEventKind::Error { message: safe_message }
-                }
+                ExecutionProgressKind::Error => OperationEventKind::Error { message: safe_message },
                 ExecutionProgressKind::IntermediateResult { name } => {
                     OperationEventKind::IntermediateResult {
                         name: nemo_core::redact_secrets(&name),
@@ -297,7 +288,8 @@ mod tests {
     use nemo_core::{CoreError, ExecutionProgress, OperationEvent, OperationEventKind};
 
     #[test]
-    fn journaled_operation_runner_records_replayable_terminal_history() -> Result<(), Box<dyn std::error::Error>> {
+    fn journaled_operation_runner_records_replayable_terminal_history()
+    -> Result<(), Box<dyn std::error::Error>> {
         use nemo_core::{OperationEventJournal, OperationEventKind, OperationProgressStatus};
 
         let journal = OperationEventJournal::with_limits(2, 8)?;
@@ -317,29 +309,31 @@ mod tests {
         let batch = journal.events_after(operation_id, 0)?;
         assert_eq!(batch.snapshot.status, OperationProgressStatus::Completed);
         assert_eq!(batch.snapshot.run_id.as_deref(), Some("run-1"));
-        assert!(matches!(batch.events.first().map(|event| &event.kind), Some(OperationEventKind::Started)));
-        assert!(matches!(batch.events.last().map(|event| &event.kind), Some(OperationEventKind::Completed)));
+        assert!(matches!(
+            batch.events.first().map(|event| &event.kind),
+            Some(OperationEventKind::Started)
+        ));
+        assert!(matches!(
+            batch.events.last().map(|event| &event.kind),
+            Some(OperationEventKind::Completed)
+        ));
         assert!(!batch.history_gap);
         Ok(())
     }
 
     #[test]
-    fn journaled_operation_runner_records_normalized_terminal_failure() -> Result<(), Box<dyn std::error::Error>> {
+    fn journaled_operation_runner_records_normalized_terminal_failure()
+    -> Result<(), Box<dyn std::error::Error>> {
         use nemo_core::{OperationEventJournal, OperationProgressStatus};
 
         let journal = OperationEventJournal::with_limits(2, 8)?;
         let operation_id = "digest.run:journaled-failure";
         let result: Result<(), super::OperationJournalRunError> =
-            super::run_with_operation_journal(
-                operation_id,
-                None,
-                &journal,
-                |_progress| {
-                    Err(AppError::Core(CoreError::Conflict(
-                        "/private/vault/provider-secret.json".to_owned(),
-                    )))
-                },
-            );
+            super::run_with_operation_journal(operation_id, None, &journal, |_progress| {
+                Err(AppError::Core(CoreError::Conflict(
+                    "/private/vault/provider-secret.json".to_owned(),
+                )))
+            });
         assert!(matches!(
             result,
             Err(super::OperationJournalRunError::Application(AppError::Core(_)))
@@ -356,23 +350,24 @@ mod tests {
     }
 
     #[test]
-    fn journal_capacity_is_reserved_before_use_case_execution() -> Result<(), Box<dyn std::error::Error>> {
+    fn journal_capacity_is_reserved_before_use_case_execution()
+    -> Result<(), Box<dyn std::error::Error>> {
         use nemo_core::{OperationEventJournal, OperationEventKind};
 
         let journal = OperationEventJournal::with_limits(1, 4)?;
         journal.record(OperationEvent::new(
-            "already-running", None, None, 1, OperationEventKind::Started,
+            "already-running",
+            None,
+            None,
+            1,
+            OperationEventKind::Started,
         ))?;
         let mut executed = false;
-        let result = super::run_with_operation_journal(
-            "must-not-start",
-            None,
-            &journal,
-            |_progress| {
+        let result =
+            super::run_with_operation_journal("must-not-start", None, &journal, |_progress| {
                 executed = true;
                 Ok(())
-            },
-        );
+            });
 
         assert!(matches!(
             result,
@@ -398,13 +393,19 @@ mod tests {
         )?;
 
         assert_eq!(result, "inspection terminée");
-        assert!(matches!(events.first().map(|event| &event.kind), Some(OperationEventKind::Started)));
+        assert!(matches!(
+            events.first().map(|event| &event.kind),
+            Some(OperationEventKind::Started)
+        ));
         assert!(events.iter().any(|event| matches!(
             &event.kind,
             OperationEventKind::Progress { percent: Some(37), message }
                 if message == "Inspection en cours"
         )));
-        assert!(matches!(events.last().map(|event| &event.kind), Some(OperationEventKind::Completed)));
+        assert!(matches!(
+            events.last().map(|event| &event.kind),
+            Some(OperationEventKind::Completed)
+        ));
         assert!(events.iter().all(|event| event.operation_id == events[0].operation_id));
         assert!(events.windows(2).all(|pair| pair[0].sequence < pair[1].sequence));
         assert!(events.iter().all(|event| event.occurred_at_unix_ms > 0));
@@ -433,9 +434,15 @@ mod tests {
         let expected_run_id = "01a21523-6a0e-7249-85e6-a9c5b181699d";
         let expected_ai_operation_id = "01a21523-6a0e-7249-85e6-a9c5b181699c";
         assert_eq!(events.get(1).and_then(|event| event.run_id.as_deref()), Some(expected_run_id));
-        assert_eq!(events.get(1).and_then(|event| event.ai_operation_id.as_deref()), Some(expected_ai_operation_id));
+        assert_eq!(
+            events.get(1).and_then(|event| event.ai_operation_id.as_deref()),
+            Some(expected_ai_operation_id)
+        );
         assert_eq!(events.last().and_then(|event| event.run_id.as_deref()), Some(expected_run_id));
-        assert_eq!(events.last().and_then(|event| event.ai_operation_id.as_deref()), Some(expected_ai_operation_id));
+        assert_eq!(
+            events.last().and_then(|event| event.ai_operation_id.as_deref()),
+            Some(expected_ai_operation_id)
+        );
     }
 
     #[test]
@@ -463,9 +470,11 @@ mod tests {
             value.contains("secret_provider_token_123456")
                 || value.contains("password_secret_123456")
         }));
-        assert!(message.is_some_and(|value| {
-            value.contains("sec***456") && value.contains("pas***456")
-        }));
+        assert!(
+            message.is_some_and(|value| {
+                value.contains("sec***456") && value.contains("pas***456")
+            })
+        );
     }
 
     #[test]
@@ -596,8 +605,8 @@ mod tests {
 
     #[test]
     fn interactive_operation_context_returns_only_matching_typed_actions() {
-        use nemo_core::{InteractionKind, InteractionRequest, OperationAction};
         use super::run_with_interaction_events;
+        use nemo_core::{InteractionKind, InteractionRequest, OperationAction};
 
         let request = InteractionRequest {
             id: "topic-review-7".to_owned(),

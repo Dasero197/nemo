@@ -9,13 +9,8 @@ impl NemoApp {
         &self,
         input: &crate::CreateYearInput,
     ) -> Result<ApplicationResult<AcademicYear>, AppError> {
-        self.create_year(
-            &input.label,
-            input.start_date,
-            input.end_date,
-            input.timezone.as_deref(),
-        )
-        .map(ApplicationResult::ok)
+        self.create_year(&input.label, input.start_date, input.end_date, input.timezone.as_deref())
+            .map(ApplicationResult::ok)
     }
 
     /// Cas d'usage typé d'activation d'une année académique.

@@ -1,0 +1,258 @@
+# Guide du développeur — Nemo
+
+Bienvenue ! Ce guide t'aide à configurer ton environnement et à contribuer efficacement au projet.
+
+## Sommaire
+
+1. [Prérequis de développement](#1-prérequis-de-développement)
+2. [Cloner et compiler](#2-cloner-et-compiler)
+3. [Architecture du workspace](#3-architecture-du-workspace)
+4. [Flux de développement](#4-flux-de-développement)
+5. [Tests](#5-tests)
+6. [CI locale](#6-ci-locale)
+7. [Commits et branches](#7-commits-et-branches)
+8. [Soumettre une PR](#8-soumettre-une-pr)
+9. [Règles de code Rust](#9-règles-de-code-rust)
+10. [Ajouter une commande CLI](#10-ajouter-une-commande-cli)
+11. [Schémas et defaults](#11-schémas-et-defaults)
+
+---
+
+## 1. Prérequis de développement
+
+| Outil | Version minimale | Installation |
+|-------|-----------------|-------------|
+| Rust | stable (voir `rust-toolchain.toml`) | [rustup.rs](https://rustup.rs) |
+| cargo | inclus avec Rust | — |
+| FFmpeg | 4.x+ | `apt install ffmpeg` / `brew install ffmpeg` |
+| Poppler | 0.86+ | `apt install poppler-utils` / `brew install poppler` |
+| ALSA (Linux uniquement) | En-têtes de développement | `sudo apt install libasound2-dev` pour compiler la capture audio |
+| Git | 2.x+ | inclus sur la plupart des systèmes |
+
+**Outils Rust recommandés :**
+
+```bash
+rustup component add rustfmt clippy
+cargo install cargo-nextest  # runner de tests plus rapide (optionnel)
+```
+
+---
+
+## 2. Cloner et compiler
+
+```bash
+git clone https://github.com/Dasero197/nemo.git
+cd nemo
+
+# Vérifier que tout compile
+cargo check --workspace --all-targets --all-features
+
+# Compiler en mode debug
+cargo build --workspace
+
+# Compiler le CLI en mode release
+cargo build --release --bin nemo
+
+# Lancer le CLI depuis la source
+cargo run --bin nemo -- --help
+
+# Explorer l'arbre complet des commandes (utile pour les devs et agents IA)
+cargo run --bin nemo -- discover
+cargo run --bin nemo -- discover --json
+```
+
+---
+
+## 3. Architecture du workspace
+
+Nemo est organisé en **workspace Cargo multi-crates** avec une architecture hexagonale (ports & adaptateurs) :
+
+```
+nemo/
+├── crates/
+│   ├── nemo-domain/      # Entités métier pures — AUCUNE dépendance externe
+│   ├── nemo-core/        # Ports (traits) et cas d'usage
+│   ├── nemo-store/       # Adaptateur SQLite (implémente les ports de nemo-core)
+│   ├── nemo-vault/       # Gestion du système de fichiers du vault
+│   ├── nemo-config/      # Configuration TOML, defaults, schémas
+│   ├── nemo-app/         # Orchestration des cas d'usage
+│   ├── nemo-cli/         # Interface CLI (clap)
+│   ├── nemo-media/       # Inspection des fichiers media
+│   ├── nemo-asr/         # Adaptateur whisper.cpp
+│   ├── nemo-docs/        # Extraction PDF / OCR
+│   ├── nemo-llm/         # Ports LLM + adaptateurs multi-fournisseurs
+│   ├── nemo-export/      # Export PDF via Typst
+│   ├── nemo-web/         # Serveur web local (quiz)
+│   └── nemo-quiz/        # Logique quiz
+├── config/defaults.json  # Valeurs par défaut centralisées
+├── schemas/              # Schémas JSON (defaults, digest, vault…)
+├── prompts/              # Templates de prompts LLM versionnés
+├── templates/            # Templates Typst
+├── docs/                 # Documentation
+├── scripts/              # Scripts utilitaires
+└── .github/workflows/    # CI GitHub Actions
+```
+
+### Règles d'architecture fondamentales
+
+1. **`nemo-domain` est pur** : zéro dépendance vers adaptateurs, SQLite, CLI, async ou LLM.
+2. **Les cas d'usage de `nemo-core` consomment des ports (traits)**, jamais des adaptateurs.
+3. **Les adaptateurs** (store, llm, asr, docs…) **implémentent les ports** de `nemo-core`.
+4. **Le CLI** (`nemo-cli`) **ne contient pas de logique métier** — il délègue à `nemo-app`.
+
+---
+
+## 4. Flux de développement
+
+```
+Issue → branche feature/xxx → commits atomiques → PR → revue → merge
+```
+
+**Avant de commencer :**
+
+1. Ouvre (ou trouve) une Issue décrivant le problème/fonctionnalité.
+2. Crée une branche depuis `main` : `git checkout -b feat/ma-fonctionnalite`.
+3. Un patch = un objectif métier précis. Ne mélange pas refactorisation et fonctionnalité.
+
+---
+
+## 5. Tests
+
+```bash
+# Lancer tous les tests
+cargo test --workspace --all-features
+
+# Avec cargo-nextest (plus rapide, meilleur affichage)
+cargo nextest run --workspace --all-features
+
+# Tests d'un crate spécifique
+cargo test -p nemo-store
+
+# Tests avec logs visibles
+RUST_LOG=debug cargo test --workspace -- --nocapture
+```
+
+**Règles de test :**
+
+- Tout nouveau comportement doit avoir un test.
+- Tout changement de schéma SQLite doit ajouter une **migration incrémentale** et un test de migration.
+- Ne jamais utiliser de données réelles (cours, transcriptions, secrets) dans les fixtures.
+- Les tests d'intégration vont dans `crates/<crate>/tests/`.
+
+---
+
+## 6. CI locale
+
+Le script de vérification accepte plusieurs tâches, ce qui permet de choisir
+un contrôle ciblé ou un lot complet :
+
+```bash
+# Tâches disponibles
+./scripts/verify.sh --list
+
+# Les mêmes contrôles de qualité que le job dédié de la CI
+./scripts/verify.sh quality
+
+# Contrats, tests et contrôle des licences
+./scripts/verify.sh contracts test licenses
+
+# Tout vérifier localement, prérequis compris
+./scripts/verify.sh all
+
+# Tous les contrôles locaux avant une release GitHub
+./scripts/verify.sh all
+
+# Noms réservés, uniquement si les crates doivent être publiées sur crates.io
+./scripts/verify.sh crate-names
+```
+
+> Si l'une de ces commandes échoue, la CI échouera aussi. Corrige tout localement avant de pousser.
+> Pour installer l'outil de contrôle des licences : `cargo install cargo-deny --locked --version 0.22.0`.
+
+---
+
+## 7. Commits et branches
+
+**Format de commit :** `type(scope): description`
+
+| Type | Usage |
+|------|-------|
+| `feat` | Nouvelle fonctionnalité |
+| `fix` | Correction de bug |
+| `refactor` | Refactorisation sans changement de comportement |
+| `test` | Ajout / modification de tests uniquement |
+| `docs` | Documentation uniquement |
+| `build` | Build system, Cargo.toml |
+| `ci` | Workflows CI/CD |
+| `chore` | Tâches diverses (gitignore, scripts…) |
+| `perf` | Optimisation de performance |
+| `security` | Correction de sécurité |
+
+**Exemples :**
+```
+feat(domain): add immutable material identity
+fix(store): enforce unique session-material links
+test(quiz): cover multi-select scoring
+docs(architecture): clarify digest provider boundary
+ci: add Windows cross-compilation target
+```
+
+---
+
+## 8. Soumettre une PR
+
+1. Vérifie que la CI locale passe intégralement.
+2. Ouvre une PR sur `main` avec :
+   - Description du problème résolu
+   - Référence à l'Issue concernée (`Closes #N`)
+   - Tests exécutés et leur résultat
+   - Limitations connues ou points non résolus
+3. Attends la revue. Les commentaires de code sont normaux et bienveillants.
+4. Ne force-push pas sur une branche en cours de revue.
+
+---
+
+## 9. Règles de code Rust
+
+- **Pas de `unsafe`** sauf décision d'architecture documentée et validée.
+- **Pas de `unwrap()`, `expect()`, `todo!()`, `dbg!()`** dans le code produit.
+- **Pas de `panic!` comme contrôle de flux** : toutes les erreurs utilisateur doivent être `Result`.
+- **Erreurs typées** avec `thiserror` dans les bibliothèques, `anyhow` à la frontière CLI.
+- **API publiques documentées** avec `///`. Utilise `#[must_use]` si le résultat ne doit pas être ignoré.
+- **Évite les clones inutiles**, les états globaux et les abstractions prématurées.
+- **Zéro dépendance prématurée** : justifie licence, maintenance, support Linux, taille de compilation avant tout ajout.
+
+---
+
+## 10. Ajouter une commande CLI
+
+1. Ajoute les arguments dans `crates/nemo-cli/src/cli/commands.rs`.
+2. Définis ou réutilise un port dans `crates/nemo-core/src/ports.rs` si nécessaire.
+3. Implémente le cas d'usage dans `crates/nemo-app/src/`.
+4. Relie la commande à son handler dans `crates/nemo-cli/src/cli/dispatch/`.
+5. Ajoute des tests dans le crate concerné et, si nécessaire, dans `crates/nemo-cli/tests/`.
+6. Documente dans `docs/cli-reference.md`.
+
+---
+
+## 11. Schémas et defaults
+
+Toute valeur configurable doit être :
+
+1. Ajoutée à `config/defaults.json`
+2. Ajoutée au DTO/validateur dans `nemo-config`
+3. Ajoutée à `schemas/defaults.schema.json`
+
+**Ne jamais** créer une valeur par défaut concurrente dans un crate.
+
+Les constantes de sécurité (tailles maximales, timeouts, limites de payload) restent des **constantes de code** — jamais dans `defaults.json`.
+
+---
+
+## Ressources
+
+- [Architecture détaillée](./architecture.md)
+- [Référence CLI](./cli-reference.md)
+- [Checklist de publication open source](./open-source-release-checklist.md)
+- [Spécification fonctionnelle](./specification/nemo-specification-implementation-v1.0.md)
+- [CONTRIBUTING.md](../CONTRIBUTING.md)

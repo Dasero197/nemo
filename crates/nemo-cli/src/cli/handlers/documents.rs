@@ -21,10 +21,8 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
         None => context
             .session_id
             .map(|id| {
-                app.show_session_use_case(&ShowSessionInput {
-                    session_reference: id.to_string(),
-                })
-                .map(|result| result.data.course_id.to_string())
+                app.show_session_use_case(&ShowSessionInput { session_reference: id.to_string() })
+                    .map(|result| result.data.course_id.to_string())
             })
             .transpose()?,
     };
@@ -71,9 +69,9 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
     let mut sessions_by_material = BTreeMap::<String, Vec<DocListSession>>::new();
 
     for course_id in course_ids {
-        let course = app.show_course_use_case(&ShowCourseInput {
-            course_reference: course_id.clone(),
-        })?.data;
+        let course = app
+            .show_course_use_case(&ShowCourseInput { course_reference: course_id.clone() })?
+            .data;
         course_names.insert(course_id.clone(), course.name);
 
         for session in app
@@ -209,8 +207,7 @@ pub(crate) fn emit_doc_list(
                 format!(
                     "{} ({})",
                     entry.course_name,
-                    short_ref_from_str(&entry.course_id)
-                        .unwrap_or_else(|| entry.course_id.clone())
+                    short_ref_from_str(&entry.course_id).unwrap_or_else(|| entry.course_id.clone())
                 ),
             )
             .add("Ajouté le", entry.created_at.clone())
@@ -226,7 +223,8 @@ pub(crate) fn emit_doc_list(
                 app.vault().root().join(&entry.stored_path).display().to_string(),
             );
         } else {
-            metadata.add("Fichier", app.vault().root().join(&entry.stored_path).display().to_string());
+            metadata
+                .add("Fichier", app.vault().root().join(&entry.stored_path).display().to_string());
             if let Some(open_command) = &entry.open_command {
                 metadata.add("Ouvrir", open_command.clone());
             }
@@ -245,13 +243,9 @@ pub(crate) fn emit_doc_list(
         if entry.sessions.is_empty() {
             model.add_paragraph("Séances : aucune (document non lié).");
         } else {
-            let mut sessions = presentation::PresentationTable::new([
-                "Séance",
-                "Date",
-                "État",
-                "Référence",
-            ])
-            .with_status_columns([2]);
+            let mut sessions =
+                presentation::PresentationTable::new(["Séance", "Date", "État", "Référence"])
+                    .with_status_columns([2]);
             for session in &entry.sessions {
                 sessions.add_row([
                     session.title.clone(),
@@ -306,7 +300,8 @@ pub(crate) fn emit_ingest_next_actions(
                     })
                     .collect::<Vec<_>>();
                 if !remaining.is_empty() {
-                    model.add_heading(format!("Autres ressources de la séance {session_reference}"));
+                    model
+                        .add_heading(format!("Autres ressources de la séance {session_reference}"));
                     actions.extend(remaining);
                 }
             }

@@ -19,6 +19,6 @@ Le projet Nemo vise un espace de collaboration ouvert, respectueux et sûr. Tout
 
 ## Application
 
-Un comportement inacceptable peut être signalé au mainteneur du dépôt par un canal privé indiqué dans les paramètres du dépôt. Les signalements seront examinés avec discrétion. Une demande de correction, un avertissement, une suspension temporaire ou une exclusion peuvent être appliqués selon la gravité et la répétition des faits.
+Un comportement inacceptable peut être signalé en privé à l'adresse [assogbadayane197@gmail.com](mailto:assogbadayane197@gmail.com). Les signalements seront examinés avec discrétion. Une demande de correction, un avertissement, une suspension temporaire ou une exclusion peuvent être appliqués selon la gravité et la répétition des faits. Pour une vulnérabilité de sécurité, suivre plutôt la procédure de [SECURITY.md](./SECURITY.md).
 
 Ce code s'applique aux issues, revues, commits, discussions et autres espaces associés au projet.

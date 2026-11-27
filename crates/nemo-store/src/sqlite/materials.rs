@@ -111,21 +111,26 @@ impl MaterialRepository for SqliteStore {
 
         let (registered, created) = if let Some(existing) = existing {
             if existing.archived_at.is_some() {
-                transaction.execute(
-                    "UPDATE materials
+                transaction
+                    .execute(
+                        "UPDATE materials
                      SET source_kind=?1,media_kind=?2,original_name=?3,stored_path=?4,
                          size_bytes=?5,metadata_json=?6,archived_at=NULL
                      WHERE id=?7 AND archived_at IS NOT NULL",
-                    params![
-                        material.source_kind.as_str(),
-                        material.media_kind.as_str(),
-                        material.original_name,
-                        material.stored_path,
-                        i64::try_from(material.size_bytes).map_err(|_| CoreError::Conflict("taille de ressource hors limites SQLite".to_owned()))?,
-                        serde_json::to_string(&material.metadata).map_err(|error| CoreError::Persistence(error.to_string()))?,
-                        existing.id.to_string(),
-                    ],
-                ).map_err(map_sql_error)?;
+                        params![
+                            material.source_kind.as_str(),
+                            material.media_kind.as_str(),
+                            material.original_name,
+                            material.stored_path,
+                            i64::try_from(material.size_bytes).map_err(|_| CoreError::Conflict(
+                                "taille de ressource hors limites SQLite".to_owned()
+                            ))?,
+                            serde_json::to_string(&material.metadata)
+                                .map_err(|error| CoreError::Persistence(error.to_string()))?,
+                            existing.id.to_string(),
+                        ],
+                    )
+                    .map_err(map_sql_error)?;
                 transaction
                     .execute(
                         "UPDATE sessions SET status='sources_added',updated_at=?1

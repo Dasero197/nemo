@@ -99,9 +99,7 @@ pub(crate) fn run_quiz_flow(
         })?
         .data;
     if details.answers.len() == details.plan.question_count() {
-        let completed = app
-            .finish_quiz_use_case(&FinishQuizInput { session_reference })?
-            .data;
+        let completed = app.finish_quiz_use_case(&FinishQuizInput { session_reference })?.data;
         emit_quiz_session(json, &completed)?;
     } else if json {
         emit_quiz_session(true, &details)?;
@@ -132,20 +130,13 @@ pub(crate) fn parse_quiz_answer(value: &str) -> Vec<String> {
 
 pub(crate) fn emit_quiz_session(json: bool, details: &nemo_app::QuizSessionDetails) -> Result<()> {
     let mut model = presentation_from_data(
-        format!(
-            "Quiz {} · {}",
-            details.session.id.short_ref(),
-            details.session.state.as_str()
-        ),
+        format!("Quiz {} · {}", details.session.id.short_ref(), details.session.state.as_str()),
         details,
     )?;
     let mut summary = presentation::KeyValueGroup::with_title("Session");
     summary
         .add("Cours", details.session.course_id.short_ref())
-        .add(
-            "Réponses",
-            format!("{}/{}", details.answers.len(), details.plan.question_count()),
-        );
+        .add("Réponses", format!("{}/{}", details.answers.len(), details.plan.question_count()));
     if let Some(grade) = &details.session.grade {
         summary.add(
             "Résultat",
@@ -162,8 +153,9 @@ pub(crate) fn emit_quiz_session(json: bool, details: &nemo_app::QuizSessionDetai
 
     if let Some(grade) = &details.session.grade {
         model.add_heading("Correction");
-        let mut answers = presentation::PresentationTable::new(["Résultat", "Question", "Réponse attendue"])
-            .with_status_columns([0]);
+        let mut answers =
+            presentation::PresentationTable::new(["Résultat", "Question", "Réponse attendue"])
+                .with_status_columns([0]);
         for answer in &grade.answers {
             answers.add_row([
                 if answer.is_correct { "Correct" } else { "Incorrect" }.to_owned(),
@@ -181,7 +173,6 @@ pub(crate) fn emit_quiz_session(json: bool, details: &nemo_app::QuizSessionDetai
 
     emit_presentation(json, &model)
 }
-
 
 pub(crate) fn emit_quiz_sessions(json: bool, sessions: &[nemo_app::QuizSession]) -> Result<()> {
     let mut model = presentation_from_data("Sessions de quiz", sessions)?;
@@ -235,10 +226,7 @@ pub(crate) fn emit_quiz_sessions(json: bool, sessions: &[nemo_app::QuizSession])
             session.state.as_str().to_owned(),
             score,
             session.started_at.to_rfc3339(),
-            session
-                .finished_at
-                .as_ref()
-                .map_or_else(|| "—".to_owned(), |value| value.to_rfc3339()),
+            session.finished_at.as_ref().map_or_else(|| "—".to_owned(), |value| value.to_rfc3339()),
         ]);
     }
     model.add_table(table);
@@ -250,17 +238,11 @@ pub(crate) fn emit_quiz_statistics(
     statistics: &nemo_app::QuizStatistics,
     include_sessions: bool,
 ) -> Result<()> {
-    let mut model = presentation_from_data(
-        format!("Statistiques — {}", statistics.course_name),
-        statistics,
-    )?;
+    let mut model =
+        presentation_from_data(format!("Statistiques — {}", statistics.course_name), statistics)?;
     let total_attempts = statistics.history.questions.iter().map(|item| item.attempts).sum::<u32>();
-    let total_correct = statistics
-        .history
-        .questions
-        .iter()
-        .map(|item| item.correct_answers)
-        .sum::<u32>();
+    let total_correct =
+        statistics.history.questions.iter().map(|item| item.correct_answers).sum::<u32>();
     let mut summary = presentation::KeyValueGroup::with_title("Résultat global");
     if total_attempts == 0 {
         model.add_paragraph("Aucune tentative terminée n'est encore comptabilisée.");
@@ -281,11 +263,8 @@ pub(crate) fn emit_quiz_statistics(
     if topic_performances.is_empty() {
         model.add_paragraph("Aucune donnée thématique.");
     } else {
-        let mut table = presentation::PresentationTable::new([
-            "Notion",
-            "Bonnes / tentatives",
-            "Exactitude",
-        ]);
+        let mut table =
+            presentation::PresentationTable::new(["Notion", "Bonnes / tentatives", "Exactitude"]);
         for performance in topic_performances {
             let name = statistics
                 .topics
@@ -311,11 +290,8 @@ pub(crate) fn emit_quiz_statistics(
     if question_performances.is_empty() {
         model.add_paragraph("Aucune question comptabilisée.");
     } else {
-        let mut table = presentation::PresentationTable::new([
-            "Question",
-            "Bonnes / tentatives",
-            "Exactitude",
-        ]);
+        let mut table =
+            presentation::PresentationTable::new(["Question", "Bonnes / tentatives", "Exactitude"]);
         for question in question_performances {
             let accuracy = question.accuracy_basis_points().map_or_else(
                 || "—".to_owned(),
@@ -353,11 +329,7 @@ pub(crate) fn emit_quiz_statistics(
                         )
                     },
                 );
-                table.add_row([
-                    session.id.short_ref(),
-                    session.state.as_str().to_owned(),
-                    score,
-                ]);
+                table.add_row([session.id.short_ref(), session.state.as_str().to_owned(), score]);
             }
             model.add_table(table);
         }

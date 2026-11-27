@@ -556,13 +556,10 @@ impl NemoApp {
                                 ProcessingStage::Generate,
                                 0.25,
                             )?;
-                            let ai_operation_id = single_shot_operation_id.as_deref().ok_or_else(
-                                || {
-                                    CoreError::Conflict(
-                                        "opération IA one-shot absente".to_owned(),
-                                    )
-                                },
-                            )?;
+                            let ai_operation_id =
+                                single_shot_operation_id.as_deref().ok_or_else(|| {
+                                    CoreError::Conflict("opération IA one-shot absente".to_owned())
+                                })?;
                             if self.inspect_ai_operation(ai_operation_id)?.record.state
                                 == AiOperationState::Created
                             {
@@ -580,11 +577,12 @@ impl NemoApp {
                                 Some(provider.id()),
                                 Some(&provider_profile.model),
                             )?;
-                            let operation_request = serde_json::to_value(&request).map_err(|error| {
-                                CoreError::Persistence(format!(
-                                    "sérialisation de la requête IA one-shot : {error}"
-                                ))
-                            })?;
+                            let operation_request =
+                                serde_json::to_value(&request).map_err(|error| {
+                                    CoreError::Persistence(format!(
+                                        "sérialisation de la requête IA one-shot : {error}"
+                                    ))
+                                })?;
                             self.persist_ai_intermediate_json(
                                 ai_operation_id,
                                 "request",
@@ -660,9 +658,7 @@ impl NemoApp {
                                         AiOperationError {
                                             step: "generation".to_owned(),
                                             kind: "operation_error".to_owned(),
-                                            message: nemo_core::redact_secrets(
-                                                &error.to_string(),
-                                            ),
+                                            message: nemo_core::redact_secrets(&error.to_string()),
                                             fields: Vec::new(),
                                         },
                                     )?;
@@ -726,7 +722,8 @@ impl NemoApp {
                                 &raw_response_relative,
                                 &raw_response_bytes,
                             )?;
-                            if let Err(error) = provider.validate_response(&response, &request.model)
+                            if let Err(error) =
+                                provider.validate_response(&response, &request.model)
                             {
                                 self.record_ai_operation_error(
                                     ai_operation_id,
@@ -752,9 +749,7 @@ impl NemoApp {
                                         AiOperationError {
                                             step: "draft_validation".to_owned(),
                                             kind: "validation_error".to_owned(),
-                                            message: nemo_core::redact_secrets(
-                                                &error.to_string(),
-                                            ),
+                                            message: nemo_core::redact_secrets(&error.to_string()),
                                             fields: Vec::new(),
                                         },
                                     )?;
@@ -808,9 +803,7 @@ impl NemoApp {
                                     AiOperationError {
                                         step: "digest_validation".to_owned(),
                                         kind: "validation_error".to_owned(),
-                                        message: nemo_core::redact_secrets(
-                                            &error.to_string(),
-                                        ),
+                                        message: nemo_core::redact_secrets(&error.to_string()),
                                         fields: Vec::new(),
                                     },
                                 )?;
@@ -1030,10 +1023,8 @@ impl NemoApp {
             manifest.insert("schema_version".to_owned(), serde_json::json!(1));
             manifest.insert("artifact_kind".to_owned(), serde_json::json!("digest_run_manifest"));
             manifest.insert("run_id".to_owned(), serde_json::json!(run_id));
-            manifest.insert(
-                "ai_operation_id".to_owned(),
-                serde_json::json!(single_shot_operation_id),
-            );
+            manifest
+                .insert("ai_operation_id".to_owned(), serde_json::json!(single_shot_operation_id));
             manifest.insert("run_reference".to_owned(), serde_json::json!(run_reference));
             manifest.insert("job_id".to_owned(), serde_json::json!(job.id.to_string()));
             manifest.insert("attempt_number".to_owned(), serde_json::json!(run.attempt_number));
@@ -1295,13 +1286,12 @@ impl NemoApp {
             }
         };
         let manifest_path = run_directory.join("manifest.json");
-        let manifest_bytes = read_regular_file_limited(
-            &manifest_path,
-            MAX_DIGEST_REVIEW_ARTIFACT_BYTES,
-        )?;
-        let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes).map_err(|error| {
-            CoreError::Persistence(format!("manifeste du run Digest invalide : {error}"))
-        })?;
+        let manifest_bytes =
+            read_regular_file_limited(&manifest_path, MAX_DIGEST_REVIEW_ARTIFACT_BYTES)?;
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&manifest_bytes).map_err(|error| {
+                CoreError::Persistence(format!("manifeste du run Digest invalide : {error}"))
+            })?;
         if manifest.get("artifact_kind").and_then(serde_json::Value::as_str)
             != Some("digest_run_manifest")
             || manifest.get("run_id").and_then(serde_json::Value::as_str)
@@ -1315,12 +1305,11 @@ impl NemoApp {
             )
             .into());
         }
-        let response_attempt = inspection
-            .record
-            .request_attempt()
-            .ok_or_else(|| {
-                CoreError::Conflict("aucune tentative fournisseur pour le digest à revalider".to_owned())
-            })?;
+        let response_attempt = inspection.record.request_attempt().ok_or_else(|| {
+            CoreError::Conflict(
+                "aucune tentative fournisseur pour le digest à revalider".to_owned(),
+            )
+        })?;
         let request_path = PathBuf::from(".nemo/digests/runs")
             .join(&session_id)
             .join(format!("run-{run_id}"))
@@ -1335,12 +1324,13 @@ impl NemoApp {
             &expected_schema,
             &request_path,
         )?;
-        let packet_path = manifest
-            .get("packet_path")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| CoreError::Persistence("packet_path absent du manifeste Digest".to_owned()))?;
+        let packet_path =
+            manifest.get("packet_path").and_then(serde_json::Value::as_str).ok_or_else(|| {
+                CoreError::Persistence("packet_path absent du manifeste Digest".to_owned())
+            })?;
         let packet_absolute = self.vault.resolve_relative(Path::new(packet_path))?;
-        let packet_bytes = read_regular_file_limited(&packet_absolute, MAX_DIGEST_REVIEW_ARTIFACT_BYTES)?;
+        let packet_bytes =
+            read_regular_file_limited(&packet_absolute, MAX_DIGEST_REVIEW_ARTIFACT_BYTES)?;
         let packet_sha256 = Vault::fingerprint_file(&packet_absolute)?.sha256;
         if manifest.get("packet_sha256").and_then(serde_json::Value::as_str)
             != Some(packet_sha256.as_str())
@@ -1350,14 +1340,12 @@ impl NemoApp {
             )
             .into());
         }
-        let packet: DigestPreparedPacket = serde_json::from_slice(&packet_bytes).map_err(|error| {
-            CoreError::Persistence(format!("paquet source du run Digest invalide : {error}"))
-        })?;
+        let packet: DigestPreparedPacket =
+            serde_json::from_slice(&packet_bytes).map_err(|error| {
+                CoreError::Persistence(format!("paquet source du run Digest invalide : {error}"))
+            })?;
         if packet.packet_id
-            != manifest
-                .get("packet_id")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
+            != manifest.get("packet_id").and_then(serde_json::Value::as_str).unwrap_or_default()
             || packet.session_id != session_id
         {
             return Err(CoreError::Conflict(
@@ -1368,7 +1356,8 @@ impl NemoApp {
         let evidence_sources = digest_evidence_sources(&packet)?;
         let correction = inspection.correction.as_ref();
         let candidate = if let Some(parsed) = inspection.parsed_result.as_ref() {
-            correction.map_or(parsed.clone(), |value| crate::ai_operations::merge_json(parsed, value))
+            correction
+                .map_or(parsed.clone(), |value| crate::ai_operations::merge_json(parsed, value))
         } else if let Some(raw_text) = inspection
             .raw_response
             .as_ref()
@@ -1376,7 +1365,9 @@ impl NemoApp {
             .and_then(serde_json::Value::as_str)
         {
             match serde_json::from_str::<serde_json::Value>(raw_text) {
-                Ok(parsed) => correction.map_or(parsed.clone(), |value| crate::ai_operations::merge_json(&parsed, value)),
+                Ok(parsed) => correction.map_or(parsed.clone(), |value| {
+                    crate::ai_operations::merge_json(&parsed, value)
+                }),
                 Err(error) => correction.cloned().ok_or_else(|| {
                     nemo_llm::LlmError::InvalidResponse(format!(
                         "la réponse brute du digest n'est pas un JSON réparable : {error}"
@@ -1385,7 +1376,9 @@ impl NemoApp {
             }
         } else {
             correction.cloned().ok_or_else(|| {
-                CoreError::Conflict("aucun résultat parsé ni correction locale disponible".to_owned())
+                CoreError::Conflict(
+                    "aucun résultat parsé ni correction locale disponible".to_owned(),
+                )
             })?
         };
         let candidate_text = serde_json::to_string(&candidate).map_err(|error| {
@@ -1423,9 +1416,12 @@ impl NemoApp {
             )?;
             return Err(error.into());
         }
-        self.persist_ai_validated(operation_id, &serde_json::to_value(&draft).map_err(|error| {
-            CoreError::Persistence(format!("sérialisation du digest revalidé : {error}"))
-        })?)?;
+        self.persist_ai_validated(
+            operation_id,
+            &serde_json::to_value(&draft).map_err(|error| {
+                CoreError::Persistence(format!("sérialisation du digest revalidé : {error}"))
+            })?,
+        )?;
         self.mark_ai_operation_state(operation_id, AiOperationState::Completed)?;
         self.inspect_ai_operation(operation_id)
     }

@@ -106,11 +106,7 @@ pub(crate) fn read_question_payload(path: &Path) -> Result<QuestionPayload> {
 pub(crate) fn emit_question_details(json: bool, details: &nemo_app::QuestionDetails) -> Result<()> {
     let question = &details.question;
     let mut model = presentation_from_data(
-        format!(
-            "Question {} — {}",
-            question.id.short_ref(),
-            question.question_type
-        ),
+        format!("Question {} — {}", question.id.short_ref(), question.question_type),
         details,
     )?;
     let mut metadata = presentation::KeyValueGroup::with_title("Question");
@@ -129,7 +125,10 @@ pub(crate) fn emit_question_details(json: bool, details: &nemo_app::QuestionDeta
     emit_presentation(json, &model)
 }
 
-pub(crate) fn emit_question_versions(json: bool, versions: &[nemo_app::QuestionVersion]) -> Result<()> {
+pub(crate) fn emit_question_versions(
+    json: bool,
+    versions: &[nemo_app::QuestionVersion],
+) -> Result<()> {
     let mut model = presentation_from_data("Versions de la question", versions)?;
     add_question_versions(&mut model, versions);
     emit_presentation(json, &model)
@@ -145,11 +144,7 @@ pub(super) fn add_question_versions(
     }
 
     for version in versions {
-        model.add_heading(format!(
-            "Version v{} — {}",
-            version.version_no,
-            version.id.short_ref(),
-        ));
+        model.add_heading(format!("Version v{} — {}", version.version_no, version.id.short_ref(),));
         let mut metadata = presentation::KeyValueGroup::new();
         metadata
             .add("État", version.state.to_string())
@@ -164,12 +159,7 @@ pub(super) fn add_question_versions(
             model.add_heading("Options de réponse");
             for option in &version.payload.options {
                 let correction = if option.is_correct { " · correcte" } else { "" };
-                model.add_paragraph(format!(
-                    "{}{} — {}",
-                    option.key,
-                    correction,
-                    option.text
-                ));
+                model.add_paragraph(format!("{}{} — {}", option.key, correction, option.text));
             }
         }
 
@@ -205,7 +195,6 @@ pub(super) fn add_question_versions(
         }
     }
 }
-
 
 #[cfg(test)]
 mod presentation_tests {

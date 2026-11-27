@@ -424,7 +424,6 @@ pub enum TopicSuggestionReviewActionKind {
     Reject,
 }
 
-
 fn validate_topic_slug(value: String) -> Result<String, DomainError> {
     let slug = non_empty("topic.slug", value, 120)?;
     if !slug.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')

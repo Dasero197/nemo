@@ -6,7 +6,7 @@
 
 mod mask;
 
-pub use mask::{redact_secrets, mask_credential, Redacted};
+pub use mask::{Redacted, mask_credential, redact_secrets};
 
 /// Identifiant de corrélation pour l'instrumentation des flux métier.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

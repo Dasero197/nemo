@@ -7,45 +7,178 @@ cd "$ROOT_DIR"
 section() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 fail() { printf '\nERREUR: %s\n' "$*" >&2; exit 1; }
 
-command -v cargo >/dev/null 2>&1 || fail "cargo introuvable ; installe Rust stable et relance scripts/bootstrap-check.sh"
-command -v rustfmt >/dev/null 2>&1 || fail "rustfmt introuvable ; rustup component add rustfmt"
-cargo clippy --version >/dev/null 2>&1 || fail "Clippy introuvable ; rustup component add clippy"
+usage() {
+  cat <<'EOF'
+Usage: scripts/verify.sh [--help|--list|TASK ...]
 
-if [[ ! -f Cargo.lock ]]; then
-  section "Génération initiale de Cargo.lock"
-  cargo generate-lockfile
+Sans tâche, exécute la suite CI locale. Plusieurs tâches peuvent être combinées.
+
+Tâches:
+  bootstrap        Vérifie les outils Rust et les prérequis locaux
+  contracts        Vérifie les contrats CLI et observabilité
+  format           Vérifie rustfmt
+  check            cargo check --workspace --all-targets --all-features
+  clippy           Exécute Clippy strict
+  test             Exécute les tests du workspace
+  docs             Construit la documentation Rust sans avertissements
+  licenses         Vérifie les licences avec cargo-deny
+  crate-names      Vérifie les noms de crates sur crates.io (Internet requis)
+  diff             Vérifie les espaces et marqueurs de conflit du diff Git
+  rust             Alias pour format, check, clippy, test et docs
+  quality          Alias pour contracts, format, check, clippy, docs et licenses
+  ci               Alias pour quality, test et diff
+  all              Alias pour bootstrap et ci
+
+Exemples:
+  scripts/verify.sh
+  scripts/verify.sh contracts test
+  scripts/verify.sh quality
+  scripts/verify.sh all
+  scripts/verify.sh crate-names  # uniquement avant une publication crates.io
+EOF
+}
+
+if (($# == 1)); then
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --list)
+      printf '%s\n' bootstrap contracts format check clippy test docs licenses crate-names diff rust quality ci all
+      exit 0
+      ;;
+  esac
 fi
 
-section "Contrat de sortie CLI"
-./scripts/check-cli-renderer.sh
+TASKS=()
+add_task() {
+  local task="$1" existing
+  for existing in "${TASKS[@]}"; do
+    [[ "$existing" == "$task" ]] && return 0
+  done
+  TASKS+=("$task")
+}
 
-section "Contrat d'observabilité applicative"
-./scripts/check-observability.sh
+add_group() {
+  case "$1" in
+    bootstrap|contracts|format|check|clippy|test|docs|licenses|crate-names|diff)
+      add_task "$1"
+      ;;
+    rust)
+      add_task format
+      add_task check
+      add_task clippy
+      add_task test
+      add_task docs
+      ;;
+    quality)
+      add_task contracts
+      add_task format
+      add_task check
+      add_task clippy
+      add_task docs
+      add_task licenses
+      ;;
+    ci)
+      add_group quality
+      add_task test
+      add_task diff
+      ;;
+    all)
+      add_task bootstrap
+      add_group ci
+      ;;
+    *)
+      fail "tâche inconnue : $1 (utilise --list pour afficher les choix)"
+      ;;
+  esac
+}
 
-if [[ "${NEMO_SKIP_FORMAT:-0}" == "1" ]]; then
-  section "Format Rust (différé jusqu'à la fin du développement)"
+if (($# == 0)); then
+  add_group ci
 else
-  section "Format Rust"
-  cargo fmt --all -- --check
+  for task in "$@"; do
+    add_group "$task"
+  done
 fi
 
-section "Vérification workspace"
-cargo check --workspace --all-targets --all-features
+needs_cargo=false
+needs_rustfmt=false
+needs_clippy=false
+for task in "${TASKS[@]}"; do
+  case "$task" in
+    format) needs_cargo=true; needs_rustfmt=true ;;
+    check|test|docs|licenses) needs_cargo=true ;;
+    clippy) needs_cargo=true; needs_clippy=true ;;
+  esac
+done
 
-section "Clippy strict"
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-section "Tests workspace"
-cargo test --workspace --all-features
-
-section "Documentation Rust"
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
-
-section "Vérification diff"
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  git diff --check || fail "git diff --check a échoué"
-else
-  printf 'Dépôt Git non initialisé : contrôle du diff reporté après git init.\n'
+if [[ "$needs_cargo" == true ]]; then
+  command -v cargo >/dev/null 2>&1 || fail "cargo introuvable ; installe Rust stable"
+  if [[ ! -f Cargo.lock ]]; then
+    section "Génération initiale de Cargo.lock"
+    cargo generate-lockfile
+  fi
+fi
+if [[ "$needs_rustfmt" == true ]]; then
+  command -v rustfmt >/dev/null 2>&1 || fail "rustfmt introuvable ; rustup component add rustfmt"
+fi
+if [[ "$needs_clippy" == true ]]; then
+  cargo clippy --version >/dev/null 2>&1 || fail "Clippy introuvable ; rustup component add clippy"
 fi
 
-printf '\n\033[1;32mTous les contrôles Rust ont réussi.\033[0m\n'
+for task in "${TASKS[@]}"; do
+  case "$task" in
+    bootstrap)
+      section "Prérequis locaux"
+      ./scripts/bootstrap-check.sh
+      ;;
+    contracts)
+      section "Contrat de sortie CLI"
+      ./scripts/check-cli-renderer.sh
+      section "Contrat d'observabilité applicative"
+      ./scripts/check-observability.sh
+      ;;
+    format)
+      if [[ "${NEMO_SKIP_FORMAT:-0}" == "1" ]]; then
+        section "Format Rust ignoré (NEMO_SKIP_FORMAT=1)"
+      else
+        section "Format Rust"
+        cargo fmt --all -- --check
+      fi
+      ;;
+    check)
+      section "Vérification workspace"
+      cargo check --workspace --all-targets --all-features
+      ;;
+    clippy)
+      section "Clippy strict"
+      cargo clippy --workspace --all-targets --all-features -- -D warnings
+      ;;
+    test)
+      section "Tests workspace"
+      cargo test --workspace --all-features
+      ;;
+    docs)
+      section "Documentation Rust"
+      RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
+      ;;
+    licenses)
+      command -v cargo-deny >/dev/null 2>&1 || fail "cargo-deny absent ; installe-le avec cargo install cargo-deny --locked --version 0.22.0"
+      section "Licences des dépendances"
+      cargo deny check licenses
+      ;;
+    crate-names)
+      section "Noms de crates sur crates.io"
+      ./scripts/check-crate-names.sh
+      ;;
+    diff)
+      section "Vérification diff"
+      if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        git diff --check || fail "git diff --check a échoué"
+      else
+        fail "dépôt Git introuvable ; le contrôle du diff ne peut pas être exécuté"
+      fi
+      ;;
+  esac
+done
+
+printf '\n\033[1;32mTâches terminées avec succès : %s\033[0m\n' "${TASKS[*]}"
