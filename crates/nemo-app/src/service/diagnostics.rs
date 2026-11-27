@@ -80,6 +80,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé des diagnostics du vault et de l'environnement.
+    #[tracing::instrument(skip_all, fields(operation = "diagnostics.doctor"))]
     pub fn doctor_use_case(&self, input: &crate::DoctorInput) -> ApplicationResult<DoctorReport> {
         ApplicationResult::ok(self.doctor(input.full))
     }

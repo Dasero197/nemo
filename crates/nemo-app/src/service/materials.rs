@@ -9,6 +9,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de recherche dans les ressources indexées.
+    #[tracing::instrument(skip_all, fields(operation = "search.find"))]
     pub fn find_use_case(
         &self,
         input: &crate::FindInput,
@@ -52,6 +53,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de reconstruction complète de l'index local.
+    #[tracing::instrument(skip_all, fields(operation = "search.rebuild"))]
     pub fn rebuild_search_index_use_case(
         &self,
         _input: &crate::RebuildSearchIndexInput,
@@ -141,6 +143,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation des ressources archivées.
+    #[tracing::instrument(skip_all, fields(operation = "materials.list_archived_materials"))]
     pub fn list_archived_materials_use_case(
         &self,
         input: &crate::ListArchivedMaterialsInput,
@@ -153,6 +156,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation des ressources.
+    #[tracing::instrument(skip_all, fields(operation = "materials.list_materials"))]
     pub fn list_materials_use_case(
         &self,
         input: &crate::ListMaterialsInput,
@@ -406,6 +410,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation d'une ressource.
+    #[tracing::instrument(skip_all, fields(operation = "materials.show_material"))]
     pub fn show_material_use_case(
         &self,
         input: &crate::ShowMaterialInput,
@@ -470,6 +475,7 @@ impl NemoApp {
     // ─── Wrappers typés — ressources ─────────────────────────────────────────
 
     /// Cas d'usage typé de liaison d'une ressource à une ou plusieurs séances.
+    #[tracing::instrument(skip_all, fields(operation = "materials.link_material"))]
     pub fn link_material_use_case(
         &self,
         input: &crate::LinkMaterialInput,
@@ -479,6 +485,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de retrait d'une association ressource ↔ séance.
+    #[tracing::instrument(skip_all, fields(operation = "materials.unlink_material"))]
     pub fn unlink_material_use_case(
         &self,
         input: &crate::UnlinkMaterialInput,
@@ -488,6 +495,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de retrait d'une ressource avec conservation de l'historique.
+    #[tracing::instrument(skip_all, fields(operation = "materials.remove_material"))]
     pub fn remove_material_use_case(
         &self,
         input: &crate::RemoveMaterialInput,

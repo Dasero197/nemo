@@ -182,6 +182,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation de l'historique des quiz.
+    #[tracing::instrument(skip_all, fields(operation = "quiz.list_quiz_sessions"))]
     pub fn list_quiz_sessions_use_case(
         &self,
         input: &crate::ListQuizSessionsInput,
@@ -207,6 +208,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation d'une session de quiz.
+    #[tracing::instrument(skip_all, fields(operation = "quiz.show_quiz_session"))]
     pub fn show_quiz_session_use_case(
         &self,
         input: &crate::ShowQuizSessionInput,
@@ -255,6 +257,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'abandon d'une session de quiz.
+    #[tracing::instrument(skip_all, fields(operation = "quiz.abandon_quiz"))]
     pub fn abandon_quiz_use_case(
         &self,
         input: &crate::AbandonQuizInput,
@@ -264,6 +267,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation des statistiques de quiz.
+    #[tracing::instrument(skip_all, fields(operation = "quiz.quiz_statistics"))]
     pub fn quiz_statistics_use_case(
         &self,
         input: &crate::QuizStatisticsInput,
@@ -315,6 +319,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de préparation des cartes Anki approuvées.
+    #[tracing::instrument(skip_all, fields(operation = "quiz.anki_export_cards"))]
     pub fn anki_export_cards_use_case(
         &self,
         input: &crate::ExportAnkiCardsInput,

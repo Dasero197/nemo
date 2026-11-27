@@ -144,6 +144,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation du catalogue de sauvegardes locales.
+    #[tracing::instrument(skip_all, fields(operation = "backup.list"))]
     pub fn list_backups_use_case(
         &self,
         _input: &crate::ListBackupsInput,
@@ -152,6 +153,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de création d'une sauvegarde cohérente.
+    #[tracing::instrument(skip_all, fields(operation = "backup.create"))]
     pub fn create_backup_use_case(
         &self,
         input: &crate::CreateBackupInput,
@@ -161,6 +163,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de vérification d'une sauvegarde locale par référence.
+    #[tracing::instrument(skip_all, fields(operation = "backup.verify"))]
     pub fn verify_backup_use_case(
         &self,
         input: &crate::VerifyBackupInput,
@@ -169,6 +172,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de vérification d'une sauvegarde externe par chemin.
+    #[tracing::instrument(skip_all, fields(operation = "backup.verify_path"))]
     pub fn verify_backup_path_use_case(
         &self,
         input: &crate::VerifyBackupPathInput,
@@ -177,6 +181,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage autonome de prévalidation ou restauration d'une sauvegarde.
+    #[tracing::instrument(skip_all, fields(operation = "backup.restore"))]
     pub fn restore_backup_use_case(
         input: &crate::RestoreBackupInput,
     ) -> Result<ApplicationResult<crate::BackupRestoreReport>, AppError> {

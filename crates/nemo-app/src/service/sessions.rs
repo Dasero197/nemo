@@ -4,6 +4,7 @@ use super::*;
 
 impl NemoApp {
     /// Cas d'usage typé de création d'une séance dans le contexte explicite ou actif.
+    #[tracing::instrument(skip_all, fields(operation = "session.create_session"))]
     pub fn create_session_use_case(
         &self,
         input: &crate::CreateSessionInput,
@@ -17,6 +18,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de renommage d'une séance.
+    #[tracing::instrument(skip_all, fields(operation = "session.rename_session"))]
     pub fn rename_session_use_case(
         &self,
         input: &crate::RenameSessionInput,
@@ -25,6 +27,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'archivage d'une séance.
+    #[tracing::instrument(skip_all, fields(operation = "session.archive_session"))]
     pub fn archive_session_use_case(
         &self,
         input: &crate::ArchiveSessionInput,
@@ -33,6 +36,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de sélection d'un cours ou d'une séance.
+    #[tracing::instrument(skip_all, fields(operation = "session.use_reference"))]
     pub fn use_reference_use_case(
         &self,
         input: &crate::UseReferenceInput,
@@ -41,6 +45,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de lecture du contexte courant.
+    #[tracing::instrument(skip_all, fields(operation = "session.current_context"))]
     pub fn current_context_use_case(
         &self,
         _input: &crate::CurrentContextInput,
@@ -49,6 +54,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'effacement du contexte courant.
+    #[tracing::instrument(skip_all, fields(operation = "session.clear_current_context"))]
     pub fn clear_current_context_use_case(
         &self,
         _input: &crate::ClearCurrentContextInput,
@@ -57,6 +63,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé du résumé quotidien.
+    #[tracing::instrument(skip_all, fields(operation = "session.today"))]
     pub fn today_use_case(
         &self,
         _input: &crate::TodayInput,
@@ -138,6 +145,7 @@ impl NemoApp {
     /// Résout une séance explicite ou le contexte courant sans modifier ce contexte.
     /// À défaut de séance active, une séance unique dans le cours/année/vault peut être inférée.
     /// Cas d'usage typé de résolution d'une séance explicite ou du contexte courant.
+    #[tracing::instrument(skip_all, fields(operation = "session.resolve_session_for_context"))]
     pub fn resolve_session_for_context_use_case(
         &self,
         input: &crate::ResolveSessionForContextInput,
@@ -213,6 +221,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé ; la sémantique du contexte actif reste celle de l'API historique.
+    #[tracing::instrument(skip_all, fields(operation = "session.list_sessions"))]
     pub fn list_sessions_use_case(
         &self,
         input: &crate::ListSessionsInput,
@@ -226,6 +235,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation d'une séance.
+    #[tracing::instrument(skip_all, fields(operation = "session.show_session"))]
     pub fn show_session_use_case(
         &self,
         input: &crate::ShowSessionInput,

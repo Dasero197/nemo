@@ -4,6 +4,7 @@ use super::*;
 
 impl NemoApp {
     /// Cas d'usage typé de consultation des runs Digest reprenables.
+    #[tracing::instrument(skip_all, fields(operation = "digest.list_resumable_digest_runs"))]
     pub fn list_resumable_digest_runs_use_case(
         &self,
         input: &crate::ListResumableDigestRunsInput,
@@ -12,6 +13,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation des diagnostics d'un run Digest.
+    #[tracing::instrument(skip_all, fields(operation = "digest.digest_run_diagnostics"))]
     pub fn digest_run_diagnostics_use_case(
         &self,
         input: &crate::DigestRunDiagnosticsInput,

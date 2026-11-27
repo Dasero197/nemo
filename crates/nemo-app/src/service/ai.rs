@@ -43,6 +43,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation de toutes les opérations IA persistées.
+    #[tracing::instrument(skip_all, fields(operation = "ai.operation.list"))]
     pub fn list_ai_operations_use_case(
         &self,
         _input: &crate::ListAiOperationsInput,
@@ -51,6 +52,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation d'une opération IA et de ses artefacts.
+    #[tracing::instrument(skip_all, fields(operation = "ai.operation.inspect"))]
     pub fn show_ai_operation_use_case(
         &self,
         input: &crate::ShowAiOperationInput,
@@ -740,6 +742,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de reprise locale, sans appel au fournisseur IA.
+    #[tracing::instrument(skip_all, fields(operation = "ai.operation.retry"))]
     pub fn retry_ai_operation_use_case(
         &self,
         input: &crate::RetryAiOperationInput,
@@ -748,6 +751,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'enregistrement d'une correction humaine versionnée.
+    #[tracing::instrument(skip_all, fields(operation = "ai.operation.correct"))]
     pub fn correct_ai_operation_use_case(
         &self,
         input: &crate::CorrectAiOperationInput,
@@ -757,6 +761,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'inspection du plan Digest sans appel fournisseur.
+    #[tracing::instrument(skip_all, fields(operation = "digest.plan.inspect"))]
     pub fn inspect_digest_plan_use_case(
         &self,
         input: &crate::InspectDigestPlanInput,

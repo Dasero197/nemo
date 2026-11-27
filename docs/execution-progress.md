@@ -115,3 +115,35 @@ Les générations Topics et Questions publient désormais dans leur callback typ
 identifiants du run de génération et de l'opération IA persistée avant l'appel au
 fournisseur. Les méthodes historiques conservent leur signature et exécutent le même
 traitement avec un callback silencieux lorsqu'aucun suivi n'est demandé.
+
+## Instrumentation des cas d'utilisation et protection des secrets
+
+Les 120 entrées publiques `NemoApp::*_use_case` (y compris la variante avec progression)
+possèdent un span `tracing` avec un champ `operation` stable. Ces spans utilisent `skip_all` :
+les arguments complets ne sont jamais
+enregistrés automatiquement, car ils peuvent contenir des prompts, des chemins, du contenu
+de cours ou des valeurs confidentielles. Les appels imbriqués héritent du span parent.
+Le runner ajoute `correlation_id` (identique à l'`operation_id` partagé avec les événements),
+`operation`, `run_id`, `ai_operation_id` et `target` dès que ces identifiants sont connus.
+
+`nemo_core::redact_secrets` assainit les messages avant leur journalisation ou leur
+transmission. Il masque les valeurs `Bearer`, `Authorization`, `Proxy-Authorization`,
+`x-api-key`, `x-goog-api-key`, les variantes courantes de `api_key`, `api_secret`,
+`client_secret`, `private_key`, `access_token`, `refresh_token`, `session_token`, `password`,
+`passwd`, `credential`, `secret` et `token`, sous forme
+`clé=valeur`, `clé: valeur` ou champ JSON, sans tenir compte de la casse. Ce helper est
+explicite : il ne remplace pas une politique de journalisation sûre et n'est pas un filtre
+automatique appliqué à chaque champ `tracing`. Les nouveaux événements doivent donc
+continuer à utiliser `skip_all`, des métadonnées non sensibles ou `Redacted<T>` ; ils ne
+doivent jamais inclure de prompt, de réponse brute, de correction ou de secret.
+
+L'initialisation du subscriber appartient à l'hôte. Le binaire CLI installe ses couches
+fichier/terminal et leurs filtres ; `nemo-web` reste une bibliothèque et exige que son hôte
+initialise `tracing` avant de démarrer le serveur. Une future GUI pourra donc configurer
+ses propres destinations et niveaux sans que `nemo-app` ou `nemo-web` prennent possession
+du subscriber global.
+
+`scripts/check-observability.sh` contrôle que chaque cas d'utilisation public conserve
+son span `skip_all`. Les points d'entrée et handlers principaux de `nemo-web` disposent
+aussi de spans dédiés pour le serveur de quiz, l'import temporaire et les routes de lecture/
+soumission. Le script est exécuté par `scripts/verify.sh` et la CI.

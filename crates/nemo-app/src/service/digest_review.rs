@@ -4,6 +4,7 @@ use super::*;
 
 impl NemoApp {
     /// Cas d'usage typé de comparaison de deux runs Digest consécutifs d'une séance.
+    #[tracing::instrument(skip_all, fields(operation = "digest.diff_runs"))]
     pub fn diff_digest_runs_use_case(
         &self,
         input: &crate::DiffDigestRunsInput,
@@ -77,6 +78,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de lecture d'une revue Digest.
+    #[tracing::instrument(skip_all, fields(operation = "digest.review.load"))]
     pub fn load_digest_review_use_case(
         &self,
         input: &crate::LoadDigestReviewInput,
@@ -144,6 +146,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation du catalogue exportable d'une séance.
+    #[tracing::instrument(skip_all, fields(operation = "digest.export.catalog"))]
     pub fn load_digest_export_catalog_use_case(
         &self,
         input: &crate::LoadDigestExportCatalogInput,
@@ -191,6 +194,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de construction du document Digest approuvé.
+    #[tracing::instrument(skip_all, fields(operation = "digest.export.build"))]
     pub fn build_digest_export_document_use_case(
         &self,
         input: &crate::BuildDigestExportDocumentInput,
@@ -262,6 +266,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'une décision humaine sur un élément de digest.
+    #[tracing::instrument(skip_all, fields(operation = "digest.review_item"))]
     pub fn review_digest_item_use_case(
         &self,
         input: &crate::ReviewDigestItemInput,
@@ -354,6 +359,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de correction versionnée d'un élément de digest.
+    #[tracing::instrument(skip_all, fields(operation = "digest.edit_item"))]
     pub fn edit_digest_item_use_case(
         &self,
         input: &crate::EditDigestItemInput,
@@ -493,6 +499,7 @@ impl NemoApp {
     /// Exporte uniquement les éléments explicitement approuvés en une note versionnée.
     /// Un fichier préexistant n'est jamais remplacé, même si le contenu est identique.
     /// Cas d'usage typé d'adoption des notes approuvées d'un run.
+    #[tracing::instrument(skip_all, fields(operation = "digest.adopt_notes"))]
     pub fn adopt_digest_notes_use_case(
         &self,
         input: &crate::AdoptDigestNotesInput,

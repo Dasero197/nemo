@@ -295,3 +295,18 @@ La journalisation fichier rotative reste indépendante des sorties métier : INF
 le fichier par défaut, le terminal n'affiche que WARN/ERROR sauf activation explicite, et le
 mode JSON réserve `stdout` au résultat et `stderr` à la progression NDJSON. La corrélation
 ajoutée n'autorise donc aucun log technique à être écrit dans les payloads JSON métier.
+
+Depuis le 27 novembre 2026, les 120 entrées de cas d'utilisation publiques de `NemoApp`
+(y compris la variante avec progression) sont instrumentées par un span portant un nom
+d'opération stable et `skip_all`, ce qui interdit l'enregistrement
+automatique de leurs arguments. Le runner utilise l'`operation_id` comme `correlation_id`
+transversal et ajoute les identifiants de run et d'opération IA lorsqu'ils sont créés.
+
+Le helper `nemo_core::redact_secrets` couvre aussi les champs d'authentification, mots de
+passe, clés API et tokens dans les formats d'en-tête, d'affectation et JSON. Il doit être
+appelé explicitement pour les messages libres ; il ne constitue pas un filtre implicite des
+champs `tracing`. `scripts/check-observability.sh` vérifie que chaque cas d'utilisation
+reste instrumenté avec `skip_all`. Les points d'entrée du serveur Web, la réception d'upload
+et les handlers quiz possèdent également des spans `skip_all`. Le subscriber reste la
+responsabilité de l'hôte : la CLI l'initialise, tandis que les intégrateurs de `nemo-web`
+configurent leur propre subscriber.

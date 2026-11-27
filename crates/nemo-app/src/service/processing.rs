@@ -36,6 +36,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de liste des jobs de traitement.
+    #[tracing::instrument(skip_all, fields(operation = "processing.list_processing_jobs"))]
     pub fn list_processing_jobs_use_case(
         &self,
         input: &crate::ListProcessingJobsInput,
@@ -44,6 +45,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation d'un job et de ses runs.
+    #[tracing::instrument(skip_all, fields(operation = "processing.show_processing_job"))]
     pub fn show_processing_job_use_case(
         &self,
         input: &crate::ShowProcessingJobInput,
@@ -198,6 +200,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de relance d'un job, sans effacer les tentatives précédentes.
+    #[tracing::instrument(skip_all, fields(operation = "processing.retry_processing_job"))]
     pub fn retry_processing_job_use_case(
         &self,
         input: &crate::RetryProcessingJobInput,
@@ -248,6 +251,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'annulation d'un job et de sa tentative active éventuelle.
+    #[tracing::instrument(skip_all, fields(operation = "processing.cancel_processing_job"))]
     pub fn cancel_processing_job_use_case(
         &self,
         input: &crate::CancelProcessingJobInput,

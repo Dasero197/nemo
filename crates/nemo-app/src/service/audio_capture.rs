@@ -24,6 +24,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de découverte des périphériques audio.
+    #[tracing::instrument(skip_all, fields(operation = "audio.capture.list_devices"))]
     pub fn list_audio_input_devices_use_case(
         &self,
         _input: &crate::ListAudioInputDevicesInput,
@@ -852,6 +853,7 @@ impl NemoApp {
     /// Importe explicitement une capture partial/ready après inspection et validation.
     /// Le run d'origine n'est jamais réécrit : un run encore actif est interrompu lors de la découverte.
     /// Cas d'usage typé de découverte des captures à récupérer.
+    #[tracing::instrument(skip_all, fields(operation = "audio.capture.list_recoveries"))]
     pub fn list_audio_capture_recoveries_use_case(
         &self,
         input: &crate::ListAudioCaptureRecoveriesInput,
@@ -1104,6 +1106,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de suppression du staging d'une capture.
+    #[tracing::instrument(skip_all, fields(operation = "audio.capture.discard"))]
     pub fn discard_audio_capture_use_case(
         &self,
         input: &crate::DiscardAudioCaptureInput,
@@ -1112,6 +1115,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de récupération et d'import d'une capture.
+    #[tracing::instrument(skip_all, fields(operation = "audio.capture.recover"))]
     pub fn recover_audio_capture_use_case(
         &self,
         input: &crate::RecoverAudioCaptureInput,

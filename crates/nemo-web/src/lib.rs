@@ -119,6 +119,7 @@ pub enum WebQuizError {
 ///
 /// L'adaptateur hôte (CLI ou future GUI) est responsable d'initialiser le subscriber
 /// `tracing` avant l'appel ; en l'absence de subscriber, `tracing` ignore les traces.
+#[tracing::instrument(skip_all, fields(operation = "web.quiz.start"))]
 pub fn run_quiz_web(
     app: NemoApp,
     session_reference: &str,
@@ -205,6 +206,7 @@ pub enum DeviceUploadTransport {
 }
 
 /// Attend un unique fichier depuis un appareil du réseau local ou via Quick Tunnel, puis arrête le serveur.
+#[tracing::instrument(skip_all, fields(operation = "web.upload.start"))]
 pub fn receive_file_over_lan(
     transport: DeviceUploadTransport,
     on_waiting: impl FnOnce(DeviceUploadReady) -> Result<(), String>,
@@ -545,6 +547,7 @@ impl IntoResponse for UploadApiError {
     }
 }
 
+#[tracing::instrument(skip_all, fields(operation = "web.upload.receive"))]
 async fn receive_upload(
     State(state): State<Arc<DeviceUploadState>>,
     request: axum::http::Request<Body>,
@@ -849,6 +852,7 @@ fn asset_response(content_type: &'static str, content: impl Into<Body>) -> Respo
     response
 }
 
+#[tracing::instrument(skip_all, fields(operation = "web.quiz.read"))]
 async fn get_quiz(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -860,6 +864,7 @@ async fn get_quiz(
     Ok(json_no_store(build_quiz_view(&details)))
 }
 
+#[tracing::instrument(skip_all, fields(operation = "web.quiz.answer"))]
 async fn submit_answer(
     State(state): State<Arc<WebState>>,
     request: axum::http::Request<Body>,

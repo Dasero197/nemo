@@ -19,6 +19,9 @@ fi
 section "Contrat de sortie CLI"
 ./scripts/check-cli-renderer.sh
 
+section "Contrat d'observabilité applicative"
+./scripts/check-observability.sh
+
 if [[ "${NEMO_SKIP_FORMAT:-0}" == "1" ]]; then
   section "Format Rust (différé jusqu'à la fin du développement)"
 else

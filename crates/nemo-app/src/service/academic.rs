@@ -4,6 +4,7 @@ use super::*;
 
 impl NemoApp {
     /// Cas d'usage typé de création d'une année académique.
+    #[tracing::instrument(skip_all, fields(operation = "academic.create_year"))]
     pub fn create_year_use_case(
         &self,
         input: &crate::CreateYearInput,
@@ -18,6 +19,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'activation d'une année académique.
+    #[tracing::instrument(skip_all, fields(operation = "academic.use_year"))]
     pub fn use_year_use_case(
         &self,
         input: &crate::UseYearInput,
@@ -26,6 +28,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation d'une année académique.
+    #[tracing::instrument(skip_all, fields(operation = "academic.show_year"))]
     pub fn show_year_use_case(
         &self,
         input: &crate::ShowYearInput,
@@ -34,6 +37,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de renommage d'une année académique.
+    #[tracing::instrument(skip_all, fields(operation = "academic.rename_year"))]
     pub fn rename_year_use_case(
         &self,
         input: &crate::RenameYearInput,
@@ -42,6 +46,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'archivage d'une année académique.
+    #[tracing::instrument(skip_all, fields(operation = "academic.archive_year"))]
     pub fn archive_year_use_case(
         &self,
         input: &crate::ArchiveYearInput,
@@ -50,6 +55,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de création d'un cours.
+    #[tracing::instrument(skip_all, fields(operation = "academic.create_course"))]
     pub fn create_course_use_case(
         &self,
         input: &crate::CreateCourseInput,
@@ -58,6 +64,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de résolution d'un cours sans charger ses statistiques.
+    #[tracing::instrument(skip_all, fields(operation = "academic.show_course"))]
     pub fn show_course_use_case(
         &self,
         input: &crate::ShowCourseInput,
@@ -66,6 +73,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation détaillée d'un cours.
+    #[tracing::instrument(skip_all, fields(operation = "academic.show_course_details"))]
     pub fn show_course_details_use_case(
         &self,
         input: &crate::ShowCourseDetailsInput,
@@ -74,6 +82,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de renommage d'un cours.
+    #[tracing::instrument(skip_all, fields(operation = "academic.rename_course"))]
     pub fn rename_course_use_case(
         &self,
         input: &crate::RenameCourseInput,
@@ -82,6 +91,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'archivage d'un cours.
+    #[tracing::instrument(skip_all, fields(operation = "academic.archive_course"))]
     pub fn archive_course_use_case(
         &self,
         input: &crate::ArchiveCourseInput,
@@ -110,6 +120,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation des années académiques.
+    #[tracing::instrument(skip_all, fields(operation = "academic.list_years"))]
     pub fn list_years_use_case(
         &self,
         _input: &crate::ListYearsInput,
@@ -179,6 +190,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé utilisé par les adaptateurs CLI et les futures interfaces graphiques.
+    #[tracing::instrument(skip_all, fields(operation = "academic.list_courses"))]
     pub fn list_courses_use_case(
         &self,
         input: &crate::ListCoursesInput,

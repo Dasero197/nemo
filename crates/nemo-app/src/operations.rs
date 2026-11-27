@@ -155,14 +155,29 @@ where
     let mut correlated_run_id = run_id;
     let mut correlated_ai_operation_id = None;
     let mut event_sequence = 0_u64;
+    // L'identifiant d'opération sert aussi de corrélation transversale : il est
+    // partagé par les événements applicatifs et tous les spans enfants.
+    let operation_name = operation_id
+        .split_once(':')
+        .map_or("operation", |(name, _)| name)
+        .to_owned();
+    let mut correlation = nemo_core::CorrelationContext {
+        correlation_id: operation_id.clone(),
+        operation: operation_name,
+        target: correlated_run_id.clone(),
+    };
     let span = tracing::info_span!(
         "operation",
+        correlation_id = %correlation.correlation_id,
+        operation = %correlation.operation,
+        target = tracing::field::Empty,
         operation_id = %operation_id,
         run_id = tracing::field::Empty,
         ai_operation_id = tracing::field::Empty,
     );
-    if let Some(run_id) = correlated_run_id.as_deref() {
-        span.record("run_id", tracing::field::display(run_id));
+    if let Some(target) = correlation.target.as_deref() {
+        span.record("target", tracing::field::display(target));
+        span.record("run_id", tracing::field::display(target));
     }
     let _enter = span.enter();
 
@@ -181,6 +196,8 @@ where
             let safe_message = nemo_core::redact_secrets(&progress.message);
             if let Some(run_id) = progress.run_id.as_deref() {
                 correlated_run_id = Some(run_id.to_owned());
+                correlation.target = Some(run_id.to_owned());
+                span.record("target", tracing::field::display(run_id));
                 span.record("run_id", tracing::field::display(run_id));
             }
             if let Some(ai_operation_id) = progress.ai_operation_id.as_deref() {
@@ -430,7 +447,7 @@ mod tests {
             &mut |event| events.push(event),
             |progress| {
                 progress(ExecutionProgress::activity(
-                    "appel fournisseur avec x-api-key: secret_provider_token_123456",
+                    "appel fournisseur avec x-api-key: secret_provider_token_123456 et password=password_secret_123456",
                 ));
                 Ok(())
             },
@@ -442,8 +459,13 @@ mod tests {
             _ => None,
         });
         assert!(message.is_some());
-        assert!(!message.is_some_and(|value| value.contains("secret_provider_token_123456")));
-        assert!(message.is_some_and(|value| value.contains("sec***456")));
+        assert!(!message.is_some_and(|value| {
+            value.contains("secret_provider_token_123456")
+                || value.contains("password_secret_123456")
+        }));
+        assert!(message.is_some_and(|value| {
+            value.contains("sec***456") && value.contains("pas***456")
+        }));
     }
 
     #[test]

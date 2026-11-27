@@ -941,6 +941,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation de la banque de questions.
+    #[tracing::instrument(skip_all, fields(operation = "questions.list_questions"))]
     pub fn list_questions_use_case(
         &self,
         input: &crate::ListQuestionsInput,
@@ -955,6 +956,7 @@ impl NemoApp {
 
     /// Compare les formulations de questions du cours sans supprimer ni fusionner les ressources.
     /// Cas d'usage typé de comparaison non destructive des formulations de questions.
+    #[tracing::instrument(skip_all, fields(operation = "questions.compare_question_formulations"))]
     pub fn compare_question_formulations_use_case(
         &self,
         input: &crate::CompareQuestionFormulationsInput,
@@ -1006,6 +1008,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation détaillée d'une question.
+    #[tracing::instrument(skip_all, fields(operation = "questions.show_question"))]
     pub fn show_question_use_case(
         &self,
         input: &crate::ShowQuestionInput,
@@ -1037,6 +1040,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de création d'une nouvelle version brouillon.
+    #[tracing::instrument(skip_all, fields(operation = "questions.revise_question"))]
     pub fn revise_question_use_case(
         &self,
         input: &crate::ReviseQuestionInput,
@@ -1061,6 +1065,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'archivage d'une question sans suppression d'historique.
+    #[tracing::instrument(skip_all, fields(operation = "questions.archive_question"))]
     pub fn archive_question_use_case(
         &self,
         input: &crate::ArchiveQuestionInput,
@@ -1084,6 +1089,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation des versions immuables d'une question.
+    #[tracing::instrument(skip_all, fields(operation = "questions.list_question_versions"))]
     pub fn list_question_versions_use_case(
         &self,
         input: &crate::ListQuestionVersionsInput,
@@ -1096,6 +1102,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de démarrage d'une revue humaine des versions de questions.
+    #[tracing::instrument(skip_all, fields(operation = "questions.start_question_review_iteration"))]
     pub fn start_question_review_iteration_use_case(
         &self,
         input: &crate::StartQuestionReviewIterationInput,

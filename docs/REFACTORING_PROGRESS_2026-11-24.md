@@ -432,3 +432,33 @@ Aucune migration SQL, aucune modification de `Cargo.lock`, aucun formatage ni co
 - Les tests de contrats vérifient la présence des identifiants corrélés et l'omission des champs absents.
 
 À confirmer après application du patch : compilation, Clippy strict, tests unitaires/E2E et documentation via `NEMO_SKIP_FORMAT=1 ./scripts/verify.sh`.
+
+## Mise à jour du 27 novembre 2026 — consolidation de la phase 7
+
+Le patch de phase 7 complète la couverture de journalisation des frontières applicatives :
+les 120 entrées publiques `NemoApp::*_use_case` (y compris la variante avec progression),
+ainsi que les cinq principaux points d'entrée/handlers de `nemo-web`, possèdent désormais
+un span explicite avec un champ `operation`
+stable et `skip_all`. Les arguments ne sont donc pas enregistrés
+automatiquement. Le runner expose un `correlation_id` identique à l'identifiant d'opération
+partagé avec les événements, puis enrichit le span avec `run_id`, `ai_operation_id` et
+`target` au fil de l'exécution.
+
+Le masqueur central `nemo_core::redact_secrets` traite maintenant les en-têtes
+Authorization/Proxy-Authorization, les Bearer tokens, les clés API, les clés privées,
+les mots de passe, les credentials et les variantes courantes de tokens dans les affectations
+et champs JSON, sans tenir compte de la
+casse. Les tests couvrent les formats, la casse, les chaînes Unicode et la préservation
+des champs voisins. Le masquage reste explicite : tous les nouveaux champs de logs doivent
+rester non sensibles ou passer par le helper/`Redacted<T>` ; aucun contenu de prompt ou de
+réponse brute ne doit être journalisé.
+
+L'initialisation du subscriber reste volontairement dans l'hôte : la CLI configure ses
+couches et filtres ; `nemo-web`, bibliothèque sans binaire hôte propre, documente que
+l'intégrateur doit initialiser `tracing`. Un contrôle statique vérifie les 120 spans et est
+ajouté à `scripts/verify.sh` ainsi qu'à la CI.
+
+Validation à effectuer après application : `NEMO_SKIP_FORMAT=1 ./scripts/verify.sh`, puis
+`cargo fmt --all -- --check` après le formatage local. La phase 7 pourra être clôturée si
+la compilation, Clippy strict, les tests workspace et rustdoc passent sur l'environnement
+Fedora.

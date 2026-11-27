@@ -12,6 +12,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation des notions canoniques.
+    #[tracing::instrument(skip_all, fields(operation = "topics.list_topics"))]
     pub fn list_topics_use_case(
         &self,
         input: &crate::ListTopicsInput,
@@ -21,6 +22,7 @@ impl NemoApp {
 
     /// Compare les formulations de topics sans modifier la taxonomie.
     /// Cas d'usage typé de comparaison non destructive des formulations de topics.
+    #[tracing::instrument(skip_all, fields(operation = "topics.compare_topic_formulations"))]
     pub fn compare_topic_formulations_use_case(
         &self,
         input: &crate::CompareTopicFormulationsInput,
@@ -624,6 +626,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation des suggestions de rattachement.
+    #[tracing::instrument(skip_all, fields(operation = "topics.list_topic_suggestions"))]
     pub fn list_topic_suggestions_use_case(
         &self,
         input: &crate::ListTopicSuggestionsInput,
@@ -636,6 +639,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de décision sur une suggestion de topic.
+    #[tracing::instrument(skip_all, fields(operation = "topics.decide_topic_suggestion"))]
     pub fn decide_topic_suggestion_use_case(
         &self,
         input: &crate::DecideTopicSuggestionInput,
@@ -652,6 +656,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de démarrage d'une itération de revue pour les suggestions de topics.
+    #[tracing::instrument(skip_all, fields(operation = "topics.start_topic_suggestion_review"))]
     pub fn start_topic_suggestion_review_use_case(
         &self,
         input: &crate::StartTopicSuggestionReviewInput,
@@ -664,6 +669,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de démarrage d'une itération de revue pour les éléments d'un Digest.
+    #[tracing::instrument(skip_all, fields(operation = "topics.start_digest_review_iteration"))]
     pub fn start_digest_review_iteration_use_case(
         &self,
         input: &crate::StartDigestReviewIterationInput,
@@ -672,6 +678,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de choix provisoire sur un élément d'une itération de revue.
+    #[tracing::instrument(skip_all, fields(operation = "topics.choose_review_item"))]
     pub fn choose_review_item_use_case(
         &self,
         input: &crate::ChooseReviewItemInput,
@@ -685,6 +692,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de réponse libre sur un élément d'une itération de revue.
+    #[tracing::instrument(skip_all, fields(operation = "topics.respond_review_item"))]
     pub fn respond_review_item_use_case(
         &self,
         input: &crate::RespondReviewItemInput,
@@ -694,6 +702,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de correction structurée d'un élément de revue.
+    #[tracing::instrument(skip_all, fields(operation = "topics.correct_review_item"))]
     pub fn correct_review_item_use_case(
         &self,
         input: &crate::CorrectReviewItemInput,
@@ -708,6 +717,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'application du même choix à tous les éléments.
+    #[tracing::instrument(skip_all, fields(operation = "topics.choose_all_review_items"))]
     pub fn choose_all_review_items_use_case(
         &self,
         input: &crate::ChooseAllReviewItemsInput,
@@ -716,6 +726,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de réouverture d'une itération en récapitulatif.
+    #[tracing::instrument(skip_all, fields(operation = "topics.reopen_review_iteration"))]
     pub fn reopen_review_iteration_use_case(
         &self,
         input: &crate::ReopenReviewIterationInput,
@@ -724,6 +735,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de suspension de l'itération courante.
+    #[tracing::instrument(skip_all, fields(operation = "topics.suspend_review_iteration"))]
     pub fn suspend_review_iteration_use_case(
         &self,
     ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
@@ -731,6 +743,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de reprise de l'itération suspendue.
+    #[tracing::instrument(skip_all, fields(operation = "topics.resume_review_iteration"))]
     pub fn resume_review_iteration_use_case(
         &self,
     ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
@@ -738,6 +751,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'annulation de l'itération ouverte.
+    #[tracing::instrument(skip_all, fields(operation = "topics.cancel_review_iteration"))]
     pub fn cancel_review_iteration_use_case(
         &self,
     ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
@@ -745,6 +759,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de confirmation du récapitulatif et délégation des actions métier.
+    #[tracing::instrument(skip_all, fields(operation = "topics.confirm_review_iteration"))]
     pub fn confirm_review_iteration_use_case(
         &self,
     ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
@@ -754,6 +769,7 @@ impl NemoApp {
     /// Confirme une itération uniquement après une réponse typée de l'interface hôte.
     /// Une annulation ou une absence de réponse laisse le récapitulatif en attente sans appliquer
     /// les décisions métier.
+    #[tracing::instrument(skip_all, fields(operation = "review.confirm_interactive"))]
     pub fn confirm_review_iteration_with_interaction_use_case(
         &self,
         context: &mut crate::OperationContext<'_>,
@@ -1008,6 +1024,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de lecture de l'itération courante.
+    #[tracing::instrument(skip_all, fields(operation = "review.current"))]
     pub fn current_review_iteration_use_case(
         &self,
         _input: &crate::CurrentReviewIterationInput,
@@ -1027,6 +1044,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation de l'historique des itérations.
+    #[tracing::instrument(skip_all, fields(operation = "review.history"))]
     pub fn review_iteration_history_use_case(
         &self,
         input: &crate::ListReviewIterationHistoryInput,
@@ -1848,6 +1866,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation des relations d'un topic.
+    #[tracing::instrument(skip_all, fields(operation = "topics.list_topic_relations"))]
     pub fn list_topic_relations_use_case(
         &self,
         input: &crate::ListTopicRelationsInput,
@@ -1910,6 +1929,7 @@ impl NemoApp {
     // ─── Wrappers typés — mutations topics ───────────────────────────────────
 
     /// Cas d'usage typé de création d'une notion dans la taxonomie d'un cours.
+    #[tracing::instrument(skip_all, fields(operation = "topics.create_topic"))]
     pub fn create_topic_use_case(
         &self,
         input: &crate::CreateTopicInput,
@@ -1925,6 +1945,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de renommage d'une notion.
+    #[tracing::instrument(skip_all, fields(operation = "topics.rename_topic"))]
     pub fn rename_topic_use_case(
         &self,
         input: &crate::RenameTopicInput,
@@ -1938,6 +1959,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de fusion de deux notions.
+    #[tracing::instrument(skip_all, fields(operation = "topics.merge_topics"))]
     pub fn merge_topics_use_case(
         &self,
         input: &crate::MergeTopicsInput,
@@ -1951,6 +1973,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de création d'une relation entre deux notions.
+    #[tracing::instrument(skip_all, fields(operation = "topics.relate_topics"))]
     pub fn relate_topics_use_case(
         &self,
         input: &crate::RelateTopicsInput,
@@ -1965,6 +1988,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'association d'une notion à une séance.
+    #[tracing::instrument(skip_all, fields(operation = "topics.attach_topic_to_session"))]
     pub fn attach_topic_to_session_use_case(
         &self,
         input: &crate::AttachTopicToSessionInput,
@@ -1974,6 +1998,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de retrait de l'association notion ↔ séance.
+    #[tracing::instrument(skip_all, fields(operation = "topics.detach_topic_from_session"))]
     pub fn detach_topic_from_session_use_case(
         &self,
         input: &crate::DetachTopicFromSessionInput,
@@ -1983,6 +2008,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'association d'une notion à une ressource.
+    #[tracing::instrument(skip_all, fields(operation = "topics.attach_topic_to_material"))]
     pub fn attach_topic_to_material_use_case(
         &self,
         input: &crate::AttachTopicToMaterialInput,
@@ -1992,6 +2018,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de retrait de l'association notion ↔ ressource.
+    #[tracing::instrument(skip_all, fields(operation = "topics.detach_topic_from_material"))]
     pub fn detach_topic_from_material_use_case(
         &self,
         input: &crate::DetachTopicFromMaterialInput,

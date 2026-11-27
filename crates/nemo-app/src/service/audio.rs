@@ -70,6 +70,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de liste des ressources audio.
+    #[tracing::instrument(skip_all, fields(operation = "audio.list_audio_resources"))]
     pub fn list_audio_resources_use_case(
         &self,
         input: &crate::ListAudioResourcesInput,
@@ -83,6 +84,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de consultation d'une ressource audio.
+    #[tracing::instrument(skip_all, fields(operation = "audio.show_audio_resource"))]
     pub fn show_audio_resource_use_case(
         &self,
         input: &crate::ShowMaterialInput,
@@ -1000,6 +1002,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de résolution de la dernière transcription d'une ressource.
+    #[tracing::instrument(skip_all, fields(operation = "audio.resolve_transcription_for_material"))]
     pub fn resolve_transcription_for_material_use_case(
         &self,
         input: &crate::ResolveTranscriptionForMaterialInput,
@@ -1009,6 +1012,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de chargement d'un brouillon de correction de transcription.
+    #[tracing::instrument(skip_all, fields(operation = "audio.load_transcription_edit_draft"))]
     pub fn load_transcription_edit_draft_use_case(
         &self,
         input: &crate::LoadTranscriptionEditDraftInput,
@@ -1018,6 +1022,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de persistance d'une révision de transcription.
+    #[tracing::instrument(skip_all, fields(operation = "audio.save_transcription_revision"))]
     pub fn save_transcription_revision_use_case(
         &self,
         input: &crate::SaveTranscriptionRevisionInput,
