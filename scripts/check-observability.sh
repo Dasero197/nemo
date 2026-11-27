@@ -63,22 +63,34 @@ for path in sorted(root.rglob("*.rs")):
         if not instrumented_before(lines, index):
             missing.append(f"{path}:{index + 1}: {match.group(1)}")
 
-web_file = Path("crates/nemo-web/src/lib.rs")
-web_lines = web_file.read_text(encoding="utf-8").splitlines()
+web_root = Path("crates/nemo-web/src")
 web_functions = {
-    "run_quiz_web": "web.quiz.start",
-    "receive_file_over_lan": "web.upload.start",
-    "receive_upload": "web.upload.receive",
-    "get_quiz": "web.quiz.read",
-    "submit_answer": "web.quiz.answer",
+    "quiz.rs": {
+        "run_quiz_web": "web.quiz.start",
+        "get_quiz": "web.quiz.read",
+        "submit_answer": "web.quiz.answer",
+    },
+    "upload.rs": {
+        "receive_file_over_lan": "web.upload.start",
+        "receive_upload": "web.upload.receive",
+    },
 }
-for function_name, operation in web_functions.items():
-    declaration = re.compile(
-        rf"^\s*(?:pub\s+)?(?:async\s+)?fn\s+{re.escape(function_name)}\s*\("
-    )
-    indexes = [index for index, line in enumerate(web_lines) if declaration.match(line)]
-    if len(indexes) != 1 or not instrumented_before(web_lines, indexes[0], operation):
-        missing.append(f"{web_file}: {function_name} (operation={operation})")
+for module_name, functions in web_functions.items():
+    web_file = web_root / module_name
+    if not web_file.is_file():
+        missing.append(f"{web_file}: module absent")
+        continue
+
+    web_lines = web_file.read_text(encoding="utf-8").splitlines()
+    for function_name, operation in functions.items():
+        declaration = re.compile(
+            rf"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{re.escape(function_name)}\s*\("
+        )
+        indexes = [index for index, line in enumerate(web_lines) if declaration.match(line)]
+        if len(indexes) != 1 or not instrumented_before(web_lines, indexes[0], operation):
+            missing.append(f"{web_file}: {function_name} (operation={operation})")
+
+web_function_count = sum(len(functions) for functions in web_functions.values())
 
 if missing:
     print("Cas d'utilisation sans span instrumenté (ou sans skip_all) :", file=sys.stderr)
@@ -91,6 +103,6 @@ if checked == 0:
 
 print(
     f"Observabilité vérifiée : {checked} entrées de cas d'utilisation NemoApp et "
-    f"{len(web_functions)} frontières Web ont un span skip_all."
+    f"{web_function_count} frontières Web ont un span skip_all."
 )
 PY
