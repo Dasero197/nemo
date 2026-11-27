@@ -174,8 +174,8 @@ pub(crate) fn emit_audio_inspect_outcome(
     kv.add("Ressource", outcome.material_id.short_ref())
         .add("Nom", outcome.original_name.clone())
         .add("Format", outcome.inspection.format_name.clone())
-        .add("Durée", format!("{} ms", outcome.inspection.duration_ms))
-        .add("Taille", format!("{} octets", outcome.inspection.size_bytes))
+        .add("Durée", format_duration_ms(outcome.inspection.duration_ms))
+        .add("Taille", format_size_bytes(outcome.inspection.size_bytes))
         .add("Flux audio", outcome.inspection.audio_streams.len().to_string());
     model.add_key_values(kv);
     emit_presentation(json, &model)
@@ -924,10 +924,17 @@ pub(crate) fn emit_accumulated_questions(
     if outcome.questions.is_empty() {
         model.add_paragraph("Aucune question validée trouvée pour les runs demandés.");
     } else {
-        let mut table = PresentationTable::new(["Type", "Énoncé", "Run source", "Doublon"]);
+        let mut table = PresentationTable::new([
+            "Type",
+            "Version",
+            "Énoncé",
+            "Run source",
+            "Doublon",
+        ]);
         for entry in &outcome.questions {
             table.add_row([
                 entry.question_type.clone(),
+                entry.version_reference.clone(),
                 entry.prompt_preview.clone(),
                 entry.source_run_id.clone(),
                 if entry.is_duplicate { "oui" } else { "non" }.to_owned(),

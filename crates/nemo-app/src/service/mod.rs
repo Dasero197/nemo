@@ -690,6 +690,10 @@ pub struct AccumulatedTopicsOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AccumulatedQuestionEntry {
     pub question_id: String,
+    /// Identifiant immuable de la version réellement référencée par le run source.
+    pub version_id: String,
+    /// Référence courte de cette version, utilisable dans la CLI.
+    pub version_reference: String,
     pub question_type: String,
     pub prompt_preview: String,
     pub source_run_id: String,

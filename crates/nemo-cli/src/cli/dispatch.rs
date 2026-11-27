@@ -345,7 +345,7 @@ pub(super) fn run() -> Result<ExitCode> {
                                 reference: session_reference.to_owned(),
                             })?;
                         }
-                        emit_recovery_outcome(cli.json, &outcome)?;
+                        emit_recovery_outcome(&app, cli.json, &outcome)?;
                     } else {
                         let report = app.list_audio_capture_recoveries_use_case(&ListAudioCaptureRecoveriesInput { session_reference: args.session.clone() })?.data;
                         emit_recovery_report(cli.json, &report)?;
@@ -392,7 +392,7 @@ pub(super) fn run() -> Result<ExitCode> {
                                         reference: session_reference.to_owned(),
                                     })?;
                                 }
-                                emit_recovery_outcome(cli.json, &outcome)?;
+                                emit_recovery_outcome(&app, cli.json, &outcome)?;
                             }
                         }
                     }

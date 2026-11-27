@@ -97,6 +97,89 @@ impl NemoApp {
         Ok(record)
     }
 
+    /// Persiste la requête exacte utilisée pour une tentative fournisseur.
+    /// Les secrets de transport ne font pas partie de StructuredRequest.
+    pub(super) fn persist_ai_intermediate_json(
+        &self,
+        operation_id: &str,
+        name: &str,
+        value: &serde_json::Value,
+    ) -> Result<AiOperationRecord, AppError> {
+        let mut store = AiOperationStore::open(&self.vault);
+        store.persist_intermediate_json(operation_id, name, value)
+    }
+
+    /// Normalise les états interrompus et prépare une revalidation locale sans fournisseur.
+    pub(super) fn prepare_ai_operation_local_retry(
+        &self,
+        operation_id: &str,
+    ) -> Result<AiOperationInspection, AppError> {
+        let mut store = AiOperationStore::open(&self.vault);
+        let record = store.prepare_local_retry(operation_id)?;
+        tracing::info!(
+            ai_operation_id = %record.operation_id,
+            state = ?record.state,
+            attempt_count = record.attempts.len(),
+            "opération IA préparée pour reprise locale"
+        );
+        store.inspect(operation_id)
+    }
+
+    /// Vérifie qu'une reprise locale utilise encore le prompt et le schéma qui ont
+    /// produit la réponse. Les anciennes opérations sont relues depuis request.json.
+    pub(super) fn validate_ai_operation_request_compatibility(
+        &self,
+        inspection: &AiOperationInspection,
+        expected_prompt_version: &str,
+        expected_system_prompt: &str,
+        expected_response_schema: &serde_json::Value,
+        legacy_request_path: &Path,
+    ) -> Result<StructuredRequest, AppError> {
+        let attempt_number = inspection.record.request_attempt().map(|attempt| attempt.number);
+        let persisted_request = attempt_number.and_then(|attempt| {
+            inspection.intermediate_results.iter().find(|artifact| {
+                artifact.attempt == attempt && artifact.path.ends_with("/request.json")
+            })
+        });
+        let request_value = if let Some(artifact) = persisted_request {
+            artifact.value.clone()
+        } else {
+            let absolute = self.vault.resolve_relative(legacy_request_path)?;
+            let bytes = read_regular_file_limited(&absolute, MAX_DIGEST_REVIEW_ARTIFACT_BYTES)
+                .map_err(|error| CoreError::Persistence(format!(
+                    "lecture de la requête IA historique : {error}"
+                )))?;
+            serde_json::from_slice(&bytes).map_err(|error| {
+                CoreError::Persistence(format!("requête IA historique invalide : {error}"))
+            })?
+        };
+        let request: StructuredRequest = serde_json::from_value(request_value).map_err(|error| {
+            CoreError::Persistence(format!("requête IA persistée invalide : {error}"))
+        })?;
+        request.validate().map_err(|error| {
+            CoreError::Persistence(format!("contrat de requête IA persistée invalide : {error}"))
+        })?;
+        let expected_model = inspection
+            .record
+            .request_attempt()
+            .and_then(|attempt| attempt.model.as_deref())
+            .or(inspection.record.model.as_deref())
+            .ok_or_else(|| {
+                CoreError::Conflict("modèle absent du manifeste d'opération IA".to_owned())
+            })?;
+        if request.model != expected_model
+            || request.prompt_version != expected_prompt_version
+            || request.system_prompt != expected_system_prompt
+            || &request.response_schema != expected_response_schema
+        {
+            return Err(CoreError::Conflict(
+                "la requête IA persistée utilise un modèle, un prompt ou un schéma qui n'est plus compatible avec la version actuelle ; la revalidation locale est refusée pour préserver la provenance".to_owned(),
+            )
+            .into());
+        }
+        Ok(request)
+    }
+
     pub fn inspect_ai_operation(
         &self,
         operation_id: &str,
@@ -193,6 +276,9 @@ impl NemoApp {
         operation_id: &str,
     ) -> Result<AiOperationInspection, AppError> {
         let inspection = self.inspect_ai_operation(operation_id)?;
+        if inspection.record.state == AiOperationState::Completed {
+            return Ok(inspection);
+        }
         tracing::info!(
             ai_operation_id = %inspection.record.operation_id,
             operation_type = %inspection.record.operation_type,
@@ -222,7 +308,7 @@ impl NemoApp {
         &self,
         operation_id: &str,
     ) -> Result<AiOperationInspection, AppError> {
-        let inspection = self.inspect_ai_operation(operation_id)?;
+        let inspection = self.prepare_ai_operation_local_retry(operation_id)?;
         if inspection.record.state == AiOperationState::Completed {
             return Ok(inspection);
         }
@@ -606,14 +692,6 @@ impl NemoApp {
         operation_id: &str,
         candidate: &serde_json::Value,
     ) -> Result<(), AppError> {
-        let state = self.inspect_ai_operation(operation_id)?.record.state;
-        if matches!(
-            state,
-            AiOperationState::Generating | AiOperationState::Parsing | AiOperationState::Validating
-        ) {
-            self.mark_ai_operation_state(operation_id, AiOperationState::Interrupted)?;
-        }
-        self.mark_ai_operation_state(operation_id, AiOperationState::RetryPending)?;
         self.mark_ai_operation_state(operation_id, AiOperationState::Parsing)?;
         self.persist_ai_parsed(operation_id, candidate)?;
         self.mark_ai_operation_state(operation_id, AiOperationState::Validating)?;

@@ -25,8 +25,11 @@ fn recovery_report_presentation_model(
                 .add("Démarrée", candidate.started_at.clone())
                 .add("Périphérique", candidate.device_name.clone())
                 .add("Configuration", format!("{} Hz · {} canal(aux)", candidate.sample_rate_hz, candidate.channels))
-                .add("Audio récupérable", format!("{} frames · {} ms", candidate.frames_recoverable, candidate.duration_ms))
-                .add("Taille", format!("{} octets", candidate.size_bytes))
+                .add(
+                    "Audio récupérable",
+                    format!("{} frames · {}", candidate.frames_recoverable, format_duration_ms(candidate.duration_ms)),
+                )
+                .add("Taille", format_size_bytes(candidate.size_bytes))
                 .add("Job", format!("{} · {}", candidate.job_reference, candidate.job_state.as_deref().unwrap_or("introuvable")))
                 .add("Import", if candidate.recoverable { "possible après confirmation" } else { "indisponible" });
             model.add_key_values(details);
@@ -46,6 +49,7 @@ fn recovery_report_presentation_model(
 }
 
 pub(crate) fn emit_recovery_outcome(
+    app: &NemoApp,
     json: bool,
     outcome: &nemo_app::AudioCaptureRecoveryOutcome,
 ) -> Result<()> {
@@ -54,12 +58,28 @@ pub(crate) fn emit_recovery_outcome(
     let mut details = KeyValueGroup::with_title("Résultat");
     details
         .add("Capture", outcome.capture_id.clone())
-        .add("Origine", if outcome.recovered_from_partial { "partial" } else { "ready" })
-        .add("Frames / durée", format!("{} · {} ms", outcome.frames_recovered, outcome.duration_ms))
+        .add(
+            "Origine",
+            if outcome.recovered_from_partial { "Capture partielle récupérée" } else { "Fichier prêt importé" },
+        )
+        .add(
+            "Frames / durée",
+            format!("{} · {}", outcome.frames_recovered, format_duration_ms(outcome.duration_ms)),
+        )
         .add("Ressource", outcome.ingest.material.id.short_ref())
+        .add("Taille", format_size_bytes(outcome.ingest.material.size_bytes))
+        .add(
+            "Association séance",
+            if outcome.ingest.session_linked { "liée" } else { "non liée" },
+        )
         .add("Stockage", outcome.ingest.material.stored_path.clone());
     model.add_key_values(details);
-    emit_presentation(json, &model)
+    emit_presentation(json, &model)?;
+    if json {
+        Ok(())
+    } else {
+        emit_ingest_next_actions(app, &outcome.ingest.material)
+    }
 }
 
 pub(crate) fn transcript_presentation_model(
@@ -257,7 +277,7 @@ fn transcription_summary_presentation_model(
         .add("Langue détectée", language)
         .add("Segments", outcome.transcription.segments.len().to_string())
         .add("Intervenants", transcription_speaker_count(&outcome.transcription).to_string())
-        .add("Durée audio", format!("{} ms", outcome.audio_duration_ms))
+        .add("Durée audio", format_duration_ms(outcome.audio_duration_ms))
         .add("Transcript", outcome.transcript_path.clone())
         .add("JSON Whisper brut", outcome.raw_output_path.clone());
     if let Some(confidence) = transcription_confidence_summary(&outcome.transcription) {

@@ -3193,7 +3193,7 @@
             "topic_suggestions",
             Some(&outcome.run_id),
             Some("test-provider"),
-            Some("test-model"),
+            Some("topic-review-model"),
         )?;
         app.mark_ai_operation_state(
             &local_operation.operation_id,
@@ -3206,13 +3206,13 @@
         app.start_ai_operation_attempt(
             &local_operation.operation_id,
             Some("test-provider"),
-            Some("test-model"),
+            Some("topic-review-model"),
         )?;
         app.persist_ai_raw_response(
             &local_operation.operation_id,
             &serde_json::to_vec(&serde_json::json!({"output_text": first_output}))?,
             Some("test-provider"),
-            Some("test-model"),
+            Some("topic-review-model"),
         )?;
         let locally_revalidated = app.retry_ai_operation_locally(&local_operation.operation_id)?;
         assert_eq!(locally_revalidated.record.state, crate::AiOperationState::Completed);

@@ -320,6 +320,10 @@ impl NemoApp {
             Some(provider.id()),
             Some(&provider_profile.model),
         )?;
+        let operation_request = serde_json::to_value(&request).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation de la requête IA topics : {error}"))
+        })?;
+        self.persist_ai_intermediate_json(&ai_operation.operation_id, "request", &operation_request)?;
         progress(
             ExecutionProgress::activity("Génération des suggestions topics auprès du fournisseur")
                 .with_ai_operation_id(ai_operation.operation_id.clone())
@@ -1553,7 +1557,7 @@ impl NemoApp {
         &self,
         operation_id: &str,
     ) -> Result<AiOperationInspection, AppError> {
-        let inspection = self.inspect_ai_operation(operation_id)?;
+        let inspection = self.prepare_ai_operation_local_retry(operation_id)?;
         let run_id = inspection
             .record
             .run_id
@@ -1654,6 +1658,18 @@ impl NemoApp {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let expected_schema = nemo_llm::topic_suggestion_schema().map_err(|error| {
+            CoreError::Persistence(format!("schéma courant des topics invalide : {error}"))
+        })?;
+        let _compatible_request = self.validate_ai_operation_request_compatibility(
+            &inspection,
+            TOPIC_SUGGESTION_PROMPT_VERSION,
+            nemo_llm::topic_suggestion_system_prompt(),
+            &expected_schema,
+            &PathBuf::from(".nemo/assistance/topic-suggestions")
+                .join(run_id.to_string())
+                .join("request.json"),
+        )?;
         let correction = inspection.correction.as_ref();
         let candidate = if let Some(parsed) = inspection.parsed_result.as_ref() {
             correction.map_or(parsed.clone(), |value| crate::ai_operations::merge_json(parsed, value))
@@ -1680,7 +1696,6 @@ impl NemoApp {
             CoreError::Persistence(format!("sérialisation du candidat de reprise topics : {error}"))
         })?;
         let evidence_sources = digest_evidence_sources(&packet)?;
-        self.mark_ai_operation_state(operation_id, AiOperationState::RetryPending)?;
         self.mark_ai_operation_state(operation_id, AiOperationState::Parsing)?;
         self.persist_ai_parsed(operation_id, &candidate)?;
         self.mark_ai_operation_state(operation_id, AiOperationState::Validating)?;

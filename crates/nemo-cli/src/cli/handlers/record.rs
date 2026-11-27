@@ -190,7 +190,7 @@ pub(crate) fn run_ingest_record(
         app.use_reference_use_case(&UseReferenceInput {
             reference: session.id.to_string(),
         })?;
-        return emit_recorded_capture(json, &outcome);
+        return emit_recorded_capture(app, json, &outcome);
     }
 
     let mut paused = false;
@@ -263,7 +263,7 @@ pub(crate) fn run_ingest_record(
         reference: session.id.to_string(),
     })?;
 
-    emit_recorded_capture(false, &outcome)
+    emit_recorded_capture(app, false, &outcome)
 }
 
 pub(crate) fn validate_ingest_record_mode(
@@ -353,6 +353,7 @@ pub(crate) fn bounded_capture_percent(elapsed: Duration, duration: Duration) -> 
 }
 
 fn emit_recorded_capture(
+    app: &NemoApp,
     json: bool,
     outcome: &nemo_app::AudioCaptureOutcome,
 ) -> Result<()> {
@@ -368,11 +369,13 @@ fn emit_recorded_capture(
         .add("Job / run", format!("{} / {}", outcome.job.id.short_ref(), outcome.run.id.short_ref()))
         .add("Périphérique", outcome.audio.device_name.clone())
         .add("Format", format!("{} Hz · {} canal(aux) · {}", outcome.audio.sample_rate_hz, outcome.audio.channels, outcome.audio.input_sample_format))
-        .add("Durée", format!("{} ms", outcome.audio.duration_ms))
+        .add("Durée", format_duration_ms(outcome.audio.duration_ms))
         .add("Frames", outcome.audio.frames_written.to_string())
-        .add("Taille", format!("{} octets", outcome.audio.size_bytes))
+        .add("Taille", format_size_bytes(outcome.audio.size_bytes))
+        .add("Association séance", if outcome.ingest.session_linked { "liée" } else { "non liée" })
         .add("SHA-256", outcome.ingest.material.sha256.clone())
         .add("Stockage", outcome.ingest.material.stored_path.clone());
     completed.add_key_values(summary);
-    emit_presentation(false, &completed)
+    emit_presentation(false, &completed)?;
+    emit_ingest_next_actions(app, &outcome.ingest.material)
 }

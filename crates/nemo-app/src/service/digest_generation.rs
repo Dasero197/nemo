@@ -580,6 +580,16 @@ impl NemoApp {
                                 Some(provider.id()),
                                 Some(&provider_profile.model),
                             )?;
+                            let operation_request = serde_json::to_value(&request).map_err(|error| {
+                                CoreError::Persistence(format!(
+                                    "sérialisation de la requête IA one-shot : {error}"
+                                ))
+                            })?;
+                            self.persist_ai_intermediate_json(
+                                ai_operation_id,
+                                "request",
+                                &operation_request,
+                            )?;
                             let request_accounting = account_structured_request(
                                 &request,
                                 provider_profile,
@@ -1198,7 +1208,7 @@ impl NemoApp {
         &self,
         operation_id: &str,
     ) -> Result<AiOperationInspection, AppError> {
-        let inspection = self.inspect_ai_operation(operation_id)?;
+        let inspection = self.prepare_ai_operation_local_retry(operation_id)?;
         let run_id = inspection
             .record
             .run_id
@@ -1305,6 +1315,26 @@ impl NemoApp {
             )
             .into());
         }
+        let response_attempt = inspection
+            .record
+            .request_attempt()
+            .ok_or_else(|| {
+                CoreError::Conflict("aucune tentative fournisseur pour le digest à revalider".to_owned())
+            })?;
+        let request_path = PathBuf::from(".nemo/digests/runs")
+            .join(&session_id)
+            .join(format!("run-{run_id}"))
+            .join("single-shot-attempts")
+            .join(format!("attempt-{:06}", response_attempt.number))
+            .join("request.json");
+        let expected_schema = digest_schema()?;
+        let _compatible_request = self.validate_ai_operation_request_compatibility(
+            &inspection,
+            DIGEST_PROMPT_VERSION,
+            digest_system_prompt(),
+            &expected_schema,
+            &request_path,
+        )?;
         let packet_path = manifest
             .get("packet_path")
             .and_then(serde_json::Value::as_str)
@@ -1361,7 +1391,6 @@ impl NemoApp {
         let candidate_text = serde_json::to_string(&candidate).map_err(|error| {
             CoreError::Persistence(format!("sérialisation du candidat de reprise Digest : {error}"))
         })?;
-        self.mark_ai_operation_state(operation_id, AiOperationState::RetryPending)?;
         self.mark_ai_operation_state(operation_id, AiOperationState::Parsing)?;
         self.persist_ai_parsed(operation_id, &candidate)?;
         self.mark_ai_operation_state(operation_id, AiOperationState::Validating)?;

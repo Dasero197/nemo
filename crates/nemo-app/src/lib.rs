@@ -11,7 +11,9 @@ mod operations;
 mod use_cases;
 pub use ai_operations::{
     AiOperationError, AiOperationInspection, AiOperationIntermediateArtifact,
-    AiOperationRecord, AiOperationState, AiOperationAttempt,
+    AiOperationCorrectionArtifact, AiOperationEvaluation, AiOperationEvaluationInspection,
+    AiOperationRecord,
+    AiOperationState, AiOperationAttempt,
 };
 pub use resource_lifecycle::{ResourceSimilarity, compare_resource_text};
 

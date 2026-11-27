@@ -462,3 +462,21 @@ Validation à effectuer après application : `NEMO_SKIP_FORMAT=1 ./scripts/verif
 `cargo fmt --all -- --check` après le formatage local. La phase 7 pourra être clôturée si
 la compilation, Clippy strict, les tests workspace et rustdoc passent sur l'environnement
 Fedora.
+
+
+## Phase 8 — consolidation du moteur commun des opérations IA (27 novembre 2026)
+
+Le patch de consolidation introduit le schéma de manifeste v3 avec migration à la lecture des
+manifestes v1/v2. Il distingue désormais les tentatives fournisseur des évaluations locales de
+parsing/validation, conserve les résultats de chaque évaluation, expose l'historique des
+corrections et durcit l'écriture atomique/immuable des réponses et artefacts.
+
+Les requêtes structurées sont rattachées à chaque tentative pour Digest One-Shot, Digest
+Map/Reduce, Topics/Suggestions et Questions. Les reprises locales contrôlent la compatibilité
+du modèle, de la version de prompt, du prompt système et du schéma, sans démarrer d'appel
+fournisseur. Les états interrompus sont normalisés et une réponse brute écrite avant la mise à
+jour du manifeste peut être récupérée depuis le dossier de la dernière tentative.
+
+**Statut : implémentation préparée, validation Rust/workspace encore requise après application
+du patch.** La phase ne doit être déclarée terminée qu'après `scripts/verify.sh` et les tests
+fonctionnels de reprise sur un jeu de runs réel.

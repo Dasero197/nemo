@@ -435,6 +435,80 @@ use super::*;
     }
 
     #[test]
+    fn doc_list_respects_context_all_and_archived_filters() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.id.to_string())?;
+        let course = app.create_course("Systèmes distribués", None)?;
+        let session = app.create_session(
+            &course.id.to_string(),
+            chrono::NaiveDate::from_ymd_opt(2026, 11, 26),
+            Some("Réplication".to_owned()),
+        )?;
+
+        let session_source = directory.path().join("session-notes.txt");
+        std::fs::write(&session_source, "Notes associées à la séance.")?;
+        let session_material = app.ingest_add(
+            &session_source,
+            "professor_material",
+            Some(&course.id.to_string()),
+            Some(&session.id.to_string()),
+        )?;
+        let course_source = directory.path().join("course-reference.txt");
+        std::fs::write(&course_source, "Référence générale du cours.")?;
+        let _course_material = app.ingest_add(
+            &course_source,
+            "professor_material",
+            Some(&course.id.to_string()),
+            None,
+        )?;
+        app.use_reference(&session.id.to_string())?;
+
+        let current_entries = super::list_doc_entries(
+            &app,
+            &super::DocListArgs {
+                all: false,
+                archived: false,
+                course: None,
+                session: None,
+            },
+        )?;
+        assert_eq!(current_entries.len(), 1);
+        assert_eq!(current_entries[0].id, session_material.material.id.to_string());
+        assert_eq!(current_entries[0].sessions.len(), 1);
+        assert_eq!(current_entries[0].sessions[0].id, session.id.to_string());
+
+        let all_entries = super::list_doc_entries(
+            &app,
+            &super::DocListArgs {
+                all: true,
+                archived: false,
+                course: None,
+                session: None,
+            },
+        )?;
+        assert_eq!(all_entries.len(), 2);
+
+        app.remove_material(&session_material.material.id.to_string())?;
+        let archived_entries = super::list_doc_entries(
+            &app,
+            &super::DocListArgs {
+                all: false,
+                archived: true,
+                course: None,
+                session: Some(session.id.to_string()),
+            },
+        )?;
+        assert_eq!(archived_entries.len(), 1);
+        assert_eq!(archived_entries[0].id, session_material.material.id.to_string());
+        assert!(archived_entries[0].archived_at.is_some());
+        assert!(archived_entries[0].open_command.is_none());
+        assert!(archived_entries[0].sessions.iter().any(|item| item.id == session.id.to_string()));
+        Ok(())
+    }
+
+    #[test]
     fn initialization_creates_an_empty_vault() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let app = nemo_app::NemoApp::initialize(directory.path().join("vault"), None)?;

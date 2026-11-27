@@ -191,7 +191,7 @@ pub(crate) fn emit_doc_list(
             if entry.archived_at.is_some() { "Archivé" } else { "Actif" }.to_owned(),
             entry.media_kind.clone(),
             entry.source_kind.clone(),
-            format!("{} o", entry.size_bytes),
+            format_size_bytes(entry.size_bytes),
             entry.course_name.clone(),
             sessions,
         ]);
@@ -217,7 +217,7 @@ pub(crate) fn emit_doc_list(
             .add("État", if archived { "Archivé" } else { "Actif" })
             .add("Type", entry.media_kind.clone())
             .add("Provenance", entry.source_kind.clone())
-            .add("Taille", format!("{} octets", entry.size_bytes))
+            .add("Taille", format_size_bytes(entry.size_bytes))
             .add("SHA-256", entry.sha256.clone());
         if let Some(archived_at) = &entry.archived_at {
             metadata.add("Archivée le", archived_at.clone());

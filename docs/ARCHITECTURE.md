@@ -96,6 +96,34 @@ incrémentale et doit conserver la compatibilité CLI jusqu'à la finalisation d
 - La suite de tests CLI est isolée dans `crates/nemo-cli/src/tests.rs` et la découverte dans `crates/nemo-cli/src/discovery.rs`. Les suites volumineuses de `nemo-app` sont isolées des implémentations dans `src/service/tests.rs` et `src/service/digest_context_tests.rs`.
 
 
+## Cycle de vie commun des opérations IA (phase 8)
+
+Le manifeste d'opération IA utilise le schéma v3. La migration à la lecture préserve les
+manifestes v1/v2 et transforme leur dernier résultat parsé/validé en première évaluation
+historique. Les anciens pointeurs racine `parsed_result_path` et `validated_result_path`
+restent maintenus pour les consommateurs existants.
+
+Une `AiOperationAttempt` représente exclusivement un appel fournisseur. Chaque tentative
+conserve sa réponse brute JSON et ses artefacts intermédiaires immuables dans
+`operations/<operation-id>/attempt-<n>/`. Digest One-Shot, Digest Map/Reduce, Topics/Suggestions
+et Questions enregistrent la requête structurée exacte dans cet espace, sans y inclure les
+secrets de transport.
+
+Une `AiOperationEvaluation` représente une passe locale de parsing et de validation. Plusieurs
+évaluations peuvent donc réutiliser la même tentative fournisseur sans écraser les anciens
+résultats. Chaque passe possède ses propres fichiers `parsed-result.json` et
+`validated-result.json`, ainsi que son état de fin et son éventuel rapport d'échec. Les
+corrections utilisateur sont conservées sous forme de fichiers versionnés et exposées dans
+l'inspection de l'opération.
+
+`prepare_local_retry` normalise les états interrompus et refuse une reprise sans réponse brute,
+résultat parsé ou correction exploitable. Il ne crée jamais de tentative fournisseur. Il
+récupère également une réponse brute durable écrite avant la mise à jour du manifeste, en
+privilégiant la réponse de la dernière tentative. Les reprises de Digest, Topics et Questions
+vérifient le modèle, la version de prompt, le prompt système et le schéma persistés avant toute
+revalidation locale ; une incompatibilité bloque la reprise plutôt que de réinterpréter un
+résultat avec un contrat différent.
+
 ## Organisation interne de `nemo-app`
 
 Les opérations de `NemoApp` sont réparties par responsabilité dans `crates/nemo-app/src/service/` :

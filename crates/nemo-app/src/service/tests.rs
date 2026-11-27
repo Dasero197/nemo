@@ -2086,6 +2086,19 @@ use super::*;
             app.store.transition_question_version(version_id, QuestionVersionState::Approved)?;
         }
 
+        // Une nouvelle version devient active après le run. L'accumulation doit
+        // néanmoins conserver la version exacte référencée par le manifeste.
+        let newer_q1_payload = make_payload("Formulation plus récente de la question ?");
+        let newer_q1_version = app.store.create_question_revision(q1.id, &newer_q1_payload)?;
+        app.store.transition_question_version(
+            newer_q1_version.id,
+            QuestionVersionState::PendingReview,
+        )?;
+        app.store.transition_question_version(
+            newer_q1_version.id,
+            QuestionVersionState::Approved,
+        )?;
+
         let gen1_dir = PathBuf::from(".nemo/assistance/question-drafts/gen-1");
         let gen2_dir = PathBuf::from(".nemo/assistance/question-drafts/gen-2");
         app.vault().ensure_directory(&gen1_dir)?;
@@ -2094,18 +2107,36 @@ use super::*;
             app.vault().resolve_relative(gen1_dir.join("manifest.json"))?,
             serde_json::to_vec(&serde_json::json!({
                 "generation_id": "gen-1",
-                "digest_run_id": "digest-run-1",
+                "digest_run_reference": "digest-run-1",
                 "session_id": session.id.to_string(),
-                "questions": [{"question_id": q1.id.to_string()}]
+                "questions": [{
+                    "question_reference": q1.id.short_ref(),
+                    "version_reference": v1.id.short_ref(),
+                    "question_type": q1.question_type.to_string(),
+                    "prompt": v1.payload.prompt,
+                }]
             }))?,
         )?;
         fs::write(
             app.vault().resolve_relative(gen2_dir.join("manifest.json"))?,
             serde_json::to_vec(&serde_json::json!({
                 "generation_id": "gen-2",
-                "digest_run_id": "digest-run-2",
+                "digest_run_reference": "digest-run-2",
                 "session_id": session.id.to_string(),
-                "questions": [{"question_id": q2.id.to_string()}, {"question_id": q3.id.to_string()}]
+                "questions": [
+                    {
+                        "question_reference": q2.id.short_ref(),
+                        "version_reference": v2.id.short_ref(),
+                        "question_type": q2.question_type.to_string(),
+                        "prompt": v2.payload.prompt,
+                    },
+                    {
+                        "question_reference": q3.id.short_ref(),
+                        "version_reference": v3.id.short_ref(),
+                        "question_type": q3.question_type.to_string(),
+                        "prompt": v3.payload.prompt,
+                    }
+                ]
             }))?,
         )?;
 
@@ -2120,6 +2151,38 @@ use super::*;
         assert_eq!(outcome.runs_used, vec!["digest-run-1", "digest-run-2"]);
         assert_eq!(outcome.questions.iter().filter(|q| q.is_duplicate).count(), 1);
         assert_eq!(outcome.questions.iter().filter(|q| !q.is_duplicate).count(), 2);
+        let accumulated_q1 = outcome
+            .questions
+            .iter()
+            .find(|entry| entry.question_id == q1.id.to_string())
+            .ok_or("question q1 absent de l'accumulation")?;
+        assert_eq!(accumulated_q1.version_id, v1.id.to_string());
+        assert_eq!(accumulated_q1.version_reference, v1.id.short_ref());
+        assert_eq!(accumulated_q1.prompt_preview, v1.payload.prompt.chars().take(80).collect::<String>());
+        assert_ne!(accumulated_q1.version_id, newer_q1_version.id.to_string());
+
+        // Archiver la question ne doit pas effacer la preuve historique de la
+        // version approuvée et explicitement référencée par le run.
+        let archived_q1 = app.archive_question(
+            &q1.id.to_string(),
+            Some(&course.id.to_string()),
+        )?;
+        assert_eq!(archived_q1.state, QuestionState::Archived);
+        let archived_versions = app.store.list_question_versions(q1.id)?;
+        assert!(archived_versions.iter().all(|version| {
+            version.state == QuestionVersionState::Archived && version.approved_at.is_some()
+        }));
+
+        let filtered = app
+            .accumulate_questions_from_runs_use_case(&crate::AccumulateQuestionsInput {
+                session_reference: session.id.to_string(),
+                run_references: vec!["digest-run-1".to_owned()],
+            })?
+            .data;
+        assert_eq!(filtered.total_accumulated, 1);
+        assert_eq!(filtered.runs_used, vec!["digest-run-1"]);
+        assert_eq!(filtered.questions[0].question_id, q1.id.to_string());
+        assert_eq!(filtered.questions[0].version_id, v1.id.to_string());
         Ok(())
     }
 

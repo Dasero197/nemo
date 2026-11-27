@@ -2,6 +2,7 @@ use super::*;
 
 mod audio;
 mod digest;
+mod formatting;
 mod documents;
 mod ingest;
 mod lexicon;
@@ -15,6 +16,7 @@ mod review;
 
 pub(crate) use audio::*;
 pub(crate) use digest::*;
+pub(crate) use formatting::*;
 pub(crate) use documents::*;
 pub(crate) use ingest::*;
 pub(crate) use lexicon::*;
