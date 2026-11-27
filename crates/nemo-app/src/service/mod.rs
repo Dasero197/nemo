@@ -45,8 +45,9 @@ use nemo_llm::{
 };
 use nemo_media::{CpalAudioCaptureEngine, FfmpegAudioEngine};
 use nemo_quiz::{
-    GradedAnswer, QuizAnswer, QuizCandidate, QuizHistorySnapshot, QuizPlanRecord,
-    QuizSelectionRequest, QuizSession, QuizSessionDetails, build_deterministic_plan,
+    GradedAnswer, MAX_MATERIAL_FILTER_SIZE, QuizAnswer, QuizCandidate, QuizHistorySnapshot,
+    QuizPlanRecord, QuizSelectionRequest, QuizSession, QuizSessionDetails,
+    build_deterministic_plan,
 };
 use nemo_store::SqliteStore;
 use nemo_vault::{FileKind, Vault, VaultConfig};
@@ -666,6 +667,45 @@ pub struct DigestRunSummary {
     pub item_count: usize,
 }
 
+/// Topic validé issu d'un run d'une séance, avec provenance et indicateur de doublon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AccumulatedTopicEntry {
+    pub topic_id: String,
+    pub topic_name: String,
+    pub source_run_id: String,
+    pub is_duplicate: bool,
+}
+
+/// Résultat d'accumulation multi-runs des topics validés d'une séance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AccumulatedTopicsOutcome {
+    pub session_id: String,
+    pub total_accumulated: usize,
+    pub deduplicated_count: usize,
+    pub runs_used: Vec<String>,
+    pub topics: Vec<AccumulatedTopicEntry>,
+}
+
+/// Question validée issue d'un run d'une séance, avec provenance et indicateur de doublon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AccumulatedQuestionEntry {
+    pub question_id: String,
+    pub question_type: String,
+    pub prompt_preview: String,
+    pub source_run_id: String,
+    pub is_duplicate: bool,
+}
+
+/// Résultat d'accumulation multi-runs des questions validées d'une séance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AccumulatedQuestionsOutcome {
+    pub session_id: String,
+    pub total_accumulated: usize,
+    pub deduplicated_count: usize,
+    pub runs_used: Vec<String>,
+    pub questions: Vec<AccumulatedQuestionEntry>,
+}
+
 /// Différences de contenu observées pour un élément portant le même ID dans les deux runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DigestItemChange {
@@ -791,6 +831,7 @@ const MAX_DIGEST_REVIEW_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DIGEST_REVIEW_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_DIGEST_REVIEW_CONTENT_CHARS: usize = 20_000;
 const MAX_DIGEST_REVIEW_REASON_CHARS: usize = 2_000;
+const DEFAULT_DIGEST_REVIEW_REJECTION_REASON: &str = "rejeté lors de la revue humaine";
 const MAX_ADOPTED_NOTES_BYTES: usize = 2 * 1024 * 1024 + 16 * 1024;
 const MAX_DIGEST_RUN_DIRECTORIES: usize = 20_000;
 

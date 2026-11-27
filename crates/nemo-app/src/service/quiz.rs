@@ -12,6 +12,31 @@ impl NemoApp {
         count: usize,
         minimum_repeat_interval_days: u32,
     ) -> Result<QuizSessionDetails, AppError> {
+        self.start_quiz_with_resources(
+            course_reference,
+            topic_references,
+            &[],
+            count,
+            minimum_repeat_interval_days,
+        )
+    }
+
+    /// Démarre un quiz à partir des questions approuvées qui citent au moins
+    /// l'une des ressources explicitement sélectionnées.
+    pub fn start_quiz_with_resources(
+        &self,
+        course_reference: Option<&str>,
+        topic_references: &[String],
+        resource_references: &[String],
+        count: usize,
+        minimum_repeat_interval_days: u32,
+    ) -> Result<QuizSessionDetails, AppError> {
+        if resource_references.len() > MAX_MATERIAL_FILTER_SIZE {
+            return Err(CoreError::Conflict(format!(
+                "la sélection est limitée à {MAX_MATERIAL_FILTER_SIZE} ressources"
+            ))
+            .into());
+        }
         let course = self.resolve_course_for_context(course_reference)?;
         if course.status == CourseStatus::Archived {
             return Err(CoreError::Conflict(
@@ -25,6 +50,20 @@ impl NemoApp {
                 self.resolve_topic_for_course(course.id, reference).map(|topic| topic.id)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let material_ids = resource_references
+            .iter()
+            .map(|reference| {
+                let material = self.resolve_material(reference)?;
+                if material.course_id != course.id {
+                    return Err(CoreError::Conflict(format!(
+                        "la ressource `{reference}` n'appartient pas au cours `{}`",
+                        course.name
+                    ))
+                    .into());
+                }
+                Ok(material.id)
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
         let request = QuizSelectionRequest::new(
             course.id,
             topic_ids,
@@ -32,6 +71,7 @@ impl NemoApp {
             minimum_repeat_interval_days,
             None,
         )
+        .and_then(|request| request.with_material_filter(material_ids))
         .map_err(|error| CoreError::Conflict(error.to_string()))?;
         let now = Utc::now();
         let questions =
@@ -151,13 +191,15 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de démarrage d'une session de quiz.
+    #[tracing::instrument(skip_all, fields(operation = "quiz.start"))]
     pub fn start_quiz_use_case(
         &self,
         input: &crate::StartQuizInput,
     ) -> Result<ApplicationResult<QuizSessionDetails>, AppError> {
-        self.start_quiz(
+        self.start_quiz_with_resources(
             input.course_reference.as_deref(),
             &input.topic_references,
+            &input.resource_references,
             input.count,
             input.minimum_repeat_interval_days,
         )
@@ -176,6 +218,7 @@ impl NemoApp {
     ///
     /// La résolution de la session par référence est effectuée ici ; le repository reçoit
     /// l'ID stable afin de garantir l'atomicité de l'enregistrement.
+    #[tracing::instrument(skip_all, fields(operation = "quiz.answer"))]
     pub fn answer_quiz_use_case(
         &self,
         input: &crate::AnswerQuizInput,
@@ -202,6 +245,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de terminaison d'une session de quiz.
+    #[tracing::instrument(skip_all, fields(operation = "quiz.finish"))]
     pub fn finish_quiz_use_case(
         &self,
         input: &crate::FinishQuizInput,

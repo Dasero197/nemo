@@ -398,7 +398,7 @@ impl TopicRepository for SqliteStore {
                 "SELECT EXISTS(SELECT 1 FROM topics t
              JOIN courses c ON c.id=t.course_id
              JOIN materials m ON m.course_id=t.course_id
-             WHERE t.id=?1 AND m.id=?2 AND c.status='active')",
+             WHERE t.id=?1 AND m.id=?2 AND m.archived_at IS NULL AND c.status='active')",
                 params![topic_id.to_string(), material_id.to_string()],
                 |row| row.get::<_, bool>(0),
             )

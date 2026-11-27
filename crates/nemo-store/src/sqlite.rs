@@ -44,6 +44,7 @@ const MIGRATION_6: &str = include_str!("../migrations/0006_review_iterations.sql
 const MIGRATION_7: &str = include_str!("../migrations/0007_question_version_integrity.sql");
 const MIGRATION_8: &str = include_str!("../migrations/0008_quiz_attempt_persistence.sql");
 const MIGRATION_9: &str = include_str!("../migrations/0009_lab_report_source.sql");
+const MIGRATION_10: &str = include_str!("../migrations/0010_material_archival.sql");
 
 /// Ligne de version active relue lors de la validation d'un plan de quiz.
 struct StoredQuizQuestionVersion {
@@ -338,6 +339,21 @@ impl SqliteStore {
                         .to_owned(),
                 ));
             }
+        }
+
+        let material_archival_migration_applied = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 10)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !material_archival_migration_applied {
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute_batch(MIGRATION_10)?;
+            transaction.execute(
+                "INSERT INTO schema_migrations(version, applied_at) VALUES (10, ?1)",
+                params![Utc::now().to_rfc3339()],
+            )?;
+            transaction.commit()?;
         }
         Ok(())
     }
@@ -654,7 +670,7 @@ fn validate_question_payload_scope(
     for proof in &payload.evidence {
         let material_course: Option<String> = connection
             .query_row(
-                "SELECT course_id FROM materials WHERE id=?1",
+                "SELECT course_id FROM materials WHERE id=?1 AND archived_at IS NULL",
                 params![proof.material_id.to_string()],
                 |row| row.get(0),
             )
@@ -804,6 +820,7 @@ fn row_to_material(row: &Row<'_>) -> rusqlite::Result<Material> {
     let size_bytes: i64 = row.get(7)?;
     let metadata_json: String = row.get(8)?;
     let created_at: String = row.get(9)?;
+    let archived_at: Option<String> = row.get(10)?;
     let size_bytes = u64::try_from(size_bytes).map_err(|error| conversion_error(7, error))?;
     let metadata =
         serde_json::from_str(&metadata_json).map_err(|error| conversion_error(8, error))?;
@@ -818,6 +835,7 @@ fn row_to_material(row: &Row<'_>) -> rusqlite::Result<Material> {
         size_bytes,
         metadata,
         created_at: parse_sql_datetime(9, &created_at)?,
+        archived_at: archived_at.map(|value| parse_sql_datetime(10, &value)).transpose()?,
     })
 }
 

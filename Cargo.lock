@@ -1897,6 +1897,7 @@ dependencies = [
 name = "nemo-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "nemo-config",
  "nemo-domain",
  "nemo-quiz",
@@ -1981,6 +1982,7 @@ dependencies = [
  "nemo-config",
  "nemo-domain",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

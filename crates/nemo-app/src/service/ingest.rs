@@ -4,6 +4,7 @@ use super::*;
 
 impl NemoApp {
     /// Cas d'usage typé d'import d'une ressource dans le vault.
+    #[tracing::instrument(skip_all, fields(operation = "ingest.add"))]
     pub fn ingest_add_use_case(
         &self,
         input: &crate::IngestAddInput,
@@ -86,17 +87,25 @@ impl NemoApp {
 
         let inspection = Vault::inspect_file(source_path)?;
         let fingerprint = Vault::fingerprint_file(source_path)?;
-        if let Some(existing) =
-            self.repository.find_material_by_hash(course.id, &fingerprint.sha256)?
-        {
-            let session_linked = if let Some(session) = &session {
-                self.repository.link_material_to_sessions(existing.id, &[session.id])? > 0
-            } else {
-                false
-            };
-            let existing_path = self.vault.resolve_relative(&existing.stored_path)?;
-            self.index_material(&existing, &existing_path)?;
-            return Ok(IngestOutcome { material: existing, created: false, session_linked });
+        let matching_material =
+            self.repository.find_material_by_hash(course.id, &fingerprint.sha256)?;
+        let restoring_archived_material =
+            matching_material.as_ref().is_some_and(|existing| existing.archived_at.is_some());
+        if let Some(existing) = matching_material.as_ref() {
+            if existing.archived_at.is_none() {
+                let session_linked = if let Some(session) = &session {
+                    self.repository.link_material_to_sessions(existing.id, &[session.id])? > 0
+                } else {
+                    false
+                };
+                let existing_path = self.vault.resolve_relative(&existing.stored_path)?;
+                self.index_material(existing, &existing_path)?;
+                return Ok(IngestOutcome {
+                    material: existing.clone(),
+                    created: false,
+                    session_linked,
+                });
+            }
         }
 
         let media_kind = match inspection.kind {
@@ -113,7 +122,10 @@ impl NemoApp {
                 reference: course.academic_year_id.to_string(),
             }
         })?;
-        let material_id = MaterialId::new();
+        // Réimporter un fichier archivé réactive son identité et ses runs antérieurs.
+        let material_id = matching_material
+            .as_ref()
+            .map_or_else(MaterialId::new, |existing| existing.id);
         let relative_path = material_storage_path(
             &year.label,
             &course.slug,
@@ -127,7 +139,7 @@ impl NemoApp {
             "detected_signature": inspection.signature,
             "imported_from": "local_file",
         });
-        let material = Material::new_with_id(
+        let mut material = Material::new_with_id(
             material_id,
             course.id,
             source_kind,
@@ -141,6 +153,9 @@ impl NemoApp {
             fingerprint.size_bytes,
             metadata,
         )?;
+        if let Some(existing) = matching_material.as_ref() {
+            material.created_at = existing.created_at;
+        }
         let relative_path = Path::new(&material.stored_path);
         let copied_fingerprint = self.vault.copy_file_atomic(source_path, relative_path)?;
         let stored_inspection = Vault::inspect_file(self.vault.root().join(relative_path));
@@ -206,7 +221,10 @@ impl NemoApp {
                 return Err(error.into());
             }
         };
-        if !registration.created {
+        if !registration.created && !restoring_archived_material {
+            // Un doublon actif utilise un nouveau dossier temporaire. En revanche, deux
+            // réimports concurrents d'une même ressource archivée partagent son chemin stable :
+            // le second ne doit pas supprimer le fichier que le premier vient de réactiver.
             self.vault.remove_file(relative_path)?;
             self.vault.remove_file(&manifest_path)?;
         }

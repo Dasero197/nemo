@@ -39,6 +39,7 @@
           "request_sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
           "response_sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
           "result_sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+          "normalized_output_sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
           "failure_sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" }
         }
       }

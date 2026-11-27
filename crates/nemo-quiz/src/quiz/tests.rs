@@ -101,6 +101,73 @@ fn selection_is_stable_and_only_uses_approved_active_questions()
 }
 
 #[test]
+fn material_filter_is_inclusive_persisted_and_backward_compatible()
+-> Result<(), Box<dyn std::error::Error>> {
+    let course = course_id();
+    let topic = topic_id();
+    let first = candidate(course, vec![topic], &["a"], QuestionType::SingleChoice)?;
+    let second = candidate(course, vec![topic], &["b"], QuestionType::SingleChoice)?;
+    let selected_material = first.version.payload.evidence[0].material_id;
+    let other_material = second.version.payload.evidence[0].material_id;
+    assert_ne!(selected_material, other_material);
+
+    let selection = request(course, 2, vec![])?
+        .with_material_filter(vec![selected_material])?;
+    let plan = build_deterministic_plan(
+        &selection,
+        &[second.clone(), first.clone()],
+        &QuizHistorySnapshot::default(),
+        Utc::now(),
+    )?;
+
+    assert_eq!(plan.question_count(), 1);
+    assert_eq!(plan.ordered_questions[0].question_id, first.question.id);
+    assert_eq!(plan.requested_material_ids, vec![selected_material]);
+    let combined_selection = request(course, 2, vec![])?
+        .with_material_filter(vec![selected_material, other_material])?;
+    let combined_plan = build_deterministic_plan(
+        &combined_selection,
+        &[first.clone(), second.clone()],
+        &QuizHistorySnapshot::default(),
+        Utc::now(),
+    )?;
+    assert_eq!(combined_plan.question_count(), 2);
+    assert!(plan.excluded_questions.iter().any(|excluded| {
+        excluded.question_id == second.question.id
+            && excluded.reason == ExclusionReason::MaterialFilterMismatch
+    }));
+
+    let mut legacy_json = serde_json::to_value(&plan)?;
+    legacy_json
+        .as_object_mut()
+        .ok_or("plan sérialisé non objet")?
+        .remove("requested_material_ids");
+    let legacy_plan: QuizPlan = serde_json::from_value(legacy_json)?;
+    assert!(legacy_plan.requested_material_ids.is_empty());
+    legacy_plan.validate()?;
+
+    let mut legacy_request_json = serde_json::to_value(&selection)?;
+    legacy_request_json
+        .as_object_mut()
+        .ok_or("requête sérialisée non objet")?
+        .remove("material_ids");
+    let legacy_request: QuizSelectionRequest = serde_json::from_value(legacy_request_json)?;
+    assert!(legacy_request.material_ids.is_empty());
+
+    let mut tampered_plan = plan.clone();
+    tampered_plan.ordered_questions[0].payload.evidence[0].material_id = other_material;
+    assert!(tampered_plan.validate().is_err());
+
+    let duplicate_filter = request(course, 1, vec![])?
+        .with_material_filter(vec![selected_material, selected_material]);
+    assert!(duplicate_filter.is_err());
+    let oversized_filter = request(course, 1, vec![])?
+        .with_material_filter(vec![MaterialId::new(); MAX_MATERIAL_FILTER_SIZE + 1]);
+    assert!(oversized_filter.is_err());
+    Ok(())
+}
+
+#[test]
 fn rejects_approved_versions_with_future_or_inconsistent_timestamps()
 -> Result<(), Box<dyn std::error::Error>> {
     let course = course_id();

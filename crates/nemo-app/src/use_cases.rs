@@ -180,6 +180,14 @@ pub struct ListMaterialsInput {
     pub session_reference: Option<String>,
 }
 
+/// Entrée de consultation des ressources archivées, filtrées par cours ou séance.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListArchivedMaterialsInput {
+    pub course_reference: Option<String>,
+    pub session_reference: Option<String>,
+}
+
 /// Entrée de consultation d'une ressource par référence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -235,6 +243,33 @@ pub struct ListQuestionVersionsInput {
     pub course_reference: Option<String>,
 }
 
+/// Entrée pour la sélection d'un run de digest de référence pour une séance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectDigestRunInput {
+    pub session_reference: String,
+    /// Si absent, sélectionne le dernier run valide.
+    pub run_reference: Option<String>,
+}
+
+/// Entrée pour accumuler les topics validés depuis plusieurs runs d'une séance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccumulateTopicsInput {
+    pub session_reference: String,
+    /// Si vide, utilise tous les runs de la séance.
+    pub run_references: Vec<String>,
+}
+
+/// Entrée pour accumuler les questions validées depuis plusieurs runs d'une séance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccumulateQuestionsInput {
+    pub session_reference: String,
+    /// Si vide, utilise tous les runs de la séance.
+    pub run_references: Vec<String>,
+}
+
 /// Entrée de consultation de l'historique des sessions de quiz.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -250,11 +285,15 @@ pub struct LoadDigestReviewInput {
     pub run_reference: String,
 }
 
-/// Entrée de comparaison d'un run Digest à son précédent run de la séance.
+/// Entrée de comparaison d'un run Digest au précédent run valide ou à une base antérieure explicite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiffDigestRunsInput {
+    /// Run cible dont le résultat doit être comparé.
     pub run_reference: String,
+    /// Run de base explicite ; absent, Nemo choisit le précédent run valide de la séance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against_run_reference: Option<String>,
 }
 
 /// Décision explicite à appliquer à une suggestion de rattachement.
@@ -339,6 +378,9 @@ pub struct EditDigestItemInput {
 pub struct StartQuizInput {
     pub course_reference: Option<String>,
     pub topic_references: Vec<String>,
+    /// Ressources inclusives : une question doit citer au moins une ressource sélectionnée.
+    #[serde(default)]
+    pub resource_references: Vec<String>,
     pub count: usize,
     pub minimum_repeat_interval_days: u32,
 }
@@ -559,7 +601,7 @@ pub struct UnlinkMaterialInput {
     pub session_reference: String,
 }
 
-/// Entrée de suppression définitive d'une ressource du catalogue et de ses dérivées.
+/// Entrée de retrait d'une ressource du catalogue actif, sans destruction de son historique.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveMaterialInput {
@@ -891,6 +933,12 @@ pub struct SaveTranscriptionRevisionInput {
 #[serde(deny_unknown_fields)]
 pub struct BuildDigestExportDocumentInput {
     pub session_reference: String,
+    /// Run explicite ; absent, le dernier run valide de la séance est utilisé.
+    #[serde(default)]
+    pub run_reference: Option<String>,
+    /// Ressources inclusives à conserver dans le document ; vide signifie toutes les sources du run.
+    #[serde(default)]
+    pub resource_references: Vec<String>,
     pub options: nemo_export::SelectionOptions,
 }
 
@@ -899,6 +947,12 @@ pub struct BuildDigestExportDocumentInput {
 #[serde(deny_unknown_fields)]
 pub struct LoadDigestExportCatalogInput {
     pub session_reference: String,
+    /// Run explicite ; absent, le dernier run valide de la séance est utilisé.
+    #[serde(default)]
+    pub run_reference: Option<String>,
+    /// Ressources inclusives à utiliser pour construire le catalogue ; vide signifie toutes.
+    #[serde(default)]
+    pub resource_references: Vec<String>,
 }
 
 #[cfg(test)]
@@ -987,7 +1041,12 @@ mod tests {
         assert!(serde_json::from_str::<ResolveTranscriptionForMaterialInput>(r#"{"material_reference":"m1","extra":true}"#).is_err());
         assert!(serde_json::from_str::<LoadTranscriptionEditDraftInput>(r#"{"job_reference":"j1","run_reference":"r1","extra":true}"#).is_err());
         assert!(serde_json::from_str::<LoadDigestExportCatalogInput>(r#"{"session_reference":"s1","extra":true}"#).is_err());
-        assert!(serde_json::from_str::<BuildDigestExportDocumentInput>(r#"{"session_reference":"s1","options":{"profile":"essential","include":null,"exclude":null,"detail_level":"standard"},"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<LoadDigestExportCatalogInput>(r#"{"session_reference":"s1"}"#).is_ok());
+        assert!(serde_json::from_str::<LoadDigestExportCatalogInput>(r#"{"session_reference":"s1","run_reference":"run-1","resource_references":["material-1"]}"#).is_ok());
+        assert!(serde_json::from_str::<BuildDigestExportDocumentInput>(r#"{"session_reference":"s1","run_reference":"run-1","options":{"profile":"essential","include":null,"exclude":null,"detail_level":"standard"}}"#).is_ok());
+        assert!(serde_json::from_str::<BuildDigestExportDocumentInput>(r#"{"session_reference":"s1","options":{"profile":"essential","include":null,"exclude":null,"detail_level":"standard"}}"#).is_ok());
+        assert!(serde_json::from_str::<StartQuizInput>(r#"{"course_reference":null,"topic_references":[],"count":5,"minimum_repeat_interval_days":7}"#).is_ok());
+        assert!(serde_json::from_str::<BuildDigestExportDocumentInput>(r#"{"session_reference":"s1","resource_references":[],"options":{"profile":"essential","include":null,"exclude":null,"detail_level":"standard"},"extra":true}"#).is_err());
         assert!(serde_json::from_str::<SaveTranscriptionRevisionInput>(r#"{"draft":{"job_reference":"j1","run_reference":"r1","run_id":"run-id","material_id":"material-id","transcript_path":".nemo/transcripts/source.json","transcript_sha256":"abc","parent_revision_id":null,"detected_language":null,"segments":[]},"edits":[],"extra":true}"#).is_err());
         assert!(serde_json::from_str::<ResolveSessionForContextInput>(r#"{"session_reference":null,"extra":true}"#).is_err());
         assert!(serde_json::from_str::<RunDigestInput>(r#"{"session_reference":"s1","packet_reference":null,"detail_level":"detailed","extra":true}"#).is_err());
@@ -1093,7 +1152,10 @@ mod tests {
             limit: 25,
         };
         let review = LoadDigestReviewInput { run_reference: "run-1".to_owned() };
-        let diff = DiffDigestRunsInput { run_reference: "run-1".to_owned() };
+        let diff = DiffDigestRunsInput {
+            run_reference: "run-1".to_owned(),
+            against_run_reference: Some("run-0".to_owned()),
+        };
 
         macro_rules! round_trip {
             ($value:expr, $ty:ty) => {{
@@ -1108,6 +1170,10 @@ mod tests {
         round_trip!(quiz_sessions, ListQuizSessionsInput);
         round_trip!(review, LoadDigestReviewInput);
         round_trip!(diff, DiffDigestRunsInput);
+        let legacy_diff: DiffDigestRunsInput = serde_json::from_str(
+            r#"{"run_reference":"run-1"}"#,
+        )?;
+        assert_eq!(legacy_diff.against_run_reference, None);
 
         assert!(serde_json::from_str::<ListTopicsInput>(
             r#"{"course_reference":null,"unexpected":true}"#
@@ -1206,6 +1272,7 @@ mod tests {
         let start_quiz = StartQuizInput {
             course_reference: Some("course-1".to_owned()),
             topic_references: vec!["topic-1".to_owned()],
+            resource_references: vec!["material-1".to_owned()],
             count: 5,
             minimum_repeat_interval_days: 7,
         };
@@ -1403,6 +1470,10 @@ mod read_contract_tests {
             course_reference: Some("course-1".to_owned()),
             session_reference: None,
         };
+        let archived_materials = ListArchivedMaterialsInput {
+            course_reference: None,
+            session_reference: Some("session-1".to_owned()),
+        };
         let material = ShowMaterialInput {
             material_reference: "material-1".to_owned(),
         };
@@ -1429,12 +1500,17 @@ mod read_contract_tests {
 
         round_trip!(session, ShowSessionInput);
         round_trip!(materials, ListMaterialsInput);
+        round_trip!(archived_materials, ListArchivedMaterialsInput);
         round_trip!(material, ShowMaterialInput);
         round_trip!(relations, ListTopicRelationsInput);
         round_trip!(question, ShowQuestionInput);
         round_trip!(versions, ListQuestionVersionsInput);
 
         assert!(serde_json::from_str::<ListMaterialsInput>(
+            r#"{"course_reference":null,"session_reference":null,"unexpected":true}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<ListArchivedMaterialsInput>(
             r#"{"course_reference":null,"session_reference":null,"unexpected":true}"#
         )
         .is_err());

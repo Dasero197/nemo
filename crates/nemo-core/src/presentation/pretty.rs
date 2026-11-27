@@ -4,8 +4,11 @@ use std::fmt::Write;
 
 use super::{
     BadgeTone, KeyValueGroup, PresentationBadge, PresentationList, PresentationModel,
-    PresentationRenderer, PresentationSection, PresentationTable, PresentationTree, TreeNode,
+    PresentationPanel, PresentationRenderer, PresentationSection, PresentationTable,
+    PresentationTree, TreeNode,
 };
+
+use crate::{InteractionKind, InteractionRequest};
 
 /// Renderer Pretty produisant un rendu textuel soigné (avec ou sans couleurs ANSI).
 #[derive(Debug, Clone)]
@@ -202,6 +205,59 @@ impl PrettyRenderer {
             self.render_tree_node(root, "", is_last, out);
         }
     }
+
+    fn render_interaction(&self, request: &InteractionRequest, out: &mut String) {
+        let kind = match &request.kind {
+            InteractionKind::Confirmation => "Confirmation",
+            InteractionKind::Choice => "Choix",
+            InteractionKind::Text => "Texte",
+        };
+        let _ = writeln!(out, "{}", self.style_heading(&format!("Interaction — {kind}")));
+        let _ = writeln!(out, "{}", clean_text(&request.prompt));
+        let _ = writeln!(out, "Référence : {}", clean_text(&request.id));
+        for (index, option) in request.options.iter().enumerate() {
+            let _ = writeln!(out, "  {}. {}", index + 1, clean_text(option));
+        }
+    }
+
+    fn render_panel(&self, panel: &PresentationPanel, out: &mut String) {
+        let title = self.style_heading(&panel.title);
+        if let Some(badge) = &panel.badge {
+            let _ = writeln!(out, "{} {}", title, self.style_badge(badge));
+        } else {
+            let _ = writeln!(out, "{title}");
+        }
+
+        for section in &panel.sections {
+            let mut nested = String::new();
+            self.render_section(section, &mut nested);
+            for line in nested.lines() {
+                let _ = writeln!(out, "  {line}");
+            }
+        }
+    }
+
+    fn render_section(&self, section: &PresentationSection, out: &mut String) {
+        match section {
+            PresentationSection::Heading(heading) => {
+                let _ = writeln!(out, "{}", self.style_heading(heading));
+            }
+            PresentationSection::Paragraph(paragraph) => {
+                let _ = writeln!(out, "{}", clean_text(paragraph));
+            }
+            PresentationSection::KeyValues(group) => self.render_key_values(group, out),
+            PresentationSection::Table(table) => self.render_table(table, out),
+            PresentationSection::List(list) => self.render_list(list, out),
+            PresentationSection::Tree(tree) => self.render_tree(tree, out),
+            PresentationSection::Panel(panel) => self.render_panel(panel, out),
+            PresentationSection::Interaction(request) => self.render_interaction(request, out),
+            PresentationSection::RawJson(value) => {
+                if let Ok(pretty) = serde_json::to_string_pretty(value) {
+                    let _ = writeln!(out, "{pretty}");
+                }
+            }
+        }
+    }
 }
 
 impl PresentationRenderer for PrettyRenderer {
@@ -221,34 +277,10 @@ impl PresentationRenderer for PrettyRenderer {
         }
 
         for (idx, section) in model.sections.iter().enumerate() {
-            match section {
-                PresentationSection::Heading(h) => {
-                    if idx > 0 {
-                        let _ = writeln!(out);
-                    }
-                    let _ = writeln!(out, "{}", self.style_heading(h));
-                }
-                PresentationSection::Paragraph(p) => {
-                    let _ = writeln!(out, "{}", clean_text(p));
-                }
-                PresentationSection::KeyValues(kv) => {
-                    self.render_key_values(kv, &mut out);
-                }
-                PresentationSection::Table(t) => {
-                    self.render_table(t, &mut out);
-                }
-                PresentationSection::List(l) => {
-                    self.render_list(l, &mut out);
-                }
-                PresentationSection::Tree(tr) => {
-                    self.render_tree(tr, &mut out);
-                }
-                PresentationSection::RawJson(val) => {
-                    if let Ok(pretty) = serde_json::to_string_pretty(val) {
-                        let _ = writeln!(out, "{pretty}");
-                    }
-                }
+            if idx > 0 && matches!(section, PresentationSection::Heading(_)) {
+                let _ = writeln!(out);
             }
+            self.render_section(section, &mut out);
         }
 
         Ok(out)

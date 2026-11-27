@@ -129,6 +129,13 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
 }
 
 pub(crate) fn emit_digest_run_diff(json: bool, diff: &nemo_app::DigestRunDiffOutcome) -> Result<()> {
+    let model = digest_run_diff_presentation(diff)?;
+    emit_presentation(json, &model)
+}
+
+fn digest_run_diff_presentation(
+    diff: &nemo_app::DigestRunDiffOutcome,
+) -> Result<PresentationModel> {
     let mut model = presentation_from_data(
         format!("Comparaison des digests — {}", diff.session_title),
         diff,
@@ -187,21 +194,22 @@ pub(crate) fn emit_digest_run_diff(json: bool, diff: &nemo_app::DigestRunDiffOut
     }
     if !diff.changed_items.is_empty() {
         model.add_heading("Éléments modifiés");
-        let mut table = presentation::PresentationTable::new([
-            "Identifiant",
-            "Champs modifiés",
-            "Avant",
-            "Après",
-        ]);
         for item in &diff.changed_items {
-            table.add_row([
-                item.item_id.clone(),
-                item.changed_fields.join(", "),
-                item.before.content.clone(),
-                item.after.content.clone(),
+            model.add_heading(format!("{} · {:?}", item.item_id, item.after.kind));
+            let mut table = presentation::PresentationTable::new([
+                "Champ",
+                "Avant",
+                "Après",
             ]);
+            for field in &item.changed_fields {
+                table.add_row([
+                    digest_item_field_label(field).to_owned(),
+                    digest_item_field_value(&item.before, field),
+                    digest_item_field_value(&item.after, field),
+                ]);
+            }
+            model.add_table(table);
         }
-        model.add_table(table);
     }
 
     let coverage = &diff.source_coverage;
@@ -243,6 +251,12 @@ pub(crate) fn emit_digest_run_diff(json: bool, diff: &nemo_app::DigestRunDiffOut
             coverage.no_longer_cited_source_ids.join(", "),
         );
     }
+    if !coverage.added_source_ids.is_empty() {
+        sources.add("Sources ajoutées au run", coverage.added_source_ids.join(", "));
+    }
+    if !coverage.removed_source_ids.is_empty() {
+        sources.add("Sources retirées du run", coverage.removed_source_ids.join(", "));
+    }
     if !coverage.before.uncited_source_ids.is_empty() {
         sources.add(
             "Non citées dans la base",
@@ -256,5 +270,267 @@ pub(crate) fn emit_digest_run_diff(json: bool, diff: &nemo_app::DigestRunDiffOut
         );
     }
     model.add_key_values(sources);
-    emit_presentation(json, &model)
+    if !coverage.evidence_count_deltas.is_empty() {
+        model.add_heading("Évolution des preuves par ressource");
+        let mut table = presentation::PresentationTable::new([
+            "Ressource",
+            "Avant",
+            "Après",
+            "Écart",
+        ]);
+        for delta in &coverage.evidence_count_deltas {
+            let resource = short_ref_from_str(&delta.resource_id)
+                .unwrap_or_else(|| delta.resource_id.clone());
+            let signed_delta = if delta.delta > 0 {
+                format!("+{}", delta.delta)
+            } else {
+                delta.delta.to_string()
+            };
+            table.add_row([
+                resource,
+                delta.before_count.to_string(),
+                delta.after_count.to_string(),
+                signed_delta,
+            ]);
+        }
+        model.add_table(table);
+    }
+    Ok(model)
+}
+
+fn digest_item_field_label(field: &str) -> &str {
+    match field {
+        "kind" => "Type",
+        "content" => "Contenu",
+        "latex" => "LaTeX",
+        "explanation" => "Explication",
+        "purposes" => "Finalités pédagogiques",
+        "importance" => "Importance",
+        "presentation" => "Variantes de présentation",
+        "topic_ids" => "Topics associés",
+        "evidence" => "Preuves et provenance",
+        "review_state" => "État de revue",
+        other => other,
+    }
+}
+
+fn digest_item_field_value(item: &nemo_llm::DigestItem, field: &str) -> String {
+    match field {
+        "kind" => format!("{:?}", item.kind),
+        "content" => item.content.clone(),
+        "latex" => item.latex.clone().unwrap_or_else(|| "—".to_owned()),
+        "explanation" => item.explanation.clone().unwrap_or_else(|| "—".to_owned()),
+        "purposes" => {
+            let values = item
+                .purposes
+                .iter()
+                .map(|purpose| match purpose {
+                    nemo_llm::DigestPurpose::Memorize => "mémoriser",
+                    nemo_llm::DigestPurpose::Understand => "comprendre",
+                    nemo_llm::DigestPurpose::Apply => "appliquer",
+                    nemo_llm::DigestPurpose::Revise => "réviser",
+                    nemo_llm::DigestPurpose::PrepareExam => "préparer une évaluation",
+                })
+                .collect::<Vec<_>>();
+            if values.is_empty() { "—".to_owned() } else { values.join(", ") }
+        }
+        "importance" => item.importance.map_or_else(
+            || "—".to_owned(),
+            |importance| match importance {
+                nemo_llm::DigestImportance::Essential => "essentielle".to_owned(),
+                nemo_llm::DigestImportance::Important => "importante".to_owned(),
+                nemo_llm::DigestImportance::Supplementary => "complémentaire".to_owned(),
+            },
+        ),
+        "presentation" => {
+            let Some(presentation) = item.presentation.as_ref() else {
+                return "—".to_owned();
+            };
+            let mut values = Vec::new();
+            if let Some(compact) = presentation.compact.as_deref() {
+                values.push(format!("Compacte : {compact}"));
+            }
+            if let Some(detailed) = presentation.detailed.as_deref() {
+                values.push(format!("Développée : {detailed}"));
+            }
+            if values.is_empty() { "—".to_owned() } else { values.join("\n") }
+        }
+        "topic_ids" => {
+            if item.topic_ids.is_empty() { "—".to_owned() } else { item.topic_ids.join(", ") }
+        }
+        "evidence" => {
+            if item.evidence.is_empty() {
+                return "—".to_owned();
+            }
+            item.evidence
+                .iter()
+                .map(|proof| {
+                    let resource = short_ref_from_str(&proof.resource_id)
+                        .unwrap_or_else(|| proof.resource_id.clone());
+                    let position = if let Some(page) = proof.page_number {
+                        format!("page {page}")
+                    } else if let (Some(start), Some(end)) = (proof.start_ms, proof.end_ms) {
+                        format!("{start}–{end} ms")
+                    } else {
+                        "extrait texte".to_owned()
+                    };
+                    let quote = proof.quote_or_excerpt.as_deref().unwrap_or("—").replace('\n', " ");
+                    format!("{resource} · {position} · {quote}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        "review_state" => match item.review_state {
+            nemo_llm::DigestReviewState::NeedsReview => "à relire".to_owned(),
+            nemo_llm::DigestReviewState::Unsupported => "sans support".to_owned(),
+        },
+        _ => "—".to_owned(),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::{digest_item_field_value, digest_run_diff_presentation};
+
+    fn digest_item(
+        content: &str,
+        state: &str,
+        evidence_quote: &str,
+    ) -> Result<nemo_llm::DigestItem, serde_json::Error> {
+        serde_json::from_value(serde_json::json!({
+            "id": "stable-item",
+            "kind": "definition",
+            "content": content,
+            "review_state": state,
+            "topic_ids": ["topic-a", "topic-b"],
+            "evidence": [{
+                // Keep the evidence reference short so the before/after citation remains visible.
+                "resource_id": "r",
+                "session_id": "session-a",
+                "page_number": 3,
+                "start_ms": null,
+                "end_ms": null,
+                "quote_or_excerpt": evidence_quote
+            }],
+            "latex": format!("\\text{{{content}}}"),
+            "explanation": format!("Explication {content}"),
+            "purposes": ["understand", "apply"],
+            "importance": "important",
+            "presentation": {
+                "compact": format!("Résumé {content}"),
+                "detailed": format!("Version développée {content}")
+            }
+        }))
+    }
+
+    #[test]
+    fn digest_item_diff_values_cover_all_semantic_fields()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let item = digest_item("contenu cible", "needs_review", "citation cible")?;
+        assert_eq!(digest_item_field_value(&item, "kind"), "Definition");
+        assert_eq!(digest_item_field_value(&item, "content"), "contenu cible");
+        assert_eq!(digest_item_field_value(&item, "latex"), "\\text{contenu cible}");
+        assert_eq!(digest_item_field_value(&item, "explanation"), "Explication contenu cible");
+        assert_eq!(digest_item_field_value(&item, "purposes"), "comprendre, appliquer");
+        assert_eq!(digest_item_field_value(&item, "importance"), "importante");
+        assert!(digest_item_field_value(&item, "presentation").contains("Résumé contenu cible"));
+        assert_eq!(digest_item_field_value(&item, "topic_ids"), "topic-a, topic-b");
+        assert!(digest_item_field_value(&item, "evidence").contains("citation cible"));
+        assert_eq!(digest_item_field_value(&item, "review_state"), "à relire");
+        Ok(())
+    }
+
+    #[test]
+    fn pretty_runs_diff_renders_before_and_after_for_each_changed_field()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let before = digest_item("contenu initial", "needs_review", "citation initiale")?;
+        let after = digest_item("contenu révisé", "unsupported", "citation révisée")?;
+        let diff = nemo_app::DigestRunDiffOutcome {
+            session_id: "session-a".to_owned(),
+            session_title: "Séance de comparaison".to_owned(),
+            previous_run: nemo_app::DigestRunSummary {
+                run_id: "run-1".to_owned(),
+                run_reference: "run-1".to_owned(),
+                created_at: "2026-11-20T10:00:00Z".to_owned(),
+                provider_profile_id: "profile-a".to_owned(),
+                provider_kind: "openai_compatible".to_owned(),
+                model: "model-a".to_owned(),
+                item_count: 1,
+            },
+            current_run: nemo_app::DigestRunSummary {
+                run_id: "run-2".to_owned(),
+                run_reference: "run-2".to_owned(),
+                created_at: "2026-11-21T10:00:00Z".to_owned(),
+                provider_profile_id: "profile-b".to_owned(),
+                provider_kind: "openai_compatible".to_owned(),
+                model: "model-b".to_owned(),
+                item_count: 1,
+            },
+            added_items: Vec::new(),
+            removed_items: Vec::new(),
+            changed_items: vec![nemo_app::DigestItemChange {
+                item_id: "stable-item".to_owned(),
+                changed_fields: vec![
+                    "content".to_owned(),
+                    "latex".to_owned(),
+                    "explanation".to_owned(),
+                    "presentation".to_owned(),
+                    "evidence".to_owned(),
+                    "review_state".to_owned(),
+                ],
+                before,
+                after,
+            }],
+            unchanged_items: 0,
+            source_coverage: nemo_app::DigestSourceCoverageDiff {
+                before: nemo_app::DigestSourceCoverageSnapshot {
+                    available_source_ids: vec!["resource-a".to_owned()],
+                    cited_source_ids: vec!["resource-a".to_owned()],
+                    uncited_source_ids: Vec::new(),
+                    evidence_reference_count: 1,
+                    coverage_percent: Some(100),
+                },
+                after: nemo_app::DigestSourceCoverageSnapshot {
+                    available_source_ids: vec!["resource-a".to_owned(), "resource-b".to_owned()],
+                    cited_source_ids: vec!["resource-a".to_owned()],
+                    uncited_source_ids: vec!["resource-b".to_owned()],
+                    evidence_reference_count: 1,
+                    coverage_percent: Some(50),
+                },
+                added_source_ids: vec!["resource-b".to_owned()],
+                removed_source_ids: Vec::new(),
+                newly_cited_source_ids: Vec::new(),
+                no_longer_cited_source_ids: Vec::new(),
+                evidence_count_deltas: vec![nemo_app::DigestEvidenceCountDelta {
+                    resource_id: "resource-a".to_owned(),
+                    before_count: 1,
+                    after_count: 2,
+                    delta: 1,
+                }],
+            },
+        };
+        let model = digest_run_diff_presentation(&diff)?;
+        let mut output = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut output, false, &model, false)?;
+        let rendered = String::from_utf8(output.into_inner())?;
+        for value in [
+            "contenu initial",
+            "contenu révisé",
+            "\\text{contenu initial}",
+            "\\text{contenu révisé}",
+            "Explication contenu initial",
+            "Explication contenu révisé",
+            "citation initiale",
+            "citation révisée",
+            "Sources ajoutées au run",
+            "Évolution des preuves par ressource",
+            "+1",
+        ] {
+            assert!(rendered.contains(value), "sortie diff manquante : {value}");
+        }
+        Ok(())
+    }
 }

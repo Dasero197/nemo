@@ -24,6 +24,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de génération Digest avec fournisseur et progression injectés.
+    #[tracing::instrument(skip_all, fields(operation = "digest.run", run_id = tracing::field::Empty, ai_operation_id = tracing::field::Empty))]
     pub fn run_digest_use_case(
         &self,
         input: &crate::RunDigestInput,

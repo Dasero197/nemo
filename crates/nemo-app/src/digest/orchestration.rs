@@ -366,66 +366,82 @@ pub fn execute_digest_map_reduce(
                 provider.id(),
                 &provider_profile.model,
             )?;
-            match execute_digest_map_unit_with_output_budget_and_capture(
-                packet,
-                unit,
-                provider_profile,
-                provider,
-                DigestMapExecutionOptions {
-                    attempt,
-                    recorded_at: &started_at,
-                    max_output_tokens: output_budget,
-                    detail_level,
-                },
-                |request, response| {
-                    let raw_response_relative = attempt_directory.join("raw-response.json");
-                    let response_bytes = serialize_bounded(
-                        response,
-                        MAX_REDUCE_ARTIFACT_BYTES,
-                        "réponse brute Map",
-                    )?;
-                    let response_sha256 = sha256_hex(&response_bytes);
-                    vault.write_atomic(&raw_response_relative, &response_bytes).map_err(
-                        |error| format!("persistance de la réponse brute Map : {error}"),
-                    )?;
-                    capture_ai_operation_response(
-                        &mut ai_operation_store,
-                        &ai_operation.operation_id,
-                        response,
-                        provider.id(),
-                        &provider_profile.model,
-                    )?;
-                    let estimated_input_tokens =
-                        request_input_upper_bound_tokens(request, provider_profile)?;
-                    captured_response_entries.push(json!({
-                        "stage": "map",
-                        "content_type": "source_text",
-                        "work_unit_id": unit.work_unit_id,
-                        "attempt": attempt,
-                        "provider_id": response.provider_id,
-                        "provider_profile_id": response.provider_profile_id.clone()
-                            .unwrap_or_else(|| provider_profile.id.clone()),
-                        "model": response.model,
-                        "prompt_version": request.prompt_version,
-                        "estimated_input_tokens": estimated_input_tokens,
-                        "reported_input_tokens": response.usage.and_then(|usage| usage.input_tokens),
-                        "actual_output_tokens": response.usage.and_then(|usage| usage.output_tokens),
-                        "reasoning_tokens": response.usage.and_then(|usage| usage.reasoning_tokens),
-                        "duration_ms": u64::try_from(request_started.elapsed().as_millis())
-                            .unwrap_or(u64::MAX),
-                        "finish_reason": response.finish_reason,
-                        "requested_budget_tokens": request.max_output_tokens,
-                        "provider": response.provider_id,
-                        "model": response.model,
-                        "tokenizer_version": provider_profile.digest_tokenizer_id(),
-                        "usage": response.usage,
-                        "response_path": path_string(&raw_response_relative),
-                        "response_sha256": response_sha256,
-                        "captured_before_validation": true,
-                    }));
-                    persist_partial_response_index(vault, run_directory, &captured_response_entries)
-                },
-            ) {
+            let execution_result = {
+                let ai_operation_store_cell = std::cell::RefCell::new(&mut ai_operation_store);
+                execute_digest_map_unit_with_output_budget_and_capture(
+                    packet,
+                    unit,
+                    provider_profile,
+                    provider,
+                    DigestMapExecutionOptions {
+                        attempt,
+                        recorded_at: &started_at,
+                        max_output_tokens: output_budget,
+                        detail_level,
+                    },
+                    |request| {
+                        let mut operation_store = ai_operation_store_cell.borrow_mut();
+                        operation_store
+                            .persist_intermediate_json(
+                                &ai_operation.operation_id,
+                                "request",
+                                request,
+                            )
+                            .map(|_| ())
+                            .map_err(|error| format!("persistance de la requête Map dans l'opération IA : {error}"))
+                    },
+                    |request, response| {
+                        let raw_response_relative = attempt_directory.join("raw-response.json");
+                        let response_bytes = serialize_bounded(
+                            response,
+                            MAX_REDUCE_ARTIFACT_BYTES,
+                            "réponse brute Map",
+                        )?;
+                        let response_sha256 = sha256_hex(&response_bytes);
+                        vault.write_atomic(&raw_response_relative, &response_bytes).map_err(
+                            |error| format!("persistance de la réponse brute Map : {error}"),
+                        )?;
+                        let mut operation_store = ai_operation_store_cell.borrow_mut();
+                        capture_ai_operation_response(
+                            &mut operation_store,
+                            &ai_operation.operation_id,
+                            response,
+                            provider.id(),
+                            &provider_profile.model,
+                        )?;
+                        let estimated_input_tokens =
+                            request_input_upper_bound_tokens(request, provider_profile)?;
+                        captured_response_entries.push(json!({
+                            "stage": "map",
+                            "content_type": "source_text",
+                            "work_unit_id": unit.work_unit_id,
+                            "attempt": attempt,
+                            "provider_id": response.provider_id,
+                            "provider_profile_id": response.provider_profile_id.clone()
+                                .unwrap_or_else(|| provider_profile.id.clone()),
+                            "model": response.model,
+                            "prompt_version": request.prompt_version,
+                            "estimated_input_tokens": estimated_input_tokens,
+                            "reported_input_tokens": response.usage.and_then(|usage| usage.input_tokens),
+                            "actual_output_tokens": response.usage.and_then(|usage| usage.output_tokens),
+                            "reasoning_tokens": response.usage.and_then(|usage| usage.reasoning_tokens),
+                            "duration_ms": u64::try_from(request_started.elapsed().as_millis())
+                                .unwrap_or(u64::MAX),
+                            "finish_reason": response.finish_reason,
+                            "requested_budget_tokens": request.max_output_tokens,
+                            "provider": response.provider_id,
+                            "model": response.model,
+                            "tokenizer_version": provider_profile.digest_tokenizer_id(),
+                            "usage": response.usage,
+                            "response_path": path_string(&raw_response_relative),
+                            "response_sha256": response_sha256,
+                            "captured_before_validation": true,
+                        }));
+                        persist_partial_response_index(vault, run_directory, &captured_response_entries)
+                    },
+                )
+            };
+            match execution_result {
                 Ok(execution) => {
                     let parsed = serde_json::to_value(&execution.artifact.fragment)
                         .map_err(|error| format!("sérialisation du fragment Map parsé : {error}"))?;
@@ -803,72 +819,90 @@ pub fn execute_digest_map_reduce(
                         provider.id(),
                         &provider_profile.model,
                     )?;
-                    match execute_digest_reduce_unit_with_output_budget_and_capture(
-                        &packet.session_title,
-                        unit,
-                        &children,
-                        provider_profile,
-                        provider,
-                        DigestReduceExecutionOptions {
-                            attempt,
-                            recorded_at: &recorded_at,
-                            max_output_tokens: output_budget,
-                            detail_level,
-                        },
-                        |request, response| {
-                            let raw_response_relative = attempt_directory.join("raw-response.json");
-                            let response_bytes = serialize_bounded(
-                                response,
-                                MAX_REDUCE_ARTIFACT_BYTES,
-                                "réponse brute Reduce",
-                            )?;
-                            let response_sha256 = sha256_hex(&response_bytes);
-                            vault.write_atomic(&raw_response_relative, &response_bytes).map_err(
-                                |error| format!("persistance de la réponse brute Reduce : {error}"),
-                            )?;
-                            capture_ai_operation_response(
-                                &mut ai_operation_store,
-                                &ai_operation.operation_id,
-                                response,
-                                provider.id(),
-                                &provider_profile.model,
-                            )?;
-                            let estimated_input_tokens =
-                                request_input_upper_bound_tokens(request, provider_profile)?;
-                            captured_response_entries.push(json!({
-                                "stage": "reduce",
-                                "content_type": "serialized_fragments",
-                                "level": reduce_level_count,
-                                "work_unit_id": unit.work_unit_id,
-                                "attempt": attempt,
-                                "provider_id": response.provider_id,
-                                "provider_profile_id": response.provider_profile_id.clone()
-                                    .unwrap_or_else(|| provider_profile.id.clone()),
-                                "model": response.model,
-                                "prompt_version": request.prompt_version,
-                                "estimated_input_tokens": estimated_input_tokens,
-                                "reported_input_tokens": response.usage.and_then(|usage| usage.input_tokens),
-                                "actual_output_tokens": response.usage.and_then(|usage| usage.output_tokens),
-                                "reasoning_tokens": response.usage.and_then(|usage| usage.reasoning_tokens),
-                                "duration_ms": u64::try_from(request_started.elapsed().as_millis())
-                                    .unwrap_or(u64::MAX),
-                                "finish_reason": response.finish_reason,
-                                "requested_budget_tokens": request.max_output_tokens,
-                                "provider": response.provider_id,
-                                "model": response.model,
-                                "tokenizer_version": provider_profile.digest_tokenizer_id(),
-                                "usage": response.usage,
-                                "response_path": path_string(&raw_response_relative),
-                                "response_sha256": response_sha256,
-                                "captured_before_validation": true,
-                            }));
-                            persist_partial_response_index(
-                                vault,
-                                run_directory,
-                                &captured_response_entries,
-                            )
-                        },
-                    ) {
+                    let execution_result = {
+                        let ai_operation_store_cell = std::cell::RefCell::new(&mut ai_operation_store);
+                        execute_digest_reduce_unit_with_output_budget_and_capture(
+                            &packet.session_title,
+                            unit,
+                            &children,
+                            provider_profile,
+                            provider,
+                            DigestReduceExecutionOptions {
+                                attempt,
+                                recorded_at: &recorded_at,
+                                max_output_tokens: output_budget,
+                                detail_level,
+                            },
+                            (
+                                |request| {
+                                    let mut operation_store = ai_operation_store_cell.borrow_mut();
+                                    operation_store
+                                        .persist_intermediate_json(
+                                            &ai_operation.operation_id,
+                                            "request",
+                                            request,
+                                        )
+                                        .map(|_| ())
+                                        .map_err(|error| format!("persistance de la requête Reduce dans l'opération IA : {error}"))
+                                },
+                                |request, response| {
+                                    let raw_response_relative = attempt_directory.join("raw-response.json");
+                                    let response_bytes = serialize_bounded(
+                                        response,
+                                        MAX_REDUCE_ARTIFACT_BYTES,
+                                        "réponse brute Reduce",
+                                    )?;
+                                    let response_sha256 = sha256_hex(&response_bytes);
+                                    vault.write_atomic(&raw_response_relative, &response_bytes).map_err(
+                                        |error| format!("persistance de la réponse brute Reduce : {error}"),
+                                    )?;
+                                    let mut operation_store = ai_operation_store_cell.borrow_mut();
+                                    capture_ai_operation_response(
+                                        &mut operation_store,
+                                        &ai_operation.operation_id,
+                                        response,
+                                        provider.id(),
+                                        &provider_profile.model,
+                                    )?;
+                                    let estimated_input_tokens =
+                                        request_input_upper_bound_tokens(request, provider_profile)?;
+                                    captured_response_entries.push(json!({
+                                        "stage": "reduce",
+                                        "content_type": "serialized_fragments",
+                                        "level": reduce_level_count,
+                                        "work_unit_id": unit.work_unit_id,
+                                        "attempt": attempt,
+                                        "provider_id": response.provider_id,
+                                        "provider_profile_id": response.provider_profile_id.clone()
+                                            .unwrap_or_else(|| provider_profile.id.clone()),
+                                        "model": response.model,
+                                        "prompt_version": request.prompt_version,
+                                        "estimated_input_tokens": estimated_input_tokens,
+                                        "reported_input_tokens": response.usage.and_then(|usage| usage.input_tokens),
+                                        "actual_output_tokens": response.usage.and_then(|usage| usage.output_tokens),
+                                        "reasoning_tokens": response.usage.and_then(|usage| usage.reasoning_tokens),
+                                        "duration_ms": u64::try_from(request_started.elapsed().as_millis())
+                                            .unwrap_or(u64::MAX),
+                                        "finish_reason": response.finish_reason,
+                                        "requested_budget_tokens": request.max_output_tokens,
+                                        "provider": response.provider_id,
+                                        "model": response.model,
+                                        "tokenizer_version": provider_profile.digest_tokenizer_id(),
+                                        "usage": response.usage,
+                                        "response_path": path_string(&raw_response_relative),
+                                        "response_sha256": response_sha256,
+                                        "captured_before_validation": true,
+                                    }));
+                                    persist_partial_response_index(
+                                        vault,
+                                        run_directory,
+                                        &captured_response_entries,
+                                    )
+                                },
+                            ),
+                        )
+                    };
+                    match execution_result {
                         Ok(execution) => {
                             let parsed = serde_json::to_value(&execution.artifact.fragment)
                                 .map_err(|error| {

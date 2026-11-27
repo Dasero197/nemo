@@ -1,5 +1,6 @@
 //! Gestion des questions, versions et génération de brouillons.
 
+use nemo_core::QuestionRepository;
 use super::*;
 
 const QUESTION_SCAN_PAGE_SIZE: usize = 500;
@@ -24,6 +25,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de création d'une question brouillon.
+    #[tracing::instrument(skip_all, fields(operation = "questions.create"))]
     pub fn create_question_draft_use_case(
         &self,
         input: &crate::CreateQuestionDraftInput,
@@ -32,7 +34,126 @@ impl NemoApp {
             .map(ApplicationResult::ok)
     }
 
+    /// Accumule les questions validées issues de plusieurs runs d'une même séance en préservant la provenance.
+    #[tracing::instrument(skip_all, fields(operation = "questions.accumulate"))]
+    pub fn accumulate_questions_from_runs_use_case(
+        &self,
+        input: &crate::AccumulateQuestionsInput,
+    ) -> Result<ApplicationResult<AccumulatedQuestionsOutcome>, AppError> {
+        let session = self.resolve_session(&input.session_reference)?;
+        let mut active_by_id = BTreeMap::new();
+        let mut question_offset = 0_usize;
+        loop {
+            let active_questions = self.store.list_questions_page(
+                Some(session.course_id),
+                Some(QuestionState::Active),
+                question_offset,
+                QUESTION_SCAN_PAGE_SIZE,
+            )?;
+            let page_len = active_questions.len();
+            for question in active_questions {
+                if let Some(version_id) = question.active_version_id {
+                    if let Some(version) = self.store.get_question_version(version_id)? {
+                        active_by_id.insert(question.id.to_string(), (question, version));
+                    }
+                }
+            }
+            if page_len < QUESTION_SCAN_PAGE_SIZE {
+                break;
+            }
+            question_offset = question_offset.checked_add(page_len).ok_or_else(|| {
+                CoreError::Conflict("accumulation des questions trop volumineuse".to_owned())
+            })?;
+        }
+
+        let drafts_dir_rel = PathBuf::from(".nemo/assistance/question-drafts");
+        let drafts_dir_abs = self.vault.resolve_relative(&drafts_dir_rel)?;
+        let mut seen_prompts = HashSet::new();
+        let mut runs_used = Vec::new();
+        let mut questions = Vec::new();
+        let mut deduplicated_count = 0_usize;
+
+        if drafts_dir_abs.is_dir() {
+            let mut entries = fs::read_dir(&drafts_dir_abs)
+                .map_err(|e| CoreError::Persistence(format!("lecture des runs questions : {e}")))?
+                .filter_map(Result::ok)
+                .collect::<Vec<_>>();
+            entries.sort_by_key(|entry| entry.file_name());
+            for entry in entries {
+                let manifest_path = entry.path().join("manifest.json");
+                if !manifest_path.is_file() {
+                    continue;
+                }
+                let bytes = match read_regular_file_limited(&manifest_path, MAX_DIGEST_REVIEW_ARTIFACT_BYTES) {
+                    Ok(bytes) => bytes,
+                    Err(_) => continue,
+                };
+                let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                    continue;
+                };
+                if manifest.get("session_id").and_then(serde_json::Value::as_str)
+                    != Some(session.id.to_string().as_str())
+                {
+                    continue;
+                }
+                let run_id = manifest
+                    .get("digest_run_id")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| manifest.get("generation_id").and_then(serde_json::Value::as_str))
+                    .unwrap_or_default()
+                    .to_owned();
+                if run_id.is_empty() {
+                    continue;
+                }
+                if !input.run_references.is_empty()
+                    && !input.run_references.iter().any(|reference| {
+                        let needle = reference.trim().to_ascii_lowercase();
+                        !needle.is_empty() && run_id.to_ascii_lowercase().starts_with(&needle)
+                    })
+                {
+                    continue;
+                }
+                let Some(created) = manifest.get("questions").and_then(serde_json::Value::as_array) else {
+                    continue;
+                };
+                for item in created {
+                    let Some(qid) = item.get("question_id").and_then(serde_json::Value::as_str) else {
+                        continue;
+                    };
+                    let Some((question, version)) = active_by_id.get(qid) else {
+                        continue;
+                    };
+                    let fingerprint = normalize_question_prompt(&version.payload.prompt);
+                    let is_duplicate = !seen_prompts.insert(fingerprint);
+                    if is_duplicate {
+                        deduplicated_count = deduplicated_count.saturating_add(1);
+                    }
+                    if !runs_used.contains(&run_id) {
+                        runs_used.push(run_id.clone());
+                    }
+                    let preview = version.payload.prompt.chars().take(80).collect::<String>();
+                    questions.push(AccumulatedQuestionEntry {
+                        question_id: question.id.to_string(),
+                        question_type: question.question_type.to_string(),
+                        prompt_preview: preview,
+                        source_run_id: run_id.clone(),
+                        is_duplicate,
+                    });
+                }
+            }
+        }
+
+        Ok(ApplicationResult::ok(AccumulatedQuestionsOutcome {
+            session_id: session.id.to_string(),
+            total_accumulated: questions.len(),
+            deduplicated_count,
+            runs_used,
+            questions,
+        }))
+    }
+
     /// Cas d'usage typé de génération de brouillons avec fournisseur injecté.
+    #[tracing::instrument(skip_all, fields(operation = "questions.generate", run_id = tracing::field::Empty, ai_operation_id = tracing::field::Empty))]
     pub fn generate_question_drafts_for_digest_use_case(
         &self,
         input: &crate::GenerateQuestionDraftsInput,

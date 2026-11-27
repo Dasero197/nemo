@@ -312,6 +312,11 @@
         map_call_count: std::sync::atomic::AtomicUsize,
         fail_map_call: Option<usize>,
         failed_once: std::sync::atomic::AtomicBool,
+        invalid_map_evidence_call: Option<usize>,
+        invalid_map_evidence_once: std::sync::atomic::AtomicBool,
+        reduce_call_count: std::sync::atomic::AtomicUsize,
+        invalid_reduce_evidence_call: Option<usize>,
+        invalid_reduce_evidence_once: std::sync::atomic::AtomicBool,
         map_work_unit_ids: std::sync::Mutex<Vec<String>>,
         map_source_formats: std::sync::Mutex<Vec<String>>,
         reduce_work_unit_ids: std::sync::Mutex<Vec<String>>,
@@ -323,10 +328,25 @@
                 map_call_count: std::sync::atomic::AtomicUsize::new(0),
                 fail_map_call,
                 failed_once: std::sync::atomic::AtomicBool::new(false),
+                invalid_map_evidence_call: None,
+                invalid_map_evidence_once: std::sync::atomic::AtomicBool::new(false),
+                reduce_call_count: std::sync::atomic::AtomicUsize::new(0),
+                invalid_reduce_evidence_call: None,
+                invalid_reduce_evidence_once: std::sync::atomic::AtomicBool::new(false),
                 map_work_unit_ids: std::sync::Mutex::new(Vec::new()),
                 map_source_formats: std::sync::Mutex::new(Vec::new()),
                 reduce_work_unit_ids: std::sync::Mutex::new(Vec::new()),
             }
+        }
+
+        fn with_invalid_map_evidence_call(mut self, call: usize) -> Self {
+            self.invalid_map_evidence_call = Some(call);
+            self
+        }
+
+        fn with_invalid_reduce_evidence_call(mut self, call: usize) -> Self {
+            self.invalid_reduce_evidence_call = Some(call);
+            self
         }
 
         fn response(&self, request: &StructuredRequest, output: String) -> StructuredResponse {
@@ -369,6 +389,7 @@
                 serde_json::from_str(&request.user_prompt).map_err(|error| {
                     LlmError::InvalidRequest(format!("prompt de test invalide : {error}"))
                 })?;
+            let mut corrupt_evidence = false;
             let output = match request.prompt_version.as_str() {
                 "digest-map-fragment-v2" => {
                     let work_unit = &payload["work_unit"];
@@ -444,6 +465,11 @@
                             "échec Map injecté par le test".to_owned(),
                         ));
                     }
+                    if self.invalid_map_evidence_call == Some(call_number)
+                        && !self.invalid_map_evidence_once.swap(true, std::sync::atomic::Ordering::SeqCst)
+                    {
+                        corrupt_evidence = true;
+                    }
                     serde_json::json!({
                         "schema_version": 1,
                         "fragment_id": work_unit["expected_fragment_id"],
@@ -478,6 +504,15 @@
                             LlmError::Provider("journal Reduce de test empoisonné".to_owned())
                         })?
                         .push(work_unit_id.to_owned());
+                    let call_number = self
+                        .reduce_call_count
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                        + 1;
+                    if self.invalid_reduce_evidence_call == Some(call_number)
+                        && !self.invalid_reduce_evidence_once.swap(true, std::sync::atomic::Ordering::SeqCst)
+                    {
+                        corrupt_evidence = true;
+                    }
                     let fragments = payload["fragments"].as_array().ok_or_else(|| {
                         LlmError::InvalidRequest(
                             "fragments Reduce absents du prompt de test".to_owned(),
@@ -508,6 +543,25 @@
                         "version de prompt inattendue dans le test : {other}"
                     )));
                 }
+            };
+            let output = if corrupt_evidence {
+                let mut value: serde_json::Value = serde_json::from_str(&output).map_err(|error| {
+                    LlmError::InvalidResponse(format!("JSON de test à corrompre invalide : {error}"))
+                })?;
+                let evidence = value["items"][0]["evidence"]
+                    .as_array_mut()
+                    .and_then(|items| items.first_mut())
+                    .ok_or_else(|| LlmError::InvalidResponse(
+                        "preuve de test absente pour corruption".to_owned(),
+                    ))?;
+                evidence["chunk_id"] = serde_json::Value::String(
+                    "missing-chunk-for-local-revalidation".to_owned(),
+                );
+                serde_json::to_string(&value).map_err(|error| {
+                    LlmError::InvalidResponse(format!("sérialisation du JSON de test : {error}"))
+                })?
+            } else {
+                output
             };
             Ok(self.response(request, output))
         }
@@ -599,6 +653,28 @@
         assert!(candidate.map_unit_count > 1);
         assert_eq!(candidate.map_succeeded_count, candidate.map_unit_count);
         assert_eq!(candidate.attempt_count, 1);
+        let failed_reduce_operation = app
+            .list_ai_operations()?
+            .into_iter()
+            .find(|operation| {
+                operation.run_id.as_deref() == Some(candidate.run_id.as_str())
+                    && operation.operation_type.starts_with("digest_reduce:")
+                    && operation.state == crate::AiOperationState::Failed
+            })
+            .ok_or_else(|| std::io::Error::other("opération Reduce échouée absente"))?;
+        let failed_attempt = failed_reduce_operation
+            .attempts
+            .first()
+            .ok_or_else(|| std::io::Error::other("tentative Reduce échouée absente"))?;
+        assert!(failed_attempt.raw_response_path.is_none());
+        assert_eq!(failed_attempt.intermediate_paths.len(), 1);
+        let failed_reduce_inspection =
+            app.inspect_ai_operation(&failed_reduce_operation.operation_id)?;
+        assert_eq!(failed_reduce_inspection.intermediate_results.len(), 1);
+        assert_eq!(
+            failed_reduce_inspection.intermediate_results[0].value["prompt_version"],
+            "digest-reduce-fragment-v2"
+        );
         assert_eq!(candidate.max_attempts, 3);
         let original_run_id = candidate.run_id.clone();
         let original_run_reference = candidate.run_reference.clone();
@@ -1288,6 +1364,214 @@
     }
 
     #[test]
+    fn digest_map_operation_can_be_revalidated_locally_and_reused_on_resume()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Digest revalidation locale Map", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let source_path = directory.path().join("support-local-map-revalidation.txt");
+        let source_text = "Une phrase pédagogique décrit un principe, son fonctionnement et son application. "
+            .repeat(2_400);
+        std::fs::write(&source_path, &source_text)?;
+        app.ingest_add(
+            &source_path,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            Some(&session.id.short_ref()),
+        )?;
+        let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+        let provider = PipelineCoverageDigestProvider::new(None).with_invalid_map_evidence_call(2);
+        let mut profile = ProviderProfile::new(
+            "test-digest-local-map-revalidation".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens.get_or_insert(32_768);
+        profile.max_supported_output_tokens = Some(4_096);
+        profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+
+        assert!(app
+            .run_digest(&session.id.short_ref(), Some(&packet.packet_id), &profile, &provider)
+            .is_err());
+        let candidates = app.list_resumable_digest_runs(10)?;
+        assert_eq!(candidates.len(), 1);
+        let candidate = &candidates[0];
+        assert!(candidate.can_resume, "{:?}", candidate.unavailable_reason);
+        assert_eq!(candidate.map_succeeded_count, 1);
+
+        let operation = app
+            .list_ai_operations()?
+            .into_iter()
+            .find(|operation| {
+                operation.run_id.as_deref() == Some(candidate.run_id.as_str())
+                    && operation.operation_type == "digest_map:map-000002"
+            })
+            .ok_or_else(|| std::io::Error::other("opération Map invalide absente"))?;
+        assert_eq!(operation.state, crate::AiOperationState::ValidationFailed);
+        let inspection = app.inspect_ai_operation(&operation.operation_id)?;
+        assert!(inspection.raw_response.is_some());
+        let request_artifact = inspection
+            .intermediate_results
+            .iter()
+            .find(|artifact| artifact.attempt == 1 && artifact.path.ends_with("/request.json"))
+            .ok_or_else(|| std::io::Error::other("requête Map persistée absente"))?;
+        let request: StructuredRequest = serde_json::from_value(request_artifact.value.clone())?;
+        let prompt: serde_json::Value = serde_json::from_str(&request.user_prompt)?;
+        let source_chunk = prompt["input_chunks"]
+            .as_array()
+            .and_then(|chunks| chunks.first())
+            .ok_or_else(|| std::io::Error::other("chunk source de la requête Map absent"))?;
+        let source_segment = source_chunk["segments"]
+            .as_array()
+            .and_then(|segments| {
+                segments.iter().find(|segment| segment["overlap"].as_bool() == Some(false))
+            })
+            .ok_or_else(|| std::io::Error::other("segment source de la requête Map absent"))?;
+        let chunk_id = source_chunk["chunk_id"]
+            .as_str()
+            .ok_or_else(|| std::io::Error::other("identifiant de chunk Map absent"))?;
+        let excerpt = source_segment["text"]
+            .as_str()
+            .ok_or_else(|| std::io::Error::other("extrait source Map absent"))?
+            .chars()
+            .take(48)
+            .collect::<String>();
+        let raw_output = inspection
+            .raw_response
+            .as_ref()
+            .and_then(|response| response["output_text"].as_str())
+            .ok_or_else(|| std::io::Error::other("sortie brute Map absente"))?;
+        let mut correction: serde_json::Value = serde_json::from_str(raw_output)?;
+        correction["items"][0]["evidence"][0]["chunk_id"] =
+            serde_json::Value::String(chunk_id.to_owned());
+        correction["items"][0]["evidence"][0]["quote_or_excerpt"] =
+            serde_json::Value::String(excerpt);
+        app.correct_ai_operation(&operation.operation_id, &correction)?;
+
+        let revalidated = app.retry_ai_operation_locally(&operation.operation_id)?;
+        assert_eq!(revalidated.record.state, crate::AiOperationState::Completed);
+        assert!(revalidated.validated_result.is_some());
+        let resumable = app.list_resumable_digest_runs(10)?;
+        assert_eq!(resumable.len(), 1);
+        assert!(resumable[0].can_resume, "{:?}", resumable[0].unavailable_reason);
+        assert_eq!(resumable[0].map_succeeded_count, 2);
+
+        let recovery_provider = PipelineCoverageDigestProvider::new(None);
+        let resumed = app.resume_digest_run(&resumable[0].run_reference, &profile, &recovery_provider)?;
+        assert_eq!(resumed.review_state, "needs_review");
+        assert!(!recovery_provider
+            .map_work_unit_ids
+            .lock()
+            .map_err(|_| "journal Map local de reprise empoisonné")?
+            .iter()
+            .any(|work_unit_id| work_unit_id == "map-000002"));
+        Ok(())
+    }
+
+    #[test]
+    fn digest_reduce_operation_can_be_revalidated_locally_and_reused_on_resume()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Digest revalidation locale Reduce", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let source_path = directory.path().join("support-local-reduce-revalidation.txt");
+        let source_text = "Une phrase pédagogique décrit un principe, son fonctionnement et son application. "
+            .repeat(2_400);
+        std::fs::write(&source_path, &source_text)?;
+        app.ingest_add(
+            &source_path,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            Some(&session.id.short_ref()),
+        )?;
+        let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+        let provider = PipelineCoverageDigestProvider::new(None).with_invalid_reduce_evidence_call(1);
+        let mut profile = ProviderProfile::new(
+            "test-digest-local-reduce-revalidation".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens.get_or_insert(32_768);
+        profile.max_supported_output_tokens = Some(4_096);
+        profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+
+        assert!(app
+            .run_digest(&session.id.short_ref(), Some(&packet.packet_id), &profile, &provider)
+            .is_err());
+        let candidates = app.list_resumable_digest_runs(10)?;
+        assert_eq!(candidates.len(), 1);
+        let candidate = &candidates[0];
+        assert!(candidate.can_resume, "{:?}", candidate.unavailable_reason);
+        assert_eq!(candidate.map_succeeded_count, candidate.map_unit_count);
+
+        let operation = app
+            .list_ai_operations()?
+            .into_iter()
+            .find(|operation| {
+                operation.run_id.as_deref() == Some(candidate.run_id.as_str())
+                    && operation.operation_type.starts_with("digest_reduce:")
+                    && operation.state == crate::AiOperationState::ValidationFailed
+            })
+            .ok_or_else(|| std::io::Error::other("opération Reduce invalide absente"))?;
+        let failed_work_unit_id = operation
+            .operation_type
+            .rsplit(':')
+            .next()
+            .ok_or_else(|| std::io::Error::other("identifiant d'unité Reduce absent"))?
+            .to_owned();
+        let inspection = app.inspect_ai_operation(&operation.operation_id)?;
+        assert!(inspection.raw_response.is_some());
+        let request_artifact = inspection
+            .intermediate_results
+            .iter()
+            .find(|artifact| artifact.attempt == 1 && artifact.path.ends_with("/request.json"))
+            .ok_or_else(|| std::io::Error::other("requête Reduce persistée absente"))?;
+        let request: StructuredRequest = serde_json::from_value(request_artifact.value.clone())?;
+        let prompt: serde_json::Value = serde_json::from_str(&request.user_prompt)?;
+        let correct_evidence = prompt["fragments"]
+            .as_array()
+            .and_then(|fragments| fragments.first())
+            .and_then(|fragment| fragment["items"].as_array())
+            .and_then(|items| items.first())
+            .and_then(|item| item["evidence"].as_array())
+            .and_then(|evidence| evidence.first())
+            .cloned()
+            .ok_or_else(|| std::io::Error::other("preuve source Reduce absente"))?;
+        let raw_output = inspection
+            .raw_response
+            .as_ref()
+            .and_then(|response| response["output_text"].as_str())
+            .ok_or_else(|| std::io::Error::other("sortie brute Reduce absente"))?;
+        let mut correction: serde_json::Value = serde_json::from_str(raw_output)?;
+        correction["items"][0]["evidence"][0] = correct_evidence;
+        app.correct_ai_operation(&operation.operation_id, &correction)?;
+
+        let revalidated = app.retry_ai_operation_locally(&operation.operation_id)?;
+        assert_eq!(revalidated.record.state, crate::AiOperationState::Completed);
+        assert!(revalidated.validated_result.is_some());
+        let resumable = app.list_resumable_digest_runs(10)?;
+        assert_eq!(resumable.len(), 1);
+        assert!(resumable[0].can_resume, "{:?}", resumable[0].unavailable_reason);
+
+        let recovery_provider = PipelineCoverageDigestProvider::new(None);
+        let resumed = app.resume_digest_run(&resumable[0].run_reference, &profile, &recovery_provider)?;
+        assert_eq!(resumed.review_state, "needs_review");
+        assert!(!recovery_provider
+            .reduce_work_unit_ids
+            .lock()
+            .map_err(|_| "journal Reduce local de reprise empoisonné")?
+            .iter()
+            .any(|work_unit_id| work_unit_id == &failed_work_unit_id));
+        Ok(())
+    }
+
+    #[test]
     fn digest_run_selects_map_reduce_from_the_active_provider_budget_even_with_large_context()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -1380,6 +1664,34 @@
         assert_eq!(outcome.review_state, "needs_review");
         assert!(outcome.item_count > 0);
 
+        let run_operations = app
+            .list_ai_operations()?
+            .into_iter()
+            .filter(|operation| operation.run_id.as_deref() == Some(outcome.run_id.as_str()))
+            .collect::<Vec<_>>();
+        let map_operations = run_operations
+            .iter()
+            .filter(|operation| operation.operation_type.starts_with("digest_map:"))
+            .collect::<Vec<_>>();
+        let reduce_operations = run_operations
+            .iter()
+            .filter(|operation| operation.operation_type.starts_with("digest_reduce:"))
+            .collect::<Vec<_>>();
+        assert!(!map_operations.is_empty(), "les opérations Map doivent être liées au run");
+        assert!(!reduce_operations.is_empty(), "les opérations Reduce doivent être liées au run");
+        for operation in map_operations.iter().chain(reduce_operations.iter()) {
+            assert!(operation.attempts.iter().all(|attempt| {
+                attempt.intermediate_paths.len() == 1
+                    && attempt.intermediate_paths[0].ends_with("/request.json")
+            }));
+            let inspection = app.inspect_ai_operation(&operation.operation_id)?;
+            assert_eq!(inspection.intermediate_results.len(), operation.attempts.len());
+            assert!(inspection.intermediate_results.iter().all(|artifact| {
+                artifact.value.get("prompt_version").and_then(serde_json::Value::as_str).is_some()
+                    && artifact.value.get("user_prompt").and_then(serde_json::Value::as_str).is_some()
+            }));
+        }
+
         let manifest_absolute = app.vault().resolve_relative(&outcome.manifest_path)?;
         let manifest: serde_json::Value =
             serde_json::from_slice(&std::fs::read(manifest_absolute)?)?;
@@ -1470,6 +1782,15 @@
             Some(&course.id.short_ref()),
             Some(&session.id.short_ref()),
         )?;
+        let second_source_path = directory.path().join("validation.txt");
+        let second_excerpt = "La validation mesure la généralisation du modèle.";
+        std::fs::write(&second_source_path, second_excerpt)?;
+        let second_material = app.ingest_add(
+            &second_source_path,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            Some(&session.id.short_ref()),
+        )?;
         let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
         let output = serde_json::json!({
             "schema_version": 2,
@@ -1490,6 +1811,25 @@
                 "importance": "essential",
                 "presentation": {
                     "compact": "Définition condensée de la régression linéaire.",
+                    "detailed": null
+                }
+            }, {
+                "id": "summary-validation",
+                "kind": "summary",
+                "content": "La validation mesure la généralisation du modèle.",
+                "review_state": "needs_review",
+                "topic_ids": [],
+                "evidence": [{
+                    "resource_id": second_material.material.id.to_string(),
+                    "session_id": session.id.to_string(),
+                    "quote_or_excerpt": second_excerpt
+                }],
+                "latex": null,
+                "explanation": null,
+                "purposes": ["understand", "revise"],
+                "importance": "essential",
+                "presentation": {
+                    "compact": "La validation estime la généralisation.",
                     "detailed": null
                 }
             }]
@@ -1522,7 +1862,7 @@
         assert!(progress_events.iter().any(|event| event.message == "Génération One-Shot"));
         assert!(progress_events.iter().any(|event| event.message.contains("Validation des éléments")));
         assert_eq!(first.review_state, "needs_review");
-        assert_eq!(first.item_count, 1);
+        assert_eq!(first.item_count, 2);
         let ai_operations = app
             .list_ai_operations()?
             .into_iter()
@@ -1600,7 +1940,7 @@
         );
 
         let review = app.load_digest_review(&first.run_reference)?;
-        assert_eq!(review.items.len(), 1);
+        assert_eq!(review.items.len(), 2);
         assert_eq!(
             review.items[0].item.purposes,
             vec![nemo_llm::DigestPurpose::Understand, nemo_llm::DigestPurpose::Revise,]
@@ -1616,19 +1956,126 @@
             super::DigestReviewDecision::Approve,
             None,
         )?;
-        let export_document = app.build_digest_export_document(
-            &session.id.short_ref(),
-            &nemo_export::SelectionOptions {
-                profile: nemo_export::PdfProfile::Complete,
-                include: None,
-                exclude: None,
-                detail_level: nemo_export::DetailLevel::Standard,
-            },
+        app.review_digest_item(
+            &first.run_reference,
+            "summary-validation",
+            super::DigestReviewDecision::Approve,
+            None,
         )?;
+        let export_options = nemo_export::SelectionOptions {
+            profile: nemo_export::PdfProfile::Complete,
+            include: None,
+            exclude: None,
+            detail_level: nemo_export::DetailLevel::Standard,
+        };
+        let export_document =
+            app.build_digest_export_document(&session.id.short_ref(), &export_options)?;
+        let exported_items = export_document
+            .sections
+            .iter()
+            .flat_map(|section| &section.items)
+            .collect::<Vec<_>>();
+        assert_eq!(exported_items.len(), 2);
+        assert!(exported_items.iter().any(|item| {
+            item.id == "definition-regression"
+                && item.evidence.len() == 1
+                && item.evidence[0].resource_title.as_deref() == Some("support.txt")
+        }));
+        assert!(exported_items.iter().any(|item| {
+            item.id == "summary-validation"
+                && item.evidence.len() == 1
+                && item.evidence[0].resource_title.as_deref() == Some("validation.txt")
+        }));
+
+        let first_resource_refs = vec![material.material.id.short_ref()];
+        let first_resource_document = app.build_digest_export_document_with_resources(
+            &session.id.short_ref(),
+            None,
+            &first_resource_refs,
+            &export_options,
+        )?;
+        let first_resource_items = first_resource_document
+            .sections
+            .iter()
+            .flat_map(|section| &section.items)
+            .collect::<Vec<_>>();
+        assert_eq!(first_resource_items.len(), 1);
+        assert_eq!(first_resource_items[0].id, "definition-regression");
+        assert_eq!(first_resource_items[0].evidence[0].resource_id, material.material.id.to_string());
+
+        let second_resource_refs = vec![second_material.material.id.short_ref()];
+        let second_resource_document = app.build_digest_export_document_with_resources(
+            &session.id.short_ref(),
+            None,
+            &second_resource_refs,
+            &export_options,
+        )?;
+        let second_resource_items = second_resource_document
+            .sections
+            .iter()
+            .flat_map(|section| &section.items)
+            .collect::<Vec<_>>();
+        assert_eq!(second_resource_items.len(), 1);
+        assert_eq!(second_resource_items[0].id, "summary-validation");
         assert_eq!(
-            export_document.sections[0].items[0].evidence[0].resource_title.as_deref(),
-            Some("support.txt")
+            second_resource_items[0].evidence[0].resource_id,
+            second_material.material.id.to_string()
         );
+
+        let first_resource_catalog = app.load_digest_export_catalog_with_resources(
+            &session.id.short_ref(),
+            None,
+            &first_resource_refs,
+        )?;
+        assert_eq!(first_resource_catalog.catalog.approved_item_count, 1);
+        assert_eq!(
+            first_resource_catalog.catalog.count(nemo_export::ElementCategory::Definition),
+            1
+        );
+        let second_resource_catalog = app.load_digest_export_catalog_with_resources(
+            &session.id.short_ref(),
+            None,
+            &second_resource_refs,
+        )?;
+        assert_eq!(second_resource_catalog.catalog.approved_item_count, 1);
+        assert_eq!(
+            second_resource_catalog.catalog.count(nemo_export::ElementCategory::Summary),
+            1
+        );
+
+        let later_source_path = directory.path().join("later-source.txt");
+        std::fs::write(&later_source_path, "Une ressource ajoutée après le run.")?;
+        let later_material = app.ingest_add(
+            &later_source_path,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            Some(&session.id.short_ref()),
+        )?;
+        assert!(app
+            .build_digest_export_document_with_resources(
+                &session.id.short_ref(),
+                None,
+                &[later_material.material.id.short_ref()],
+                &export_options,
+            )
+            .is_err());
+        assert!(app
+            .build_digest_export_document_with_resources(
+                &session.id.short_ref(),
+                None,
+                &[material.material.id.short_ref(), material.material.id.short_ref()],
+                &export_options,
+            )
+            .is_err());
+        let other_session = app.create_session(&course.id.short_ref(), None, None)?;
+        assert!(app
+            .build_digest_export_document_with_resources(
+                &other_session.id.short_ref(),
+                Some(&first.run_reference),
+                &[],
+                &export_options,
+            )
+            .is_err());
 
         let job = app.show_processing_job(&first.job_reference)?;
         assert_eq!(job.job.state, JobState::Succeeded);
@@ -1640,6 +2087,14 @@
         assert_ne!(first.digest_path, second.digest_path);
         let latest_catalog = app.load_digest_export_catalog(&session.id.short_ref())?;
         assert_eq!(latest_catalog.run_reference, second.run_reference);
+
+        let historical_document = app.build_digest_export_document_with_resources(
+            &session.id.short_ref(),
+            Some(&first.run_reference),
+            &first_resource_refs,
+            &export_options,
+        )?;
+        assert_eq!(historical_document.metadata.digest_run_ref, first.run_reference);
         Ok(())
     }
 
@@ -1788,9 +2243,66 @@
         let second_digest_before = std::fs::read(&second_digest_path)?;
         let context_before = app.current_context()?;
         let diff = app.diff_digest_runs(&second_run.run_reference)?;
+        let explicit_diff = app
+            .diff_digest_runs_use_case(&crate::DiffDigestRunsInput {
+                run_reference: second_run.run_reference.clone(),
+                against_run_reference: Some(first_run.run_reference.clone()),
+            })?
+            .data;
+        assert_eq!(explicit_diff, diff);
+        assert!(app
+            .diff_digest_runs_use_case(&crate::DiffDigestRunsInput {
+                run_reference: first_run.run_reference.clone(),
+                against_run_reference: Some(second_run.run_reference.clone()),
+            })
+            .is_err());
         assert_eq!(app.current_context()?, context_before);
         assert_eq!(std::fs::read(&first_digest_path)?, first_digest_before);
         assert_eq!(std::fs::read(&second_digest_path)?, second_digest_before);
+
+        let other_session = app.create_session(&course.id.short_ref(), None, None)?;
+        let other_source_text = "Une ressource indépendante pour une autre séance.";
+        let other_source_path = directory.path().join("independent-session.txt");
+        std::fs::write(&other_source_path, other_source_text)?;
+        let other_source = app.ingest_add(
+            &other_source_path,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            Some(&other_session.id.short_ref()),
+        )?;
+        let other_packet =
+            app.prepare_digest_context(&other_session.id.short_ref(), false, "fra+eng", &[])?;
+        let other_provider = StaticDigestProvider {
+            output: serde_json::json!({
+                "schema_version": 1,
+                "items": [{
+                    "id": "independent-session-item",
+                    "kind": "definition",
+                    "content": "Définition propre à une autre séance.",
+                    "review_state": "needs_review",
+                    "topic_ids": [],
+                    "evidence": [{
+                        "resource_id": other_source.material.id.to_string(),
+                        "session_id": other_session.id.to_string(),
+                        "quote_or_excerpt": other_source_text
+                    }]
+                }]
+            })
+            .to_string(),
+        };
+        let other_run = app.run_digest(
+            &other_session.id.short_ref(),
+            Some(&other_packet.packet_id),
+            &profile,
+            &other_provider,
+        )?;
+        assert!(app
+            .diff_digest_runs_use_case(&crate::DiffDigestRunsInput {
+                run_reference: second_run.run_reference.clone(),
+                against_run_reference: Some(other_run.run_reference),
+            })
+            .is_err());
+
         assert_eq!(diff.previous_run.run_id, first_run.run_id);
         assert_eq!(diff.current_run.run_id, second_run.run_id);
         assert_eq!(
@@ -2099,6 +2611,285 @@
         std::fs::write(&latest_snapshot_path, latest_snapshot_bytes)?;
         std::fs::write(&digest_path, "digest modifié")?;
         assert!(app.load_digest_review(&run.run_reference).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn digest_direct_and_iter_review_paths_produce_equivalent_final_results()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Parité revue directe et itérative", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let excerpt = "La validation croisée évalue la généralisation sur des données inédites.";
+        let source_path = directory.path().join("review-parity.txt");
+        std::fs::write(&source_path, excerpt)?;
+        let material = app.ingest_add(
+            &source_path,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            Some(&session.id.short_ref()),
+        )?;
+        let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+        let evidence = serde_json::json!([{
+            "resource_id": material.material.id.to_string(),
+            "session_id": session.id.to_string(),
+            "quote_or_excerpt": excerpt
+        }]);
+        let make_item = |id: &str, content: &str| {
+            serde_json::json!({
+                "id": id,
+                "kind": "summary",
+                "content": content,
+                "review_state": "needs_review",
+                "topic_ids": [],
+                "evidence": evidence.clone(),
+                "latex": null,
+                "explanation": null
+            })
+        };
+        let provider = StaticDigestProvider {
+            output: serde_json::json!({
+                "schema_version": 1,
+                "items": [
+                    make_item("direct-correction", "Texte initial direct."),
+                    make_item("iter-correction", "Texte initial iter."),
+                    make_item("direct-rejection", "Rejet direct."),
+                    make_item("iter-rejection", "Rejet iter."),
+                    make_item("deferred-item", "Élément reporté.")
+                ]
+            })
+            .to_string(),
+        };
+        let mut profile = ProviderProfile::new(
+            "review-parity-compatible".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "review-parity-model".to_owned(),
+        );
+        profile.max_context_tokens.get_or_insert(32_768);
+        profile.max_supported_output_tokens = Some(4_096);
+        profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+        let run = app.run_digest(
+            &session.id.short_ref(),
+            Some(&packet.packet_id),
+            &profile,
+            &provider,
+        )?;
+
+        // Parcours direct : corriger puis approuver, et rejeter sans motif explicite.
+        app.edit_digest_item_fields(
+            &run.run_reference,
+            "direct-correction",
+            Some("Texte corrigé et validé."),
+            Some(r"x_{t+1}=f(x_t)"),
+            Some("La formulation explicite la transition."),
+        )?;
+        app.review_digest_item(
+            &run.run_reference,
+            "direct-correction",
+            super::DigestReviewDecision::Approve,
+            None,
+        )?;
+        app.review_digest_item(
+            &run.run_reference,
+            "direct-rejection",
+            super::DigestReviewDecision::Reject,
+            None,
+        )?;
+
+        // Parcours itératif : les mêmes décisions sont provisoires jusqu'à confirmation.
+        let iteration = app.start_digest_review_iteration(&run.run_reference)?;
+        assert_eq!(iteration.items.len(), 3);
+        app.choose_review_iteration_item(
+            "iter-correction",
+            "correct",
+            Some(serde_json::json!({
+                "content": "Texte corrigé et validé.",
+                "latex": r"x_{t+1}=f(x_t)",
+                "explanation": "La formulation explicite la transition."
+            })),
+        )?;
+        app.choose_review_iteration_item("iter-rejection", "reject", None)?;
+        app.choose_review_iteration_item("deferred-item", "defer", None)?;
+        let completed = app.confirm_review_iteration()?;
+        assert_eq!(completed.state, ReviewIterationState::Completed);
+
+        let reviewed = app.load_digest_review(&run.run_reference)?;
+        let direct_correction = reviewed
+            .items
+            .iter()
+            .find(|entry| entry.item.id == "direct-correction")
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "élément de revue absent: direct-correction",
+                )
+            })?;
+        let iter_correction = reviewed
+            .items
+            .iter()
+            .find(|entry| entry.item.id == "iter-correction")
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "élément de revue absent: iter-correction",
+                )
+            })?;
+        assert_eq!(direct_correction.review_state, "approved");
+        assert_eq!(iter_correction.review_state, direct_correction.review_state);
+        assert_eq!(iter_correction.item.content, direct_correction.item.content);
+        assert_eq!(iter_correction.item.latex, direct_correction.item.latex);
+        assert_eq!(iter_correction.item.explanation, direct_correction.item.explanation);
+
+        let direct_rejection = reviewed
+            .items
+            .iter()
+            .find(|entry| entry.item.id == "direct-rejection")
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "élément de revue absent: direct-rejection",
+                )
+            })?;
+        let iter_rejection = reviewed
+            .items
+            .iter()
+            .find(|entry| entry.item.id == "iter-rejection")
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "élément de revue absent: iter-rejection",
+                )
+            })?;
+        assert_eq!(direct_rejection.review_state, "rejected");
+        assert_eq!(iter_rejection.review_state, direct_rejection.review_state);
+        assert_eq!(
+            direct_rejection.review_reason,
+            iter_rejection.review_reason,
+            "le rejet direct et le rejet itératif doivent utiliser le même motif implicite"
+        );
+        assert_eq!(
+            direct_rejection.review_reason.as_deref(),
+            Some("rejeté lors de la revue humaine")
+        );
+        let deferred_item = reviewed
+            .items
+            .iter()
+            .find(|entry| entry.item.id == "deferred-item")
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "élément de revue absent: deferred-item",
+                )
+            })?;
+        assert_eq!(deferred_item.review_state, "needs_review");
+        assert_eq!(reviewed.pending_count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn topic_direct_and_iter_acceptance_create_equivalent_canonical_topics()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.label)?;
+        let course = app.create_course("Parité des suggestions de topics", None)?;
+        let session = app.create_session(&course.id.short_ref(), None, None)?;
+        let excerpt = "La régression régularisée limite la complexité du modèle.";
+        let source_path = directory.path().join("topic-review-parity.txt");
+        std::fs::write(&source_path, excerpt)?;
+        let material = app.ingest_add(
+            &source_path,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            Some(&session.id.short_ref()),
+        )?;
+        let provider = StaticDigestProvider {
+            output: serde_json::json!({
+                "schema_version": 1,
+                "suggestions": [
+                    {
+                        "topic_id": null,
+                        "new_topic_label": "Régularisation élastique",
+                        "confidence": 0.91,
+                        "reason": "La source décrit la pénalisation des coefficients.",
+                        "evidence": [{
+                            "resource_id": material.material.id.to_string(),
+                            "session_id": session.id.to_string(),
+                            "quote_or_excerpt": "régression régularisée"
+                        }]
+                    },
+                    {
+                        "topic_id": null,
+                        "new_topic_label": "Complexité du modèle",
+                        "confidence": 0.88,
+                        "reason": "La source relie la régularisation à la complexité.",
+                        "evidence": [{
+                            "resource_id": material.material.id.to_string(),
+                            "session_id": session.id.to_string(),
+                            "quote_or_excerpt": "limite la complexité"
+                        }]
+                    }
+                ]
+            })
+            .to_string(),
+        };
+        let mut profile = ProviderProfile::new(
+            "topic-review-parity-compatible".to_owned(),
+            ProviderKind::OpenAiCompatible,
+            "topic-review-parity-model".to_owned(),
+        );
+        profile.max_context_tokens.get_or_insert(32_768);
+        profile.max_supported_output_tokens = Some(4_096);
+        profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+        let outcome = app.suggest_topics_for_session(
+            &session.id.short_ref(),
+            &profile,
+            &provider,
+        )?;
+        assert_eq!(outcome.suggestions.len(), 2);
+
+        // La commande directe accepte immédiatement la première suggestion.
+        let direct = app.accept_topic_suggestion(&outcome.suggestions[0].id.short_ref())?;
+        assert_eq!(direct.state, TopicSuggestionState::Accepted);
+
+        // `iter` confirme la même action métier pour la seconde suggestion.
+        let iteration = app.start_topic_suggestion_review_iteration(
+            Some(&session.id.short_ref()),
+            None,
+        )?;
+        assert_eq!(iteration.items.len(), 1);
+        app.choose_review_iteration_item(
+            &outcome.suggestions[1].id.short_ref(),
+            "accept",
+            None,
+        )?;
+        let completed = app.confirm_review_iteration()?;
+        assert_eq!(completed.state, ReviewIterationState::Completed);
+
+        let accepted = app.list_topic_suggestions(
+            Some(&course.id.short_ref()),
+            Some(TopicSuggestionState::Accepted),
+        )?;
+        let topics = app.list_topics(Some(&course.id.short_ref()))?;
+        assert_eq!(accepted.len(), 2);
+        assert_eq!(topics.len(), 2);
+        assert!(accepted.iter().all(|suggestion| {
+            suggestion.suggested_topic_id.is_some_and(|topic_id| {
+                topics.iter().any(|topic| topic.id == topic_id)
+            })
+        }));
+        assert!(
+            direct
+                .suggested_topic_id
+                .as_ref()
+                .is_some_and(|topic_id| topics.iter().any(|topic| &topic.id == topic_id)),
+            "le topic accepté directement doit exister dans le catalogue"
+        );
+        assert!(topics.iter().any(|topic| topic.name == "Complexité du modèle"));
         Ok(())
     }
 

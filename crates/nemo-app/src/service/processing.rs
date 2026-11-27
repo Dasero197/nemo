@@ -172,6 +172,19 @@ impl NemoApp {
     /// Réessaie un job échoué/interrompu sans effacer les runs précédents.
     pub fn retry_processing_job(&self, reference: &str) -> Result<ProcessingJob, AppError> {
         let mut job = self.resolve_processing_job(reference)?;
+        let material_source_is_archived = match job.target {
+            ProcessingTarget::Material(material_id) => {
+                self.repository.get_material(material_id)?.is_none()
+            }
+            ProcessingTarget::Session(_) => false,
+        };
+        if material_source_is_archived {
+            return Err(CoreError::Conflict(
+                "impossible de relancer ce job : sa ressource source est archivée ; réimporte le fichier pour la réactiver"
+                    .to_owned(),
+            )
+            .into());
+        }
         let expected_state = job.state;
         job.retry()?;
         self.repository.persist_processing_job(&job, expected_state, None)?;

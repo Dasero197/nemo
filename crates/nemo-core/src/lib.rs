@@ -21,7 +21,10 @@ pub use audio_capture::{
 };
 pub use application::{
     ApplicationFailure, ApplicationResult, CommandSuggestion, InteractionKind, InteractionRequest, OperationAction,
-    OperationEvent, OperationEventKind, OperationEventCallback,
+    OperationEvent, OperationEventBatch, OperationEventJournal, OperationEventJournalError,
+    OperationEventKind, OperationEventCallback, OperationProgressSnapshot,
+    OperationProgressStatus, OperationSnapshotError, DEFAULT_OPERATION_JOURNAL_EVENTS_PER_OPERATION,
+    DEFAULT_OPERATION_JOURNAL_MAX_OPERATIONS,
 };
 pub use error::{CoreError, CoreResult};
 pub use logging::{mask_credential, redact_secrets, CorrelationContext, Redacted};
@@ -36,7 +39,7 @@ pub use presentation::{
     PresentationModel, PresentationPanel, PresentationRenderer, PresentationSection,
     PresentationTable, PresentationTree, PrettyRenderer, TreeNode,
 };
-pub use progress::{ExecutionProgress, ProgressCallback};
+pub use progress::{ExecutionProgress, ExecutionProgressKind, ProgressCallback};
 pub use transcription::{
     TranscriptionEngine, TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
 };

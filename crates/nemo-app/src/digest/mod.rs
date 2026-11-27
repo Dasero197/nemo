@@ -47,6 +47,7 @@ impl DigestDetailLevel {
 pub use map::{DigestMapExecution, build_digest_map_request, execute_digest_map_unit};
 pub(crate) use map::{
     DigestMapExecutionOptions, execute_digest_map_unit_with_output_budget_and_capture,
+    normalize_optional_map_evidence_excerpts, validate_map_fragment_evidence_against_request,
 };
 pub(crate) use orchestration::is_digest_output_truncation;
 pub use orchestration::{
@@ -74,6 +75,7 @@ pub use reduce::{
 };
 pub(crate) use reduce::{
     DigestReduceExecutionOptions, execute_digest_reduce_unit_with_output_budget_and_capture,
+    validate_reduce_request_against_context, validate_reduced_fragment,
 };
 pub use reduce_persistence::DigestReduceLevelStore;
 #[cfg(test)]

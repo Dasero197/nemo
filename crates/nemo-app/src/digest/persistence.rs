@@ -398,6 +398,43 @@ impl DigestPipelineStore {
         Ok(())
     }
 
+    /// Publie comme checkpoint réussi un résultat revalidé localement à partir
+    /// d'une réponse déjà persistée. Le numéro de tentative n'est pas incrémenté
+    /// et le rapport d'échec historique reste conservé sur disque.
+    pub fn record_local_map_success(
+        &mut self,
+        work_unit_id: &str,
+        expected_attempt: u32,
+        execution: &DigestMapExecution,
+        finished_at: &str,
+    ) -> Result<(), String> {
+        let index = self.unit_index(work_unit_id)?;
+        let checkpoint = self.manifest.units[index].clone();
+        if checkpoint.status != DigestMapUnitStatus::Failed {
+            return Err(format!(
+                "l'unité Map `{work_unit_id}` doit être failed avant une revalidation locale"
+            ));
+        }
+        if checkpoint.attempt != expected_attempt {
+            return Err(format!(
+                "la tentative Map `{work_unit_id}` a changé : attendue {expected_attempt}, actuelle {}",
+                checkpoint.attempt
+            ));
+        }
+
+        // Réutilise toutes les validations et l'écriture atomique du chemin
+        // nominal sans publier de transition intermédiaire `running`.
+        let previous_manifest = self.manifest.clone();
+        self.manifest.units[index].status = DigestMapUnitStatus::Running;
+        match self.record_map_success(work_unit_id, execution, finished_at) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.manifest = previous_manifest;
+                Err(error)
+            }
+        }
+    }
+
     /// Enregistre l'échec d'une tentative. Le message est borné et les données
     /// des tentatives précédentes sont conservées.
     pub fn record_map_failure(

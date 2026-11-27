@@ -60,7 +60,7 @@ pub trait ContextRepository: Send + Sync {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MaterialRegistration {
     pub material: Material,
-    /// `true` uniquement si une nouvelle ligne `materials` a été créée.
+    /// `true` si la ressource devient active pour la première fois ou après restauration.
     pub created: bool,
     /// `true` uniquement si le lien vers la séance a été créé pendant cette opération.
     pub session_linked: bool,
@@ -68,6 +68,7 @@ pub struct MaterialRegistration {
 
 /// Port de persistance des ressources et de leurs associations aux séances.
 pub trait MaterialRepository: Send + Sync {
+    /// Recherche aussi les ressources archivées afin qu'un réimport puisse réactiver leur identité.
     fn find_material_by_hash(
         &self,
         course_id: CourseId,
@@ -75,6 +76,12 @@ pub trait MaterialRepository: Send + Sync {
     ) -> CoreResult<Option<Material>>;
     fn get_material(&self, id: MaterialId) -> CoreResult<Option<Material>>;
     fn list_materials(&self, course_id: Option<CourseId>) -> CoreResult<Vec<Material>>;
+    /// Liste les ressources archivées, éventuellement filtrées par cours ou séance.
+    fn list_archived_materials(
+        &self,
+        course_id: Option<CourseId>,
+        session_id: Option<SessionId>,
+    ) -> CoreResult<Vec<Material>>;
     fn list_session_materials(&self, session_id: SessionId) -> CoreResult<Vec<Material>>;
     fn register_material(
         &self,
@@ -91,8 +98,12 @@ pub trait MaterialRepository: Send + Sync {
         material_id: MaterialId,
         session_id: SessionId,
     ) -> CoreResult<()>;
-    /// Supprime définitivement une ressource et ses liens internes démantelables.
-    fn delete_material(&self, material_id: MaterialId) -> CoreResult<bool>;
+    /// Retire une ressource du catalogue actif sans effacer ses preuves ni son historique de runs.
+    fn archive_material(
+        &self,
+        material_id: MaterialId,
+        archived_at: &chrono::DateTime<chrono::Utc>,
+    ) -> CoreResult<bool>;
 }
 
 /// Résultat de recherche plein texte dans le vault.

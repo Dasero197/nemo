@@ -104,6 +104,39 @@ use super::*;
     }
 
     #[test]
+    fn discovery_resolves_nested_command_paths_with_multiple_separators() {
+        let dotted = super::discover_cli_tree(Some("digest.runs.list"));
+        assert_eq!(dotted["name"], "list");
+        assert!(dotted["error"].is_null());
+
+        let spaced = super::discover_cli_tree(Some("nemo digest runs list"));
+        assert_eq!(spaced["name"], "list");
+        assert!(spaced["error"].is_null());
+
+        let invalid = super::discover_cli_tree(Some("digest.runs.inconnue"));
+        assert!(invalid["error"].as_str().is_some());
+        assert!(invalid["available_subcommands"].as_array().is_some_and(|items| {
+            items.iter().any(|item| item.as_str() == Some("list"))
+        }));
+    }
+
+    #[test]
+    fn discover_command_accepts_a_nested_command_path() -> Result<(), Box<dyn std::error::Error>> {
+        let parsed = Cli::try_parse_from([
+            "nemo",
+            "discover",
+            "--command",
+            "digest.runs.list",
+        ])?;
+        assert!(matches!(
+            parsed.command,
+            super::Command::Discover(args)
+                if args.command.as_deref() == Some("digest.runs.list")
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn unknown_discovery_command_is_a_warning_presentation() -> Result<()> {
         let discovery = super::discover_cli_tree(Some("commande-inconnue"));
         let model = super::discovery_presentation_model(&discovery);
@@ -113,6 +146,7 @@ use super::*;
         )?;
         assert!(rendered.contains("Commande inconnue"));
         assert!(rendered.contains("commande inconnue"));
+        assert!(rendered.contains("Sous-commandes disponibles"));
         Ok(())
     }
 
@@ -593,6 +627,81 @@ use super::*;
     }
 
     #[test]
+    fn setup_prevalidates_provider_configuration_before_creating_vault_or_defaults()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+
+        let invalid_kind_vault = directory.path().join("invalid-kind-vault");
+        let invalid_kind_config = directory.path().join("invalid-kind-config");
+        let mut invalid_kind = empty_setup_args();
+        invalid_kind.provider = Some("unknown-provider".to_owned());
+        invalid_kind.model = Some("model-x".to_owned());
+        assert!(super::run_setup_with_config_directory(
+            invalid_kind,
+            true,
+            false,
+            Some(invalid_kind_vault.clone()),
+            &invalid_kind_config,
+        )
+        .is_err());
+        assert!(!invalid_kind_vault.exists());
+        assert!(!invalid_kind_config.exists());
+
+        let invalid_profile_vault = directory.path().join("invalid-profile-vault");
+        let invalid_profile_config = directory.path().join("invalid-profile-config");
+        let mut invalid_profile = empty_setup_args();
+        invalid_profile.provider = Some("openai".to_owned());
+        invalid_profile.model = Some("model-x".to_owned());
+        invalid_profile.provider_id = Some("invalid id".to_owned());
+        assert!(super::run_setup_with_config_directory(
+            invalid_profile,
+            true,
+            false,
+            Some(invalid_profile_vault.clone()),
+            &invalid_profile_config,
+        )
+        .is_err());
+        assert!(!invalid_profile_vault.exists());
+        assert!(!invalid_profile_config.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn setup_validates_existing_provider_registry_before_creating_vault()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault_path = directory.path().join("vault");
+        let config_directory = directory.path().join("config");
+        std::fs::create_dir_all(&config_directory)?;
+        std::fs::write(config_directory.join("providers.toml"), "providers = [not-valid\n")?;
+
+        assert!(super::run_setup_with_config_directory(
+            empty_setup_args(),
+            true,
+            false,
+            Some(vault_path.clone()),
+            &config_directory,
+        )
+        .is_err());
+        assert!(!vault_path.exists());
+
+        let defaults_vault = directory.path().join("defaults-vault");
+        let defaults_config = directory.path().join("defaults-config");
+        std::fs::create_dir_all(&defaults_config)?;
+        std::fs::write(defaults_config.join("defaults.toml"), "values = [not-valid\n")?;
+        assert!(super::run_setup_with_config_directory(
+            empty_setup_args(),
+            true,
+            false,
+            Some(defaults_vault.clone()),
+            &defaults_config,
+        )
+        .is_err());
+        assert!(!defaults_vault.exists());
+        Ok(())
+    }
+
+    #[test]
     fn setup_timezone_validation_accepts_iana_and_rejects_unknown_values() {
         assert!(super::validate_setup_timezone("Africa/Porto-Novo").is_ok());
         assert!(super::validate_setup_timezone("UTC").is_ok());
@@ -737,6 +846,10 @@ use super::*;
             "course-ref",
             "--topic",
             "regularisation",
+            "--resource",
+            "support.txt",
+            "--resource",
+            "notes.pdf",
             "--mode",
             "deterministic",
             "--count",
@@ -754,6 +867,7 @@ use super::*;
         assert!(args.action.is_none());
         assert_eq!(args.course.as_deref(), Some("course-ref"));
         assert_eq!(args.topics, vec!["regularisation"]);
+        assert_eq!(args.resources, vec!["support.txt", "notes.pdf"]);
         assert_eq!(args.mode, super::QuizMode::Deterministic);
         assert_eq!(args.count, Some(2));
         assert_eq!(args.repeat_after_days, Some(7));
@@ -802,14 +916,24 @@ use super::*;
             })
         ));
 
-        let web = Cli::try_parse_from(["nemo", "quiz", "web", "--lan", "--ttl", "45"])?;
+        let web = Cli::try_parse_from([
+            "nemo",
+            "quiz",
+            "web",
+            "--lan",
+            "--ttl",
+            "45",
+            "--resource",
+            "support.txt",
+        ])?;
+        let super::Command::Quiz(web_args) = web.command else {
+            return Err("commande quiz web attendue".into());
+        };
         assert!(matches!(
-            web.command,
-            super::Command::Quiz(super::QuizArgs {
-                action: Some(super::QuizCommand::Web { lan: true, ttl: 45 }),
-                ..
-            })
+            web_args.action,
+            Some(super::QuizCommand::Web { lan: true, ttl: 45 })
         ));
+        assert_eq!(web_args.resources, vec!["support.txt"]);
 
         let stats = Cli::try_parse_from([
             "nemo",
@@ -1425,6 +1549,55 @@ use super::*;
                 })
             }
         ));
+        let bounded_record = Cli::try_parse_from([
+            "nemo",
+            "--json",
+            "ingest",
+            "record",
+            "--duration",
+            "90",
+            "--source",
+            "professor_lecture",
+            "--session",
+            "01a1b163fd385b85",
+        ])?;
+        assert!(matches!(
+            bounded_record.command,
+            super::Command::Ingest {
+                command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
+                    args: super::IngestRecordArgs { duration_seconds: Some(90), .. },
+                    ..
+                })
+            }
+        ));
+        let bounded_record_legacy_alias = Cli::try_parse_from([
+            "nemo",
+            "ingest",
+            "record",
+            "--duration-seconds",
+            "90",
+            "--source",
+            "professor_lecture",
+            "--session",
+            "01a1b163fd385b85",
+        ])?;
+        assert!(matches!(
+            bounded_record_legacy_alias.command,
+            super::Command::Ingest {
+                command: super::IngestCommand::Record(super::IngestRecordCommandArgs {
+                    args: super::IngestRecordArgs { duration_seconds: Some(90), .. },
+                    ..
+                })
+            }
+        ));
+        assert!(Cli::try_parse_from([
+            "nemo", "ingest", "record", "--duration", "0", "--source", "exercise"
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from([
+            "nemo", "ingest", "record", "--duration", "86401", "--source", "exercise"
+        ])
+        .is_err());
         let record_without_source =
             Cli::try_parse_from(["nemo", "ingest", "record", "--session", "01a1b163fd385b85"])?;
         assert!(matches!(
@@ -1491,6 +1664,25 @@ use super::*;
         assert!(matches!(discard.command, super::Command::Ingest {
             command: super::IngestCommand::Discard { capture_id }
         } if capture_id == "01a1b163fd385b85"));
+        let archived_list = Cli::try_parse_from([
+            "nemo",
+            "doc",
+            "list",
+            "--archived",
+            "--session",
+            "session-1",
+        ])?;
+        assert!(matches!(
+            archived_list.command,
+            super::Command::Doc {
+                command: super::DocCommand::List(super::DocListArgs {
+                    archived: true,
+                    session: Some(session),
+                    ..
+                })
+            } if session == "session-1"
+        ));
+        assert!(Cli::try_parse_from(["nemo", "doc", "list", "--archived", "--all"]).is_err());
         let remove = Cli::try_parse_from(["nemo", "--yes", "doc", "remove", "01a1b163fd385b85"])?;
         assert!(remove.yes);
         assert!(matches!(remove.command, super::Command::Doc {
@@ -1510,6 +1702,61 @@ use super::*;
             Ok(source) if source == "lab_report"
         ));
         assert!(super::validate_ingest_source("audio_recording").is_err());
+    }
+
+    #[test]
+    fn ingest_record_requires_a_bounded_duration_for_non_interactive_modes() -> Result<()> {
+        let duration = super::validate_ingest_record_mode(
+            Some(90),
+            true,
+            true,
+            true,
+            false,
+        )?;
+        assert_eq!(duration, Some(std::time::Duration::from_secs(90)));
+
+        assert!(super::validate_ingest_record_mode(
+            Some(90), false, true, true, false,
+        )
+        .is_err());
+        assert!(super::validate_ingest_record_mode(
+            Some(0), true, true, true, false,
+        )
+        .is_err());
+        assert!(super::validate_ingest_record_mode(
+            None, true, true, false, false,
+        )
+        .is_err());
+        assert!(super::validate_ingest_record_mode(
+            None, true, false, true, true,
+        )
+        .is_err());
+        assert_eq!(
+            super::validate_ingest_record_mode(None, true, false, false, true)?,
+            None,
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_capture_progress_is_monotonic_and_reaches_completion() {
+        let duration = std::time::Duration::from_secs(100);
+        assert_eq!(
+            super::bounded_capture_percent(std::time::Duration::ZERO, duration),
+            0,
+        );
+        assert_eq!(
+            super::bounded_capture_percent(std::time::Duration::from_secs(50), duration),
+            50,
+        );
+        assert_eq!(
+            super::bounded_capture_percent(std::time::Duration::from_secs(100), duration),
+            100,
+        );
+        assert_eq!(
+            super::bounded_capture_percent(std::time::Duration::ZERO, std::time::Duration::ZERO),
+            100,
+        );
     }
 
     #[test]
@@ -1632,8 +1879,14 @@ use super::*;
             "pdf",
             "--profile",
             "exam",
+            "--run",
+            "digest-run-ref",
             "--include",
             "definition,formula",
+            "--resource",
+            "support.txt",
+            "--resource",
+            "notes.pdf",
             "--detail-level",
             "compact",
         ])?;
@@ -1641,10 +1894,12 @@ use super::*;
             return Err("commande build attendue".into());
         };
         assert_eq!(args.session.as_deref(), Some("session-ref"));
+        assert_eq!(args.run.as_deref(), Some("digest-run-ref"));
         assert!(matches!(args.format, super::PdfBuildFormat::Pdf));
         assert!(matches!(args.profile, super::PdfBuildProfile::Exam));
         assert_eq!(args.include.as_deref(), Some("definition,formula"));
         assert_eq!(args.exclude, None);
+        assert_eq!(args.resources, vec!["support.txt", "notes.pdf"]);
         assert!(matches!(args.detail_level, super::PdfBuildDetailLevel::Compact));
         assert!(!args.open);
         assert!(command.is_none());
@@ -1670,8 +1925,12 @@ use super::*;
             "list-elements",
             "--profile",
             "exam",
+            "--run",
+            "digest-run-ref",
             "--include",
             "definition,formula",
+            "--resource",
+            "support.txt",
             "--detail-level",
             "compact",
         ])?;
@@ -1680,12 +1939,16 @@ use super::*;
             super::Command::Build {
                 command: Some(super::PdfBuildCommand::ListElements {
                     profile: Some(super::PdfBuildProfile::Exam),
+                    run: Some(run),
                     include: Some(include),
+                    resources,
                     detail_level: Some(super::PdfBuildDetailLevel::Compact),
                     ..
                 }),
                 ..
             } if include == "definition,formula"
+                && run == "digest-run-ref"
+                && resources == vec!["support.txt"]
         ));
         let builds =
             Cli::try_parse_from(["nemo", "build", "list-builds", "--course", "course-ref"])?;
@@ -2016,13 +2279,34 @@ use super::*;
     }
 
     #[test]
-    fn runs_diff_parses_single_run_reference() -> Result<(), Box<dyn std::error::Error>> {
-        let parsed = Cli::try_parse_from(["nemo", "runs", "diff", "run-ref"])?;
+    fn runs_diff_parses_automatic_and_explicit_base_references()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let automatic = Cli::try_parse_from(["nemo", "runs", "diff", "run-ref"])?;
         assert!(matches!(
-            parsed.command,
+            automatic.command,
             super::Command::Runs {
-                command: super::RunsCommand::Diff { reference }
+                command: super::RunsCommand::Diff { reference, against: None }
             } if reference == "run-ref"
+        ));
+
+        let explicit = Cli::try_parse_from([
+            "nemo", "runs", "diff", "target-run", "--against", "base-run",
+        ])?;
+        assert!(matches!(
+            explicit.command,
+            super::Command::Runs {
+                command: super::RunsCommand::Diff { reference, against: Some(against) }
+            } if reference == "target-run" && against == "base-run"
+        ));
+
+        let previous_alias = Cli::try_parse_from([
+            "nemo", "runs", "diff", "target-run", "--previous", "base-run",
+        ])?;
+        assert!(matches!(
+            previous_alias.command,
+            super::Command::Runs {
+                command: super::RunsCommand::Diff { reference, against: Some(against) }
+            } if reference == "target-run" && against == "base-run"
         ));
         Ok(())
     }

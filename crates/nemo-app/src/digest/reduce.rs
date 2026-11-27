@@ -103,7 +103,10 @@ pub struct DigestReducePlan {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DigestReduceExecution {
     pub request: StructuredRequest,
+    /// Réponse brute du fournisseur, conservée sans modification pour l'audit.
     pub response: StructuredResponse,
+    /// Sortie JSON retenue après éventuelle correction humaine locale.
+    pub normalized_output: String,
     pub artifact: DigestFragmentArtifact,
 }
 
@@ -130,6 +133,66 @@ struct ReducePromptFragment<'a> {
     work_unit_id: &'a str,
     input_chunk_ids: &'a [String],
     items: &'a [nemo_llm::DigestFragmentItem],
+}
+
+/// Vérifie qu'une requête Reduce persistée correspond exactement au plan et
+/// aux fragments enfants immuables utilisés pour sa revalidation locale.
+pub(crate) fn validate_reduce_request_against_context(
+    request: &StructuredRequest,
+    session_title: &str,
+    unit: &DigestReduceWorkUnit,
+    children: &[DigestFragmentArtifact],
+) -> Result<(), LlmError> {
+    request.validate()?;
+    let expected_response_schema = nemo_llm::digest_fragment_schema()?;
+    if request.prompt_version != DIGEST_REDUCE_PROMPT_VERSION
+        || request.system_prompt != include_str!("../../../../prompts/digest-reduce-fragment-v2.md")
+        || request.response_schema != expected_response_schema
+    {
+        return Err(LlmError::InvalidRequest(
+            "version ou instructions système de la requête Reduce non prise en charge".to_owned(),
+        ));
+    }
+    validate_reduce_inputs(unit, children).map_err(LlmError::InvalidRequest)?;
+    let persisted: serde_json::Value = serde_json::from_str(&request.user_prompt).map_err(|error| {
+        LlmError::InvalidRequest(format!("contexte de requête Reduce illisible : {error}"))
+    })?;
+    let detail_level = persisted
+        .get("detail_level")
+        .and_then(serde_json::Value::as_str)
+        .and_then(DigestDetailLevel::parse)
+        .ok_or_else(|| {
+            LlmError::InvalidRequest("niveau de détail absent ou invalide dans la requête Reduce".to_owned())
+        })?;
+    let expected = ReducePromptPayload {
+        session_title,
+        detail_level,
+        reduce_unit: ReducePromptUnit {
+            work_unit_id: &unit.work_unit_id,
+            fragment_id: unit.fragment_id(),
+            sequence: unit.sequence,
+            level: unit.level,
+            expected_input_chunk_ids: &unit.input_chunk_ids,
+        },
+        fragments: children
+            .iter()
+            .map(|artifact| ReducePromptFragment {
+                fragment_id: &artifact.fragment.fragment_id,
+                work_unit_id: &artifact.fragment.work_unit_id,
+                input_chunk_ids: &artifact.fragment.input_chunk_ids,
+                items: &artifact.fragment.items,
+            })
+            .collect(),
+    };
+    let expected = serde_json::to_value(expected).map_err(|error| {
+        LlmError::InvalidRequest(format!("reconstruction du contexte Reduce impossible : {error}"))
+    })?;
+    if persisted != expected {
+        return Err(LlmError::InvalidRequest(
+            "la requête Reduce persistée ne correspond plus au plan et aux fragments enfants".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Construit un niveau Reduce déterministe et borné.
@@ -408,24 +471,26 @@ pub(crate) fn execute_digest_reduce_unit_with_output_budget(
         provider_profile,
         provider,
         options,
-        |_, _| Ok(()),
+        (|_| Ok(()), |_, _| Ok(())),
     )
 }
 
-/// Variante orchestrateur qui archive la réponse brute avant validation du
-/// fragment, afin de conserver les sorties Reduce non conformes ou tronquées.
-pub(crate) fn execute_digest_reduce_unit_with_output_budget_and_capture<F>(
+/// Variante orchestrateur qui archive la requête avant l'appel fournisseur,
+/// puis la réponse brute avant validation du fragment.
+pub(crate) fn execute_digest_reduce_unit_with_output_budget_and_capture<F, G>(
     session_title: &str,
     unit: &DigestReduceWorkUnit,
     children: &[DigestFragmentArtifact],
     provider_profile: &ProviderProfile,
     provider: &dyn LlmProvider,
     options: DigestReduceExecutionOptions<'_>,
-    capture_response: F,
+    capture: (F, G),
 ) -> Result<DigestReduceExecution, LlmError>
 where
-    F: FnOnce(&StructuredRequest, &StructuredResponse) -> Result<(), String>,
+    F: FnOnce(&StructuredRequest) -> Result<(), String>,
+    G: FnOnce(&StructuredRequest, &StructuredResponse) -> Result<(), String>,
 {
+    let (capture_request, capture_response) = capture;
     let DigestReduceExecutionOptions { attempt, recorded_at, max_output_tokens, detail_level } =
         options;
     if provider.id() != provider_profile.kind.as_str() {
@@ -458,6 +523,12 @@ where
             request.max_output_tokens,
         )));
     }
+    capture_request(&request).map_err(|error| {
+        LlmError::Provider(format!(
+            "impossible d'archiver la requête de l'unité Reduce `{}` : {error}",
+            unit.work_unit_id
+        ))
+    })?;
     let response = provider.generate_structured(&request)?;
     capture_response(&request, &response).map_err(|error| {
         LlmError::Provider(format!(
@@ -489,7 +560,8 @@ where
         },
     };
     artifact.validate()?;
-    Ok(DigestReduceExecution { request, response, artifact })
+    let normalized_output = response.output_text.clone();
+    Ok(DigestReduceExecution { request, response, normalized_output, artifact })
 }
 
 /// Identifie les réponses Reduce probablement tronquées par le plafond de sortie.
@@ -711,7 +783,7 @@ fn validate_reduce_inputs(
     Ok(())
 }
 
-fn validate_reduced_fragment(
+pub(crate) fn validate_reduced_fragment(
     fragment: &DigestFragment,
     children: &[DigestFragmentArtifact],
 ) -> Result<(), LlmError> {

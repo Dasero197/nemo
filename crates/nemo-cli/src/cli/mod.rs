@@ -16,8 +16,9 @@ use anyhow::{Context, Result, bail};
 use chrono::{NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use nemo_app::{
-    AbandonQuizInput, AnswerQuizInput, ArchiveCourseInput, ArchiveQuestionInput, ArchiveSessionInput,
-    ArchiveYearInput, AttachTopicToMaterialInput,
+    AbandonQuizInput, AccumulateQuestionsInput, AccumulateTopicsInput, AnswerQuizInput,
+    ArchiveCourseInput, ArchiveQuestionInput, ArchiveSessionInput, ArchiveYearInput,
+    AttachTopicToMaterialInput, SelectDigestRunInput,
     AttachTopicToSessionInput, ListBackupsInput, CreateBackupInput, VerifyBackupInput, VerifyBackupPathInput, RestoreBackupInput,
     ClearCurrentContextInput, CreateCourseInput,
     CreateQuestionDraftInput, CreateSessionInput, CreateTopicInput, CreateYearInput,
@@ -26,7 +27,8 @@ use nemo_app::{
     CurrentReviewIterationInput, DecideTopicSuggestionInput, DetachTopicFromMaterialInput,
     DetachTopicFromSessionInput,
     DigestDetailLevel, DigestReviewAction, EditDigestItemInput, JobState, ListCoursesInput,
-    ListMaterialsInput, ListQuestionVersionsInput, ListQuestionsInput, ListQuizSessionsInput,
+    ListArchivedMaterialsInput, ListMaterialsInput, ListQuestionVersionsInput,
+    ListQuestionsInput, ListQuizSessionsInput,
     IngestAddInput, FindInput, RebuildSearchIndexInput, ExtractPdfInput,
     ListProcessingJobsInput, ShowProcessingJobInput, RetryProcessingJobInput,
     CancelProcessingJobInput, ListAiOperationsInput, ShowAiOperationInput,

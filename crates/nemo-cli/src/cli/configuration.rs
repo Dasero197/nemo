@@ -1643,19 +1643,9 @@ pub(crate) fn run_setup_with_config_directory(
     } else {
         false
     };
-    let app = ensure_setup_vault(
-        &vault_path,
-        timezone.as_deref().unwrap_or(nemo_app::default_timezone()),
-        allow_non_empty_directory,
-    )?;
-    let absolute_vault_path = vault_path
-        .canonicalize()
-        .with_context(|| format!("résolution du chemin du vault {}", vault_path.display()))?;
-    let defaults_path = config_directory.join("defaults.toml");
-    let mut defaults = load_defaults(&defaults_path)?;
-    defaults.set("vault.path", &absolute_vault_path.to_string_lossy())?;
-    save_defaults(&defaults_path, &defaults)?;
 
+    // Lire et valider la configuration utilisateur avant toute création de vault :
+    // un registre corrompu ou un profil invalide ne doit pas laisser un setup partiel.
     let providers_path = config_directory.join("providers.toml");
     let defaults_path = config_directory.join("defaults.toml");
     let mut registry = load_provider_registry(&providers_path)?;
@@ -1676,6 +1666,7 @@ pub(crate) fn run_setup_with_config_directory(
         }
     }
 
+    // Le wizard et la validation du profil sont exécutés avant l'initialisation du vault.
     let provider_options = if let Some(kind) = args.provider.as_deref() {
         let parsed = ProviderKind::from_str(kind).context("type de fournisseur invalide")?;
         let id = args.provider_id.clone().unwrap_or_else(|| format!("{}-main", parsed.as_str()));
@@ -1703,16 +1694,44 @@ pub(crate) fn run_setup_with_config_directory(
         None
     };
 
-    let mut configured_profile: Option<ProviderProfile> = None;
-    if let Some(options) = provider_options {
-        let make_default = args.default_provider
+    let make_default = if let Some(options) = provider_options.as_ref() {
+        args.default_provider
             || (registry.default_provider.is_none()
                 && !defaults.values.contains_key("digest.provider"))
             || (interactive
                 && prompt_yes_no(&format!(
                     "Définir `{}` comme fournisseur par défaut des digests ?",
                     options.id
-                ))?);
+                ))?)
+    } else {
+        false
+    };
+
+    if let Some(options) = provider_options.as_ref() {
+        let mut validation_registry = registry.clone();
+        let mut validation_defaults = defaults.clone();
+        configure_setup_provider(
+            &mut validation_registry,
+            &mut validation_defaults,
+            options.clone(),
+            make_default,
+        )
+        .context("prévalidation du fournisseur avant initialisation du vault")?;
+    }
+
+    let app = ensure_setup_vault(
+        &vault_path,
+        timezone.as_deref().unwrap_or(nemo_app::default_timezone()),
+        allow_non_empty_directory,
+    )?;
+    let absolute_vault_path = vault_path
+        .canonicalize()
+        .with_context(|| format!("résolution du chemin du vault {}", vault_path.display()))?;
+    defaults.set("vault.path", &absolute_vault_path.to_string_lossy())?;
+    save_defaults(&defaults_path, &defaults)?;
+
+    let mut configured_profile: Option<ProviderProfile> = None;
+    if let Some(options) = provider_options {
         let profile =
             configure_setup_provider(&mut registry, &mut defaults, options, make_default)?;
         save_provider_registry(&providers_path, &registry)?;

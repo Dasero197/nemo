@@ -8,6 +8,7 @@ pub fn default_quiz_count() -> usize {
 pub const MAX_QUIZ_COUNT: usize = 100;
 pub const MAX_REPEAT_INTERVAL_DAYS: u32 = 365;
 pub const MAX_TOPIC_FILTER_SIZE: usize = 64;
+pub const MAX_MATERIAL_FILTER_SIZE: usize = 64;
 pub const MAX_ANSWER_DURATION_MS: u64 = i64::MAX as u64;
 
 /// Requête d'assemblage d'un quiz en mode déterministe.
@@ -17,6 +18,9 @@ pub struct QuizSelectionRequest {
     pub course_id: CourseId,
     /// Filtre inclusif : une question est éligible si elle couvre au moins un thème demandé.
     pub topic_ids: Vec<TopicId>,
+    /// Filtre inclusif : une question doit citer au moins une ressource demandée.
+    #[serde(default)]
+    pub material_ids: Vec<MaterialId>,
     pub count: usize,
     /// Évite de reproposer une question avant l'intervalle minimal.
     pub minimum_repeat_interval_days: u32,
@@ -31,9 +35,26 @@ impl QuizSelectionRequest {
         minimum_repeat_interval_days: u32,
         intent: Option<String>,
     ) -> Result<Self, QuizError> {
-        let request = Self { course_id, topic_ids, count, minimum_repeat_interval_days, intent };
+        let request = Self {
+            course_id,
+            topic_ids,
+            material_ids: Vec::new(),
+            count,
+            minimum_repeat_interval_days,
+            intent,
+        };
         request.validate()?;
         Ok(request)
+    }
+
+    /// Ajoute un filtre de ressources au pool candidat sans modifier la sélection historique.
+    pub fn with_material_filter(
+        mut self,
+        material_ids: Vec<MaterialId>,
+    ) -> Result<Self, QuizError> {
+        self.material_ids = material_ids;
+        self.validate()?;
+        Ok(self)
     }
 
     pub fn validate(&self) -> Result<(), QuizError> {
@@ -56,6 +77,17 @@ impl QuizSelectionRequest {
         if self.topic_ids.iter().any(|topic| !topics.insert(*topic)) {
             return Err(QuizError::InvalidRequest(
                 "un thème ne peut apparaître qu'une fois dans le filtre".to_owned(),
+            ));
+        }
+        if self.material_ids.len() > MAX_MATERIAL_FILTER_SIZE {
+            return Err(QuizError::InvalidRequest(format!(
+                "le filtre ne peut pas contenir plus de {MAX_MATERIAL_FILTER_SIZE} ressources"
+            )));
+        }
+        let mut materials = HashSet::with_capacity(self.material_ids.len());
+        if self.material_ids.iter().any(|material| !materials.insert(*material)) {
+            return Err(QuizError::InvalidRequest(
+                "une ressource ne peut apparaître qu'une fois dans le filtre".to_owned(),
             ));
         }
         if let Some(intent) = &self.intent {
@@ -179,6 +211,7 @@ pub enum ExclusionReason {
     QuestionNotActive,
     NoApprovedActiveVersion,
     TopicFilterMismatch,
+    MaterialFilterMismatch,
     RecentlyAnswered,
 }
 
@@ -218,6 +251,9 @@ pub struct QuizPlan {
     pub requested_count: usize,
     pub minimum_repeat_interval_days: u32,
     pub requested_topic_ids: Vec<TopicId>,
+    /// Ressources sélectionnées explicitement ; absent des anciens plans.
+    #[serde(default)]
+    pub requested_material_ids: Vec<MaterialId>,
     pub candidate_question_ids: Vec<QuestionId>,
     pub ordered_questions: Vec<PlannedQuestion>,
     pub topic_coverage: Vec<TopicCoverage>,
@@ -391,6 +427,7 @@ impl QuizPlan {
             || self.minimum_repeat_interval_days > MAX_REPEAT_INTERVAL_DAYS
             || self.ordered_questions.len() > self.requested_count
             || self.topic_ids_are_invalid()
+            || self.material_ids_are_invalid()
             || self
                 .intent
                 .as_ref()
@@ -441,6 +478,16 @@ impl QuizPlan {
                     item.question_id
                 ))
             })?;
+            if !self.requested_material_ids.is_empty()
+                && !item.payload.evidence.iter().any(|evidence| {
+                    self.requested_material_ids.contains(&evidence.material_id)
+                })
+            {
+                return Err(QuizError::InvalidProposal(format!(
+                    "la question {} ne respecte pas le filtre de ressources du plan",
+                    item.question_id
+                )));
+            }
             for topic_id in &item.payload.topic_ids {
                 *expected_coverage.entry(*topic_id).or_insert(0_usize) += 1;
             }
@@ -466,6 +513,14 @@ impl QuizPlan {
         }
         let mut topics = HashSet::with_capacity(self.requested_topic_ids.len());
         self.requested_topic_ids.iter().any(|id| !topics.insert(*id))
+    }
+
+    fn material_ids_are_invalid(&self) -> bool {
+        if self.requested_material_ids.len() > MAX_MATERIAL_FILTER_SIZE {
+            return true;
+        }
+        let mut materials = HashSet::with_capacity(self.requested_material_ids.len());
+        self.requested_material_ids.iter().any(|id| !materials.insert(*id))
     }
 
     /// Contrôle qu'une proposition d'ordre (par exemple d'un assistant IA)
@@ -537,6 +592,8 @@ pub fn build_deterministic_plan(
     }
 
     let requested_topics: HashSet<TopicId> = request.topic_ids.iter().copied().collect();
+    let requested_materials: HashSet<MaterialId> =
+        request.material_ids.iter().copied().collect();
     let mut seen_candidates = HashSet::with_capacity(candidates.len());
     let mut eligible = Vec::new();
     let mut excluded = Vec::new();
@@ -610,6 +667,18 @@ pub fn build_deterministic_plan(
             excluded.push(ExcludedQuestion {
                 question_id,
                 reason: ExclusionReason::TopicFilterMismatch,
+            });
+            continue;
+        }
+
+        if !requested_materials.is_empty()
+            && !candidate.version.payload.evidence.iter().any(|evidence| {
+                requested_materials.contains(&evidence.material_id)
+            })
+        {
+            excluded.push(ExcludedQuestion {
+                question_id,
+                reason: ExclusionReason::MaterialFilterMismatch,
             });
             continue;
         }
@@ -693,6 +762,7 @@ pub fn build_deterministic_plan(
         requested_count: request.count,
         minimum_repeat_interval_days: request.minimum_repeat_interval_days,
         requested_topic_ids: request.topic_ids.clone(),
+        requested_material_ids: request.material_ids.clone(),
         candidate_question_ids,
         ordered_questions: selected,
         topic_coverage: coverage

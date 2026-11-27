@@ -1,6 +1,6 @@
 use clap::CommandFactory as _;
 use crate::presentation::{PresentationTree, TreeNode};
-use super::{Cli, PresentationBadge, PresentationModel};
+use super::{Cli, PresentationBadge, PresentationList, PresentationModel};
 
 pub(crate) fn discover_command(command: &clap::Command) -> serde_json::Value {
     let arguments = command
@@ -39,20 +39,45 @@ pub(crate) fn discover_command(command: &clap::Command) -> serde_json::Value {
 
 pub(crate) fn discover_cli_tree(filter: Option<&str>) -> serde_json::Value {
     let command = Cli::command();
-    if let Some(filter) = filter {
-        if let Some(found) =
-            command.get_subcommands().find(|candidate| candidate.get_name() == filter)
-        {
-            return discover_command(found);
-        }
-        return serde_json::json!({
-            "name": "nemo",
-            "error": format!("commande inconnue : {filter}"),
-            "arguments": [],
-            "subcommands": [],
-        });
+    let Some(filter) = filter else {
+        return discover_command(&command);
+    };
+
+    let segments = filter
+        .split(|character: char| character.is_whitespace() || matches!(character, '.' | '/'))
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>();
+    let segments = if segments.first().is_some_and(|segment| *segment == command.get_name()) {
+        &segments[1..]
+    } else {
+        segments.as_slice()
+    };
+
+    let mut current = &command;
+    for segment in segments {
+        let Some(next) = current
+            .get_subcommands()
+            .find(|candidate| candidate.get_name() == *segment)
+        else {
+            let available = current
+                .get_subcommands()
+                .map(|candidate| candidate.get_name())
+                .collect::<Vec<_>>();
+            return serde_json::json!({
+                "name": "nemo",
+                "error": format!("commande inconnue dans le chemin `{filter}` : `{segment}`"),
+                "available_subcommands": available,
+                "arguments": [],
+                "subcommands": [],
+            });
+        };
+        current = next;
     }
-    discover_command(&command)
+    if segments.is_empty() {
+        discover_command(&command)
+    } else {
+        discover_command(current)
+    }
 }
 
 /// Construit la découverte de la CLI comme un modèle partagé.
@@ -67,6 +92,20 @@ pub(crate) fn discovery_presentation_model(
     if let Some(error) = discovery.get("error").and_then(serde_json::Value::as_str) {
         model = model.with_badge(PresentationBadge::warning("Commande inconnue"));
         model.add_paragraph(error.to_owned());
+        if let Some(available) = discovery
+            .get("available_subcommands")
+            .and_then(serde_json::Value::as_array)
+        {
+            let commands = available
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            if !commands.is_empty() {
+                model.add_heading("Sous-commandes disponibles");
+                model.add_list(PresentationList::bullet(commands));
+            }
+        }
         return model;
     }
 

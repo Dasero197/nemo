@@ -9,9 +9,22 @@ use uuid::Uuid;
 use crate::AppError;
 
 const AI_OPERATION_SCHEMA_VERSION: u32 = 2;
+const MAX_INTERMEDIATE_ARTIFACTS_PER_ATTEMPT: usize = 32;
+const MAX_INTERMEDIATE_ARTIFACT_BYTES: u64 = 32 * 1024 * 1024;
 
 fn legacy_ai_operation_schema_version() -> u32 {
     1
+}
+
+fn is_valid_intermediate_artifact_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || byte == b'-'
+                || byte == b'_'
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +89,7 @@ pub struct AiOperationAttempt {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub raw_response_path: Option<String>,
+    #[serde(default)]
     pub intermediate_paths: Vec<String>,
     pub error: Option<AiOperationError>,
 }
@@ -110,12 +124,21 @@ pub struct AiOperationRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiOperationIntermediateArtifact {
+    pub attempt: u32,
+    pub path: String,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiOperationInspection {
     pub record: AiOperationRecord,
     pub raw_response: Option<Value>,
     pub parsed_result: Option<Value>,
     pub validated_result: Option<Value>,
     pub correction: Option<Value>,
+    #[serde(default)]
+    pub intermediate_results: Vec<AiOperationIntermediateArtifact>,
 }
 
 pub struct AiOperationStore {
@@ -375,6 +398,214 @@ impl AiOperationStore {
         Ok(record)
     }
 
+    /// Persiste un artefact JSON intermédiaire immuable dans la tentative active
+    /// et ajoute son chemin au manifeste de l'opération.
+    ///
+    /// Le nom est volontairement limité à un identifiant de fichier simple :
+    /// aucun sous-répertoire ni chemin fourni par l'appelant n'est accepté.
+    pub fn persist_intermediate_json<T: Serialize>(
+        &mut self,
+        operation_id: &str,
+        name: &str,
+        value: &T,
+    ) -> Result<AiOperationRecord, AppError> {
+        if !is_valid_intermediate_artifact_name(name) {
+            return Err(nemo_core::CoreError::Conflict(
+                "nom d'artefact intermédiaire IA invalide".to_owned(),
+            )
+            .into());
+        }
+
+        let mut record = self.load(operation_id)?;
+        if record.state != AiOperationState::Generating {
+            return Err(nemo_core::CoreError::Conflict(format!(
+                "impossible de conserver un artefact intermédiaire IA depuis l'état {:?}",
+                record.state
+            ))
+            .into());
+        }
+        let active_attempt = record
+            .attempts
+            .last()
+            .filter(|attempt| attempt.completed_at.is_none())
+            .ok_or_else(|| {
+                nemo_core::CoreError::Conflict(
+                    "aucune tentative IA active pour conserver un artefact intermédiaire".to_owned(),
+                )
+            })?;
+        let attempt_number = active_attempt.number;
+        let attempt_dir = self
+            .operation_dir(operation_id)
+            .join(format!("attempt-{attempt_number}"));
+        Self::ensure_real_directory_if_present(
+            &attempt_dir,
+            "le dossier de tentative IA",
+        )?;
+        let path = attempt_dir.join(format!("{name}.json"));
+        let relative = path
+            .strip_prefix(&self.vault)
+            .map_err(|_| {
+                nemo_core::CoreError::Conflict(
+                    "chemin d'artefact intermédiaire IA hors du coffre".to_owned(),
+                )
+            })?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let active_attempt = record
+            .attempts
+            .last()
+            .ok_or_else(|| nemo_core::CoreError::Conflict("tentative IA absente".to_owned()))?;
+        if active_attempt.intermediate_paths.len() >= MAX_INTERMEDIATE_ARTIFACTS_PER_ATTEMPT
+            && !active_attempt.intermediate_paths.contains(&relative)
+        {
+            return Err(nemo_core::CoreError::Conflict(format!(
+                "nombre maximal d'artefacts intermédiaires atteint pour la tentative {attempt_number}"
+            ))
+            .into());
+        }
+        let serialized = serde_json::to_vec_pretty(value).map_err(|error| {
+            nemo_core::CoreError::Persistence(format!(
+                "sérialisation de l'artefact intermédiaire IA : {error}"
+            ))
+        })?;
+        if u64::try_from(serialized.len()).unwrap_or(u64::MAX)
+            > MAX_INTERMEDIATE_ARTIFACT_BYTES
+        {
+            return Err(nemo_core::CoreError::Conflict(format!(
+                "artefact intermédiaire IA trop volumineux (maximum : {} octets)",
+                MAX_INTERMEDIATE_ARTIFACT_BYTES
+            ))
+            .into());
+        }
+
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                return Err(nemo_core::CoreError::Conflict(
+                    "un artefact intermédiaire IA existant doit être un fichier régulier".to_owned(),
+                )
+                .into());
+            }
+            Ok(_) => {
+                let existing = fs::read(&path).map_err(|error| {
+                    nemo_core::CoreError::Persistence(format!(
+                        "lecture de l'artefact intermédiaire IA {} : {error}",
+                        path.display()
+                    ))
+                })?;
+                if existing != serialized {
+                    return Err(nemo_core::CoreError::Conflict(format!(
+                        "l'artefact intermédiaire IA `{name}` de la tentative {attempt_number} existe déjà avec un contenu différent"
+                    ))
+                    .into());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.write_json(&path, value)?;
+            }
+            Err(error) => {
+                return Err(nemo_core::CoreError::Persistence(format!(
+                    "inspection de l'artefact intermédiaire IA {} : {error}",
+                    path.display()
+                ))
+                .into());
+            }
+        }
+
+        let attempt = record
+            .attempts
+            .last_mut()
+            .ok_or_else(|| nemo_core::CoreError::Conflict("tentative IA absente".to_owned()))?;
+        if !attempt.intermediate_paths.contains(&relative) {
+            if attempt.intermediate_paths.len() >= MAX_INTERMEDIATE_ARTIFACTS_PER_ATTEMPT {
+                return Err(nemo_core::CoreError::Conflict(format!(
+                    "nombre maximal d'artefacts intermédiaires atteint pour la tentative {attempt_number}"
+                ))
+                .into());
+            }
+            attempt.intermediate_paths.push(relative);
+        }
+        record.updated_at = Utc::now();
+        self.write_json(&self.record_path(operation_id), &record)?;
+        tracing::debug!(
+            operation_id = %operation_id,
+            attempt = attempt_number,
+            artifact = name,
+            "artefact intermédiaire IA conservé"
+        );
+        Ok(record)
+    }
+
+    fn read_intermediate_artifact(
+        &self,
+        operation_id: &str,
+        attempt_number: u32,
+        relative_path: &str,
+    ) -> Result<AiOperationIntermediateArtifact, AppError> {
+        Self::validate_operation_id(operation_id)?;
+        let prefix = format!("operations/{operation_id}/attempt-{attempt_number}/");
+        let filename = relative_path.strip_prefix(&prefix).ok_or_else(|| {
+            nemo_core::CoreError::Conflict(
+                "chemin d'artefact intermédiaire IA hors de sa tentative".to_owned(),
+            )
+        })?;
+        let Some(name) = filename.strip_suffix(".json") else {
+            return Err(nemo_core::CoreError::Conflict(
+                "extension d'artefact intermédiaire IA invalide".to_owned(),
+            )
+            .into());
+        };
+        if !is_valid_intermediate_artifact_name(name) {
+            return Err(nemo_core::CoreError::Conflict(
+                "nom d'artefact intermédiaire IA invalide".to_owned(),
+            )
+            .into());
+        }
+        let attempt_dir = self
+            .operation_dir(operation_id)
+            .join(format!("attempt-{attempt_number}"));
+        Self::ensure_real_directory_if_present(
+            &attempt_dir,
+            "le dossier de tentative IA",
+        )?;
+        let path = attempt_dir.join(filename);
+        let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            nemo_core::CoreError::Persistence(format!(
+                "lecture de l'artefact intermédiaire IA {} : {error}",
+                path.display()
+            ))
+        })?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(nemo_core::CoreError::Conflict(
+                "un artefact intermédiaire IA doit être un fichier régulier".to_owned(),
+            )
+            .into());
+        }
+        if metadata.len() > MAX_INTERMEDIATE_ARTIFACT_BYTES {
+            return Err(nemo_core::CoreError::Persistence(format!(
+                "artefact intermédiaire IA trop volumineux : {} octets",
+                metadata.len()
+            ))
+            .into());
+        }
+        let bytes = fs::read(&path).map_err(|error| {
+            nemo_core::CoreError::Persistence(format!(
+                "lecture de l'artefact intermédiaire IA {} : {error}",
+                path.display()
+            ))
+        })?;
+        let value = serde_json::from_slice(&bytes).map_err(|error| {
+            nemo_core::CoreError::Persistence(format!(
+                "désérialisation de l'artefact intermédiaire IA {} : {error}",
+                path.display()
+            ))
+        })?;
+        Ok(AiOperationIntermediateArtifact {
+            attempt: attempt_number,
+            path: relative_path.to_owned(),
+            value,
+        })
+    }
+
     fn load(&self, operation_id: &str) -> Result<AiOperationRecord, AppError> {
         self.ensure_operation_storage_is_safe(operation_id)?;
         let path = self.record_path(operation_id);
@@ -418,6 +649,16 @@ impl AiOperationStore {
 
     pub fn inspect(&self, operation_id: &str) -> Result<AiOperationInspection, AppError> {
         let record = self.load(operation_id)?;
+        let mut intermediate_results = Vec::new();
+        for attempt in &record.attempts {
+            for path in &attempt.intermediate_paths {
+                intermediate_results.push(self.read_intermediate_artifact(
+                    &record.operation_id,
+                    attempt.number,
+                    path,
+                )?);
+            }
+        }
         Ok(AiOperationInspection {
             raw_response: read_optional_json(
                 record.raw_response_path.as_deref(),
@@ -435,6 +676,7 @@ impl AiOperationStore {
                 record.correction_path.as_deref(),
                 &self.vault,
             )?,
+            intermediate_results,
             record,
         })
     }
@@ -847,6 +1089,65 @@ mod tests {
         let listed = store.list().unwrap_or_else(|error| panic!("list: {error}"));
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].operation_id, created.operation_id);
+    }
+
+    #[test]
+    fn intermediate_artifacts_are_kept_per_attempt_and_returned_by_inspection()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let vault = vault(temp.path())?;
+        let mut store = AiOperationStore::open(&vault);
+        let created = store.create(
+            "digest_map:map-000001",
+            Some("run-1"),
+            Some("ollama"),
+            Some("qwen"),
+        )?;
+
+        store.mark_state(&created.operation_id, AiOperationState::Preparing)?;
+        store.mark_state(&created.operation_id, AiOperationState::Generating)?;
+        store.start_attempt(&created.operation_id, Some("ollama"), Some("qwen"))?;
+        let first_request =
+            json!({"prompt_version": "digest-map-fragment-v2", "max_output_tokens": 2048});
+        store.persist_intermediate_json(&created.operation_id, "request", &first_request)?;
+        store.persist_raw_response(
+            &created.operation_id,
+            br#"{"output_text":"{\"items\":[]}"}"#,
+            Some("ollama"),
+            Some("qwen"),
+        )?;
+        store.mark_state(&created.operation_id, AiOperationState::Parsing)?;
+        store.record_error(
+            &created.operation_id,
+            AiOperationState::ValidationFailed,
+            AiOperationError {
+                step: "validation".to_owned(),
+                kind: "invalid_response".to_owned(),
+                message: "fragment invalide".to_owned(),
+                fields: Vec::new(),
+            },
+        )?;
+        store.mark_state(&created.operation_id, AiOperationState::RetryPending)?;
+        store.mark_state(&created.operation_id, AiOperationState::Generating)?;
+        store.start_attempt(&created.operation_id, Some("ollama"), Some("qwen"))?;
+        let second_request =
+            json!({"prompt_version": "digest-map-fragment-v2", "max_output_tokens": 4096});
+        store.persist_intermediate_json(&created.operation_id, "request", &second_request)?;
+
+        let inspected = store.inspect(&created.operation_id)?;
+        assert_eq!(inspected.intermediate_results.len(), 2);
+        assert_eq!(inspected.intermediate_results[0].attempt, 1);
+        assert_eq!(inspected.intermediate_results[0].value, first_request);
+        assert_eq!(inspected.intermediate_results[1].attempt, 2);
+        assert_eq!(inspected.intermediate_results[1].value, second_request);
+        assert!(inspected.record.attempts.iter().all(|attempt| {
+            attempt.intermediate_paths.len() == 1
+                && attempt.intermediate_paths[0].ends_with("/request.json")
+        }));
+        assert!(store
+            .persist_intermediate_json(&created.operation_id, "../outside", &json!({}))
+            .is_err());
+        Ok(())
     }
 
     #[test]

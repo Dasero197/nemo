@@ -9,7 +9,7 @@ impl MaterialRepository for SqliteStore {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         connection
             .query_row(
-                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at
+                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
                  FROM materials WHERE course_id=?1 AND sha256=?2",
                 params![course_id.to_string(), sha256.to_ascii_lowercase()],
                 row_to_material,
@@ -22,8 +22,8 @@ impl MaterialRepository for SqliteStore {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         connection
             .query_row(
-                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at
-                 FROM materials WHERE id=?1",
+                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
+                 FROM materials WHERE id=?1 AND archived_at IS NULL",
                 params![id.to_string()],
                 row_to_material,
             )
@@ -34,8 +34,9 @@ impl MaterialRepository for SqliteStore {
     fn list_materials(&self, course_id: Option<CourseId>) -> CoreResult<Vec<Material>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let mut statement = connection.prepare(
-            "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at
-             FROM materials WHERE (?1 IS NULL OR course_id=?1) ORDER BY created_at DESC,id DESC",
+            "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
+             FROM materials WHERE archived_at IS NULL AND (?1 IS NULL OR course_id=?1)
+             ORDER BY created_at DESC,id DESC",
         ).map_err(map_sql_error)?;
         collect_rows(
             statement
@@ -44,12 +45,42 @@ impl MaterialRepository for SqliteStore {
         )
     }
 
+    fn list_archived_materials(
+        &self,
+        course_id: Option<CourseId>,
+        session_id: Option<SessionId>,
+    ) -> CoreResult<Vec<Material>> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let mut statement = connection.prepare(
+            "SELECT m.id,m.course_id,m.source_kind,m.media_kind,m.original_name,m.stored_path,m.sha256,m.size_bytes,m.metadata_json,m.created_at,m.archived_at
+             FROM materials m
+             WHERE m.archived_at IS NOT NULL
+               AND (?1 IS NULL OR m.course_id=?1)
+               AND (?2 IS NULL OR EXISTS(
+                   SELECT 1 FROM session_materials sm
+                   WHERE sm.material_id=m.id AND sm.session_id=?2
+               ))
+             ORDER BY m.archived_at DESC,m.created_at DESC,m.id DESC",
+        ).map_err(map_sql_error)?;
+        collect_rows(
+            statement
+                .query_map(
+                    params![
+                        course_id.map(|value| value.to_string()),
+                        session_id.map(|value| value.to_string()),
+                    ],
+                    row_to_material,
+                )
+                .map_err(map_sql_error)?,
+        )
+    }
+
     fn list_session_materials(&self, session_id: SessionId) -> CoreResult<Vec<Material>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let mut statement = connection.prepare(
-            "SELECT m.id,m.course_id,m.source_kind,m.media_kind,m.original_name,m.stored_path,m.sha256,m.size_bytes,m.metadata_json,m.created_at
+            "SELECT m.id,m.course_id,m.source_kind,m.media_kind,m.original_name,m.stored_path,m.sha256,m.size_bytes,m.metadata_json,m.created_at,m.archived_at
              FROM materials m JOIN session_materials sm ON sm.material_id=m.id
-             WHERE sm.session_id=?1 ORDER BY sm.linked_at DESC,m.id",
+             WHERE sm.session_id=?1 AND m.archived_at IS NULL ORDER BY sm.linked_at DESC,m.id",
         ).map_err(map_sql_error)?;
         collect_rows(
             statement
@@ -70,7 +101,7 @@ impl MaterialRepository for SqliteStore {
 
         let existing = transaction
             .query_row(
-                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at
+                "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
                  FROM materials WHERE course_id=?1 AND sha256=?2",
                 params![material.course_id.to_string(), material.sha256],
                 row_to_material,
@@ -79,7 +110,41 @@ impl MaterialRepository for SqliteStore {
             .map_err(map_sql_error)?;
 
         let (registered, created) = if let Some(existing) = existing {
-            (existing, false)
+            if existing.archived_at.is_some() {
+                transaction.execute(
+                    "UPDATE materials
+                     SET source_kind=?1,media_kind=?2,original_name=?3,stored_path=?4,
+                         size_bytes=?5,metadata_json=?6,archived_at=NULL
+                     WHERE id=?7 AND archived_at IS NOT NULL",
+                    params![
+                        material.source_kind.as_str(),
+                        material.media_kind.as_str(),
+                        material.original_name,
+                        material.stored_path,
+                        i64::try_from(material.size_bytes).map_err(|_| CoreError::Conflict("taille de ressource hors limites SQLite".to_owned()))?,
+                        serde_json::to_string(&material.metadata).map_err(|error| CoreError::Persistence(error.to_string()))?,
+                        existing.id.to_string(),
+                    ],
+                ).map_err(map_sql_error)?;
+                transaction
+                    .execute(
+                        "UPDATE sessions SET status='sources_added',updated_at=?1
+                         WHERE status='new' AND id IN (
+                             SELECT session_id FROM session_materials WHERE material_id=?2
+                         )",
+                        params![Utc::now().to_rfc3339(), existing.id.to_string()],
+                    )
+                    .map_err(map_sql_error)?;
+                let restored = transaction.query_row(
+                    "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at
+                     FROM materials WHERE id=?1 AND archived_at IS NULL",
+                    params![existing.id.to_string()],
+                    row_to_material,
+                ).map_err(map_sql_error)?;
+                (restored, true)
+            } else {
+                (existing, false)
+            }
         } else {
             transaction.execute(
                 "INSERT INTO materials(id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at)
@@ -125,7 +190,7 @@ impl MaterialRepository for SqliteStore {
             .map_err(map_sql_error)?;
         let course_id = transaction
             .query_row(
-                "SELECT course_id FROM materials WHERE id=?1",
+                "SELECT course_id FROM materials WHERE id=?1 AND archived_at IS NULL",
                 params![material_id.to_string()],
                 |row| row.get::<_, String>(0),
             )
@@ -177,63 +242,89 @@ impl MaterialRepository for SqliteStore {
         Ok(())
     }
 
-    fn delete_material(&self, material_id: MaterialId) -> CoreResult<bool> {
+    fn archive_material(
+        &self,
+        material_id: MaterialId,
+        archived_at: &chrono::DateTime<chrono::Utc>,
+    ) -> CoreResult<bool> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction().map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         let id = material_id.to_string();
         let exists = transaction
-            .query_row("SELECT EXISTS(SELECT 1 FROM materials WHERE id=?1)", params![&id], |row| {
-                row.get::<_, bool>(0)
-            })
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM materials WHERE id=?1 AND archived_at IS NULL)",
+                params![&id],
+                |row| row.get::<_, bool>(0),
+            )
             .map_err(map_sql_error)?;
         if !exists {
             return Ok(false);
         }
 
-        transaction
-            .execute("DELETE FROM evidence_refs WHERE material_id=?1", params![&id])
+        let has_active_jobs = transaction
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM processing_jobs p
+                    WHERE p.state IN ('queued','running')
+                      AND (
+                          (p.target_type IN ('material','resource') AND p.target_id=?1)
+                          OR (p.target_type='session' AND p.target_id IN (
+                              SELECT sm.session_id FROM session_materials sm WHERE sm.material_id=?1
+                          ))
+                      )
+                 )",
+                params![&id],
+                |row| row.get::<_, bool>(0),
+            )
             .map_err(map_sql_error)?;
-        transaction
-            .execute("DELETE FROM question_evidence WHERE material_id=?1", params![&id])
+        if has_active_jobs {
+            return Err(CoreError::Conflict(
+                "la ressource ou une séance liée possède un traitement en cours ; termine ou annule le job avant le retrait"
+                    .to_owned(),
+            ));
+        }
+
+        let session_ids = transaction
+            .prepare("SELECT session_id FROM session_materials WHERE material_id=?1")
+            .map_err(map_sql_error)?
+            .query_map(params![&id], |row| row.get::<_, String>(0))
+            .map_err(map_sql_error)?
+            .collect::<Result<Vec<_>, _>>()
             .map_err(map_sql_error)?;
-        transaction
-            .execute("DELETE FROM material_topics WHERE material_id=?1", params![&id])
-            .map_err(map_sql_error)?;
-        transaction
-            .execute("DELETE FROM session_materials WHERE material_id=?1", params![&id])
-            .map_err(map_sql_error)?;
+
+        // Les preuves, associations, topics, jobs et runs restent liés à la ressource tombstone.
+        // Seule sa projection de recherche active est retirée.
         transaction
             .execute(
                 "DELETE FROM search_documents WHERE target_type='material' AND target_id=?1",
                 params![&id],
             )
             .map_err(map_sql_error)?;
-        transaction
-            .execute(
-                "DELETE FROM tag_suggestions WHERE target_type='material' AND target_id=?1",
-                params![&id],
-            )
-            .map_err(map_sql_error)?;
-
-        let job_ids = transaction
-            .prepare("SELECT id FROM processing_jobs WHERE target_type='material' AND target_id=?1")
-            .map_err(map_sql_error)?
-            .query_map(params![&id], |row| row.get::<_, String>(0))
-            .map_err(map_sql_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(map_sql_error)?;
-        for job_id in job_ids {
-            transaction
-                .execute("DELETE FROM processing_runs WHERE job_id=?1", params![&job_id])
-                .map_err(map_sql_error)?;
-            transaction
-                .execute("DELETE FROM processing_jobs WHERE id=?1", params![&job_id])
-                .map_err(map_sql_error)?;
-        }
 
         let changed = transaction
-            .execute("DELETE FROM materials WHERE id=?1", params![&id])
+            .execute(
+                "UPDATE materials SET archived_at=?1 WHERE id=?2 AND archived_at IS NULL",
+                params![archived_at.to_rfc3339(), &id],
+            )
             .map_err(map_sql_error)?;
+        // Évaluer le statut après l'archivage : les liens historiques sont conservés,
+        // mais ils ne comptent plus comme sources actives de la séance.
+        for session_id in session_ids {
+            transaction
+                .execute(
+                    "UPDATE sessions SET status='new',updated_at=?1
+                     WHERE id=?2 AND status='sources_added'
+                       AND NOT EXISTS(
+                           SELECT 1 FROM session_materials sm
+                           JOIN materials m ON m.id=sm.material_id
+                           WHERE sm.session_id=?2 AND m.archived_at IS NULL
+                       )",
+                    params![Utc::now().to_rfc3339(), session_id],
+                )
+                .map_err(map_sql_error)?;
+        }
         transaction.commit().map_err(map_sql_error)?;
         Ok(changed == 1)
     }

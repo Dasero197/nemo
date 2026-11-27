@@ -8,18 +8,51 @@ impl NemoApp {
         &self,
         input: &crate::DiffDigestRunsInput,
     ) -> Result<ApplicationResult<DigestRunDiffOutcome>, AppError> {
-        self.diff_digest_runs(&input.run_reference).map(ApplicationResult::ok)
+        self.diff_digest_runs_with_previous(
+            &input.run_reference,
+            input.against_run_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
     }
 
-    /// Compare un run digest à son précédent run réussi de la même séance.
+    /// Compare un run digest au précédent run réussi, ou à une base antérieure explicite de sa séance.
     ///
     /// Les éléments sont rapprochés uniquement par leur ID stable. Cette règle
     /// évite de présenter une similarité textuelle heuristique comme une identité
     /// sémantique. Les changements de couverture sont calculés depuis les preuves
     /// validées et les ressources présentes dans le manifeste de chaque run.
     pub fn diff_digest_runs(&self, run_reference: &str) -> Result<DigestRunDiffOutcome, AppError> {
+        self.diff_digest_runs_with_previous(run_reference, None)
+    }
+
+    /// Compare un run à un run antérieur explicite, lorsqu'une base historique est choisie.
+    /// Les deux runs doivent appartenir à la même séance et respecter l'ordre chronologique.
+    fn diff_digest_runs_with_previous(
+        &self,
+        run_reference: &str,
+        against_run_reference: Option<&str>,
+    ) -> Result<DigestRunDiffOutcome, AppError> {
         let current = self.resolve_digest_run_location(run_reference)?;
-        let previous = self.find_previous_digest_run_location(&current)?;
+        let previous = if let Some(reference) = against_run_reference {
+            let previous = self.resolve_digest_run_location(reference)?;
+            if previous.session_id != current.session_id {
+                return Err(CoreError::Conflict(
+                    "les deux runs digest comparés doivent appartenir à la même séance".to_owned(),
+                )
+                .into());
+            }
+            if previous.created_at > current.created_at
+                || (previous.created_at == current.created_at && previous.run_id >= current.run_id)
+            {
+                return Err(CoreError::Conflict(
+                    "le run de base doit être antérieur au run cible".to_owned(),
+                )
+                .into());
+            }
+            previous
+        } else {
+            self.find_previous_digest_run_location(&current)?
+        };
 
         let (added_items, removed_items, changed_items, unchanged_items) =
             diff_digest_items(&previous.digest, &current.digest);
@@ -115,7 +148,12 @@ impl NemoApp {
         &self,
         input: &crate::LoadDigestExportCatalogInput,
     ) -> Result<ApplicationResult<DigestExportCatalog>, AppError> {
-        self.load_digest_export_catalog(&input.session_reference).map(ApplicationResult::ok)
+        self.load_digest_export_catalog_with_resources(
+            &input.session_reference,
+            input.run_reference.as_deref(),
+            &input.resource_references,
+        )
+        .map(ApplicationResult::ok)
     }
 
     /// Construit le catalogue PDF depuis le dernier run réussi d'une séance.
@@ -123,10 +161,26 @@ impl NemoApp {
         &self,
         session_reference: &str,
     ) -> Result<DigestExportCatalog, AppError> {
+        self.load_digest_export_catalog_with_resources(session_reference, None, &[])
+    }
+
+    /// Construit le catalogue du run explicite ou du dernier run valide,
+    /// limité aux ressources sélectionnées lorsqu'une liste est fournie.
+    pub fn load_digest_export_catalog_with_resources(
+        &self,
+        session_reference: &str,
+        run_reference: Option<&str>,
+        resource_references: &[String],
+    ) -> Result<DigestExportCatalog, AppError> {
         let session = self.resolve_session(session_reference)?;
-        let location = self.find_latest_digest_run_location(&session)?;
+        let location = resolve_digest_export_run(self, &session, run_reference)?;
         let review = self.load_digest_review(&location.run_id.to_string())?;
-        let reviewed_items = export_reviewed_items(&review)?;
+        let selected_resources =
+            resolve_digest_export_resources(self, &location, resource_references)?;
+        let reviewed_items = select_reviewed_items_by_resources(
+            export_reviewed_items(&review)?,
+            &selected_resources,
+        );
         Ok(DigestExportCatalog {
             run_reference: review.run_reference,
             session_id: review.session_id,
@@ -141,8 +195,13 @@ impl NemoApp {
         &self,
         input: &crate::BuildDigestExportDocumentInput,
     ) -> Result<ApplicationResult<nemo_export::ApprovedDigestDocument>, AppError> {
-        self.build_digest_export_document(&input.session_reference, &input.options)
-            .map(ApplicationResult::ok)
+        self.build_digest_export_document_with_resources(
+            &input.session_reference,
+            input.run_reference.as_deref(),
+            &input.resource_references,
+            &input.options,
+        )
+        .map(ApplicationResult::ok)
     }
 
     /// Construit le modèle normalisé du dernier run réussi d'une séance.
@@ -151,10 +210,27 @@ impl NemoApp {
         session_reference: &str,
         options: &nemo_export::SelectionOptions,
     ) -> Result<nemo_export::ApprovedDigestDocument, AppError> {
+        self.build_digest_export_document_with_resources(session_reference, None, &[], options)
+    }
+
+    /// Construit un document depuis le run explicite ou le dernier run valide,
+    /// en limitant les preuves et les éléments aux ressources sélectionnées.
+    pub fn build_digest_export_document_with_resources(
+        &self,
+        session_reference: &str,
+        run_reference: Option<&str>,
+        resource_references: &[String],
+        options: &nemo_export::SelectionOptions,
+    ) -> Result<nemo_export::ApprovedDigestDocument, AppError> {
         let session = self.resolve_session(session_reference)?;
-        let location = self.find_latest_digest_run_location(&session)?;
+        let location = resolve_digest_export_run(self, &session, run_reference)?;
         let review = self.load_digest_review(&location.run_id.to_string())?;
-        let reviewed_items = export_reviewed_items(&review)?;
+        let selected_resources =
+            resolve_digest_export_resources(self, &location, resource_references)?;
+        let reviewed_items = select_reviewed_items_by_resources(
+            export_reviewed_items(&review)?,
+            &selected_resources,
+        );
         let metadata = nemo_export::DocumentMetadata {
             title: location.session.title.clone(),
             course_title: Some(location.course.name.clone()),
@@ -219,7 +295,7 @@ impl NemoApp {
         let (review_state, action, normalized_reason) = match decision {
             DigestReviewDecision::Approve => ("approved", "approve", None),
             DigestReviewDecision::Reject => {
-                let reason = reason.unwrap_or("rejeté lors de la revue humaine").trim();
+                let reason = reason.unwrap_or(DEFAULT_DIGEST_REVIEW_REJECTION_REASON).trim();
                 if reason.is_empty()
                     || reason.chars().count() > MAX_DIGEST_REVIEW_REASON_CHARS
                     || reason.chars().any(char::is_control)
@@ -535,4 +611,84 @@ impl NemoApp {
             sha256: fingerprint.sha256,
         })
     }
+}
+
+/// Résout un run explicite ou le dernier run valide de la séance.
+fn resolve_digest_export_run(
+    app: &NemoApp,
+    session: &super::Session,
+    run_reference: Option<&str>,
+) -> Result<super::DigestRunLocation, AppError> {
+    match run_reference {
+        Some(reference) => {
+            let location = app.resolve_digest_run_location(reference)?;
+            if location.session.id != session.id {
+                return Err(CoreError::NotFound {
+                    entity: "run digest dans cette séance",
+                    reference: reference.to_owned(),
+                }
+                .into());
+            }
+            Ok(location)
+        }
+        None => app.find_latest_digest_run_location(session),
+    }
+}
+
+/// Résout les références de ressources et s'assure qu'elles appartiennent
+/// toutes au cours et au run Digest sélectionnés. Un filtre vide signifie
+/// l'ensemble des sources du run.
+fn resolve_digest_export_resources(
+    app: &NemoApp,
+    location: &super::DigestRunLocation,
+    resource_references: &[String],
+) -> Result<HashSet<String>, AppError> {
+    if resource_references.len() > MAX_MATERIAL_FILTER_SIZE {
+        return Err(CoreError::Conflict(format!(
+            "la sélection est limitée à {MAX_MATERIAL_FILTER_SIZE} ressources"
+        ))
+        .into());
+    }
+    let mut selected = HashSet::with_capacity(resource_references.len());
+    for reference in resource_references {
+        let material = app.resolve_material(reference)?;
+        if material.course_id != location.course.id {
+            return Err(CoreError::Conflict(format!(
+                "la ressource `{reference}` n'appartient pas au cours de la séance"
+            ))
+            .into());
+        }
+        let material_id = material.id.to_string();
+        if !location.source_ids.iter().any(|source_id| source_id == &material_id) {
+            return Err(CoreError::Conflict(format!(
+                "la ressource `{reference}` ne fait pas partie du run Digest {}",
+                location.run_id.short_ref()
+            ))
+            .into());
+        }
+        if !selected.insert(material_id) {
+            return Err(CoreError::Conflict(format!(
+                "la ressource `{reference}` apparaît plusieurs fois dans la sélection"
+            ))
+            .into());
+        }
+    }
+    Ok(selected)
+}
+
+fn select_reviewed_items_by_resources(
+    mut items: Vec<ReviewedDigestItem>,
+    selected_resources: &HashSet<String>,
+) -> Vec<ReviewedDigestItem> {
+    if selected_resources.is_empty() {
+        return items;
+    }
+    for reviewed in &mut items {
+        reviewed
+            .item
+            .evidence
+            .retain(|evidence| selected_resources.contains(&evidence.resource_id));
+    }
+    items.retain(|reviewed| !reviewed.item.evidence.is_empty());
+    items
 }

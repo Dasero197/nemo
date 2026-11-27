@@ -119,3 +119,57 @@ fn pretty_renderer_strips_ansi_sequences_from_paragraphs_and_cells() -> Result<(
     assert!(!rendered.contains("example.invalid"));
     Ok(())
 }
+
+
+#[test]
+fn presentation_panels_and_interactions_are_renderable_and_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{InteractionKind, InteractionRequest, OperationAction};
+
+    let request = InteractionRequest {
+        id: "review-confirm-1".to_owned(),
+        kind: InteractionKind::Choice,
+        prompt: "Choisissez la décision à appliquer".to_owned(),
+        options: vec!["Approuver".to_owned(), "Reporter".to_owned()],
+    };
+    assert!(request.accepts_action(&OperationAction::Choose {
+        request_id: "review-confirm-1".to_owned(),
+        selected: "Approuver".to_owned(),
+    }));
+    assert!(!request.accepts_action(&OperationAction::Choose {
+        request_id: "review-confirm-1".to_owned(),
+        selected: "Supprimer".to_owned(),
+    }));
+
+    let mut panel = PresentationPanel::new("Contrôle de revue")
+        .with_badge(PresentationBadge::info("Action requise"));
+    panel.add_section(PresentationSection::Paragraph(
+        "Une décision utilisateur est nécessaire avant de continuer.".to_owned(),
+    ));
+    panel.add_interaction(request.clone());
+
+    let mut model = PresentationModel::with_title("Opération en attente");
+    model.add_panel(panel);
+    model.add_interaction(InteractionRequest {
+        id: "note-1".to_owned(),
+        kind: InteractionKind::Text,
+        prompt: "Ajouter une note".to_owned(),
+        options: Vec::new(),
+    });
+
+    let json = JsonRenderer::new(true).render(&model)?;
+    let decoded: PresentationModel = serde_json::from_str(&json)?;
+    assert_eq!(decoded, model);
+    let value: serde_json::Value = serde_json::from_str(&json)?;
+    assert_eq!(value["sections"][0]["kind"], "panel");
+    assert_eq!(value["sections"][0]["data"]["sections"][1]["kind"], "interaction");
+
+    let pretty = PrettyRenderer::new(false).render(&model)
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+    assert!(pretty.contains("Contrôle de revue"));
+    assert!(pretty.contains("Choisissez la décision à appliquer"));
+    assert!(pretty.contains("1. Approuver"));
+    assert!(pretty.contains("2. Reporter"));
+    assert!(pretty.contains("Ajouter une note"));
+    assert!(pretty.contains("review-confirm-1"));
+    Ok(())
+}

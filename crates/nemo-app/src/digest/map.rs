@@ -332,23 +332,26 @@ pub(crate) fn execute_digest_map_unit_with_output_budget(
             max_output_tokens,
             detail_level: DigestDetailLevel::Detailed,
         },
+        |_| Ok(()),
         |_, _| Ok(()),
     )
 }
 
-/// Variante utilisée par l'orchestrateur pour archiver la réponse fournisseur
-/// dès sa réception, avant validation métier. Une preuve invalide ou un JSON
-/// tronqué reste ainsi auditable même si l'unité Map échoue.
-pub(crate) fn execute_digest_map_unit_with_output_budget_and_capture<F>(
+/// Variante utilisée par l'orchestrateur pour archiver la requête avant l'appel
+/// fournisseur, puis la réponse brute dès sa réception et avant validation métier.
+/// Une erreur réseau, une preuve invalide ou un JSON tronqué reste ainsi auditable.
+pub(crate) fn execute_digest_map_unit_with_output_budget_and_capture<F, G>(
     packet: &DigestPreparedPacket,
     work_unit: &DigestWorkUnit,
     provider_profile: &ProviderProfile,
     provider: &dyn LlmProvider,
     options: DigestMapExecutionOptions<'_>,
-    capture_response: F,
+    capture_request: F,
+    capture_response: G,
 ) -> Result<DigestMapExecution, LlmError>
 where
-    F: FnOnce(&StructuredRequest, &StructuredResponse) -> Result<(), String>,
+    F: FnOnce(&StructuredRequest) -> Result<(), String>,
+    G: FnOnce(&StructuredRequest, &StructuredResponse) -> Result<(), String>,
 {
     let DigestMapExecutionOptions { attempt, recorded_at, max_output_tokens, detail_level } =
         options;
@@ -383,6 +386,12 @@ where
             request.max_output_tokens,
         )));
     }
+    capture_request(&request).map_err(|error| {
+        LlmError::Provider(format!(
+            "impossible d'archiver la requête de l'unité Map `{}` : {error}",
+            work_unit.work_unit_id
+        ))
+    })?;
     let response = provider.generate_structured(&request)?;
     capture_response(&request, &response).map_err(|error| {
         LlmError::Provider(format!(
@@ -477,7 +486,7 @@ fn selected_map_text_ranges<'a>(
 /// possède déjà un localisateur source fiable (page PDF ou intervalle audio).
 /// Les documents texte ne bénéficient jamais de cette tolérance : leur extrait
 /// exact reste obligatoire et sera validé par le parseur puis par Map.
-pub(super) fn normalize_optional_map_evidence_excerpts(
+pub(crate) fn normalize_optional_map_evidence_excerpts(
     raw_json: &str,
     packet: &DigestPreparedPacket,
     work_unit: &DigestWorkUnit,
@@ -615,7 +624,7 @@ pub(super) fn validate_map_fragment_evidence(
 /// courant. Cela permet de relire un ancien checkpoint même si les règles de
 /// sélection des plages ont évolué depuis sa création. Les offsets et textes
 /// de la requête restent vérifiés contre le paquet source immuable.
-pub(super) fn validate_map_fragment_evidence_against_request(
+pub(crate) fn validate_map_fragment_evidence_against_request(
     packet: &DigestPreparedPacket,
     work_unit: &DigestWorkUnit,
     request: &StructuredRequest,

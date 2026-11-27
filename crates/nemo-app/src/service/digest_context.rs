@@ -6,6 +6,7 @@ impl NemoApp {
     /// Prépare un paquet déterministe de documents, textes et transcriptions approuvées.
     /// Aucun fournisseur LLM n'est appelé et aucun digest de substitution n'est produit.
     /// Cas d'usage typé de préparation déterministe du paquet Digest.
+    #[tracing::instrument(skip_all, fields(operation = "digest.prepare", run_id = tracing::field::Empty))]
     pub fn prepare_digest_context_use_case(
         &self,
         input: &crate::PrepareDigestContextInput,

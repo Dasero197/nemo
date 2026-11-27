@@ -60,6 +60,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de reconstruction avec événements de progression.
+    #[tracing::instrument(skip_all, fields(operation = "search.rebuild"))]
     pub fn rebuild_search_index_use_case_with_progress(
         &self,
         _input: &crate::RebuildSearchIndexInput,
@@ -116,6 +117,41 @@ impl NemoApp {
         }
     }
 
+    /// Liste les ressources archivées sans les mélanger au catalogue actif.
+    pub fn list_archived_materials(
+        &self,
+        course_reference: Option<&str>,
+        session_reference: Option<&str>,
+    ) -> Result<Vec<Material>, AppError> {
+        match (course_reference, session_reference) {
+            (Some(_), Some(_)) => Err(CoreError::Conflict(
+                "utilise --course ou --session, pas les deux simultanément".to_owned(),
+            )
+            .into()),
+            (Some(reference), None) => Ok(self.repository.list_archived_materials(
+                Some(self.resolve_course(reference)?.id),
+                None,
+            )?),
+            (None, Some(reference)) => Ok(self.repository.list_archived_materials(
+                None,
+                Some(self.resolve_session(reference)?.id),
+            )?),
+            (None, None) => Ok(self.repository.list_archived_materials(None, None)?),
+        }
+    }
+
+    /// Cas d'usage typé de consultation des ressources archivées.
+    pub fn list_archived_materials_use_case(
+        &self,
+        input: &crate::ListArchivedMaterialsInput,
+    ) -> Result<ApplicationResult<Vec<Material>>, AppError> {
+        self.list_archived_materials(
+            input.course_reference.as_deref(),
+            input.session_reference.as_deref(),
+        )
+        .map(ApplicationResult::ok)
+    }
+
     /// Cas d'usage typé de consultation des ressources.
     pub fn list_materials_use_case(
         &self,
@@ -148,6 +184,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'extraction PDF.
+    #[tracing::instrument(skip_all, fields(operation = "pdf.extract"))]
     pub fn extract_pdf_use_case(
         &self,
         input: &crate::ExtractPdfInput,
@@ -402,7 +439,7 @@ impl NemoApp {
         Ok(())
     }
 
-    /// Supprime définitivement une ressource du catalogue, ses liens et ses dérivées locales.
+    /// Retire une ressource du catalogue actif tout en conservant preuves, runs et artefacts.
     pub fn remove_material(&self, material_reference: &str) -> Result<Material, AppError> {
         let material = self.resolve_material(material_reference)?;
         let source_path = self.vault.resolve_relative(&material.stored_path)?;
@@ -414,37 +451,20 @@ impl NemoApp {
                 "la ressource a changé depuis son import ; suppression refusée pour éviter une perte accidentelle".to_owned(),
             ).into());
         }
-        if !self.repository.delete_material(material.id)? {
+        let archived_at = Utc::now();
+        if !self.repository.archive_material(material.id, &archived_at)? {
             return Err(CoreError::NotFound {
                 entity: "ressource",
                 reference: material_reference.to_owned(),
             }
             .into());
         }
-
-        let material_directory = source_path.parent().ok_or_else(|| {
-            CoreError::Conflict("chemin de ressource sans dossier parent".to_owned())
-        })?;
-        if material_directory == self.vault.root() {
-            return Err(CoreError::Conflict(
-                "chemin de ressource trop proche de la racine du vault ; suppression refusée"
-                    .to_owned(),
-            )
-            .into());
-        }
-        if fs::symlink_metadata(material_directory).is_ok_and(|metadata| metadata.is_dir())
-            && !fs::symlink_metadata(material_directory)
-                .is_ok_and(|metadata| metadata.file_type().is_symlink())
-        {
-            fs::remove_dir_all(material_directory).map_err(|error| {
-                CoreError::Persistence(format!(
-                    "ressource retirée du catalogue, mais nettoyage du dossier {} impossible : {}",
-                    material_directory.display(),
-                    error,
-                ))
-            })?;
-        }
-        Ok(material)
+        // Le fichier source est retiré, mais metadata.json et derived/ restent disponibles
+        // pour inspecter les tentatives historiques et leurs artefacts.
+        self.vault.remove_file(Path::new(&material.stored_path))?;
+        let mut archived = material;
+        archived.archived_at = Some(archived_at);
+        Ok(archived)
     }
 
     // ─── Wrappers typés — ressources ─────────────────────────────────────────
@@ -467,7 +487,7 @@ impl NemoApp {
             .map(ApplicationResult::ok)
     }
 
-    /// Cas d'usage typé de suppression définitive d'une ressource.
+    /// Cas d'usage typé de retrait d'une ressource avec conservation de l'historique.
     pub fn remove_material_use_case(
         &self,
         input: &crate::RemoveMaterialInput,

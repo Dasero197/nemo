@@ -8,15 +8,18 @@ impl ProcessingJobRepository for SqliteStore {
                     .to_owned(),
             ));
         }
-        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         let target_exists = match job.target {
-            ProcessingTarget::Session(id) => connection.query_row(
+            ProcessingTarget::Session(id) => transaction.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)",
                 params![id.to_string()],
                 |row| row.get::<_, bool>(0),
             ),
-            ProcessingTarget::Material(id) => connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM materials WHERE id=?1)",
+            ProcessingTarget::Material(id) => transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM materials WHERE id=?1 AND archived_at IS NULL)",
                 params![id.to_string()],
                 |row| row.get::<_, bool>(0),
             ),
@@ -29,7 +32,7 @@ impl ProcessingJobRepository for SqliteStore {
             };
             return Err(CoreError::NotFound { entity, reference });
         }
-        connection
+        transaction
             .execute(
                 "INSERT INTO processing_jobs(
                     id,target_type,target_id,job_type,state,progress,stage,
@@ -55,6 +58,7 @@ impl ProcessingJobRepository for SqliteStore {
                 ],
             )
             .map_err(map_sql_error)?;
+        transaction.commit().map_err(map_sql_error)?;
         Ok(())
     }
 
@@ -165,7 +169,9 @@ impl ProcessingJobRepository for SqliteStore {
         }
 
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction().map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         let changed = transaction
             .execute(
                 "UPDATE processing_jobs
@@ -295,7 +301,25 @@ impl ProcessingJobRepository for SqliteStore {
         }
 
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction().map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
+        if job.state == JobState::Queued && expected_state != JobState::Queued {
+            if let ProcessingTarget::Material(material_id) = job.target {
+                let material_is_active = transaction
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM materials WHERE id=?1 AND archived_at IS NULL)",
+                        params![material_id.to_string()],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .map_err(map_sql_error)?;
+                if !material_is_active {
+                    return Err(CoreError::Conflict(
+                        "impossible de relancer ce job : sa ressource source est archivée".to_owned(),
+                    ));
+                }
+            }
+        }
         let changed = transaction
             .execute(
                 "UPDATE processing_jobs

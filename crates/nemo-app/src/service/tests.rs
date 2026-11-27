@@ -535,6 +535,14 @@ use super::*;
         std::fs::write(&source_path, "La régularisation L2 pénalise les coefficients élevés.")?;
         let material =
             app.ingest_add(&source_path, "professor_material", Some(&course.id.short_ref()), None)?;
+        let unrelated_source_path = directory.path().join("unrelated.txt");
+        std::fs::write(&unrelated_source_path, "Un contenu sans question approuvée associée.")?;
+        let unrelated_material = app.ingest_add(
+            &unrelated_source_path,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            None,
+        )?;
         let payload = QuestionPayload::new(
             QuestionType::SingleChoice,
             "Quel est l'effet de la régularisation L2 ?",
@@ -585,10 +593,21 @@ use super::*;
         let typed_start = app.start_quiz_use_case(&crate::StartQuizInput {
             course_reference: Some(course.id.short_ref()),
             topic_references: vec!["regularisation".to_owned()],
+            resource_references: vec![material.material.id.short_ref()],
             count: 1,
             minimum_repeat_interval_days: 0,
         })?;
         assert_eq!(typed_start.data.plan.question_count(), 1);
+        assert_eq!(typed_start.data.plan.requested_material_ids, vec![material.material.id]);
+        assert!(app
+            .start_quiz_with_resources(
+                Some(&course.id.short_ref()),
+                &["regularisation".to_owned()],
+                &[unrelated_material.material.id.short_ref()],
+                1,
+                0,
+            )
+            .is_err());
         let typed_abandon = app.abandon_quiz_use_case(&crate::AbandonQuizInput {
             session_reference: typed_start.data.session.id.to_string(),
         })?;
@@ -701,7 +720,60 @@ use super::*;
         assert_eq!(suspended.state, nemo_domain::ReviewIterationState::Suspended);
         let resumed = app.resume_review_iteration()?;
         assert_eq!(resumed.state, nemo_domain::ReviewIterationState::AwaitingConfirmation);
-        let completed = app.confirm_review_iteration()?;
+        let cancelled = {
+            let mut events = Vec::new();
+            let mut action_callback = |request: &nemo_core::InteractionRequest| {
+                Some(nemo_core::OperationAction::Confirm {
+                    request_id: request.id.clone(),
+                    accepted: false,
+                })
+            };
+            let result = crate::run_with_interaction_events(
+                "review.confirm",
+                None,
+                &mut |event| events.push(event),
+                &mut action_callback,
+                |context| {
+                    app.confirm_review_iteration_with_interaction_use_case(context)
+                        .map(|result| result.data)
+                },
+            )?;
+            assert!(events.iter().any(|event| matches!(
+                &event.kind,
+                nemo_core::OperationEventKind::InteractionRequested(request)
+                    if request.kind == nemo_core::InteractionKind::Confirmation
+            )));
+            result
+        };
+        assert!(cancelled.is_none(), "une annulation ne doit pas confirmer l'itération");
+        let pending = app.current_review_iteration()?.ok_or(nemo_core::CoreError::NotFound {
+            entity: "itération de revue courante",
+            reference: "aucune après annulation".to_owned(),
+        })?;
+        assert_eq!(pending.state, nemo_domain::ReviewIterationState::AwaitingConfirmation);
+
+        let completed = {
+            let mut action_callback = |request: &nemo_core::InteractionRequest| {
+                Some(nemo_core::OperationAction::Confirm {
+                    request_id: request.id.clone(),
+                    accepted: true,
+                })
+            };
+            crate::run_with_interaction_events(
+                "review.confirm",
+                None,
+                &mut |_| {},
+                &mut action_callback,
+                |context| {
+                    app.confirm_review_iteration_with_interaction_use_case(context)
+                        .map(|result| result.data)
+                },
+            )?
+            .ok_or(nemo_core::CoreError::NotFound {
+                entity: "itération de revue confirmée",
+                reference: "aucune après accord".to_owned(),
+            })?
+        };
         assert_eq!(completed.state, nemo_domain::ReviewIterationState::Completed);
         assert_eq!(app.current_review_iteration()?, None);
 
@@ -1090,11 +1162,19 @@ use super::*;
         app.create_year("2026-2027", None, None, None)?;
         app.use_year("2026-2027")?;
         let course = app.create_course("Documents", None)?;
+        let session_date = NaiveDate::from_ymd_opt(2026, 11, 26).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+        })?;
+        let session = app.create_session(&course.id.short_ref(), Some(session_date), None)?;
         let source = dir.path().join("support.pdf");
         let original = b"%PDF-1.7\nfixture PDF bytes, kept immutable\n";
         std::fs::write(&source, original)?;
-        let imported =
-            app.ingest_add(&source, "professor_material", Some(&course.id.short_ref()), None)?;
+        let imported = app.ingest_add(
+            &source,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            Some(&session.id.short_ref()),
+        )?;
         assert_eq!(imported.material.media_kind, nemo_domain::MediaKind::Pdf);
         let source_path = app.vault().resolve_relative(&imported.material.stored_path)?;
         let before = Vault::fingerprint_file(&source_path)?;
@@ -1172,8 +1252,51 @@ use super::*;
         assert_eq!(details.runs[0].output_path.as_deref(), Some(outcome.output_path.as_str()));
         let removed = app.remove_material(&imported.material.id.short_ref())?;
         assert_eq!(removed.id, imported.material.id);
+        assert!(removed.archived_at.is_some());
         assert!(!source_path.exists());
         assert!(app.show_material(&imported.material.id.short_ref()).is_err());
+        assert!(app.list_materials(Some(&course.id.short_ref()), None)?.is_empty());
+        assert!(app.list_materials(None, Some(&session.id.short_ref()))?.is_empty());
+        let historical_hits = app.find("régression logistique", 10)?;
+        assert!(
+            historical_hits.iter().any(|hit| {
+                hit.target_type == "extraction" && hit.id == outcome.run.id.to_string()
+            }),
+            "les index d'artefacts d'un run historique doivent rester consultables",
+        );
+
+        let archived_job = app.show_processing_job(&outcome.job.id.short_ref())?;
+        assert_eq!(archived_job.runs.len(), 1, "le retrait ne doit pas supprimer les runs");
+        assert_eq!(archived_job.runs[0].id, outcome.run.id);
+        assert_eq!(archived_job.runs[0].output_path.as_deref(), Some(outcome.output_path.as_str()));
+        let preserved_artifact = app.vault().resolve_relative(&outcome.output_path)?;
+        assert!(preserved_artifact.is_file(), "les artefacts dérivés doivent être conservés");
+        assert_eq!(app.list_processing_jobs(None, 10)?.len(), 1);
+        assert!(
+            app.retry_processing_job(&outcome.job.id.short_ref()).is_err(),
+            "un job attaché à une ressource archivée ne doit pas être relancé",
+        );
+
+        // Réimporter le même contenu réactive l'identité archivée sans perdre les runs.
+        let reimport_source = dir.path().join("support-reimported.pdf");
+        std::fs::write(&reimport_source, original)?;
+        let restored = app.ingest_add(
+            &reimport_source,
+            "professor_material",
+            Some(&course.id.short_ref()),
+            None,
+        )?;
+        assert!(restored.created);
+        assert_eq!(restored.material.id, imported.material.id);
+        assert!(restored.material.archived_at.is_none());
+        assert_eq!(restored.material.created_at, imported.material.created_at);
+        assert!(app.vault().resolve_relative(&restored.material.stored_path)?.is_file());
+        assert_eq!(
+            app.list_materials(None, Some(&session.id.short_ref()))?.len(),
+            1,
+            "le lien historique de séance doit redevenir actif après réimport",
+        );
+        assert_eq!(app.show_processing_job(&outcome.job.id.short_ref())?.runs.len(), 1);
         Ok(())
     }
 
@@ -1734,10 +1857,11 @@ use super::*;
         assert_eq!(events.len(), 2);
         assert!(matches!(
             &events[1].kind,
-            OperationEventKind::Error { message }
-                if message.contains("core_error")
-                    && !message.contains("secret-path-or-provider-token")
+            OperationEventKind::Failed { failure }
+                if failure.code == "core_error"
+                    && !failure.message.contains("secret-path-or-provider-token")
         ));
+        assert!(events[1].kind.is_terminal());
         Ok(())
     }
 
@@ -1766,5 +1890,347 @@ use super::*;
         let protected = Redacted(raw_api_key);
         assert_eq!(format!("{protected}"), "sk-***ret");
         assert_eq!(format!("{protected:?}"), "sk-***ret");
+        Ok(())
+    }
+
+    #[test]
+    fn accumulate_topics_from_multiple_runs_deduplicates_and_keeps_provenance()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::TopicRepository;
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path(), Some("Europe/Paris"))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.id.to_string())?;
+        let course = app.create_course("Algorithmique", None)?;
+        let session = app.create_session(
+            &course.id.to_string(),
+            NaiveDate::from_ymd_opt(2026, 11, 26),
+            Some("Tri rapide".to_owned()),
+        )?;
+        let mat_path = dir.path().join("notes.txt");
+        fs::write(&mat_path, "Pivot et partitionnement.")?;
+        let ingested = app.ingest_add(
+            &mat_path,
+            "personal_note",
+            Some(&course.id.to_string()),
+            Some(&session.id.to_string()),
+        )?;
+
+        let evidence = vec![TopicSuggestionEvidence {
+            resource_id: ingested.material.id.to_string(),
+            session_id: Some(session.id.to_string()),
+            page_number: Some(1),
+            start_ms: None,
+            end_ms: None,
+            quote_or_excerpt: Some("Pivot et partitionnement.".to_owned()),
+        }];
+
+        let topic_tri = app.create_topic(
+            "Tri rapide",
+            Some(&course.id.to_string()),
+            None,
+            Vec::new(),
+            None,
+        )?;
+        let topic_complexity = app.create_topic(
+            "Complexité amortie",
+            Some(&course.id.to_string()),
+            None,
+            Vec::new(),
+            None,
+        )?;
+        let s1 = TopicSuggestion::new(
+            session.id,
+            Some(topic_tri.id),
+            None,
+            0.9,
+            evidence.clone(),
+            "Sujet central",
+            "run-alpha",
+        )?;
+        let s2 = TopicSuggestion::new(
+            session.id,
+            Some(topic_tri.id),
+            None,
+            0.85,
+            evidence.clone(),
+            "Doublon entre runs",
+            "run-beta",
+        )?;
+        let s3 = TopicSuggestion::new(
+            session.id,
+            Some(topic_complexity.id),
+            None,
+            0.8,
+            evidence.clone(),
+            "Même topic canonique dans un second run",
+            "run-beta",
+        )?;
+        let s4 = TopicSuggestion::new(
+            session.id,
+            Some(topic_complexity.id),
+            None,
+            0.78,
+            evidence,
+            "Même topic canonique dans un troisième run",
+            "run-gamma",
+        )?;
+
+        let now = Utc::now().to_rfc3339();
+        app.store.create_topic_suggestion_run(
+            "run-alpha",
+            "mock",
+            "model-a",
+            "in.json",
+            None,
+            "valid",
+            &now,
+            std::slice::from_ref(&s1),
+        )?;
+        app.store.create_topic_suggestion_run(
+            "run-beta",
+            "mock",
+            "model-b",
+            "in2.json",
+            None,
+            "valid",
+            &now,
+            &[s2.clone(), s3.clone()],
+        )?;
+        app.store.create_topic_suggestion_run(
+            "run-gamma",
+            "mock",
+            "model-c",
+            "in3.json",
+            None,
+            "valid",
+            &now,
+            std::slice::from_ref(&s4),
+        )?;
+        app.accept_topic_suggestion(&s1.id.to_string())?;
+        app.accept_topic_suggestion(&s2.id.to_string())?;
+        app.accept_topic_suggestion(&s3.id.to_string())?;
+        app.accept_topic_suggestion(&s4.id.to_string())?;
+
+        let outcome = app
+            .accumulate_topics_from_runs_use_case(&crate::AccumulateTopicsInput {
+                session_reference: session.id.to_string(),
+                run_references: Vec::new(),
+            })?
+            .data;
+        assert_eq!(outcome.total_accumulated, 4);
+        assert_eq!(outcome.deduplicated_count, 2);
+        assert_eq!(outcome.runs_used.len(), 3);
+        assert_eq!(outcome.topics.iter().filter(|t| t.is_duplicate).count(), 2);
+        assert_eq!(outcome.topics.iter().filter(|t| !t.is_duplicate).count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn accumulate_questions_from_multiple_runs_tracks_provenance()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::QuestionRepository;
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path(), Some("Europe/Paris"))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.id.to_string())?;
+        let course = app.create_course("Systèmes", None)?;
+        let session = app.create_session(
+            &course.id.to_string(),
+            NaiveDate::from_ymd_opt(2026, 11, 26),
+            Some("Mémoire virtuelle".to_owned()),
+        )?;
+        let topic = app.create_topic("Pagination", Some(&course.id.to_string()), None, Vec::new(), None)?;
+        let mat_path = dir.path().join("cours.txt");
+        fs::write(&mat_path, "La table des pages traduit les adresses virtuelles.")?;
+        let ingested = app.ingest_add(
+            &mat_path,
+            "personal_note",
+            Some(&course.id.to_string()),
+            Some(&session.id.to_string()),
+        )?;
+
+        let make_payload = |prompt: &str| QuestionPayload {
+            question_type: QuestionType::SingleChoice,
+            prompt: prompt.to_owned(),
+            options: vec![
+                QuestionOption {
+                    key: "a".to_owned(),
+                    text: "Oui".to_owned(),
+                    is_correct: true,
+                },
+                QuestionOption {
+                    key: "b".to_owned(),
+                    text: "Non".to_owned(),
+                    is_correct: false,
+                },
+            ],
+            correct_option_ids: vec!["a".to_owned()],
+            explanation: "Expliqué dans le cours.".to_owned(),
+            topic_ids: vec![topic.id],
+            evidence: vec![QuestionEvidence {
+                material_id: ingested.material.id,
+                page_number: Some(1),
+                start_ms: None,
+                end_ms: None,
+                quote_or_excerpt: Some("La table des pages traduit les adresses virtuelles.".to_owned()),
+            }],
+        };
+
+        let (q1, v1) = app.create_question_draft(make_payload("À quoi sert la table des pages ?"), Some(&course.id.to_string()))?;
+        let (q2, v2) = app.create_question_draft(make_payload("  À quoi sert la table des pages ! "), Some(&course.id.to_string()))?;
+        let (q3, v3) = app.create_question_draft(make_payload("Quel est le rôle du TLB ?"), Some(&course.id.to_string()))?;
+
+        for version_id in [v1.id, v2.id, v3.id] {
+            app.store.transition_question_version(version_id, QuestionVersionState::PendingReview)?;
+            app.store.transition_question_version(version_id, QuestionVersionState::Approved)?;
+        }
+
+        let gen1_dir = PathBuf::from(".nemo/assistance/question-drafts/gen-1");
+        let gen2_dir = PathBuf::from(".nemo/assistance/question-drafts/gen-2");
+        app.vault().ensure_directory(&gen1_dir)?;
+        app.vault().ensure_directory(&gen2_dir)?;
+        fs::write(
+            app.vault().resolve_relative(gen1_dir.join("manifest.json"))?,
+            serde_json::to_vec(&serde_json::json!({
+                "generation_id": "gen-1",
+                "digest_run_id": "digest-run-1",
+                "session_id": session.id.to_string(),
+                "questions": [{"question_id": q1.id.to_string()}]
+            }))?,
+        )?;
+        fs::write(
+            app.vault().resolve_relative(gen2_dir.join("manifest.json"))?,
+            serde_json::to_vec(&serde_json::json!({
+                "generation_id": "gen-2",
+                "digest_run_id": "digest-run-2",
+                "session_id": session.id.to_string(),
+                "questions": [{"question_id": q2.id.to_string()}, {"question_id": q3.id.to_string()}]
+            }))?,
+        )?;
+
+        let outcome = app
+            .accumulate_questions_from_runs_use_case(&crate::AccumulateQuestionsInput {
+                session_reference: session.id.to_string(),
+                run_references: Vec::new(),
+            })?
+            .data;
+        assert_eq!(outcome.total_accumulated, 3);
+        assert_eq!(outcome.deduplicated_count, 1);
+        assert_eq!(outcome.runs_used, vec!["digest-run-1", "digest-run-2"]);
+        assert_eq!(outcome.questions.iter().filter(|q| q.is_duplicate).count(), 1);
+        assert_eq!(outcome.questions.iter().filter(|q| !q.is_duplicate).count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn accumulate_questions_scans_active_questions_beyond_first_page()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_core::QuestionRepository;
+        use nemo_domain::{QuestionVersionReviewAction, QuestionVersionReviewActionKind};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir()?;
+        let app = NemoApp::initialize(dir.path(), Some("Europe/Paris"))?;
+        let year = app.create_year("2026-2027", None, None, None)?;
+        app.use_year(&year.id.to_string())?;
+        let course = app.create_course("Systèmes distribués", None)?;
+        let session = app.create_session(
+            &course.id.to_string(),
+            NaiveDate::from_ymd_opt(2026, 11, 26),
+            Some("Cohérence et réplication".to_owned()),
+        )?;
+        let topic = app.create_topic(
+            "Réplication",
+            Some(&course.id.to_string()),
+            None,
+            Vec::new(),
+            None,
+        )?;
+        let source = dir.path().join("replication.txt");
+        fs::write(&source, "La réplication maintient des copies cohérentes des données.")?;
+        let material = app.ingest_add(
+            &source,
+            "personal_note",
+            Some(&course.id.to_string()),
+            Some(&session.id.to_string()),
+        )?;
+
+        let make_payload = |prompt: String| QuestionPayload {
+            question_type: QuestionType::SingleChoice,
+            prompt,
+            options: vec![
+                QuestionOption {
+                    key: "a".to_owned(),
+                    text: "Oui".to_owned(),
+                    is_correct: true,
+                },
+                QuestionOption {
+                    key: "b".to_owned(),
+                    text: "Non".to_owned(),
+                    is_correct: false,
+                },
+            ],
+            correct_option_ids: vec!["a".to_owned()],
+            explanation: "La source décrit la réplication.".to_owned(),
+            topic_ids: vec![topic.id],
+            evidence: vec![QuestionEvidence {
+                material_id: material.material.id,
+                page_number: Some(1),
+                start_ms: None,
+                end_ms: None,
+                quote_or_excerpt: Some(
+                    "La réplication maintient des copies cohérentes des données.".to_owned(),
+                ),
+            }],
+        };
+
+        // Cette question est volontairement la plus ancienne : elle se trouve après la première page.
+        let (tracked_question, tracked_version) = app.create_question_draft(
+            make_payload("Pourquoi répliquer les données ?".to_owned()),
+            Some(&course.id.to_string()),
+        )?;
+        std::thread::sleep(Duration::from_millis(5));
+
+        let mut review_actions = vec![QuestionVersionReviewAction {
+            version_id: tracked_version.id,
+            action: QuestionVersionReviewActionKind::Approve,
+        }];
+        for index in 0..500 {
+            let (_, version) = app.create_question_draft(
+                make_payload(format!("Question de réplication numéro {index} ?")),
+                Some(&course.id.to_string()),
+            )?;
+            review_actions.push(QuestionVersionReviewAction {
+                version_id: version.id,
+                action: QuestionVersionReviewActionKind::Approve,
+            });
+        }
+        for batch in review_actions.chunks(500) {
+            app.store.apply_question_version_review_actions(batch)?;
+        }
+
+        let run_directory = PathBuf::from(".nemo/assistance/question-drafts/page-two-run");
+        app.vault().ensure_directory(&run_directory)?;
+        app.vault().write_atomic(
+            run_directory.join("manifest.json"),
+            &serde_json::to_vec(&serde_json::json!({
+                "generation_id": "page-two-run",
+                "digest_run_id": "digest-run-page-two",
+                "session_id": session.id.to_string(),
+                "questions": [{"question_id": tracked_question.id.to_string()}]
+            }))?,
+        )?;
+
+        let outcome = app
+            .accumulate_questions_from_runs_use_case(&crate::AccumulateQuestionsInput {
+                session_reference: session.id.to_string(),
+                run_references: Vec::new(),
+            })?
+            .data;
+        assert_eq!(outcome.total_accumulated, 1);
+        assert_eq!(outcome.questions.len(), 1);
+        assert_eq!(outcome.questions[0].question_id, tracked_question.id.to_string());
+        assert_eq!(outcome.questions[0].source_run_id, "digest-run-page-two");
         Ok(())
     }

@@ -120,27 +120,27 @@ impl DigestProgressReporter {
             OperationEventKind::Started => {
                 ExecutionProgress::activity("Démarrage de l'opération Digest")
             }
-            OperationEventKind::StepStarted { step } => ExecutionProgress::activity(step),
+            OperationEventKind::StepStarted { step } => ExecutionProgress::step_started(step),
             OperationEventKind::Progress { percent, message } => {
-                ExecutionProgress { percent, message, operation_id: None, ai_operation_id: None, run_id: None }
+                ExecutionProgress { percent, message, kind: nemo_core::ExecutionProgressKind::Activity, operation_id: None, ai_operation_id: None, run_id: None }
             }
             OperationEventKind::Informational { message } => {
-                ExecutionProgress::activity(message)
+                ExecutionProgress::informational(message)
             }
-            OperationEventKind::Warning { message } => {
-                ExecutionProgress::activity(format!("Attention : {message}"))
+            OperationEventKind::Warning { message } => ExecutionProgress::warning(message),
+            OperationEventKind::Error { message } => ExecutionProgress::error(message),
+            OperationEventKind::IntermediateResult { name } => {
+                ExecutionProgress::intermediate_result(name)
             }
-            OperationEventKind::Error { message } => {
-                ExecutionProgress::activity(format!("Échec : {message}"))
-            }
-            OperationEventKind::IntermediateResult { name } => ExecutionProgress::activity(
-                format!("Résultat intermédiaire disponible : {name}"),
-            ),
             OperationEventKind::InteractionRequested(request) => {
-                ExecutionProgress::activity(format!("Interaction requise : {}", request.prompt))
+                ExecutionProgress::interaction_requested(request)
             }
+            OperationEventKind::Failed { failure } => ExecutionProgress::error(format!(
+                "{} ({})",
+                failure.message, failure.code
+            )),
             OperationEventKind::Completed => {
-                ExecutionProgress::activity("Opération Digest terminée")
+                ExecutionProgress::informational("Opération Digest terminée")
             }
         };
         progress = progress.with_operation_id(operation_id);
@@ -200,26 +200,26 @@ where
             OperationEventKind::Started => ExecutionProgress::activity(format!(
                 "Démarrage de {operation_name}"
             )),
-            OperationEventKind::StepStarted { step } => ExecutionProgress::activity(step),
+            OperationEventKind::StepStarted { step } => ExecutionProgress::step_started(step),
             OperationEventKind::Progress { percent, message } => {
-                ExecutionProgress { percent, message, operation_id: None, ai_operation_id: None, run_id: None }
+                ExecutionProgress { percent, message, kind: nemo_core::ExecutionProgressKind::Activity, operation_id: None, ai_operation_id: None, run_id: None }
             }
             OperationEventKind::Informational { message } => {
-                ExecutionProgress::activity(message)
+                ExecutionProgress::informational(message)
             }
-            OperationEventKind::Warning { message } => {
-                ExecutionProgress::activity(format!("Attention : {message}"))
+            OperationEventKind::Warning { message } => ExecutionProgress::warning(message),
+            OperationEventKind::Error { message } => ExecutionProgress::error(message),
+            OperationEventKind::IntermediateResult { name } => {
+                ExecutionProgress::intermediate_result(name)
             }
-            OperationEventKind::Error { message } => {
-                ExecutionProgress::activity(format!("Échec : {message}"))
-            }
-            OperationEventKind::IntermediateResult { name } => ExecutionProgress::activity(
-                format!("Résultat intermédiaire disponible : {name}"),
-            ),
             OperationEventKind::InteractionRequested(request) => {
-                ExecutionProgress::activity(format!("Interaction requise : {}", request.prompt))
+                ExecutionProgress::interaction_requested(request)
             }
-            OperationEventKind::Completed => ExecutionProgress::activity("Opération terminée"),
+            OperationEventKind::Failed { failure } => ExecutionProgress::error(format!(
+                "{} ({})",
+                failure.message, failure.code
+            )),
+            OperationEventKind::Completed => ExecutionProgress::informational("Opération terminée"),
         };
         progress = progress.with_operation_id(operation_id);
         if let Some(ai_operation_id) = ai_operation_id {
@@ -242,6 +242,150 @@ where
     Ok(result?)
 }
 
+/// Exécute une opération qui peut demander une action explicite à l'interface terminal.
+/// Les demandes sont validées dans la couche applicative ; le terminal ne renvoie que des actions
+/// typées et le flux d'événements reste identique à celui des autres opérations.
+pub(super) fn run_with_cli_interaction_events<T, F>(
+    operation_name: &'static str,
+    execute: F,
+) -> Result<T>
+where
+    F: FnOnce(&mut nemo_app::OperationContext<'_>) -> Result<T, nemo_app::AppError>,
+{
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        bail!("cette opération nécessite une interface interactive ; utilise les commandes explicites ou `--yes`");
+    }
+
+    let started_at = Instant::now();
+    let stderr_is_terminal = io::stderr().is_terminal();
+    let mut tick = 0_usize;
+    let mut prompt_error = None;
+    let result = {
+        let mut on_event = |event: OperationEvent| {
+            // L'action_callback affiche la demande et recueille la réponse ; ne pas doubler le prompt.
+            if matches!(&event.kind, OperationEventKind::InteractionRequested(_)) {
+                return;
+            }
+            let operation_id = event.operation_id;
+            let ai_operation_id = event.ai_operation_id;
+            let run_id = event.run_id;
+            let mut progress = match event.kind {
+                OperationEventKind::Started => {
+                    ExecutionProgress::activity(format!("Démarrage de {operation_name}"))
+                }
+                OperationEventKind::StepStarted { step } => ExecutionProgress::step_started(step),
+                OperationEventKind::Progress { percent, message } => ExecutionProgress {
+                    percent,
+                    message,
+                    kind: nemo_core::ExecutionProgressKind::Activity,
+                    operation_id: None,
+                    ai_operation_id: None,
+                    run_id: None,
+                },
+                OperationEventKind::Informational { message } => {
+                    ExecutionProgress::informational(message)
+                }
+                OperationEventKind::Warning { message } => ExecutionProgress::warning(message),
+                OperationEventKind::Error { message } => ExecutionProgress::error(message),
+                OperationEventKind::IntermediateResult { name } => {
+                    ExecutionProgress::intermediate_result(name)
+                }
+                OperationEventKind::InteractionRequested(request) => {
+                    ExecutionProgress::interaction_requested(request)
+                }
+                OperationEventKind::Failed { failure } => ExecutionProgress::error(format!(
+                    "{} ({})",
+                    failure.message, failure.code
+                )),
+                OperationEventKind::Completed => {
+                    ExecutionProgress::informational("Opération terminée")
+                }
+            };
+            progress = progress.with_operation_id(operation_id);
+            if let Some(ai_operation_id) = ai_operation_id {
+                progress = progress.with_ai_operation_id(ai_operation_id);
+            }
+            if let Some(run_id) = run_id {
+                progress = progress.with_run_id(run_id);
+            }
+            render_progress_event(
+                progress,
+                started_at,
+                &mut tick,
+                false,
+                stderr_is_terminal,
+            );
+        };
+        let mut action_callback = |request: &nemo_core::InteractionRequest| {
+            match prompt_operation_action(request) {
+                Ok(action) => Some(action),
+                Err(error) => {
+                    prompt_error = Some(error);
+                    None
+                }
+            }
+        };
+
+        nemo_app::run_with_interaction_events(
+            operation_name,
+            None,
+            &mut on_event,
+            &mut action_callback,
+            execute,
+        )
+    };
+    finish_progress_line(stderr_is_terminal, false);
+    if let Some(error) = prompt_error {
+        return Err(error);
+    }
+    Ok(result?)
+}
+
+fn prompt_operation_action(
+    request: &nemo_core::InteractionRequest,
+) -> Result<nemo_core::OperationAction> {
+    use nemo_core::{InteractionKind, OperationAction};
+
+    let prompt = nemo_core::redact_secrets(&request.prompt);
+    let request_id = request.id.clone();
+    match &request.kind {
+        InteractionKind::Confirmation => {
+            let accepted = prompt_yes_no(&prompt)?;
+            Ok(OperationAction::Confirm { request_id, accepted })
+        }
+        InteractionKind::Choice => {
+            let options = request
+                .options
+                .iter()
+                .enumerate()
+                .map(|(index, option)| {
+                    format!("  [{}] {}", index + 1, nemo_core::redact_secrets(option))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let answer = prompt_line(&format!("{prompt}\n{options}\nChoix > "))?;
+            let selected = answer
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| index.checked_sub(1))
+                .and_then(|index| request.options.get(index).cloned())
+                .or_else(|| {
+                    request
+                        .options
+                        .iter()
+                        .find(|option| option.eq_ignore_ascii_case(&answer))
+                        .cloned()
+                })
+                .ok_or_else(|| anyhow::anyhow!("choix invalide pour cette interaction"))?;
+            Ok(OperationAction::Choose { request_id, selected })
+        }
+        InteractionKind::Text => {
+            let value = prompt_line(&format!("{prompt} > "))?;
+            Ok(OperationAction::Text { request_id, value })
+        }
+    }
+}
+
 pub(super) fn render_progress_event(
     event: ExecutionProgress,
     started_at: Instant,
@@ -259,6 +403,7 @@ pub(super) fn render_progress_event(
             "ai_operation_id": event.ai_operation_id,
             "run_id": event.run_id,
             "percent": event.percent,
+            "kind": event.kind.redacted(),
             "message": nemo_core::redact_secrets(&event.message),
         });
         let mut model = nemo_core::PresentationModel::with_title("Progression").with_data(data);
@@ -268,6 +413,19 @@ pub(super) fn render_progress_event(
     }
 
     let seconds = elapsed.as_secs();
+    let display_message = match &event.kind {
+        nemo_core::ExecutionProgressKind::Activity => event.message.clone(),
+        nemo_core::ExecutionProgressKind::StepStarted => format!("Étape : {}", event.message),
+        nemo_core::ExecutionProgressKind::Informational => event.message.clone(),
+        nemo_core::ExecutionProgressKind::Warning => format!("Attention : {}", event.message),
+        nemo_core::ExecutionProgressKind::Error => format!("Échec : {}", event.message),
+        nemo_core::ExecutionProgressKind::IntermediateResult { name } => {
+            format!("Résultat intermédiaire disponible : {name}")
+        }
+        nemo_core::ExecutionProgressKind::InteractionRequested(request) => {
+            format!("Interaction requise : {}", nemo_core::redact_secrets(&request.prompt))
+        }
+    };
     let message = match event.percent {
         Some(percent) => {
             let filled = ((percent as usize * 24) / 100).min(24);
@@ -289,7 +447,7 @@ pub(super) fn render_progress_event(
             } else {
                 "•"
             };
-            format!("{symbol} {}  {bar} [{percent:3}%] · {:02}:{:02}{eta}", event.message, seconds / 60, seconds % 60)
+            format!("{symbol} {}  {bar} [{percent:3}%] · {:02}:{:02}{eta}", display_message, seconds / 60, seconds % 60)
         }
         None => {
             let symbol = if stderr_is_terminal {
@@ -300,7 +458,7 @@ pub(super) fn render_progress_event(
             } else {
                 "•"
             };
-            format!("{symbol} {} · {:02}:{:02}", event.message, seconds / 60, seconds % 60)
+            format!("{symbol} {} · {:02}:{:02}", display_message, seconds / 60, seconds % 60)
         }
     };
     let _render_result = super::output::render_transient_stderr(&message, stderr_is_terminal);
@@ -360,6 +518,7 @@ pub(super) fn emit_presentation(json: bool, model: &nemo_core::PresentationModel
     super::output::emit_model(json, model)
 }
 
+#[allow(dead_code)]
 pub(super) fn emit_table(
     json: bool,
     title: impl Into<String>,

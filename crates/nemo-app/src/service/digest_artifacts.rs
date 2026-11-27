@@ -3,6 +3,29 @@
 use super::*;
 
 impl NemoApp {
+    /// Sélectionne un run Digest précis d'une séance ou le dernier run valide.
+    #[tracing::instrument(skip_all, fields(operation = "digest.select_run"))]
+    pub fn select_digest_run_use_case(
+        &self,
+        input: &crate::SelectDigestRunInput,
+    ) -> Result<ApplicationResult<DigestRunSummary>, AppError> {
+        let session = self.resolve_session(&input.session_reference)?;
+        let location = if let Some(run_reference) = input.run_reference.as_deref() {
+            let resolved = self.resolve_digest_run_location(run_reference)?;
+            if resolved.session.id != session.id {
+                return Err(CoreError::NotFound {
+                    entity: "run digest dans cette séance",
+                    reference: run_reference.to_owned(),
+                }
+                .into());
+            }
+            resolved
+        } else {
+            self.find_latest_digest_run_location(&session)?
+        };
+        Ok(ApplicationResult::ok(digest_run_summary(&location)))
+    }
+
     pub(super) fn find_latest_digest_run_location(
         &self,
         session: &Session,

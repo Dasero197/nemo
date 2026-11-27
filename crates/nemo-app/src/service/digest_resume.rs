@@ -336,6 +336,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de reprise de Digest avec progression.
+    #[tracing::instrument(skip_all, fields(operation = "digest.resume", run_id = tracing::field::Empty, ai_operation_id = tracing::field::Empty))]
     pub fn resume_digest_run_use_case(
         &self,
         input: &crate::ResumeDigestRunInput,

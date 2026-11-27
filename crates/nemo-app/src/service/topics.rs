@@ -1,5 +1,6 @@
 //! Gestion des topics, suggestions et cycles de revue.
 
+use nemo_core::TopicRepository;
 use super::*;
 
 impl NemoApp {
@@ -51,7 +52,83 @@ impl NemoApp {
         Ok(comparisons)
     }
 
+    /// Accumule les topics validés issus de plusieurs runs d'une même séance en préservant la provenance.
+    #[tracing::instrument(skip_all, fields(operation = "topics.accumulate"))]
+    pub fn accumulate_topics_from_runs_use_case(
+        &self,
+        input: &crate::AccumulateTopicsInput,
+    ) -> Result<ApplicationResult<AccumulatedTopicsOutcome>, AppError> {
+        let session = self.resolve_session(&input.session_reference)?;
+        let suggestions = self.store.list_topic_suggestions(
+            Some(session.course_id),
+            Some(TopicSuggestionState::Accepted),
+        )?;
+        let course_topics = self.store.list_topics(session.course_id)?;
+        let mut seen_fingerprints = HashSet::new();
+        let mut runs_used = Vec::new();
+        let mut topics = Vec::new();
+        let mut deduplicated_count = 0_usize;
+
+        for suggestion in suggestions {
+            if suggestion.target_session_id != session.id {
+                continue;
+            }
+            if !input.run_references.is_empty()
+                && !input.run_references.iter().any(|reference| {
+                    let needle = reference.trim().to_ascii_lowercase();
+                    !needle.is_empty()
+                        && suggestion.model_run_id.to_ascii_lowercase().starts_with(&needle)
+                })
+            {
+                continue;
+            }
+            let (topic_id, topic_name) = if let Some(tid) = suggestion.suggested_topic_id {
+                let name = course_topics
+                    .iter()
+                    .find(|t| t.id == tid)
+                    .map(|t| t.name.clone())
+                    .or_else(|| suggestion.suggested_label.clone())
+                    .unwrap_or_else(|| tid.short_ref());
+                (tid.to_string(), name)
+            } else {
+                let name = suggestion
+                    .suggested_label
+                    .clone()
+                    .unwrap_or_else(|| suggestion.id.short_ref());
+                let matched_id = course_topics
+                    .iter()
+                    .find(|t| t.name.eq_ignore_ascii_case(name.trim()))
+                    .map(|t| t.id.to_string())
+                    .unwrap_or_else(|| suggestion.id.to_string());
+                (matched_id, name)
+            };
+            let fingerprint = normalize_question_prompt(&topic_name);
+            let is_duplicate = !seen_fingerprints.insert(fingerprint);
+            if is_duplicate {
+                deduplicated_count = deduplicated_count.saturating_add(1);
+            }
+            if !runs_used.contains(&suggestion.model_run_id) {
+                runs_used.push(suggestion.model_run_id.clone());
+            }
+            topics.push(AccumulatedTopicEntry {
+                topic_id,
+                topic_name,
+                source_run_id: suggestion.model_run_id,
+                is_duplicate,
+            });
+        }
+
+        Ok(ApplicationResult::ok(AccumulatedTopicsOutcome {
+            session_id: session.id.to_string(),
+            total_accumulated: topics.len(),
+            deduplicated_count,
+            runs_used,
+            topics,
+        }))
+    }
+
     /// Cas d'usage typé de génération de suggestions de topics avec fournisseur injecté.
+    #[tracing::instrument(skip_all, fields(operation = "topics.suggest", run_id = tracing::field::Empty, ai_operation_id = tracing::field::Empty))]
     pub fn suggest_topics_for_session_use_case(
         &self,
         input: &crate::SuggestTopicsForSessionInput,
@@ -672,6 +749,32 @@ impl NemoApp {
         &self,
     ) -> Result<ApplicationResult<ReviewIteration>, AppError> {
         self.confirm_review_iteration().map(ApplicationResult::ok)
+    }
+
+    /// Confirme une itération uniquement après une réponse typée de l'interface hôte.
+    /// Une annulation ou une absence de réponse laisse le récapitulatif en attente sans appliquer
+    /// les décisions métier.
+    pub fn confirm_review_iteration_with_interaction_use_case(
+        &self,
+        context: &mut crate::OperationContext<'_>,
+    ) -> Result<ApplicationResult<Option<ReviewIteration>>, AppError> {
+        let request = nemo_core::InteractionRequest {
+            id: format!("review-confirm:{}", Uuid::now_v7()),
+            kind: nemo_core::InteractionKind::Confirmation,
+            prompt: "Appliquer définitivement toutes les décisions de ce récapitulatif ?"
+                .to_owned(),
+            options: vec!["Confirmer".to_owned(), "Annuler".to_owned()],
+        };
+
+        let confirmed = matches!(
+            context.request_interaction(request),
+            Some(nemo_core::OperationAction::Confirm { accepted: true, .. })
+        );
+        if confirmed {
+            self.confirm_review_iteration().map(Some).map(ApplicationResult::ok)
+        } else {
+            Ok(ApplicationResult::ok(None))
+        }
     }
 
     /// Accepte une suggestion et matérialise son rattachement dans une transaction SQLite.
@@ -1348,7 +1451,7 @@ impl NemoApp {
                     let reason = payload
                         .and_then(|value| value.get("reason"))
                         .and_then(serde_json::Value::as_str)
-                        .unwrap_or("Rejeté lors de la revue interactive")
+                        .unwrap_or(DEFAULT_DIGEST_REVIEW_REJECTION_REASON)
                         .trim();
                     validate_digest_review_reason(reason)?;
                     state.review_state = "rejected".to_owned();

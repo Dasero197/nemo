@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use nemo_domain::{
-    CourseId, QuestionEvidence, QuestionId, QuestionPayload, QuestionState, QuestionType,
+    CourseId, MaterialId, QuestionEvidence, QuestionId, QuestionPayload, QuestionState, QuestionType,
     QuestionVersion, QuestionVersionId, QuestionVersionState, QuizPlanId, QuizQuestion,
     QuizSessionId, TopicId,
 };

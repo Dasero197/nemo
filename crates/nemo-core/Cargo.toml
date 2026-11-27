@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+chrono.workspace = true
 nemo-config.workspace = true
 nemo-domain = { path = "../nemo-domain" }
 nemo-quiz = { path = "../nemo-quiz" }

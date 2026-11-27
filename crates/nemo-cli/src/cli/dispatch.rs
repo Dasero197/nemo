@@ -58,70 +58,7 @@ pub(super) fn run() -> Result<ExitCode> {
                 cli.json,
                 |_progress| NemoApp::restore_backup_use_case(&restore_input).map(|result| result.data),
             )?;
-            if cli.json {
-                emit(true, &report)?;
-            } else if report.dry_run {
-                crate::nemo_print!("{}", presentation::heading_text("Prévalidation de restauration réussie"));
-                crate::nemo_print!("{}", presentation::key_value_text("Sauvegarde", &report.backup_id));
-                crate::nemo_print!(
-                    "{}",
-                    presentation::key_value_text(
-                        "Destination disponible",
-                        &report.destination.display().to_string()
-                    )
-                );
-                crate::nemo_print!(
-                    "{}",
-                    presentation::key_value_text(
-                        "Fichiers",
-                        &format!("{} · {} octets", report.files_count, report.total_bytes),
-                    )
-                );
-                crate::nemo_print!(
-                    "{}",
-                    presentation::key_value_text(
-                        "Médias",
-                        if report.media_included { "inclus" } else { "exclus" },
-                    )
-                );
-                crate::nemo_print!(
-                    "{}",
-                    presentation::key_value_text(
-                        "SQLite",
-                        &format!(
-                            "migrations jusqu'à {} · {} document(s) FTS5 reconstruisible(s)",
-                            report.database_migration_version, report.search_documents_reindexed
-                        ),
-                    )
-                );
-                crate::nemo_println!("Aucun fichier n'a été restauré ; la destination n'a pas été créée.");
-            } else {
-                crate::nemo_print!("{}", presentation::heading_text("Restauration terminée"));
-                crate::nemo_print!(
-                    "{}",
-                    presentation::key_value_text("Destination", &report.destination.display().to_string())
-                );
-                crate::nemo_print!(
-                    "{}",
-                    presentation::key_value_text(
-                        "Sauvegarde",
-                        &format!(
-                            "{} · {} fichier(s) vérifié(s)",
-                            report.backup_id, report.files_count
-                        ),
-                    )
-                );
-                crate::nemo_print!(
-                    "{}",
-                    presentation::key_value_text(
-                        "SQLite",
-                        &format!(
-                            "migrations jusqu'à {} · {} document(s) FTS5 reconstruits",
-                            report.database_migration_version, report.search_documents_reindexed
-                        ),
-                    )
-                );
-            }
+            emit_restore_report(cli.json, &report)?;
         }
         Command::History(args) => {
             let vault_path = vault_path.context(
@@ -189,31 +126,7 @@ pub(super) fn run() -> Result<ExitCode> {
                 )
             })?;
             let report = app.doctor_use_case(&DoctorInput { full: args.full }).data;
-            if cli.json {
-                emit(cli.json, &report)?;
-            } else {
-                crate::nemo_print!(
-                    "{}",
-                    presentation::heading_text(&format!(
-                        "Nemo {} — doctor {}",
-                        report.version,
-                        if report.full { "--full" } else { "" }
-                    ))
-                );
-                for check in &report.checks {
-                    let marker = match check.status {
-                        nemo_app::CheckStatus::Ok => "OK",
-                        nemo_app::CheckStatus::OptionalMissing => "OPTIONNEL",
-                        nemo_app::CheckStatus::Warning => "ATTENTION",
-                        nemo_app::CheckStatus::Error => "ERREUR",
-                    };
-                    crate::nemo_println!(
-                        "{} {}",
-                        presentation::status_text(marker),
-                        presentation::key_value_text(&check.name, &check.detail).trim_end()
-                    );
-                }
-            }
+            emit_doctor_report(cli.json, &report)?;
             if report.has_errors() {
                 anyhow::bail!("doctor a détecté au moins une erreur bloquante");
             }
@@ -432,62 +345,54 @@ pub(super) fn run() -> Result<ExitCode> {
                                 reference: session_reference.to_owned(),
                             })?;
                         }
-                        if cli.json {
-                            emit(true, &outcome)?;
-                        } else {
-                            emit_recovery_outcome(&outcome)?;
-                        }
+                        emit_recovery_outcome(cli.json, &outcome)?;
                     } else {
                         let report = app.list_audio_capture_recoveries_use_case(&ListAudioCaptureRecoveriesInput { session_reference: args.session.clone() })?.data;
-                        if cli.json {
-                            emit(true, &report)?;
-                        } else {
-                            emit_recovery_report(&report)?;
-                            if !cli.no_interactive
-                                && io::stdin().is_terminal()
-                                && io::stdout().is_terminal()
-                                && report.candidates.iter().any(|candidate| candidate.recoverable)
-                            {
-                                let mut prompt = PresentationModel::with_title("Importer une capture récupérable");
-                                prompt.add_paragraph(
-                                    "Saisis l'identifiant exact ; Entrée seule conserve les artefacts.",
-                                );
-                                emit_presentation(false, &prompt)?;
-                                let selected = prompt_line("Identifiant de capture > ")?;
-                                if !selected.is_empty() {
-                                    if let Some(session_reference) = args.session.as_deref() {
-                                        let scoped = app.list_audio_capture_recoveries_use_case(&ListAudioCaptureRecoveriesInput {
-                                            session_reference: Some(session_reference.to_owned()),
-                                        })?.data;
-                                        if !scoped.candidates.iter().any(|candidate| {
-                                            candidate.capture_id == selected
-                                                && candidate.recoverable
-                                        }) {
-                                            anyhow::bail!(
-                                                "la capture `{selected}` n'est pas récupérable dans la séance `{session_reference}`"
-                                            );
-                                        }
+                        emit_recovery_report(cli.json, &report)?;
+                        if !cli.json
+                            && !cli.no_interactive
+                            && io::stdin().is_terminal()
+                            && io::stdout().is_terminal()
+                            && report.candidates.iter().any(|candidate| candidate.recoverable)
+                        {
+                            let mut prompt = PresentationModel::with_title("Importer une capture récupérable");
+                            prompt.add_paragraph(
+                                "Saisis l'identifiant exact ; Entrée seule conserve les artefacts.",
+                            );
+                            emit_presentation(false, &prompt)?;
+                            let selected = prompt_line("Identifiant de capture > ")?;
+                            if !selected.is_empty() {
+                                if let Some(session_reference) = args.session.as_deref() {
+                                    let scoped = app.list_audio_capture_recoveries_use_case(&ListAudioCaptureRecoveriesInput {
+                                        session_reference: Some(session_reference.to_owned()),
+                                    })?.data;
+                                    if !scoped.candidates.iter().any(|candidate| {
+                                        candidate.capture_id == selected && candidate.recoverable
+                                    }) {
+                                        anyhow::bail!(
+                                            "la capture `{selected}` n'est pas récupérable dans la séance `{session_reference}`"
+                                        );
                                     }
-                                    let selected_session = report
-                                        .candidates
-                                        .iter()
-                                        .find(|candidate| candidate.capture_id == selected)
-                                        .map(|candidate| candidate.session_id.clone());
-                                    let outcome = run_with_cli_operation_events(
-                                        "audio.capture.recover",
-                                        cli.json,
-                                        |progress| app.recover_audio_capture_use_case(
-                                            &RecoverAudioCaptureInput { capture_id: selected.to_owned() },
-                                            progress,
-                                        ).map(|result| result.data),
-                                    )?;
-                                    if let Some(session_reference) = selected_session.as_deref() {
-                                        app.use_reference_use_case(&UseReferenceInput {
-                                reference: session_reference.to_owned(),
-                            })?;
-                                    }
-                                    emit_recovery_outcome(&outcome)?;
                                 }
+                                let selected_session = report
+                                    .candidates
+                                    .iter()
+                                    .find(|candidate| candidate.capture_id == selected)
+                                    .map(|candidate| candidate.session_id.clone());
+                                let outcome = run_with_cli_operation_events(
+                                    "audio.capture.recover",
+                                    cli.json,
+                                    |progress| app.recover_audio_capture_use_case(
+                                        &RecoverAudioCaptureInput { capture_id: selected.to_owned() },
+                                        progress,
+                                    ).map(|result| result.data),
+                                )?;
+                                if let Some(session_reference) = selected_session.as_deref() {
+                                    app.use_reference_use_case(&UseReferenceInput {
+                                        reference: session_reference.to_owned(),
+                                    })?;
+                                }
+                                emit_recovery_outcome(cli.json, &outcome)?;
                             }
                         }
                     }
@@ -508,7 +413,7 @@ pub(super) fn run() -> Result<ExitCode> {
                     }
                     DocCommand::List(args) => {
                         let entries = list_doc_entries(&app, &args)?;
-                        emit_doc_list(cli.json, &app, &entries)?;
+                        emit_doc_list(cli.json, &app, &entries, args.archived)?;
                     }
                     DocCommand::Show { reference } => {
                         let material = app
@@ -574,13 +479,13 @@ pub(super) fn run() -> Result<ExitCode> {
                         if !cli.yes {
                             if cli.no_interactive || !io::stdin().is_terminal() {
                                 bail!(
-                                    "la suppression de ressource exige --yes en mode non interactif"
+                                    "le retrait de ressource exige --yes en mode non interactif"
                                 );
                             }
                             if !prompt_yes_no(&format!(
-                                "Supprimer définitivement la ressource `{reference}` et ses dérivées ?"
+                                "Retirer `{reference}` du catalogue et supprimer son fichier source ? Les preuves et runs seront conservés."
                             ))? {
-                                bail!("suppression de ressource annulée");
+                                bail!("retrait de ressource annulé");
                             }
                         }
                         let material = app
@@ -591,10 +496,12 @@ pub(super) fn run() -> Result<ExitCode> {
                         emit(
                             cli.json,
                             &serde_json::json!({
-                                "status": "removed",
+                                "status": "archived",
                                 "resource": material.id,
                                 "original_name": material.original_name,
                                 "stored_path": material.stored_path,
+                                "archived_at": material.archived_at,
+                                "history_preserved": true,
                             }),
                         )?;
                     }
@@ -652,43 +559,16 @@ pub(super) fn run() -> Result<ExitCode> {
                     }
                     ContextCommand::Show(args) => {
                         let today = app.today_use_case(&TodayInput {})?.data;
-                        let course_filter = args.course.is_some();
-                        let result = if let Some(reference) = args.course {
-                            let course = app
-                                .show_course_use_case(&ShowCourseInput {
+                        let course = args
+                            .course
+                            .map(|reference| {
+                                app.show_course_use_case(&ShowCourseInput {
                                     course_reference: reference,
-                                })?
-                                .data;
-                            serde_json::json!({
-                                "date": today.date,
-                                "context": today.current_context,
-                                "active_year": today.active_year,
-                                "course": course
+                                })
+                                .map(|res| res.data)
                             })
-                        } else {
-                            serde_json::to_value(&today)?
-                        };
-                        if cli.json {
-                            emit(true, &result)?;
-                        } else if course_filter {
-                            emit(false, &result)?;
-                        } else {
-                            crate::nemo_print!("{}", presentation::heading_text("Contexte courant"));
-                            crate::nemo_print!("{}", presentation::key_value_text("Date", &today.date.to_string()));
-                            crate::nemo_print!("{}", presentation::key_value_text(
-                                "Année",
-                                today.active_year.as_deref().unwrap_or("—"),
-                            ));
-                            crate::nemo_print!("{}", presentation::key_value_text(
-                                "Cours",
-                                today.current_course.as_deref().unwrap_or("—"),
-                            ));
-                            crate::nemo_print!("{}", presentation::key_value_text(
-                                "Séance",
-                                today.current_session.as_deref().unwrap_or("—"),
-                            ));
-                            crate::nemo_println!("Utilise `nemo context use <référence>` pour changer le contexte ou `nemo context clear` pour l'effacer.");
-                        }
+                            .transpose()?;
+                        emit_context_show(cli.json, &today, course.as_ref())?;
                     }
                 },
                 Command::Ai { command } => match command {
@@ -724,48 +604,7 @@ pub(super) fn run() -> Result<ExitCode> {
                 Command::Audio { command } => match command {
                     AudioCommand::Devices => {
                         let devices = app.list_audio_input_devices_use_case(&ListAudioInputDevicesInput {})?.data;
-                        if cli.json {
-                            emit(true, &devices)?;
-                        } else if devices.is_empty() {
-                            crate::nemo_println!(
-                                "{}",
-                                presentation::status_text("Aucun périphérique d'entrée audio détecté.")
-                            );
-                        } else {
-                            let rows = devices
-                                .iter()
-                                .enumerate()
-                                .map(|(index, device)| {
-                                    let configuration = device.default_config.as_ref().map_or_else(
-                                        || {
-                                            device
-                                                .configuration_error
-                                                .clone()
-                                                .unwrap_or_else(|| "indisponible".to_owned())
-                                        },
-                                        |config| {
-                                            format!(
-                                                "{} Hz · {} canal(aux) · {}",
-                                                config.sample_rate_hz,
-                                                config.channels,
-                                                config.sample_format
-                                            )
-                                        },
-                                    );
-                                    vec![
-                                        (index + 1).to_string(),
-                                        device.name.clone(),
-                                        if device.is_default { "Oui" } else { "Non" }.to_owned(),
-                                        device
-                                            .id
-                                            .clone()
-                                            .unwrap_or_else(|| "indisponible".to_owned()),
-                                        configuration,
-                                    ]
-                                })
-                                .collect::<Vec<_>>();
-                            emit_table(cli.json, "Périphériques audio", &["#", "Périphérique", "Défaut", "ID", "Configuration"], &rows, &[])?;
-                        }
+                        emit_audio_devices(cli.json, &devices)?;
                     }
                     AudioCommand::List { session, course, year } => {
                         let resources = app.list_audio_resources_use_case(&ListAudioResourcesInput {
@@ -773,25 +612,7 @@ pub(super) fn run() -> Result<ExitCode> {
                             course_reference: course,
                             year_reference: year,
                         })?.data;
-                        if cli.json {
-                            emit(true, &resources)?;
-                        } else if resources.is_empty() {
-                            crate::nemo_println!("{}", presentation::status_text("Aucune ressource audio trouvée."));
-                        } else {
-                            let rows = resources
-                                .iter()
-                                .map(|entry| {
-                                    vec![
-                                        entry.material.id.short_ref(),
-                                        entry.material.original_name.clone(),
-                                        entry.material.media_kind.to_string(),
-                                        entry.material.stored_path.clone(),
-                                        entry.session_ids.len().to_string(),
-                                    ]
-                                })
-                                .collect::<Vec<_>>();
-                            emit_table(cli.json, "Ressources audio", &["ID", "Nom", "Format", "Chemin", "Séances"], &rows, &[1])?;
-                        }
+                        emit_audio_resources(cli.json, &resources)?;
                     }
                     AudioCommand::Show { audio_id, session, course, year } => {
                         let resources = app.list_audio_resources_use_case(&ListAudioResourcesInput {
@@ -815,7 +636,7 @@ pub(super) fn run() -> Result<ExitCode> {
                             cli.json,
                             |progress| app.inspect_audio_use_case(&input, progress).map(|result| result.data),
                         )?;
-                        emit(cli.json, &result)?;
+                        emit_audio_inspect_outcome(cli.json, &result)?;
                     }
                     AudioCommand::Play { reference, normalized } => {
                         let path = app.resolve_audio_playback_path(&reference, normalized)?;
@@ -847,7 +668,7 @@ pub(super) fn run() -> Result<ExitCode> {
                             let path = app.vault().resolve_relative(&outcome.output_path)?;
                             open_in_system_app(&path)?;
                         }
-                        emit(cli.json, &outcome)?;
+                        emit_audio_normalize_outcome(cli.json, &outcome)?;
                     }
                 },
                 Command::Extract(args) => {
@@ -914,73 +735,15 @@ pub(super) fn run() -> Result<ExitCode> {
                             rendered.into_bytes()
                         };
                         write_new_export(path, &bytes)?;
-                        if cli.json {
-                            emit(
-                                true,
-                                &serde_json::json!({
-                                    "status": "exported",
-                                    "path": path.display().to_string(),
-                                    "pages": extraction.pages.len(),
-                                    "job_reference": result.job.id.short_ref(),
-                                    "run_reference": result.run.id.short_ref(),
-                                    "artifact_path": result.output_path,
-                                }),
-                            )?;
-                        } else {
-                            crate::nemo_println!("Extraction exportée : {}", path.display());
-                            crate::nemo_println!(
-                                "Pages : {} · avec natif : {} · avec OCR : {} · mixtes : {} · OCR tentées : {} · images détectées : {} · vides : {}",
-                                extraction.pages.len(),
-                                extraction.native_pages,
-                                extraction.ocr_pages,
-                                extraction.mixed_pages,
-                                extraction.ocr_attempted_pages,
-                                extraction.embedded_images_detected,
-                                extraction.empty_pages
-                            );
-                            crate::nemo_println!(
-                                "Job / run : {} / {}",
-                                result.job.id.short_ref(),
-                                result.run.id.short_ref()
-                            );
-                            crate::nemo_println!("Artefact Nemo : {}", result.output_path);
-                            if args.open {
-                                open_in_system_app(path)?;
-                            }
-                        }
-                    } else if cli.json {
-                        emit(true, &result)?;
+                        emit_pdf_extraction(cli.json, &result, Some(path))?;
                         if args.open {
-                            let artifact = app.vault().resolve_relative(&result.output_path)?;
-                            open_in_system_app(&artifact)?;
+                            open_in_system_app(path)?;
                         }
                     } else {
-                        crate::nemo_println!(
-                            "Pages : {} · avec natif : {} · avec OCR : {} · mixtes : {} · OCR tentées : {} · images détectées : {} · vides : {}",
-                            extraction.pages.len(),
-                            extraction.native_pages,
-                            extraction.ocr_pages,
-                            extraction.mixed_pages,
-                            extraction.ocr_attempted_pages,
-                            extraction.embedded_images_detected,
-                            extraction.empty_pages
-                        );
-                        crate::nemo_println!(
-                            "Job / run : {} / {}",
-                            result.job.id.short_ref(),
-                            result.run.id.short_ref()
-                        );
-                        crate::nemo_println!("Artefact Nemo : {}", result.output_path);
+                        emit_pdf_extraction(cli.json, &result, None)?;
                         if args.open {
                             let artifact = app.vault().resolve_relative(&result.output_path)?;
                             open_in_system_app(&artifact)?;
-                        } else {
-                            crate::nemo_println!(
-                                "Le texte complet est conservé dans l’artefact JSON et n’est pas réaffiché dans le terminal."
-                            );
-                            crate::nemo_println!(
-                                "Utilise --output FICHIER pour exporter du texte ou --open pour l’ouvrir."
-                            );
                         }
                     }
                 }
@@ -988,12 +751,14 @@ pub(super) fn run() -> Result<ExitCode> {
                     let list_elements = match command {
                         Some(PdfBuildCommand::ListBuilds { course }) => {
                             if args.session.is_some()
+                                || args.run.is_some()
                                 || args.open
                                 || args.output.is_some()
                                 || args.theme.is_some()
                                 || args.theme_file.is_some()
                                 || args.include.is_some()
                                 || args.exclude.is_some()
+                                || !args.resources.is_empty()
                             {
                                 bail!(
                                     "`build list-builds` n'accepte que --course et les options globales"
@@ -1009,17 +774,24 @@ pub(super) fn run() -> Result<ExitCode> {
                         }
                         Some(PdfBuildCommand::ListElements {
                             session,
+                            run,
                             profile,
                             include,
                             exclude,
+                            resources,
                             detail_level,
                         }) => {
                             args.session = session;
+                            if run.is_some() && args.run.is_some() {
+                                bail!("--run ne peut être fourni qu'une seule fois");
+                            }
+                            args.run = run.or(args.run);
                             if let Some(profile) = profile {
                                 args.profile = profile;
                             }
                             args.include = include.or(args.include);
                             args.exclude = exclude.or(args.exclude);
+                            args.resources.extend(resources);
                             if let Some(detail_level) = detail_level {
                                 args.detail_level = detail_level;
                             }
@@ -1063,6 +835,8 @@ pub(super) fn run() -> Result<ExitCode> {
                                 }
                                 let catalog = app.load_digest_export_catalog_use_case(&LoadDigestExportCatalogInput {
                                     session_reference: session.id.to_string(),
+                                    run_reference: args.run.clone(),
+                                    resource_references: args.resources.clone(),
                                 })?.data;
                                 let selected_categories = match options.resolve(&catalog.catalog) {
                                     Ok(categories) => categories,
@@ -1103,6 +877,8 @@ pub(super) fn run() -> Result<ExitCode> {
                                 };
                                 let document = app.build_digest_export_document_use_case(&BuildDigestExportDocumentInput {
                                     session_reference: session.id.to_string(),
+                                    run_reference: args.run.clone(),
+                                    resource_references: args.resources.clone(),
                                     options: options.clone(),
                                 })?.data;
                                 let output_path = match args.output.clone() {
@@ -1169,23 +945,19 @@ pub(super) fn run() -> Result<ExitCode> {
                                 if args.open {
                                     output["opened"] = serde_json::Value::Bool(true);
                                 }
-                                if cli.json {
-                                    emit(true, &output)?;
-                                } else {
-                                    crate::nemo_println!("PDF créé : {}", output_path.display());
-                                    crate::nemo_println!("Manifeste : {}", manifest_path.display());
-                                    crate::nemo_println!("Ouvrir : {open_command}");
-                                    crate::nemo_println!("Catalogue : {}", build_record_path.display());
-                                    if args.open {
-                                        crate::nemo_println!("Ouvert dans l'application système.");
-                                    }
-                                    crate::nemo_println!(
-                                        "Run {} · révision de revue {} · thème {}",
-                                        document.metadata.digest_run_ref,
-                                        document.metadata.review_revision,
-                                        theme.theme.name
-                                    );
-                                }
+                                emit_build_output(
+                                    cli.json,
+                                    "PDF créé",
+                                    &output,
+                                    &output_path,
+                                    Some(&manifest_path),
+                                    &open_command,
+                                    &build_record_path,
+                                    &document.metadata.digest_run_ref,
+                                    document.metadata.review_revision,
+                                    &theme.theme.name,
+                                    args.open,
+                                )?;
                             }
                         }
                         PdfBuildFormat::Typst => {
@@ -1213,6 +985,8 @@ pub(super) fn run() -> Result<ExitCode> {
                             let document = app.build_digest_export_document_use_case(
                                 &BuildDigestExportDocumentInput {
                                     session_reference: session.id.to_string(),
+                                    run_reference: args.run.clone(),
+                                    resource_references: args.resources.clone(),
                                     options: options.clone(),
                                 },
                             )?.data;
@@ -1253,22 +1027,19 @@ pub(super) fn run() -> Result<ExitCode> {
                             if args.open {
                                 output["opened"] = serde_json::Value::Bool(true);
                             }
-                            if cli.json {
-                                emit(true, &output)?;
-                            } else {
-                                crate::nemo_println!("Source Typst créé : {}", output_path.display());
-                                crate::nemo_println!("Ouvrir : {open_command}");
-                                crate::nemo_println!("Catalogue : {}", build_record_path.display());
-                                if args.open {
-                                    crate::nemo_println!("Ouverte dans l'application système.");
-                                }
-                                crate::nemo_println!(
-                                    "Run {} · révision de revue {} · thème {}",
-                                    document.metadata.digest_run_ref,
-                                    document.metadata.review_revision,
-                                    theme.theme.name
-                                );
-                            }
+                            emit_build_output(
+                                cli.json,
+                                "Source Typst créé",
+                                &output,
+                                &output_path,
+                                None,
+                                &open_command,
+                                &build_record_path,
+                                &document.metadata.digest_run_ref,
+                                document.metadata.review_revision,
+                                &theme.theme.name,
+                                args.open,
+                            )?;
                         }
                     }
                 }
@@ -1314,12 +1085,7 @@ pub(super) fn run() -> Result<ExitCode> {
                         cli.json,
                         |progress| app.transcribe_audio_use_case(&input, progress).map(|result| result.data),
                     )?;
-                    if cli.json {
-                        emit(true, &outcome)?;
-                    } else {
-                        emit_transcription_summary(&outcome)?;
-                        emit_transcription_next_actions(&app, &outcome.material_id)?;
-                    }
+                    emit_transcription_summary(cli.json, &app, &outcome)?;
                 }
                 Command::Digest { command: DigestCommand::Prepare(args) } => {
                     let defaults = load_defaults(&defaults_config_path()?)?;
@@ -1362,58 +1128,7 @@ pub(super) fn run() -> Result<ExitCode> {
                         ".nemo/digests/plans/{}/{}.json",
                         packet.session_id, packet.packet_id
                     );
-                    if cli.json {
-                        emit(
-                            true,
-                            &serde_json::json!({
-                                "status": packet.status,
-                                "packet_id": packet.packet_id,
-                                "session_id": packet.session_id,
-                                "session_title": packet.session_title,
-                                "chunk_count": packet.chunks.len(),
-                                "lexicon_term_count": packet.lexicon_terms.len(),
-                                "omitted_material_count": packet.omitted_materials.len(),
-                                "omitted_materials": packet.omitted_materials,
-                                "path": path,
-                                "generation_plan_path": plan_path,
-                            }),
-                        )?;
-                    } else {
-                        crate::nemo_print!(
-                            "{}",
-                            presentation::heading_text("Paquet de contexte préparé — aucun digest IA généré")
-                        );
-                        crate::nemo_print!(
-                            "{}",
-                            presentation::key_value_text(
-                                "Séance",
-                                &format!("{} · {}", packet.session_title, packet.session_id)
-                            )
-                        );
-                        crate::nemo_print!(
-                            "{}",
-                            presentation::key_value_text(
-                                "Contenu",
-                                &format!(
-                                    "{} extrait(s) · {} terme(s) de lexique · {} ressource(s) ignorée(s)",
-                                    packet.chunks.len(),
-                                    packet.lexicon_terms.len(),
-                                    packet.omitted_materials.len()
-                                ),
-                            )
-                        );
-                        crate::nemo_print!("{}", presentation::key_value_text("Fichier", &path));
-                        crate::nemo_print!("{}", presentation::key_value_text("Plan de génération", &plan_path));
-                        for omitted in packet.omitted_materials {
-                            crate::nemo_println!(
-                                "{}",
-                                presentation::status_text(&format!(
-                                    "Ignoré : {} [{}] — {}",
-                                    omitted.title, omitted.media_kind, omitted.reason
-                                ))
-                            );
-                        }
-                    }
+                    emit_digest_prepared(cli.json, &packet, &path, &plan_path)?;
                 }
                 Command::Digest { command: DigestCommand::Run(args) } => {
                     let registry = load_provider_registry(&provider_config_path()?)?;
@@ -1540,63 +1255,11 @@ pub(super) fn run() -> Result<ExitCode> {
                             reference: session_reference.to_owned(),
                         })?;
                     }
-                    if cli.json {
-                        emit(true, &outcome)?;
-                    } else {
-                        crate::nemo_print!(
-                            "{}",
-                            presentation::heading_text("Digest généré et validé — revue humaine requise")
-                        );
-                        crate::nemo_print!(
-                            "{}",
-                            presentation::key_value_text(
-                                "Séance",
-                                &format!("{} · {}", outcome.session_title, outcome.session_id)
-                            )
-                        );
-                        crate::nemo_print!(
-                            "{}",
-                            presentation::key_value_text(
-                                "Fournisseur demandé",
-                                &format!(
-                                    "{} / {} / {}",
-                                    outcome.provider_profile_id,
-                                    outcome.provider_kind,
-                                    outcome.model
-                                ),
-                            )
-                        );
-                        crate::nemo_print!(
-                            "{}",
-                            presentation::key_value_text(
-                                "Profils utilisés",
-                                &if outcome.provider_profiles_used.is_empty() {
-                                    "aucun".to_owned()
-                                } else {
-                                    outcome.provider_profiles_used.join(", ")
-                                },
-                            )
-                        );
-                        crate::nemo_print!(
-                            "{}",
-                            presentation::key_value_text(
-                                "Éléments / état",
-                                &format!("{} · {}", outcome.item_count, outcome.review_state),
-                            )
-                        );
-                        crate::nemo_print!(
-                            "{}",
-                            presentation::key_value_text(
-                                "Job / run",
-                                &format!("{} · {}", outcome.job_reference, outcome.run_reference),
-                            )
-                        );
-                        crate::nemo_print!("{}", presentation::key_value_text("Digest", &outcome.digest_path));
-                        crate::nemo_print!(
-                            "{}",
-                            presentation::key_value_text("Réponse brute", &outcome.raw_response_path)
-                        );
-                    }
+                    emit_digest_run_outcome(
+                        cli.json,
+                        "Digest généré et validé — revue humaine requise",
+                        &outcome,
+                    )?;
                 }
                 Command::Digest {
                     command: DigestCommand::Inspect { operation_id },
@@ -1634,73 +1297,7 @@ pub(super) fn run() -> Result<ExitCode> {
                     let runs = app.list_resumable_digest_runs_use_case(&ListResumableDigestRunsInput {
                         limit,
                     })?.data;
-                    if cli.json {
-                        emit(true, &runs)?;
-                    } else if runs.is_empty() {
-                        crate::nemo_println!(
-                            "Aucun run Map-Reduce avec checkpoints de reprise n'a été trouvé parmi les 100 derniers jobs."
-                        );
-                    } else {
-                        let rows = runs
-                            .iter()
-                            .map(|run| {
-                                vec![
-                                    run.run_reference.clone(),
-                                    format!("{} / {}", run.job_state, run.run_state),
-                                    format!("{} / {}", run.attempt_count, run.max_attempts),
-                                    format!("{} / {}", run.map_succeeded_count, run.map_unit_count),
-                                    run.map_checkpoint_state.clone(),
-                                    run.provider_profile_id.clone(),
-                                    if run.can_resume {
-                                        "oui".to_owned()
-                                    } else {
-                                        "non".to_owned()
-                                    },
-                                ]
-                            })
-                            .collect::<Vec<_>>();
-                        emit_table(cli.json, "Runs Digest reprenables", &[
-                                    "Run",
-                                    "Job / tentative",
-                                    "Essais",
-                                    "Map validé",
-                                    "Checkpoint Map",
-                                    "Profil",
-                                    "Reprise"
-                                ], &rows, &[1, 2, 3, 6])?;
-                        for run in runs.iter().filter(|run| {
-                            run.failure_message.is_some() || run.map_unit_error.is_some()
-                        }) {
-                            crate::nemo_println!("\nDiagnostic du run {} :", run.run_reference);
-                            if let Some(code) = run.failure_code.as_deref() {
-                                crate::nemo_println!("  Code : {code}");
-                            }
-                            if let Some(message) = run.failure_message.as_deref() {
-                                crate::nemo_println!("  Échec du traitement : {message}");
-                            }
-                            if let Some(unit_id) = run.failed_map_unit.as_deref() {
-                                crate::nemo_println!("  Unité Map : {unit_id}");
-                            }
-                            if let Some(message) = run.map_unit_error.as_deref() {
-                                crate::nemo_println!("  Détail Map : {message}");
-                            }
-                            crate::nemo_println!("  Détails complets : nemo jobs show {}", run.job_reference);
-                        }
-                        for run in runs.iter().filter(|run| !run.can_resume) {
-                            if let Some(reason) = run.unavailable_reason.as_deref() {
-                                crate::nemo_println!("{} : {}", run.run_reference, reason);
-                                if reason.starts_with("nombre maximal de tentatives atteint")
-                                    && run.max_attempts < MAX_FORCED_DIGEST_JOB_ATTEMPTS
-                                {
-                                    crate::nemo_println!(
-                                        "  Tentative supplémentaire explicite : nemo digest resume {} --force",
-                                        run.run_reference,
-                                    );
-                                }
-                            }
-                        }
-                        crate::nemo_println!("Reprendre : nemo digest resume <run-ref> [--force]");
-                    }
+                    emit_resumable_digest_runs(cli.json, &runs)?;
                 }
                 Command::Digest { command: DigestCommand::Plan(args) } => {
                     let registry = load_provider_registry(&provider_config_path()?)?;
@@ -1779,6 +1376,25 @@ pub(super) fn run() -> Result<ExitCode> {
                         diagnostics
                     };
                     emit(cli.json, &report)?;
+                }
+                Command::Digest {
+                    command:
+                        DigestCommand::Runs {
+                            command: DigestRunsCommand::Select { session, run },
+                        },
+                } => {
+                    let resolved = app
+                        .resolve_session_for_context_use_case(&ResolveSessionForContextInput {
+                            session_reference: session,
+                        })?
+                        .data;
+                    let summary = app
+                        .select_digest_run_use_case(&SelectDigestRunInput {
+                            session_reference: resolved.id.to_string(),
+                            run_reference: run,
+                        })?
+                        .data;
+                    emit_digest_run_selected(cli.json, &summary)?;
                 }
                 Command::Digest { command: DigestCommand::Resume(args) } => {
                     let candidates = app.list_resumable_digest_runs_use_case(&ListResumableDigestRunsInput {
@@ -1910,22 +1526,11 @@ pub(super) fn run() -> Result<ExitCode> {
                             MAX_FORCED_DIGEST_JOB_ATTEMPTS,
                         );
                     }
-                    if cli.json {
-                        emit(true, &outcome)?;
-                    } else {
-                        crate::nemo_print!(
-                            "{}",
-                            presentation::heading_text("Digest repris et validé — revue humaine requise")
-                        );
-                        crate::nemo_print!("{}", presentation::key_value_text("Nouveau run", &outcome.run_reference));
-                        crate::nemo_print!("{}", presentation::key_value_text("Job", &outcome.job_reference));
-                        crate::nemo_print!("{}", presentation::key_value_text("Profil", &outcome.provider_profile_id));
-                        crate::nemo_print!(
-                            "{}",
-                            presentation::key_value_text("Éléments", &outcome.item_count.to_string())
-                        );
-                        crate::nemo_print!("{}", presentation::key_value_text("Digest", &outcome.digest_path));
-                    }
+                    emit_digest_run_outcome(
+                        cli.json,
+                        "Digest repris et validé — revue humaine requise",
+                        &outcome,
+                    )?;
                 }
                 Command::Review(args) => match args.action {
                     None => {
@@ -1989,24 +1594,14 @@ pub(super) fn run() -> Result<ExitCode> {
                         app.use_reference_use_case(&UseReferenceInput {
                             reference: outcome.session_id.clone(),
                         })?;
-                        if cli.json {
-                            emit(true, &outcome)?;
-                        } else {
-                            crate::nemo_println!("Notes approuvées adoptées.");
-                            crate::nemo_println!(
-                                "Run : {} · révision de revue : {}",
-                                outcome.run_reference, outcome.review_revision
-                            );
-                            crate::nemo_println!("Éléments adoptés : {}", outcome.approved_items);
-                            crate::nemo_println!("Fichier : {}", outcome.path);
-                            crate::nemo_println!("SHA-256 : {}", outcome.sha256);
-                        }
+                        emit_digest_notes_adopted(cli.json, &outcome)?;
                     }
                 },
-                Command::Runs { command: RunsCommand::Diff { reference } } => {
+                Command::Runs { command: RunsCommand::Diff { reference, against } } => {
                     let diff = app
                         .diff_digest_runs_use_case(&DiffDigestRunsInput {
-                            run_reference: reference.clone(),
+                            run_reference: reference,
+                            against_run_reference: against,
                         })?
                         .data;
                     emit_digest_run_diff(cli.json, &diff)?;
@@ -2022,6 +1617,20 @@ pub(super) fn run() -> Result<ExitCode> {
                         emit(cli.json, &app.compare_topic_formulations_use_case(&CompareTopicFormulationsInput {
                             course_reference: course,
                         })?.data)?
+                    }
+                    TopicsCommand::Accumulate { session, runs } => {
+                        let resolved = app
+                            .resolve_session_for_context_use_case(&ResolveSessionForContextInput {
+                                session_reference: session,
+                            })?
+                            .data;
+                        let outcome = app
+                            .accumulate_topics_from_runs_use_case(&AccumulateTopicsInput {
+                                session_reference: resolved.id.to_string(),
+                                run_references: runs,
+                            })?
+                            .data;
+                        emit_accumulated_topics(cli.json, &outcome)?;
                     }
                     TopicsCommand::New(args) => {
                         let topic = app
@@ -2176,61 +1785,7 @@ pub(super) fn run() -> Result<ExitCode> {
                                 progress,
                             ).map(|result| result.data)
                         })?;
-                        if cli.json {
-                            emit(true, &outcome)?;
-                        } else {
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::heading_text(
-                                    "Suggestions de notions générées — revue humaine requise"
-                                )
-                            );
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text(
-                                    "Séance",
-                                    &format!("{} · {}", outcome.session_title, outcome.session_id)
-                                )
-                            );
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text(
-                                    "Fournisseur",
-                                    &format!(
-                                        "{} / {} / {}",
-                                        outcome.provider_profile_id,
-                                        outcome.provider_kind,
-                                        outcome.model
-                                    ),
-                                )
-                            );
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text(
-                                    "Suggestions / run",
-                                    &format!("{} · {}", outcome.suggestion_count, outcome.run_id),
-                                )
-                            );
-                            crate::nemo_print!("{}", presentation::key_value_text("Artefact", &outcome.output_path));
-                            let rows = outcome
-                                .suggestions
-                                .iter()
-                                .map(|suggestion| {
-                                    vec![
-                                        suggestion.id.short_ref(),
-                                        suggestion
-                                            .suggested_label
-                                            .clone()
-                                            .unwrap_or_else(|| "notion existante".to_owned()),
-                                        format!("{:.0} %", suggestion.confidence * 100.0),
-                                        "À relire".to_owned(),
-                                    ]
-                                })
-                                .collect::<Vec<_>>();
-                            if !rows.is_empty() {
-                                emit_table(cli.json, "Suggestions de topics générées", &["Réf.", "Notion proposée", "Confiance", "État"], &rows, &[3])?;
-                            }
-                        }
+                        emit_topic_suggestions_outcome(cli.json, &outcome)?;
                     }
                     TopicsCommand::Suggestions { course, state } => {
                         let state = state.map(|value| value.parse::<TopicSuggestionState>()).transpose()
@@ -2280,6 +1835,7 @@ pub(super) fn run() -> Result<ExitCode> {
                             .start_quiz_use_case(&StartQuizInput {
                                 course_reference: args.course.clone(),
                                 topic_references: args.topics.clone(),
+                                resource_references: args.resources.clone(),
                                 count,
                                 minimum_repeat_interval_days: repeat_after_days,
                             })?
@@ -2299,6 +1855,7 @@ pub(super) fn run() -> Result<ExitCode> {
                             .start_quiz_use_case(&StartQuizInput {
                                 course_reference: args.course.clone(),
                                 topic_references: args.topics.clone(),
+                                resource_references: args.resources.clone(),
                                 count,
                                 minimum_repeat_interval_days: repeat_after_days,
                             })?
@@ -2338,6 +1895,9 @@ pub(super) fn run() -> Result<ExitCode> {
                         )?;
                     }
                     Some(QuizCommand::Resume { reference }) => {
+                        if !args.resources.is_empty() {
+                            bail!("--resource ne s'utilise qu'au démarrage d'un quiz");
+                        }
                         let details = app
                             .show_quiz_session_use_case(&ShowQuizSessionInput {
                                 session_reference: reference.clone(),
@@ -2351,40 +1911,43 @@ pub(super) fn run() -> Result<ExitCode> {
                             && args.answers.is_empty()
                             && details.session.state == nemo_app::QuizSessionState::InProgress
                         {
-                            if cli.json {
-                                emit(true, &details)?;
-                            } else {
-                                crate::nemo_println!(
-                                    "{}",
-                                    presentation::status_text(&format!(
-                                        "Session {} toujours en cours ; utilise --answer ou reprends-la dans un terminal.",
-                                        details.session.id.short_ref()
-                                    ))
-                                );
-                            }
+                            let mut model = presentation_from_data(
+                                format!("Session {} en cours", details.session.id.short_ref()),
+                                &details,
+                            )?;
+                            model.add_paragraph(format!(
+                                "Session {} toujours en cours ; utilise --answer ou reprends-la dans un terminal.",
+                                details.session.id.short_ref()
+                            ));
+                            emit_presentation(cli.json, &model)?;
                         } else {
                             run_quiz_flow(&app, details, &args.answers, interactive, cli.json)?;
                         }
                     }
                     Some(QuizCommand::Abandon { reference }) => {
+                        if !args.resources.is_empty() {
+                            bail!("--resource ne s'utilise qu'au démarrage d'un quiz");
+                        }
                         let session = app
                             .abandon_quiz_use_case(&AbandonQuizInput {
                                 session_reference: reference,
                             })?
                             .data;
-                        if cli.json {
-                            emit(true, &session)?;
-                        } else {
-                            crate::nemo_println!(
-                                "{}",
-                                presentation::status_text(&format!(
-                                    "Session {} abandonnée ; ses réponses ne seront pas comptées dans les statistiques.",
-                                    session.id.short_ref()
-                                ))
-                            );
-                        }
+                        let mut model = presentation_from_data(
+                            format!("Session {} abandonnée", session.id.short_ref()),
+                            &session,
+                        )?
+                        .with_badge(PresentationBadge::warning("ABANDONNÉE"));
+                        model.add_paragraph(format!(
+                            "Session {} abandonnée ; ses réponses ne seront pas comptées dans les statistiques.",
+                            session.id.short_ref()
+                        ));
+                        emit_presentation(cli.json, &model)?;
                     }
                     Some(QuizCommand::Show { reference }) => {
+                        if !args.resources.is_empty() {
+                            bail!("--resource ne s'utilise qu'au démarrage d'un quiz");
+                        }
                         let details = app
                             .show_quiz_session_use_case(&ShowQuizSessionInput {
                                 session_reference: reference.clone(),
@@ -2393,6 +1956,9 @@ pub(super) fn run() -> Result<ExitCode> {
                         emit_quiz_session(cli.json, &details)?;
                     }
                     Some(QuizCommand::Sessions { course, limit }) => {
+                        if !args.resources.is_empty() {
+                            bail!("--resource ne s'utilise qu'au démarrage d'un quiz");
+                        }
                         if !(1..=500).contains(&limit) {
                             bail!("--limit doit être compris entre 1 et 500");
                         }
@@ -2404,41 +1970,24 @@ pub(super) fn run() -> Result<ExitCode> {
                             .data;
                         emit_quiz_sessions(cli.json, &sessions)?;
                     }
-                    Some(QuizCommand::ExportAnki(args)) => {
-                        if args.output.extension().and_then(|value| value.to_str()) != Some("tsv") {
+                    Some(QuizCommand::ExportAnki(anki_args)) => {
+                        if !args.resources.is_empty() {
+                            bail!("--resource ne s'utilise qu'au démarrage d'un quiz");
+                        }
+                        if anki_args.output.extension().and_then(|value| value.to_str()) != Some("tsv") {
                             bail!("le fichier d'export Anki doit porter l'extension .tsv");
                         }
                         let cards = app.anki_export_cards_use_case(&ExportAnkiCardsInput {
-                            course_reference: args.course.clone(),
-                            topic_references: args.topics.clone(),
+                            course_reference: anki_args.course.clone(),
+                            topic_references: anki_args.topics.clone(),
                         })?.data;
                         if cards.is_empty() {
                             bail!(
                                 "aucune question active approuvée ne correspond au périmètre demandé"
                             );
                         }
-                        write_anki_export(&args.output, &cards)?;
-                        if cli.json {
-                            emit(
-                                true,
-                                &serde_json::json!({
-                                    "status": "exported",
-                                    "format": "anki_tsv",
-                                    "cards": cards.len(),
-                                    "path": args.output,
-                                }),
-                            )?;
-                        } else {
-                            crate::nemo_print!("{}", presentation::heading_text("Export Anki créé"));
-                            crate::nemo_print!("{}", presentation::key_value_text("Cartes", &cards.len().to_string()));
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text("Fichier", &args.output.display().to_string())
-                            );
-                            crate::nemo_println!(
-                                "Importe le fichier dans Anki avec le séparateur tabulation et les champs recto, verso, tags."
-                            );
-                        }
+                        write_anki_export(&anki_args.output, &cards)?;
+                        emit_anki_exported(cli.json, cards.len(), &anki_args.output)?;
                     }
                 },
                 Command::Stats(args) => {
@@ -2542,79 +2091,7 @@ pub(super) fn run() -> Result<ExitCode> {
                                 progress,
                             ).map(|result| result.data)
                         })?;
-                        if cli.json {
-                            emit(true, &outcome)?;
-                        } else {
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::heading_text("Questions générées — brouillons à relire")
-                            );
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text(
-                                    "Digest",
-                                    &format!(
-                                        "{} · {}",
-                                        outcome.session_title, outcome.digest_run_reference
-                                    ),
-                                )
-                            );
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text(
-                                    "Questions / doublons ignorés",
-                                    &format!(
-                                        "{} / {}",
-                                        outcome.generated_count, outcome.duplicate_count
-                                    ),
-                                )
-                            );
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text(
-                                    "Maximum configuré",
-                                    &outcome.max_questions.to_string(),
-                                )
-                            );
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text(
-                                    "Fournisseur",
-                                    &format!(
-                                        "{} / {} / {}",
-                                        outcome.provider_profile_id,
-                                        outcome.provider_kind,
-                                        outcome.model,
-                                    ),
-                                )
-                            );
-                            if outcome.questions.is_empty() {
-                                crate::nemo_println!(
-                                    "{}",
-                                    presentation::status_text(
-                                        "Aucune nouvelle question distincte et exploitable n'a été créée."
-                                    )
-                                );
-                            } else {
-                                let rows = outcome
-                                    .questions
-                                    .iter()
-                                    .map(|question| {
-                                        vec![
-                                            question.question_reference.clone(),
-                                            question.question_type.clone(),
-                                            question.prompt.clone(),
-                                        ]
-                                    })
-                                    .collect::<Vec<_>>();
-                                emit_table(cli.json, "Questions générées", &["Réf.", "Type", "Question brouillon"], &rows, &[1])?;
-                                crate::nemo_println!(
-                                    "Revue : `nemo iter start questions --course {}`",
-                                    outcome.course_reference
-                                );
-                            }
-                            crate::nemo_print!("{}", presentation::key_value_text("Manifeste", &outcome.manifest_path));
-                        }
+                        emit_questions_generated_outcome(cli.json, &outcome)?;
                     }
                     QuestionsCommand::Compare { course, limit } => {
                         emit(
@@ -2625,6 +2102,20 @@ pub(super) fn run() -> Result<ExitCode> {
                             })?.data,
                         )?
                     }
+                    QuestionsCommand::Accumulate { session, runs } => {
+                        let resolved = app
+                            .resolve_session_for_context_use_case(&ResolveSessionForContextInput {
+                                session_reference: session,
+                            })?
+                            .data;
+                        let outcome = app
+                            .accumulate_questions_from_runs_use_case(&AccumulateQuestionsInput {
+                                session_reference: resolved.id.to_string(),
+                                run_references: runs,
+                            })?
+                            .data;
+                        emit_accumulated_questions(cli.json, &outcome)?;
+                    }
                     QuestionsCommand::New(args) => {
                         let input = args.input.as_deref().context("--input est requis")?;
                         let payload = read_question_payload(input)?;
@@ -2634,40 +2125,7 @@ pub(super) fn run() -> Result<ExitCode> {
                                 course_reference: args.course,
                             })?
                             .data;
-                        if cli.json {
-                            emit(
-                                true,
-                                &serde_json::json!({"question": question, "version": version}),
-                            )?;
-                        } else {
-                            crate::nemo_print!("{}", presentation::heading_text("Question créée"));
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text("Référence", &question.id.short_ref())
-                            );
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text(
-                                    "Type / cours",
-                                    &format!(
-                                        "{} · {}",
-                                        question.question_type,
-                                        question.course_id.short_ref()
-                                    ),
-                                )
-                            );
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text(
-                                    &format!("Version v{}", version.version_no),
-                                    &format!("{} · brouillon", version.id.short_ref()),
-                                )
-                            );
-                            crate::nemo_println!(
-                                "Elle reste en brouillon ; lance `nemo iter start questions --course {}` pour la revue.",
-                                question.course_id.short_ref()
-                            );
-                        }
+                        emit_question_created(cli.json, &question, &version)?;
                     }
                     QuestionsCommand::List(args) => {
                         if !(1..=500).contains(&args.limit) {
@@ -2682,48 +2140,7 @@ pub(super) fn run() -> Result<ExitCode> {
                                 limit: args.limit,
                             })?
                             .data;
-                        if cli.json {
-                            emit(true, &questions)?;
-                        } else if questions.is_empty() {
-                            crate::nemo_println!(
-                                "{}",
-                                presentation::status_text(
-                                    "Aucune question dans ce cours pour ce filtre."
-                                )
-                            );
-                        } else {
-                            let rows = questions
-                                .iter()
-                                .map(|entry| {
-                                    vec![
-                                        entry.question.id.short_ref(),
-                                        entry.question.question_type.to_string(),
-                                        entry.question.state.to_string(),
-                                        format!(
-                                            "v{} · {}",
-                                            entry.latest_version_no.unwrap_or(0),
-                                            entry.latest_version_state.map_or_else(
-                                                || "sans version".to_owned(),
-                                                |value| value.to_string()
-                                            )
-                                        ),
-                                    ]
-                                })
-                                .collect::<Vec<_>>();
-                            emit_table(cli.json, "Banque de questions", &["Réf.", "Type", "État", "Version"], &rows, &[2])?;
-                            for entry in &questions {
-                                crate::nemo_print!(
-                                    "{}",
-                                    presentation::key_value_text(
-                                        &format!("Énoncé {}", entry.question.id.short_ref()),
-                                        entry
-                                            .latest_prompt
-                                            .as_deref()
-                                            .unwrap_or("(aucune version)"),
-                                    )
-                                );
-                            }
-                        }
+                        emit_question_list(cli.json, &questions)?;
                     }
                     QuestionsCommand::Show { reference, course } => {
                         let details = app
@@ -2755,25 +2172,7 @@ pub(super) fn run() -> Result<ExitCode> {
                                 course_reference: args.course,
                             })?
                             .data;
-                        if cli.json {
-                            emit(true, &version)?;
-                        } else {
-                            crate::nemo_print!("{}", presentation::heading_text("Nouvelle version créée"));
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text(
-                                    "Version",
-                                    &format!(
-                                        "{} · v{} · brouillon",
-                                        version.id.short_ref(),
-                                        version.version_no
-                                    ),
-                                )
-                            );
-                            crate::nemo_println!(
-                                "La version précédente est conservée ; lance `nemo iter start questions --course <course-ref>` pour revoir la dernière version."
-                            );
-                        }
+                        emit_question_revised(cli.json, &version)?;
                     }
                     QuestionsCommand::Archive { reference, course } => {
                         if !cli.yes {
@@ -2781,12 +2180,12 @@ pub(super) fn run() -> Result<ExitCode> {
                                 bail!("l'archivage exige une confirmation interactive ou --yes");
                             }
                             if !prompt_yes_no("Archiver cette question et toutes ses versions ?")? {
-                                crate::nemo_println!(
-                                    "{}",
-                                    presentation::status_text(
-                                        "Archivage annulé ; aucune modification effectuée."
-                                    )
+                                let mut model = PresentationModel::with_title("Archivage annulé")
+                                    .with_badge(PresentationBadge::muted("ANNULÉ"));
+                                model.add_paragraph(
+                                    "Archivage annulé ; aucune modification effectuée.",
                                 );
+                                emit_presentation(false, &model)?;
                             } else {
                                 let question = app
                                     .archive_question_use_case(&ArchiveQuestionInput {
@@ -2925,16 +2324,15 @@ pub(super) fn run() -> Result<ExitCode> {
                     }
                     Some(IterCommand::Pause) => {
                         let iteration = app.suspend_review_iteration_use_case()?.data;
-                        if cli.json {
-                            emit(true, &iteration)?;
-                        } else {
-                            crate::nemo_println!(
-                                "Itération suspendue : {} · position {}/{}",
-                                iteration.id.short_ref(),
-                                iteration.cursor.saturating_add(1).min(iteration.items.len()),
-                                iteration.items.len()
-                            );
-                        }
+                        let mut model =
+                            presentation_from_data("Itération suspendue", &iteration)?;
+                        model.add_paragraph(format!(
+                            "Itération suspendue : {} · position {}/{}",
+                            iteration.id.short_ref(),
+                            iteration.cursor.saturating_add(1).min(iteration.items.len()),
+                            iteration.items.len()
+                        ));
+                        emit_presentation(cli.json, &model)?;
                     }
                     Some(IterCommand::Choose { item, option }) => {
                         let iteration = app
@@ -2983,49 +2381,44 @@ pub(super) fn run() -> Result<ExitCode> {
                         emit_review_iteration(cli.json, &iteration)?;
                     }
                     Some(IterCommand::Confirm) => {
-                        if !cli.yes {
-                            if cli.json || cli.no_interactive || !io::stdin().is_terminal() {
-                                anyhow::bail!("la confirmation non interactive exige --yes");
-                            }
-                            if !prompt_yes_no(
-                                "Appliquer définitivement toutes les décisions de ce récapitulatif ?",
-                            )? {
-                                crate::nemo_println!("Confirmation annulée ; l'itération reste en attente.");
-                            } else {
-                                let iteration = app.confirm_review_iteration_use_case()?.data;
-                                if cli.json {
-                                    emit(true, &iteration)?;
-                                } else {
-                                    crate::nemo_println!(
-                                        "Revue confirmée : {} · {} éléments traités.",
-                                        iteration.id.short_ref(),
-                                        iteration.items.len()
-                                    );
-                                }
-                            }
+                        if !cli.yes && (cli.json || cli.no_interactive || !io::stdin().is_terminal()) {
+                            anyhow::bail!("la confirmation non interactive exige --yes");
+                        }
+                        let iteration = if cli.yes {
+                            Some(app.confirm_review_iteration_use_case()?.data)
                         } else {
-                            let iteration = app.confirm_review_iteration_use_case()?.data;
-                            if cli.json {
-                                emit(true, &iteration)?;
-                            } else {
-                                crate::nemo_println!(
-                                    "Revue confirmée : {} · {} éléments traités.",
-                                    iteration.id.short_ref(),
-                                    iteration.items.len()
-                                );
-                            }
+                            run_with_cli_interaction_events("review.confirm", |context| {
+                                app.confirm_review_iteration_with_interaction_use_case(context)
+                                    .map(|result| result.data)
+                            })?
+                        };
+                        if let Some(iteration) = iteration {
+                            let mut model = presentation_from_data("Revue confirmée", &iteration)?
+                                .with_badge(PresentationBadge::success("CONFIRMÉE"));
+                            model.add_paragraph(format!(
+                                "Revue confirmée : {} · {} éléments traités.",
+                                iteration.id.short_ref(),
+                                iteration.items.len()
+                            ));
+                            emit_presentation(cli.json, &model)?;
+                        } else {
+                            let mut model = PresentationModel::with_title("Confirmation annulée")
+                                .with_badge(PresentationBadge::muted("EN ATTENTE"));
+                            model.add_paragraph(
+                                "Confirmation annulée ; l'itération reste en attente.",
+                            );
+                            emit_presentation(cli.json, &model)?;
                         }
                     }
                     Some(IterCommand::Cancel) => {
                         let iteration = app.cancel_review_iteration_use_case()?.data;
-                        if cli.json {
-                            emit(true, &iteration)?;
-                        } else {
-                            crate::nemo_println!(
-                                "Itération annulée : {}. Aucun élément métier n'a été modifié.",
-                                iteration.id.short_ref()
-                            );
-                        }
+                        let mut model = presentation_from_data("Itération annulée", &iteration)?
+                            .with_badge(PresentationBadge::warning("ANNULÉE"));
+                        model.add_paragraph(format!(
+                            "Itération annulée : {}. Aucun élément métier n'a été modifié.",
+                            iteration.id.short_ref()
+                        ));
+                        emit_presentation(cli.json, &model)?;
                     }
                 },
                 Command::Transcript { command: TranscriptCommand::Show(args) } => {
@@ -3177,68 +2570,7 @@ pub(super) fn run() -> Result<ExitCode> {
                             );
                         }
                         let backups = app.list_backups_use_case(&ListBackupsInput {})?.data;
-                        if cli.json {
-                            emit(true, &backups)?;
-                        } else if backups.is_empty() {
-                            crate::nemo_println!(
-                                "{}",
-                                presentation::status_text("Aucune sauvegarde dans ce vault.")
-                            );
-                        } else {
-                            crate::nemo_print!("{}", presentation::heading_text("Sauvegardes locales"));
-                            crate::nemo_println!("Le contenu n'est pas intégralement vérifié par cette liste.");
-                            let mut rows = Vec::new();
-                            let mut issues = Vec::new();
-                            for backup in backups {
-                                let status = match backup.manifest_status {
-                                    nemo_app::BackupManifestStatus::Valid => "À vérifier",
-                                    nemo_app::BackupManifestStatus::Invalid => "Invalide",
-                                    nemo_app::BackupManifestStatus::Unsafe => "Dangereux",
-                                };
-                                let created_at = backup
-                                    .created_at
-                                    .map(|value| value.to_rfc3339())
-                                    .unwrap_or_else(|| "date inconnue".to_owned());
-                                let files = backup
-                                    .files_count
-                                    .map(|value| value.to_string())
-                                    .unwrap_or_else(|| "?".to_owned());
-                                let bytes = backup
-                                    .total_bytes
-                                    .map(|value| value.to_string())
-                                    .unwrap_or_else(|| "?".to_owned());
-                                let media = match backup.media_included {
-                                    Some(true) => "médias inclus",
-                                    Some(false) => "médias exclus",
-                                    None => "médias inconnus",
-                                };
-                                rows.push(vec![
-                                    backup.backup_id.clone(),
-                                    created_at,
-                                    files,
-                                    bytes,
-                                    media.to_owned(),
-                                    status.to_owned(),
-                                ]);
-                                if let Some(issue) = backup.issue {
-                                    issues.push(format!("{} : {issue}", backup.backup_id));
-                                }
-                            }
-                            emit_table(cli.json, "Sauvegardes locales", &[
-                                        "Réf.",
-                                        "Créée le",
-                                        "Fichiers",
-                                        "Octets",
-                                        "Médias",
-                                        "Manifest"
-                                    ], &rows, &[5])?;
-                            for issue in issues {
-                                crate::nemo_println!("  Détail : {issue}");
-                            }
-                            crate::nemo_println!(
-                                "\nPour contrôler les empreintes : nemo backup verify <BACKUP_REF>"
-                            );
-                        }
+                        emit_backups_list(cli.json, &backups)?;
                     }
                     Some(BackupCommand::Verify { reference }) => {
                         if args.exclude_media || args.verify {
@@ -3251,23 +2583,7 @@ pub(super) fn run() -> Result<ExitCode> {
                             cli.json,
                             |_progress| app.verify_backup_use_case(&VerifyBackupInput { reference }).map(|result| result.data),
                         )?;
-                        if cli.json {
-                            emit(true, &verification)?;
-                        } else {
-                            crate::nemo_print!("{}", presentation::heading_text("Intégrité de la sauvegarde vérifiée"));
-                            crate::nemo_print!("{}", presentation::key_value_text("Référence", &verification.backup_id));
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text(
-                                    "Fichiers contrôlés",
-                                    &format!(
-                                        "{} · {} octets",
-                                        verification.files_checked, verification.total_bytes
-                                    ),
-                                )
-                            );
-                            crate::nemo_print!("{}", presentation::key_value_text("Base SQLite", "présente"));
-                        }
+                        emit_backup_verification(cli.json, &verification)?;
                     }
                     None => {
                         let summary = run_with_cli_operation_events(
@@ -3288,61 +2604,7 @@ pub(super) fn run() -> Result<ExitCode> {
                         } else {
                             None
                         };
-                        if cli.json {
-                            emit(
-                                true,
-                                &serde_json::json!({
-                                    "backup": summary,
-                                    "verification": verification,
-                                }),
-                            )?;
-                        } else {
-                            crate::nemo_print!("{}", presentation::heading_text("Sauvegarde créée"));
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text("Fichier", &summary.path.display().to_string())
-                            );
-                            crate::nemo_print!("{}", presentation::key_value_text("Identifiant", &summary.backup_id));
-                            crate::nemo_print!(
-                                "{}",
-                                presentation::key_value_text(
-                                    "Fichiers",
-                                    &format!(
-                                        "{} · {} octets",
-                                        summary.files_count, summary.total_bytes
-                                    ),
-                                )
-                            );
-                            if summary.media_included {
-                                crate::nemo_print!(
-                                    "{}",
-                                    presentation::key_value_text(
-                                        "Médias",
-                                        "inclus (comportement par défaut)"
-                                    )
-                                );
-                            } else {
-                                crate::nemo_print!(
-                                    "{}",
-                                    presentation::key_value_text(
-                                        "Médias exclus",
-                                        &format!("{} fichier(s)", summary.excluded_media_count),
-                                    )
-                                );
-                            }
-                            if let Some(verification) = verification {
-                                crate::nemo_print!(
-                                    "{}",
-                                    presentation::key_value_text(
-                                        "Vérification",
-                                        &format!(
-                                            "OK · {} fichier(s) contrôlé(s)",
-                                            verification.files_checked
-                                        ),
-                                    )
-                                );
-                            }
-                        }
+                        emit_backup_created(cli.json, &summary, verification.as_ref())?;
                     }
                 },
                 Command::Today => emit(cli.json, &app.today_use_case(&TodayInput {})?.data)?,

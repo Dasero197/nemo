@@ -10,8 +10,8 @@ mod resource_lifecycle;
 mod operations;
 mod use_cases;
 pub use ai_operations::{
-    AiOperationError, AiOperationInspection, AiOperationRecord, AiOperationState,
-    AiOperationAttempt,
+    AiOperationError, AiOperationInspection, AiOperationIntermediateArtifact,
+    AiOperationRecord, AiOperationState, AiOperationAttempt,
 };
 pub use resource_lifecycle::{ResourceSimilarity, compare_resource_text};
 
@@ -31,7 +31,11 @@ pub use digest::{
     execute_digest_reduce_unit, finalize_digest_fragments,
 };
 pub use error::AppError;
-pub use operations::{run_with_events, run_with_operation_events};
+pub use operations::{
+    run_with_events, run_with_interaction_events, run_with_operation_events,
+    run_with_operation_journal, OperationJournalRunError,
+    OperationActionCallback, OperationContext,
+};
 pub use use_cases::{
     // Cycle de vie académique et contexte
     ArchiveCourseInput, ArchiveSessionInput, ArchiveYearInput, ClearCurrentContextInput,
@@ -41,7 +45,8 @@ pub use use_cases::{
     TodayInput, UseReferenceInput, UseYearInput,
     // Listes / consultations
     ArchiveQuestionInput, CreateQuestionDraftInput, DecideTopicSuggestionInput,
-    ListMaterialsInput, ListQuestionVersionsInput, ListTopicRelationsInput, ShowMaterialInput,
+    ListArchivedMaterialsInput, ListMaterialsInput, ListQuestionVersionsInput,
+    ListTopicRelationsInput, ShowMaterialInput,
     ShowQuestionInput, ShowSessionInput,
     DigestReviewAction, DiffDigestRunsInput, EditDigestItemInput, ListCoursesInput,
     ListQuestionsInput, ListQuizSessionsInput, ListSessionsInput,
@@ -72,6 +77,7 @@ pub use use_cases::{
     RunDigestInput, ResumeDigestRunInput, SuggestTopicsForSessionInput,
     GenerateQuestionDraftsInput,
     // Runs, diagnostics, rapprochements et exports
+    AccumulateQuestionsInput, AccumulateTopicsInput, SelectDigestRunInput,
     ListResumableDigestRunsInput, InspectDigestPlanInput, DigestRunDiagnosticsInput,
     AdoptDigestNotesInput, CompareTopicFormulationsInput, CompareQuestionFormulationsInput,
     QuizStatisticsInput, ExportAnkiCardsInput, LoadDigestExportCatalogInput,
@@ -94,7 +100,9 @@ pub use nemo_quiz::{
     QuizSessionState,
 };
 pub use service::{
-    ActiveAudioCapture, AnkiExportCard, AudioCaptureOutcome, AudioCaptureRecoveryCandidate,
+    AccumulatedQuestionEntry, AccumulatedQuestionsOutcome, AccumulatedTopicEntry,
+    AccumulatedTopicsOutcome, ActiveAudioCapture, AnkiExportCard, AudioCaptureOutcome,
+    AudioCaptureRecoveryCandidate,
     AudioResourceSummary, CourseDetails,
     AudioCaptureRecoveryIssue, AudioCaptureRecoveryOutcome, AudioCaptureRecoveryReport,
     AudioCaptureStarted, AudioInspectOutcome, AudioNormalizationOutcome, CheckStatus,
@@ -104,7 +112,8 @@ pub use service::{
     DigestReviewItem, DigestReviewOutcome, DigestRunDiffOutcome, DigestRunOutcome,
     DigestRunSummary, DigestSourceCoverageDiff, DigestSourceCoverageSnapshot, DoctorCheck,
     DoctorReport, IngestOutcome, MAX_FORCED_DIGEST_JOB_ATTEMPTS, NemoApp, PdfExtractionOutcome,
-    ProcessingJobDetails, QuestionDetails, QuestionListEntry, QuizStatistics, TodaySummary,
+    ProcessingJobDetails, QuestionDetails, QuestionDraftGenerationOutcome, QuestionListEntry,
+    QuizStatistics, TodaySummary,
     TopicSuggestionRunOutcome, TranscriptionEditDraft, TranscriptionOutcome,
     TranscriptionRevisionOutcome, TranscriptionSegmentEdit,
 };

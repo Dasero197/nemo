@@ -10,6 +10,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé d'inspection audio avec progression.
+    #[tracing::instrument(skip_all, fields(operation = "audio.inspect"))]
     pub fn inspect_audio_use_case(
         &self,
         input: &crate::InspectAudioInput,
@@ -159,6 +160,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de normalisation audio avec progression.
+    #[tracing::instrument(skip_all, fields(operation = "audio.normalize"))]
     pub fn normalize_audio_use_case(
         &self,
         input: &crate::NormalizeAudioInput,
@@ -405,6 +407,7 @@ impl NemoApp {
     }
 
     /// Cas d'usage typé de transcription ASR avec progression.
+    #[tracing::instrument(skip_all, fields(operation = "audio.transcribe"))]
     pub fn transcribe_audio_use_case(
         &self,
         input: &crate::TranscribeAudioInput,

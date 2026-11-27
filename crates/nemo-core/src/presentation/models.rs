@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::InteractionRequest;
+
 /// Tonalité sémantique pour les badges, alertes et statuts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -225,6 +227,16 @@ impl PresentationPanel {
         self.sections.push(section);
         self
     }
+
+    pub fn add_panel(&mut self, panel: PresentationPanel) -> &mut Self {
+        self.sections.push(PresentationSection::Panel(panel));
+        self
+    }
+
+    pub fn add_interaction(&mut self, request: InteractionRequest) -> &mut Self {
+        self.sections.push(PresentationSection::Interaction(request));
+        self
+    }
 }
 
 /// Section contenue dans un modèle ou un panneau de présentation.
@@ -237,6 +249,10 @@ pub enum PresentationSection {
     Table(PresentationTable),
     List(PresentationList),
     Tree(PresentationTree),
+    /// Panneau imbriqué, réutilisable dans les interfaces terminales et graphiques.
+    Panel(PresentationPanel),
+    /// Demande typée à présenter à l'utilisateur et à laquelle répondre via `OperationAction`.
+    Interaction(InteractionRequest),
     RawJson(serde_json::Value),
 }
 
@@ -311,6 +327,18 @@ impl PresentationModel {
 
     pub fn add_tree(&mut self, tree: PresentationTree) -> &mut Self {
         self.sections.push(PresentationSection::Tree(tree));
+        self
+    }
+
+    /// Ajoute un panneau de contrôle ou de synthèse au modèle racine.
+    pub fn add_panel(&mut self, panel: PresentationPanel) -> &mut Self {
+        self.sections.push(PresentationSection::Panel(panel));
+        self
+    }
+
+    /// Ajoute une interaction typée que l'adaptateur hôte peut présenter et résoudre.
+    pub fn add_interaction(&mut self, request: InteractionRequest) -> &mut Self {
+        self.sections.push(PresentationSection::Interaction(request));
         self
     }
 

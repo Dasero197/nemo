@@ -106,6 +106,9 @@ pub struct Material {
     pub size_bytes: u64,
     pub metadata: Value,
     pub created_at: DateTime<Utc>,
+    /// Date de retrait du catalogue actif ; les preuves et runs historiques sont conservés.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<DateTime<Utc>>,
 }
 
 impl Material {
@@ -189,6 +192,7 @@ impl Material {
             size_bytes,
             metadata,
             created_at: Utc::now(),
+            archived_at: None,
         })
     }
 }

@@ -116,6 +116,9 @@ pub enum WebQuizError {
 /// Démarre et maintient le serveur jusqu'à la fin du quiz, l'expiration TTL ou Ctrl+C.
 /// La valeur du jeton n'est jamais placée dans une query string : elle est transmise
 /// dans le fragment URL, puis envoyée aux seules routes API via Authorization.
+///
+/// L'adaptateur hôte (CLI ou future GUI) est responsable d'initialiser le subscriber
+/// `tracing` avant l'appel ; en l'absence de subscriber, `tracing` ignore les traces.
 pub fn run_quiz_web(
     app: NemoApp,
     session_reference: &str,

@@ -74,16 +74,19 @@ pub fn presentation_model(value: &Value) -> PresentationModel {
     model
 }
 
+#[allow(dead_code)]
 /// Fournit un titre sémantique ; le rendu effectif est effectué par `cli::output`.
 pub fn heading_text(value: &str) -> String {
     value.to_owned()
 }
 
+#[allow(dead_code)]
 /// Fournit une paire clé/valeur textuelle pour les messages courts ; le renderer central gère sa sortie.
 pub fn key_value_text(label: &str, value: &str) -> String {
     format!("{label} : {value}")
 }
 
+#[allow(dead_code)]
 /// Fournit le libellé du statut sans appliquer de style local.
 pub fn status_text(status: &str) -> String {
     status.to_owned()

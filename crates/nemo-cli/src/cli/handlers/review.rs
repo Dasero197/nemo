@@ -190,14 +190,20 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                 let answer = prompt_line("Récapitulatif > ")?.to_ascii_lowercase();
                 match answer.as_str() {
                     "o" | "oui" => {
-                        if prompt_yes_no("Appliquer définitivement toutes les décisions ?")? {
-                            let completed = app.confirm_review_iteration_use_case()?.data;
+                        let completed = run_with_cli_interaction_events("review.confirm", |context| {
+                            app.confirm_review_iteration_with_interaction_use_case(context)
+                                .map(|result| result.data)
+                        })?;
+                        if let Some(completed) = completed {
                             crate::nemo_println!(
                                 "Revue confirmée : {} éléments traités.",
                                 completed.items.len()
                             );
                             return Ok(());
                         }
+                        crate::nemo_println!(
+                            "Confirmation annulée ; l'itération reste en attente."
+                        );
                     }
                     "r" | "revoir" => {
                         let _iteration = app

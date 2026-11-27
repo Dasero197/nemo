@@ -42,7 +42,13 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
         )?),
         None => None,
     };
-    let materials = if args.all {
+    let materials = if args.archived {
+        app.list_archived_materials_use_case(&ListArchivedMaterialsInput {
+            course_reference: course_reference.map(str::to_owned),
+            session_reference: session_reference.map(str::to_owned),
+        })?
+        .data
+    } else if args.all {
         list_materials(app, None, None)?
     } else if args.course.is_some() || args.session.is_some() {
         list_materials(app, course_reference, session_reference)?
@@ -52,7 +58,7 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
             (None, Some(course)) => list_materials(app, Some(course), None)?,
             (None, None) => {
                 bail!(
-                    "aucun cours ni séance courant ; utilise `nemo context use <cours|séance>` ou `nemo doc list --all`"
+                    "aucun cours ni séance courant ; utilise `nemo context use <cours|séance>`, `nemo doc list --all` ou `nemo doc list --archived`"
                 )
             }
         }
@@ -77,7 +83,16 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
             .data
         {
             let session_id = session.id.to_string();
-            for linked_material in list_materials(app, None, Some(&session_id))? {
+            let linked_materials = if args.archived {
+                app.list_archived_materials_use_case(&ListArchivedMaterialsInput {
+                    course_reference: None,
+                    session_reference: Some(session_id.clone()),
+                })?
+                .data
+            } else {
+                list_materials(app, None, Some(&session_id))?
+            };
+            for linked_material in linked_materials {
                 let material_id = linked_material.id.to_string();
                 if material_ids.contains(&material_id) {
                     sessions_by_material.entry(material_id).or_default().push(DocListSession {
@@ -109,6 +124,7 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
                 ))
             });
             let reference = material.id.short_ref();
+            let archived_at = material.archived_at.map(|value| value.to_rfc3339());
             Ok(DocListEntry {
                 id,
                 original_name: material.original_name,
@@ -122,7 +138,8 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
                 metadata: material.metadata,
                 created_at: material.created_at.to_rfc3339(),
                 sessions,
-                open_command: format!("nemo doc open {reference}"),
+                archived_at: archived_at.clone(),
+                open_command: archived_at.is_none().then(|| format!("nemo doc open {reference}")),
             })
         })
         .collect()
@@ -132,16 +149,25 @@ pub(crate) fn emit_doc_list(
     json: bool,
     app: &NemoApp,
     entries: &[DocListEntry],
+    archived_only: bool,
 ) -> Result<()> {
-    let mut model = presentation_from_data("Documents du vault", entries)?;
+    let mut model = presentation_from_data(
+        if archived_only { "Ressources archivées" } else { "Documents du vault" },
+        entries,
+    )?;
     if entries.is_empty() {
-        model.add_paragraph("Aucun document.");
+        model.add_paragraph(if archived_only {
+            "Aucune ressource archivée."
+        } else {
+            "Aucun document."
+        });
         return emit_presentation(json, &model);
     }
 
     let mut table = presentation::PresentationTable::new([
         "Réf.",
         "Document",
+        "État",
         "Format",
         "Provenance",
         "Taille",
@@ -162,6 +188,7 @@ pub(crate) fn emit_doc_list(
         table.add_row([
             short_ref_from_str(&entry.id).unwrap_or_else(|| entry.id.clone()),
             entry.original_name.clone(),
+            if entry.archived_at.is_some() { "Archivé" } else { "Actif" }.to_owned(),
             entry.media_kind.clone(),
             entry.source_kind.clone(),
             format!("{} o", entry.size_bytes),
@@ -173,6 +200,7 @@ pub(crate) fn emit_doc_list(
 
     for entry in entries {
         let reference = short_ref_from_str(&entry.id).unwrap_or_else(|| entry.id.clone());
+        let archived = entry.archived_at.is_some();
         model.add_heading(format!("{reference} · {}", entry.original_name));
         let mut metadata = presentation::KeyValueGroup::new();
         metadata
@@ -186,13 +214,33 @@ pub(crate) fn emit_doc_list(
                 ),
             )
             .add("Ajouté le", entry.created_at.clone())
+            .add("État", if archived { "Archivé" } else { "Actif" })
             .add("Type", entry.media_kind.clone())
             .add("Provenance", entry.source_kind.clone())
             .add("Taille", format!("{} octets", entry.size_bytes))
-            .add("SHA-256", entry.sha256.clone())
-            .add("Fichier", app.vault().root().join(&entry.stored_path).display().to_string())
-            .add("Ouvrir", entry.open_command.clone());
+            .add("SHA-256", entry.sha256.clone());
+        if let Some(archived_at) = &entry.archived_at {
+            metadata.add("Archivée le", archived_at.clone());
+            metadata.add(
+                "Ancien chemin",
+                app.vault().root().join(&entry.stored_path).display().to_string(),
+            );
+        } else {
+            metadata.add("Fichier", app.vault().root().join(&entry.stored_path).display().to_string());
+            if let Some(open_command) = &entry.open_command {
+                metadata.add("Ouvrir", open_command.clone());
+            }
+        }
         model.add_key_values(metadata);
+
+        if archived {
+            model.add_paragraph(format!(
+                "Le fichier source a été retiré du vault. Pour réactiver cette ressource avec le même identifiant et conserver sa provenance, réimporte le fichier original : `nemo ingest add <fichier> --source {} --course {}`. Son SHA-256 doit correspondre à {}.",
+                entry.source_kind,
+                short_ref_from_str(&entry.course_id).unwrap_or_else(|| entry.course_id.clone()),
+                entry.sha256,
+            ));
+        }
 
         if entry.sessions.is_empty() {
             model.add_paragraph("Séances : aucune (document non lié).");

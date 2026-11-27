@@ -194,7 +194,8 @@ pub(crate) struct SetupArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct DiscoverArgs {
-    /// Limite éventuellement l'arbre à une racine de commande.
+    /// Limite l'arbre à une commande ou un chemin imbriqué (ex. `digest.runs.list`).
+    /// Les segments peuvent aussi être séparés par des espaces ou `/`.
     #[arg(long)]
     pub(crate) command: Option<String>,
 }
@@ -384,6 +385,9 @@ pub(crate) struct ExtractArgs {
 pub(crate) struct PdfBuildArgs {
     /// Référence d'une séance ; sinon contexte courant ou séance unique du contexte.
     pub(crate) session: Option<String>,
+    /// Run Digest précis ; absent, le dernier run valide de la séance est utilisé.
+    #[arg(long)]
+    pub(crate) run: Option<String>,
     /// Format demandé : pdf pour compiler, typst pour écrire la source.
     #[arg(long, value_enum, default_value = nemo_config::defaults().cli.pdf_build_format.as_str())]
     pub(crate) format: PdfBuildFormat,
@@ -393,6 +397,9 @@ pub(crate) struct PdfBuildArgs {
     /// Catégories à inclure à la place du profil.
     #[arg(long, conflicts_with = "exclude")]
     pub(crate) include: Option<String>,
+    /// Ressource source à conserver dans le document ; l'option peut être répétée.
+    #[arg(long = "resource", alias = "material", action = clap::ArgAction::Append)]
+    pub(crate) resources: Vec<String>,
     /// Catégories à retirer du profil.
     #[arg(long, conflicts_with = "include")]
     pub(crate) exclude: Option<String>,
@@ -425,6 +432,9 @@ pub(crate) enum PdfBuildCommand {
     ListElements {
         /// Référence d'une séance ; sinon contexte courant ou séance unique du contexte.
         session: Option<String>,
+        /// Run Digest précis ; absent, le dernier run valide de la séance est utilisé.
+        #[arg(long)]
+        run: Option<String>,
         /// Profil pédagogique utilisé pour présenter la sélection.
         #[arg(long, value_enum)]
         profile: Option<PdfBuildProfile>,
@@ -434,6 +444,9 @@ pub(crate) enum PdfBuildCommand {
         /// Catégories à retirer du profil.
         #[arg(long, conflicts_with = "include")]
         exclude: Option<String>,
+        /// Ressource source à conserver dans le catalogue ; l'option peut être répétée.
+        #[arg(long = "resource", alias = "material", action = clap::ArgAction::Append)]
+        resources: Vec<String>,
         /// Variante de contenu à sélectionner sans modifier le contenu canonique.
         #[arg(long, value_enum)]
         detail_level: Option<PdfBuildDetailLevel>,
@@ -670,6 +683,13 @@ pub(crate) enum DigestRunsCommand {
         #[arg(long)]
         budget: bool,
     },
+    /// Sélectionne un run digest précis ou le dernier run valide d'une séance.
+    Select {
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        run: Option<String>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -751,8 +771,14 @@ pub(crate) enum ReviewAction {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum RunsCommand {
-    /// Compare le run indiqué au précédent run réussi de sa séance.
-    Diff { reference: String },
+    /// Compare le run indiqué au précédent run réussi de sa séance ou à une base explicite.
+    Diff {
+        /// Run cible à comparer.
+        reference: String,
+        /// Run de base antérieur ; sans cette option, le précédent run valide est choisi.
+        #[arg(long = "against", alias = "previous", value_name = "RUN")]
+        against: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -766,6 +792,13 @@ pub(crate) enum TopicsCommand {
     Compare {
         #[arg(long)]
         course: Option<String>,
+    },
+    /// Accumule les notions validées sur plusieurs runs d'une séance en conservant la provenance.
+    Accumulate {
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long = "run")]
+        runs: Vec<String>,
     },
     /// Crée une notion canonique manuelle.
     New(TopicNewArgs),
@@ -841,6 +874,13 @@ pub(crate) enum QuestionsCommand {
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
+    /// Accumule les questions validées sur plusieurs runs d'une séance en conservant la provenance.
+    Accumulate {
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long = "run")]
+        runs: Vec<String>,
+    },
     /// Affiche une question et toutes ses versions.
     Show {
         reference: String,
@@ -879,6 +919,9 @@ pub(crate) struct QuizArgs {
     /// Notion incluse ; l'option peut être répétée.
     #[arg(long = "topic", action = clap::ArgAction::Append)]
     pub(crate) topics: Vec<String>,
+    /// Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée.
+    #[arg(long = "resource", alias = "material", action = clap::ArgAction::Append, global = true)]
+    pub(crate) resources: Vec<String>,
     /// Mode du moteur de composition (seul le mode déterministe est disponible ici).
     #[arg(long, value_enum, default_value = nemo_config::defaults().cli.quiz_mode.as_str())]
     pub(crate) mode: QuizMode,
@@ -1457,6 +1500,25 @@ pub(crate) struct IngestRecordArgs {
     /// Identifiant exact d'un périphérique listé par `nemo audio devices`.
     #[arg(long)]
     pub(crate) device: Option<String>,
+    /// Arrête automatiquement la capture après cette durée (1 à 86 400 secondes).
+    /// Obligatoire avec --json, --no-interactive ou sans terminal.
+    #[arg(
+        long = "duration",
+        alias = "duration-seconds",
+        value_name = "SECONDS",
+        value_parser = parse_capture_duration_seconds
+    )]
+    pub(crate) duration_seconds: Option<u64>,
+}
+
+fn parse_capture_duration_seconds(value: &str) -> std::result::Result<u64, String> {
+    let seconds = value
+        .parse::<u64>()
+        .map_err(|_| "la durée doit être un nombre entier de secondes".to_owned())?;
+    if !(1..=86_400).contains(&seconds) {
+        return Err("la durée doit être comprise entre 1 et 86 400 secondes".to_owned());
+    }
+    Ok(seconds)
 }
 
 #[derive(Debug, Args)]
@@ -1497,9 +1559,12 @@ pub(crate) enum IngestCommand {
 
 #[derive(Debug, Args)]
 pub(crate) struct DocListArgs {
-    /// Affiche toutes les ressources du vault, même celles qui ne sont liées à aucune séance.
-    #[arg(long, conflicts_with_all = ["course", "session"])]
+    /// Affiche toutes les ressources actives du vault, même celles qui ne sont liées à aucune séance.
+    #[arg(long, conflicts_with_all = ["course", "session", "archived"])]
     pub(crate) all: bool,
+    /// Affiche uniquement les ressources archivées ; peut être combiné avec --course ou --session.
+    #[arg(long, conflicts_with = "all")]
+    pub(crate) archived: bool,
     /// Limite à un cours ; sans valeur, utilise le cours courant.
     #[arg(long, num_args = 0..=1, default_missing_value = "")]
     pub(crate) course: Option<String>,
@@ -1522,7 +1587,10 @@ pub(crate) struct DocListEntry {
     pub(crate) metadata: serde_json::Value,
     pub(crate) created_at: String,
     pub(crate) sessions: Vec<DocListSession>,
-    pub(crate) open_command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) archived_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) open_command: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1557,6 +1625,6 @@ pub(crate) enum DocCommand {
         #[arg(long)]
         session: Option<String>,
     },
-    /// Supprime définitivement une ressource, ses dérivées et ses liens.
+    /// Retire une ressource du catalogue actif en conservant ses preuves et runs.
     Remove { reference: String },
 }

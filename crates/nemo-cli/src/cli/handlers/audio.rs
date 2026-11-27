@@ -1,45 +1,40 @@
 use super::*;
 
-pub(crate) fn emit_recovery_report(report: &nemo_app::AudioCaptureRecoveryReport) -> Result<()> {
-    let mut model = PresentationModel::with_title("Captures récupérables");
+pub(crate) fn emit_recovery_report(
+    json: bool,
+    report: &nemo_app::AudioCaptureRecoveryReport,
+) -> Result<()> {
+    let model = recovery_report_presentation_model(report)?;
+    emit_presentation(json, &model)
+}
+
+fn recovery_report_presentation_model(
+    report: &nemo_app::AudioCaptureRecoveryReport,
+) -> Result<PresentationModel> {
+    let mut model = presentation_from_data("Captures récupérables", report)?;
     if report.candidates.is_empty() {
         model.add_paragraph("Aucune capture récupérable détectée.");
     } else {
-        let mut table = PresentationTable::new([
-            "Capture",
-            "État",
-            "Séance",
-            "Démarrée / périphérique",
-            "Audio récupérable",
-            "Taille / job",
-            "Import",
-        ]);
         for candidate in &report.candidates {
-            table.add_row([
-                candidate.capture_id.clone(),
-                format!("{} / {}", candidate.manifest_state, candidate.artifact_kind),
-                format!("{} · {}", candidate.session_title, candidate.session_id),
-                format!("{} · {}", candidate.started_at, candidate.device_name),
-                format!(
-                    "{} Hz · {} canal(aux) · {} frames · {} ms",
-                    candidate.sample_rate_hz,
-                    candidate.channels,
-                    candidate.frames_recoverable,
-                    candidate.duration_ms
-                ),
-                format!(
-                    "{} octets · {} ({})",
-                    candidate.size_bytes,
-                    candidate.job_reference,
-                    candidate.job_state.as_deref().unwrap_or("introuvable")
-                ),
-                if candidate.recoverable { "possible après confirmation" } else { "indisponible" }.to_owned(),
-            ]);
+            model.add_heading(format!("Capture {}", candidate.capture_id));
+            let mut details = KeyValueGroup::new();
+            details
+                .add("État / artefact", format!("{} / {}", candidate.manifest_state, candidate.artifact_kind))
+                .add("Séance", format!("{} · {}", candidate.session_title, candidate.session_id))
+                .add("Origine", candidate.source_kind.clone())
+                .add("Démarrée", candidate.started_at.clone())
+                .add("Périphérique", candidate.device_name.clone())
+                .add("Configuration", format!("{} Hz · {} canal(aux)", candidate.sample_rate_hz, candidate.channels))
+                .add("Audio récupérable", format!("{} frames · {} ms", candidate.frames_recoverable, candidate.duration_ms))
+                .add("Taille", format!("{} octets", candidate.size_bytes))
+                .add("Job", format!("{} · {}", candidate.job_reference, candidate.job_state.as_deref().unwrap_or("introuvable")))
+                .add("Import", if candidate.recoverable { "possible après confirmation" } else { "indisponible" });
+            model.add_key_values(details);
+            model.add_paragraph(format!("Artefact : {}", candidate.artifact_path));
             if let Some(warning) = &candidate.warning {
-                model.add_paragraph(format!("Capture {} — attention : {warning}", candidate.capture_id));
+                model.add_paragraph(format!("Attention : {warning}"));
             }
         }
-        model.add_table(table);
     }
     if !report.issues.is_empty() {
         model.add_heading("Anomalies détectées");
@@ -47,11 +42,14 @@ pub(crate) fn emit_recovery_report(report: &nemo_app::AudioCaptureRecoveryReport
             format!("Capture {} : {}", issue.capture_id, issue.message)
         })));
     }
-    emit_presentation(false, &model)
+    Ok(model)
 }
 
-pub(crate) fn emit_recovery_outcome(outcome: &nemo_app::AudioCaptureRecoveryOutcome) -> Result<()> {
-    let mut model = PresentationModel::with_title("Capture récupérée et importée")
+pub(crate) fn emit_recovery_outcome(
+    json: bool,
+    outcome: &nemo_app::AudioCaptureRecoveryOutcome,
+) -> Result<()> {
+    let mut model = presentation_from_data("Capture récupérée et importée", outcome)?
         .with_badge(PresentationBadge::success("Import terminé"));
     let mut details = KeyValueGroup::with_title("Résultat");
     details
@@ -61,7 +59,7 @@ pub(crate) fn emit_recovery_outcome(outcome: &nemo_app::AudioCaptureRecoveryOutc
         .add("Ressource", outcome.ingest.material.id.short_ref())
         .add("Stockage", outcome.ingest.material.stored_path.clone());
     model.add_key_values(details);
-    emit_presentation(false, &model)
+    emit_presentation(json, &model)
 }
 
 pub(crate) fn transcript_presentation_model(
@@ -78,16 +76,24 @@ pub(crate) fn transcript_presentation_model(
     if draft.segments.is_empty() {
         model.add_paragraph("Aucun segment vocal détecté.");
     } else {
-        let mut table = PresentationTable::new(["Début", "Fin", "Intervenant", "Transcription"]);
-        for segment in &draft.segments {
-            table.add_row([
+        model.add_heading("Segments transcrits");
+        for (index, segment) in draft.segments.iter().enumerate() {
+            let speaker = segment
+                .speaker_label
+                .as_deref()
+                .map(clean_transcript_field)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "intervenant non identifié".to_owned());
+            model.add_paragraph(format!(
+                "{} · {}–{} · {} · Confiance {}",
+                index + 1,
                 format_transcript_timestamp(segment.start_ms, '.'),
                 format_transcript_timestamp(segment.end_ms, '.'),
-                segment.speaker_label.as_deref().map(clean_transcript_field).filter(|value| !value.is_empty()).unwrap_or_else(|| "—".to_owned()),
-                clean_transcript_field(&segment.text),
-            ]);
+                speaker,
+                format_transcript_confidence(segment.confidence),
+            ));
+            model.add_paragraph(clean_transcript_field(&segment.text));
         }
-        model.add_table(table);
     }
     Ok(model)
 }
@@ -119,14 +125,19 @@ pub(crate) fn render_transcript(
                     .filter(|value| !value.is_empty())
                     .map(|value| format!("[{value}] "))
                     .unwrap_or_default();
+                let confidence = segment
+                    .confidence
+                    .map(|value| format!(" (confiance {:.0} %)", value * 100.0))
+                    .unwrap_or_default();
                 let text = clean_transcript_field(&segment.text);
                 writeln!(
                     &mut output,
-                    "[{} → {}] {}{}",
+                    "[{} → {}] {}{}{}",
                     format_transcript_timestamp(segment.start_ms, '.'),
                     format_transcript_timestamp(segment.end_ms, '.'),
                     speaker,
                     text,
+                    confidence,
                 )?;
             }
         }
@@ -222,9 +233,21 @@ pub(crate) fn resolve_transcript_references(
     }
 }
 
-pub(crate) fn emit_transcription_summary(outcome: &TranscriptionOutcome) -> Result<()> {
+pub(crate) fn emit_transcription_summary(
+    json: bool,
+    app: &NemoApp,
+    outcome: &TranscriptionOutcome,
+) -> Result<()> {
+    let mut model = transcription_summary_presentation_model(outcome)?;
+    append_transcription_next_actions(app, &outcome.material_id, &mut model)?;
+    emit_presentation(json, &model)
+}
+
+fn transcription_summary_presentation_model(
+    outcome: &TranscriptionOutcome,
+) -> Result<PresentationModel> {
     let language = outcome.transcription.detected_language.as_deref().unwrap_or("inconnue");
-    let mut model = PresentationModel::with_title("Transcription terminée")
+    let mut model = presentation_from_data("Transcription terminée", outcome)?
         .with_badge(PresentationBadge::success("Traitement terminé"));
     let mut details = KeyValueGroup::with_title("Résultat");
     details
@@ -233,10 +256,15 @@ pub(crate) fn emit_transcription_summary(outcome: &TranscriptionOutcome) -> Resu
         .add("Run", format!("{} · {}", outcome.run.id.short_ref(), outcome.run.state))
         .add("Langue détectée", language)
         .add("Segments", outcome.transcription.segments.len().to_string())
+        .add("Intervenants", transcription_speaker_count(&outcome.transcription).to_string())
         .add("Durée audio", format!("{} ms", outcome.audio_duration_ms))
         .add("Transcript", outcome.transcript_path.clone())
         .add("JSON Whisper brut", outcome.raw_output_path.clone());
+    if let Some(confidence) = transcription_confidence_summary(&outcome.transcription) {
+        details.add("Confiance ASR", confidence);
+    }
     model.add_key_values(details);
+    add_transcription_preview(&mut model, &outcome.transcription);
     model.add_heading("Validation humaine");
     model.add_paragraph("La transcription est produite mais n'est pas encore approuvée.");
     model.add_paragraph(format!(
@@ -249,12 +277,13 @@ pub(crate) fn emit_transcription_summary(outcome: &TranscriptionOutcome) -> Resu
         outcome.material_id.short_ref()
     ));
     model.add_paragraph("Après correction, l'action approuve la révision et la rend utilisable par les digests.");
-    emit_presentation(false, &model)
+    Ok(model)
 }
 
-pub(crate) fn emit_transcription_next_actions(
+fn append_transcription_next_actions(
     app: &NemoApp,
     material_id: &nemo_domain::MaterialId,
+    model: &mut PresentationModel,
 ) -> Result<()> {
     let context = app.current_context_use_case(&CurrentContextInput {})?.data;
     let Some(session_id) = context.session_id else {
@@ -268,14 +297,309 @@ pub(crate) fn emit_transcription_next_actions(
     .filter(|material| material.id != *material_id && material.media_kind == MediaKind::Audio)
     .map(|material| format!("nemo transcribe {}", material.id.short_ref()))
     .collect::<Vec<_>>();
-    if remaining.is_empty() {
-        return Ok(());
+    if !remaining.is_empty() {
+        model.add_heading("Autres audios à transcrire");
+        model.add_list(PresentationList::bullet(remaining));
     }
-    let mut model = PresentationModel::with_title("Autres audios à transcrire");
-    model.add_list(PresentationList::bullet(remaining));
     model.add_paragraph(format!(
-        "Après validation, préparer le digest : nemo digest prepare {}",
+        "Après validation des transcriptions, préparer le digest : nemo digest prepare {}",
         session_id.short_ref()
     ));
-    emit_presentation(false, &model)
+    Ok(())
+}
+
+fn transcription_speaker_count(transcription: &nemo_core::TranscriptionOutput) -> usize {
+    transcription
+        .segments
+        .iter()
+        .filter_map(|segment| segment.speaker_label.as_deref())
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+fn transcription_confidence_summary(transcription: &nemo_core::TranscriptionOutput) -> Option<String> {
+    let confidences = transcription
+        .segments
+        .iter()
+        .filter_map(|segment| segment.confidence)
+        .collect::<Vec<_>>();
+    if confidences.is_empty() {
+        return None;
+    }
+    let average = confidences.iter().map(|value| f64::from(*value)).sum::<f64>()
+        / confidences.len() as f64;
+    Some(format!(
+        "moyenne {:.0} % · renseignée pour {}/{} segments",
+        average * 100.0,
+        confidences.len(),
+        transcription.segments.len()
+    ))
+}
+
+fn add_transcription_preview(
+    model: &mut PresentationModel,
+    transcription: &nemo_core::TranscriptionOutput,
+) {
+    const PREVIEW_SEGMENTS: usize = 5;
+    const PREVIEW_TEXT_CHARS: usize = 220;
+    if transcription.segments.is_empty() {
+        model.add_paragraph("Aucun segment vocal détecté.");
+        return;
+    }
+
+    model.add_heading(format!(
+        "Aperçu de la transcription ({} premiers segments)",
+        transcription.segments.len().min(PREVIEW_SEGMENTS)
+    ));
+    let lines = transcription
+        .segments
+        .iter()
+        .take(PREVIEW_SEGMENTS)
+        .map(|segment| {
+            let speaker = segment
+                .speaker_label
+                .as_deref()
+                .map(clean_transcript_field)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "intervenant non identifié".to_owned());
+            let confidence = segment
+                .confidence
+                .map(|value| format!(" · {:.0} %", value * 100.0))
+                .unwrap_or_default();
+            let text = truncate_transcript_preview(&segment.text, PREVIEW_TEXT_CHARS);
+            format!(
+                "{}–{} · {}{} — {}",
+                format_transcript_timestamp(segment.start_ms, '.'),
+                format_transcript_timestamp(segment.end_ms, '.'),
+                speaker,
+                confidence,
+                text
+            )
+        })
+        .collect::<Vec<_>>();
+    model.add_list(PresentationList::bullet(lines));
+    if transcription.segments.len() > PREVIEW_SEGMENTS {
+        model.add_paragraph(format!(
+            "{} segment(s) supplémentaire(s) disponible(s) avec `nemo transcript show`.",
+            transcription.segments.len() - PREVIEW_SEGMENTS
+        ));
+    }
+}
+
+fn truncate_transcript_preview(value: &str, max_chars: usize) -> String {
+    let normalized = clean_transcript_field(value);
+    let mut characters = normalized.chars();
+    let preview = characters.by_ref().take(max_chars).collect::<String>();
+    if characters.next().is_some() {
+        format!("{preview}…")
+    } else {
+        preview
+    }
+}
+
+fn format_transcript_confidence(confidence: Option<f32>) -> String {
+    confidence.map_or_else(|| "—".to_owned(), |value| format!("{:.0} %", value * 100.0))
+}
+
+
+#[cfg(test)]
+mod presentation_tests {
+    use std::io::Cursor;
+
+    use super::{
+        add_transcription_preview, transcription_confidence_summary, transcription_speaker_count,
+        recovery_report_presentation_model, transcript_presentation_model, render_transcript,
+    };
+    use nemo_app::{TranscriptionEditDraft, TranscriptionSegmentEdit};
+    use nemo_core::{PresentationModel, TranscriptionOutput, TranscriptionSegment};
+    use crate::cli::commands::TranscriptFormat;
+
+    fn sample_transcription() -> TranscriptionOutput {
+        TranscriptionOutput {
+            detected_language: Some("fr".to_owned()),
+            segments: (0..6)
+                .map(|index| TranscriptionSegment {
+                    start_ms: index * 1_000,
+                    end_ms: index * 1_000 + 800,
+                    text: if index == 0 {
+                        format!("{} suite de transcription", "mot ".repeat(60))
+                    } else {
+                        format!("segment de test {index}")
+                    },
+                    speaker_label: Some((if index % 2 == 0 { "Professeur" } else { "Étudiant" }).to_owned()),
+                    confidence: if index % 2 == 0 { Some(0.92) } else { None },
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn recovery_report_uses_one_shared_pretty_and_json_model()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let report = nemo_app::AudioCaptureRecoveryReport {
+            candidates: vec![nemo_app::AudioCaptureRecoveryCandidate {
+                capture_id: "capture-preview".to_owned(),
+                manifest_state: "ready".to_owned(),
+                artifact_kind: "wav".to_owned(),
+                artifact_path: "captures/capture-preview.wav".to_owned(),
+                session_id: "session-preview".to_owned(),
+                session_title: "Cours de démonstration".to_owned(),
+                source_kind: "professor_lecture".to_owned(),
+                started_at: "2026-11-26T10:00:00Z".to_owned(),
+                device_name: "Microphone de test".to_owned(),
+                sample_rate_hz: 48_000,
+                channels: 1,
+                frames_recoverable: 48_000,
+                duration_ms: 1_000,
+                size_bytes: 96_000,
+                job_reference: "job-preview".to_owned(),
+                job_state: Some("interrupted".to_owned()),
+                recoverable: true,
+                warning: Some("capture finalisée avant arrêt inattendu".to_owned()),
+            }],
+            issues: vec![nemo_app::AudioCaptureRecoveryIssue {
+                capture_id: "capture-broken".to_owned(),
+                message: "manifeste illisible".to_owned(),
+            }],
+        };
+        let model = recovery_report_presentation_model(&report)?;
+
+        let mut pretty = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut pretty, false, &model, false)?;
+        let pretty = String::from_utf8(pretty.into_inner())?;
+        assert!(pretty.contains("capture-preview"));
+        assert!(pretty.contains("captures/capture-preview.wav"));
+        assert!(pretty.contains("capture finalisée avant arrêt inattendu"));
+        assert!(pretty.contains("manifeste illisible"));
+
+        let mut json_output = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut json_output, true, &model, false)?;
+        let json: serde_json::Value = serde_json::from_slice(&json_output.into_inner())?;
+        assert_eq!(json["title"], "Captures récupérables");
+        assert_eq!(
+            json["data"]["candidates"][0]["artifact_path"],
+            "captures/capture-preview.wav"
+        );
+        assert_eq!(json["data"]["issues"][0]["message"], "manifeste illisible");
+        assert!(json["sections"].as_array().is_some_and(|sections| !sections.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn transcription_summary_uses_one_shared_pretty_and_json_model()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nemo_domain::{MaterialId, ProcessingJob, ProcessingJobType, ProcessingTarget, RunMetadata};
+        use serde_json::json;
+
+        let material_id = MaterialId::new();
+        let mut job = ProcessingJob::with_max_attempts(
+            ProcessingTarget::Material(material_id),
+            ProcessingJobType::Transcription,
+            1,
+        )?;
+        let run = job.start_attempt(RunMetadata::new(
+            "whisper",
+            Some("1.0".to_owned()),
+            Some("model.bin".to_owned()),
+            json!({"language":"fr"}),
+            None,
+            "runs/transcription/input.json",
+            Some("transcription-v1".to_owned()),
+        )?)?;
+        let outcome = nemo_app::TranscriptionOutcome {
+            material_id,
+            job,
+            run,
+            normalized_audio_path: "audio/normalized.wav".to_owned(),
+            raw_output_path: "runs/transcription/raw.json".to_owned(),
+            raw_output_sha256: "raw-sha256".to_owned(),
+            raw_output_size_bytes: 128,
+            transcript_path: "transcripts/current.json".to_owned(),
+            transcript_sha256: "transcript-sha256".to_owned(),
+            transcript_size_bytes: 256,
+            model_sha256: "model-sha256".to_owned(),
+            model_size_bytes: 512,
+            audio_duration_ms: 6_000,
+            transcription: sample_transcription(),
+        };
+        let model = super::transcription_summary_presentation_model(&outcome)?;
+
+        let mut pretty = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut pretty, false, &model, false)?;
+        let pretty = String::from_utf8(pretty.into_inner())?;
+        assert!(pretty.contains("Aperçu de la transcription"));
+        assert!(pretty.contains("Confiance ASR"));
+        assert!(pretty.contains("Validation humaine"));
+
+        let mut json_output = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut json_output, true, &model, false)?;
+        let json: serde_json::Value = serde_json::from_slice(&json_output.into_inner())?;
+        assert_eq!(json["title"], "Transcription terminée");
+        assert_eq!(json["data"]["normalized_audio_path"], "audio/normalized.wav");
+        assert!(json["sections"].as_array().is_some_and(|sections| !sections.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn transcription_preview_exposes_confidence_speakers_and_is_bounded()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let transcription = sample_transcription();
+        assert_eq!(transcription_speaker_count(&transcription), 2);
+        assert_eq!(
+            transcription_confidence_summary(&transcription).as_deref(),
+            Some("moyenne 92 % · renseignée pour 3/6 segments")
+        );
+
+        let mut model = PresentationModel::with_title("Aperçu audio");
+        add_transcription_preview(&mut model, &transcription);
+        let mut output = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut output, false, &model, false)?;
+        let rendered = String::from_utf8(output.into_inner())?;
+        assert!(rendered.contains("Professeur"));
+        assert!(rendered.contains("Étudiant"));
+        assert!(rendered.contains("92 %"));
+        assert!(rendered.contains("1 segment(s) supplémentaire(s)"));
+        assert!(rendered.contains('…'));
+        assert!(!rendered.contains("segment de test 5"));
+        Ok(())
+    }
+
+    #[test]
+    fn transcript_show_and_text_export_include_segment_confidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let draft = TranscriptionEditDraft {
+            job_reference: "job-a".to_owned(),
+            run_reference: "run-a".to_owned(),
+            run_id: "run-id-a".to_owned(),
+            material_id: "material-a".to_owned(),
+            transcript_path: "transcripts/a.json".to_owned(),
+            transcript_sha256: "sha256-a".to_owned(),
+            parent_revision_id: None,
+            detected_language: Some("fr".to_owned()),
+            segments: vec![TranscriptionSegmentEdit {
+                start_ms: 1_000,
+                end_ms: 2_000,
+                text: "Une phrase avec confiance.".to_owned(),
+                speaker_label: Some("Professeur".to_owned()),
+                confidence: Some(0.91),
+            }],
+        };
+        let model = transcript_presentation_model(&draft)?;
+        let mut output = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut output, false, &model, false)?;
+        let rendered = String::from_utf8(output.into_inner())?;
+        assert!(rendered.contains("Confiance"));
+        assert!(rendered.contains("91 %"));
+        assert!(rendered.contains("Une phrase avec confiance."));
+
+        let text = render_transcript(&draft, TranscriptFormat::Text)?;
+        assert!(text.contains("confiance 91 %"));
+        let srt = render_transcript(&draft, TranscriptFormat::Srt)?;
+        assert!(!srt.contains("(confiance 91 %)"));
+        let vtt = render_transcript(&draft, TranscriptFormat::Vtt)?;
+        assert!(!vtt.contains("(confiance 91 %)"));
+        Ok(())
+    }
 }

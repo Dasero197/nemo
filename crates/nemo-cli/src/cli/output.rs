@@ -95,7 +95,7 @@ pub(crate) fn emit_data<T: Serialize + ?Sized>(
     emit_model(json, &model)
 }
 
-fn render_model_to<W: Write>(
+pub(crate) fn render_model_to<W: Write>(
     writer: &mut W,
     json: bool,
     model: &PresentationModel,

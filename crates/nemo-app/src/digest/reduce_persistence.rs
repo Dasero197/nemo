@@ -67,6 +67,10 @@ pub struct DigestReduceUnitCheckpoint {
     pub response_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_sha256: Option<String>,
+    /// Empreinte de la sortie normalisée/corrigée utilisée pour produire le résultat.
+    /// `None` reste accepté pour les checkpoints historiques antérieurs à ce champ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalized_output_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_sha256: Option<String>,
 }
@@ -236,6 +240,7 @@ impl DigestReduceLevelStore {
                 request_sha256: None,
                 response_sha256: None,
                 result_sha256: None,
+                normalized_output_sha256: None,
                 failure_sha256: None,
             })
             .collect();
@@ -331,6 +336,11 @@ impl DigestReduceLevelStore {
         Ok(self.manifest.units[index].status == DigestReduceUnitStatus::Succeeded)
     }
 
+    pub fn unit_failed(&self, work_unit_id: &str) -> Result<bool, String> {
+        let index = self.unit_index(work_unit_id)?;
+        Ok(self.manifest.units[index].status == DigestReduceUnitStatus::Failed)
+    }
+
     pub fn attempt(&self, work_unit_id: &str) -> Result<u32, String> {
         let index = self.unit_index(work_unit_id)?;
         Ok(self.manifest.units[index].attempt)
@@ -371,6 +381,7 @@ impl DigestReduceLevelStore {
         checkpoint.request_sha256 = None;
         checkpoint.response_sha256 = None;
         checkpoint.result_sha256 = None;
+        checkpoint.normalized_output_sha256 = None;
         checkpoint.failure_sha256 = None;
         self.manifest.updated_at = started_at.to_owned();
         refresh_status(&mut self.manifest);
@@ -417,6 +428,14 @@ impl DigestReduceLevelStore {
             serialize_bounded(&execution.response, MAX_REDUCE_RESPONSE_BYTES, "réponse Reduce")?;
         let result_bytes =
             serialize_bounded(&execution.artifact, MAX_REDUCE_RESULT_BYTES, "résultat Reduce")?;
+        let normalized_output_bytes = execution.normalized_output.as_bytes();
+        if u64::try_from(normalized_output_bytes.len()).unwrap_or(u64::MAX)
+            > MAX_REDUCE_RESPONSE_BYTES
+        {
+            return Err(format!(
+                "sortie normalisée Reduce dépasse la limite de {MAX_REDUCE_RESPONSE_BYTES} octets"
+            ));
+        }
         let request_sha256 = write_immutable_file(
             &self.vault,
             &attempt_directory.join("request.json"),
@@ -432,6 +451,11 @@ impl DigestReduceLevelStore {
             &attempt_directory.join("result.json"),
             &result_bytes,
         )?;
+        let normalized_output_sha256 = write_immutable_file(
+            &self.vault,
+            &attempt_directory.join("normalized-output.json"),
+            normalized_output_bytes,
+        )?;
 
         let previous_manifest = self.manifest.clone();
         let checkpoint = &mut self.manifest.units[index];
@@ -441,6 +465,7 @@ impl DigestReduceLevelStore {
         checkpoint.request_sha256 = Some(request_sha256);
         checkpoint.response_sha256 = Some(response_sha256);
         checkpoint.result_sha256 = Some(result_sha256);
+        checkpoint.normalized_output_sha256 = Some(normalized_output_sha256);
         checkpoint.failure_sha256 = None;
         self.manifest.updated_at = finished_at.to_owned();
         refresh_status(&mut self.manifest);
@@ -449,6 +474,41 @@ impl DigestReduceLevelStore {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// Publie un checkpoint Reduce revalidé localement à partir d'une réponse
+    /// fournisseur déjà enregistrée, sans incrémenter le numéro de tentative.
+    /// Le fichier d'échec existant reste conservé pour l'audit.
+    pub fn record_local_success(
+        &mut self,
+        work_unit_id: &str,
+        expected_attempt: u32,
+        execution: &DigestReduceExecution,
+        finished_at: &str,
+    ) -> Result<(), String> {
+        let index = self.unit_index(work_unit_id)?;
+        let checkpoint = self.manifest.units[index].clone();
+        if checkpoint.status != DigestReduceUnitStatus::Failed {
+            return Err(format!(
+                "l'unité Reduce `{work_unit_id}` doit être failed avant une revalidation locale"
+            ));
+        }
+        if checkpoint.attempt != expected_attempt {
+            return Err(format!(
+                "la tentative Reduce `{work_unit_id}` a changé : attendue {expected_attempt}, actuelle {}",
+                checkpoint.attempt
+            ));
+        }
+
+        let previous_manifest = self.manifest.clone();
+        self.manifest.units[index].status = DigestReduceUnitStatus::Running;
+        match self.record_success(work_unit_id, execution, finished_at) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.manifest = previous_manifest;
+                Err(error)
+            }
+        }
     }
 
     pub fn record_failure(
@@ -496,6 +556,7 @@ impl DigestReduceLevelStore {
         checkpoint.request_sha256 = None;
         checkpoint.response_sha256 = None;
         checkpoint.result_sha256 = None;
+        checkpoint.normalized_output_sha256 = None;
         checkpoint.failure_sha256 = Some(failure_sha256);
         self.manifest.updated_at = finished_at.to_owned();
         refresh_status(&mut self.manifest);
@@ -593,13 +654,35 @@ impl DigestReduceLevelStore {
             ));
         }
         let unit = self.work_unit(work_unit_id)?;
+        let normalized_output = if let Some(expected_sha256) =
+            checkpoint.normalized_output_sha256.as_deref()
+        {
+            let bytes = read_bounded_file(
+                &self.vault,
+                &attempt_directory.join("normalized-output.json"),
+                MAX_REDUCE_RESPONSE_BYTES,
+                "sortie normalisée Reduce",
+            )?;
+            if expected_sha256 != sha256_hex(&bytes) {
+                return Err(format!(
+                    "empreinte de la sortie normalisée Reduce invalide pour `{work_unit_id}`"
+                ));
+            }
+            String::from_utf8(bytes).map_err(|error| {
+                format!("sortie normalisée Reduce non UTF-8 pour `{work_unit_id}` : {error}")
+            })?
+        } else {
+            // Compatibilité avec les checkpoints créés avant la persistance
+            // séparée des corrections locales.
+            response.output_text.clone()
+        };
         let parsed = DigestFragment::parse_and_validate(
-            &response.output_text,
+            &normalized_output,
             &unit.fragment_id(),
             work_unit_id,
             &unit.input_chunk_ids,
         )
-        .map_err(|error| format!("fragment Reduce de la réponse invalide : {error}"))?;
+        .map_err(|error| format!("fragment Reduce de la sortie normalisée invalide : {error}"))?;
         if parsed != artifact.fragment {
             return Err(format!(
                 "la réponse Reduce diffère du fragment persisté pour `{work_unit_id}`"
@@ -726,7 +809,7 @@ fn validate_execution(
         ));
     }
     let response_fragment = DigestFragment::parse_and_validate(
-        &execution.response.output_text,
+        &execution.normalized_output,
         &unit.fragment_id(),
         &unit.work_unit_id,
         &unit.input_chunk_ids,
@@ -867,6 +950,7 @@ fn validate_manifest(
                     || checkpoint.response_sha256.is_some()
                     || checkpoint.result_sha256.is_some()
                     || checkpoint.failure_sha256.is_some()
+                    || checkpoint.normalized_output_sha256.is_some()
                 {
                     return Err(format!(
                         "checkpoint Reduce pending incohérent pour `{}`",
@@ -883,6 +967,7 @@ fn validate_manifest(
                     || checkpoint.response_sha256.is_some()
                     || checkpoint.result_sha256.is_some()
                     || checkpoint.failure_sha256.is_some()
+                    || checkpoint.normalized_output_sha256.is_some()
                 {
                     return Err(format!(
                         "checkpoint Reduce running incohérent pour `{}`",
@@ -904,6 +989,7 @@ fn validate_manifest(
                     || checkpoint.request_sha256.is_some()
                     || checkpoint.response_sha256.is_some()
                     || checkpoint.result_sha256.is_some()
+                    || checkpoint.normalized_output_sha256.is_some()
                 {
                     return Err(format!(
                         "checkpoint Reduce failed incohérent pour `{}`",
@@ -921,6 +1007,7 @@ fn validate_manifest(
                     || checkpoint.request_sha256.as_deref().is_none_or(|hash| !is_sha256(hash))
                     || checkpoint.response_sha256.as_deref().is_none_or(|hash| !is_sha256(hash))
                     || checkpoint.result_sha256.as_deref().is_none_or(|hash| !is_sha256(hash))
+                    || checkpoint.normalized_output_sha256.as_deref().is_some_and(|hash| !is_sha256(hash))
                     || checkpoint.failure_sha256.is_some()
                 {
                     return Err(format!(
@@ -1162,7 +1249,8 @@ mod tests {
                 usage: None,
             },
         };
-        DigestReduceExecution { request, response, artifact }
+        let normalized_output = response.output_text.clone();
+        DigestReduceExecution { request, response, normalized_output, artifact }
     }
 
     #[test]

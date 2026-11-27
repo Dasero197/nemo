@@ -13,9 +13,9 @@ use nemo_domain::{
     QuestionOption, QuestionPayload, QuestionState, QuestionType, QuestionVersionId,
     QuestionVersionReviewAction, QuestionVersionReviewActionKind, QuestionVersionState,
     QuizSessionId, ReviewIteration, ReviewIterationItem, ReviewIterationState, ReviewOption,
-    RunMetadata, RunValidationState, Session, SourceKind, Topic, TopicId, TopicRelation,
-    TopicRelationKind, TopicRelationOrigin, TopicSuggestion, TopicSuggestionEvidence,
-    TopicSuggestionState,
+    RunMetadata, RunValidationState, Session, SessionId, SessionStatus, SourceKind, Topic, TopicId,
+    TopicRelation, TopicRelationKind, TopicRelationOrigin, TopicSuggestion,
+    TopicSuggestionEvidence, TopicSuggestionState,
 };
 use nemo_quiz::{
     QuizAnswer, QuizCandidate, QuizPlanRecord, QuizSelectionRequest, QuizSession,
@@ -181,7 +181,7 @@ fn processing_job_migration_backfills_legacy_run_attempts()
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 9);
+    assert_eq!(store.migration_version()?, 10);
     let connection = rusqlite::Connection::open(&path)?;
     let attempt_count: i64 = connection.query_row(
         "SELECT attempt_count FROM processing_jobs WHERE id='legacy-job'",
@@ -220,7 +220,7 @@ fn processing_job_migration_backfills_legacy_run_attempts()
 fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
-    assert_eq!(store.migration_version()?, 9);
+    assert_eq!(store.migration_version()?, 10);
     assert_eq!(store.integrity_check()?, "ok");
     assert_eq!(store.foreign_key_violations()?, 0);
     assert!(store.fts5_available()?);
@@ -269,7 +269,7 @@ fn migration_v2_backfills_existing_material_titles() -> Result<(), Box<dyn std::
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 9);
+    assert_eq!(store.migration_version()?, 10);
     let hits = store.search_documents("regularisation", 10)?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].title, "legacy-support.pdf");
@@ -324,7 +324,7 @@ fn lab_report_migration_preserves_existing_materials_and_session_links()
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 9);
+    assert_eq!(store.migration_version()?, 10);
     assert_eq!(store.foreign_key_violations()?, 0);
     let connection = store.lock_store().map_err(std::io::Error::other)?;
     let (source_kind, original_name): (String, String) = connection.query_row(
@@ -399,7 +399,7 @@ fn migration_v1_rebuilds_existing_search_documents() -> Result<(), Box<dyn std::
         )?;
     }
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 9);
+    assert_eq!(store.migration_version()?, 10);
     assert_eq!(store.search_documents("reseaux regularisation", 10)?.len(), 1);
     Ok(())
 }
@@ -538,6 +538,171 @@ fn material_registration_deduplicates_and_links_many_to_many()
     assert!(store.list_session_materials(first_session.id)?.is_empty());
     assert_eq!(store.integrity_check()?, "ok");
     assert_eq!(store.foreign_key_violations()?, 0);
+    Ok(())
+}
+
+#[test]
+fn archived_material_is_hidden_but_can_be_reactivated_with_the_same_identity()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course = Course::new(year.id, "Réseaux", "reseaux")?;
+    store.create_course(&course)?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 26).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+    })?;
+    let session = Session::new(course.id, date, None)?;
+    store.create_session(&session)?;
+
+    let original = Material::new(
+        course.id,
+        SourceKind::ProfessorMaterial,
+        MediaKind::Pdf,
+        "support.pdf",
+        "academic-years/2026-2027/courses/reseaux/materials/stable-id/original.pdf",
+        "c".repeat(64),
+        42,
+        serde_json::json!({"source":"fixture"}),
+    )?;
+    let registered = store.register_material(&original, Some(session.id))?;
+    assert!(registered.created);
+    assert_eq!(store.list_materials(Some(course.id))?.len(), 1);
+    assert_eq!(store.list_session_materials(session.id)?.len(), 1);
+
+    let archived_at = chrono::Utc::now();
+    assert!(store.archive_material(original.id, &archived_at)?);
+    assert!(store.list_materials(Some(course.id))?.is_empty());
+    assert!(store.list_session_materials(session.id)?.is_empty());
+    let archived_by_course = store.list_archived_materials(Some(course.id), None)?;
+    assert_eq!(archived_by_course.len(), 1);
+    assert_eq!(archived_by_course[0].id, original.id);
+    assert_eq!(archived_by_course[0].archived_at, Some(archived_at));
+    let archived_by_session = store.list_archived_materials(None, Some(session.id))?;
+    assert_eq!(archived_by_session.len(), 1);
+    assert!(store.list_archived_materials(None, Some(SessionId::new()))?.is_empty());
+    assert!(store.get_material(original.id)?.is_none());
+    let session_link_count: i64 = {
+        let connection = store.lock_store().map_err(std::io::Error::other)?;
+        connection.query_row(
+            "SELECT COUNT(*) FROM session_materials WHERE session_id=?1 AND material_id=?2",
+            rusqlite::params![session.id.to_string(), original.id.to_string()],
+            |row| row.get(0),
+        )?
+    };
+    assert_eq!(session_link_count, 1, "le lien de séance constitue une provenance historique");
+    assert_eq!(store.get_session(session.id)?.ok_or("séance absente")?.status, SessionStatus::New);
+
+    let archived = store
+        .find_material_by_hash(course.id, &original.sha256)?
+        .ok_or("la ressource archivée doit rester résoluble par empreinte")?;
+    assert_eq!(archived.id, original.id);
+    assert_eq!(archived.archived_at, Some(archived_at));
+
+    let mut reimported = Material::new_with_id(
+        original.id,
+        course.id,
+        SourceKind::ProfessorMaterial,
+        MediaKind::Pdf,
+        "support-restaure.pdf",
+        "academic-years/2026-2027/courses/reseaux/materials/stable-id/restored.pdf",
+        original.sha256.clone(),
+        42,
+        serde_json::json!({"source":"reimport"}),
+    )?;
+    reimported.created_at = original.created_at;
+    let restored = store.register_material(&reimported, Some(session.id))?;
+    assert!(restored.created, "une ressource archivée réactivée redevient une entrée active");
+    assert_eq!(restored.material.id, original.id);
+    assert!(restored.material.archived_at.is_none());
+    assert_eq!(restored.material.created_at, original.created_at);
+    assert_eq!(restored.material.stored_path, reimported.stored_path);
+    assert_eq!(store.list_materials(Some(course.id))?.len(), 1);
+    assert_eq!(store.list_session_materials(session.id)?.len(), 1);
+    assert_eq!(
+        store.get_session(session.id)?.ok_or("séance absente")?.status,
+        SessionStatus::SourcesAdded,
+        "la réactivation restaure le statut de la séance liée",
+    );
+    assert_eq!(store.integrity_check()?, "ok");
+    assert_eq!(store.foreign_key_violations()?, 0);
+    Ok(())
+}
+
+#[test]
+fn archive_material_rejects_resources_with_queued_or_running_jobs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course = Course::new(year.id, "Réseaux", "reseaux")?;
+    store.create_course(&course)?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 26).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide")
+    })?;
+    let session = Session::new(course.id, date, None)?;
+    store.create_session(&session)?;
+    let material = Material::new(
+        course.id,
+        SourceKind::ProfessorMaterial,
+        MediaKind::Pdf,
+        "support.pdf",
+        "academic-years/2026-2027/courses/reseaux/materials/active-job/original.pdf",
+        "e".repeat(64),
+        42,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, Some(session.id))?;
+
+    let job = ProcessingJob::with_max_attempts(
+        ProcessingTarget::Material(material.id),
+        ProcessingJobType::Extraction,
+        3,
+    )?;
+    store.create_processing_job(&job)?;
+
+    let error = store.archive_material(material.id, &Utc::now());
+    assert!(error.is_err(), "une ressource avec un job en attente ne doit pas être archivée");
+    assert!(store.get_material(material.id)?.is_some());
+    assert_eq!(store.list_materials(Some(course.id))?.len(), 1);
+    assert_eq!(store.get_processing_job(job.id)?.as_ref(), Some(&job));
+    let mut cancelled_job = job.clone();
+    cancelled_job.mark_cancelled()?;
+    store.persist_processing_job(&cancelled_job, JobState::Queued, None)?;
+
+    let mut session_job = ProcessingJob::with_max_attempts(
+        ProcessingTarget::Session(session.id),
+        ProcessingJobType::Digest,
+        3,
+    )?;
+    store.create_processing_job(&session_job)?;
+    let mut session_run = session_job.start_attempt(run_metadata()?)?;
+    store.start_processing_attempt(&session_job, &session_run)?;
+    assert!(
+        store.archive_material(material.id, &Utc::now()).is_err(),
+        "une ressource ne doit pas être retirée pendant un traitement de sa séance"
+    );
+    let failure = ProcessingFailure::new("test_cancelled", "fin du scénario de test")?;
+    session_job.mark_failed(failure.clone())?;
+    session_run.mark_failed(failure)?;
+    store.persist_processing_job(&session_job, JobState::Running, Some(&session_run))?;
+
+    store.archive_material(material.id, &Utc::now())?;
+    assert_eq!(
+        store.get_session(session.id)?.ok_or("séance absente")?.status,
+        SessionStatus::New
+    );
+    let another_job = ProcessingJob::with_max_attempts(
+        ProcessingTarget::Material(material.id),
+        ProcessingJobType::Extraction,
+        3,
+    )?;
+    assert!(
+        store.create_processing_job(&another_job).is_err(),
+        "un job ne doit pas pouvoir être créé après le retrait de sa ressource"
+    );
     Ok(())
 }
 
@@ -1534,7 +1699,7 @@ fn quiz_persistence_migration_keeps_legacy_sessions_unresumable()
         )?;
     }
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 9);
+    assert_eq!(store.migration_version()?, 10);
     let connection = rusqlite::Connection::open(&path)?;
     let state: String = connection.query_row(
         "SELECT state FROM quiz_sessions WHERE id=?1",

@@ -135,7 +135,7 @@ pub(crate) fn emit_question_versions(json: bool, versions: &[nemo_app::QuestionV
     emit_presentation(json, &model)
 }
 
-fn add_question_versions(
+pub(super) fn add_question_versions(
     model: &mut presentation::PresentationModel,
     versions: &[nemo_app::QuestionVersion],
 ) {
@@ -161,22 +161,22 @@ fn add_question_versions(
         model.add_paragraph(version.payload.prompt.clone());
 
         if !version.payload.options.is_empty() {
-            let mut options = presentation::PresentationTable::new(["Clé", "Choix", "Correction"])
-                .with_status_columns([2]);
+            model.add_heading("Options de réponse");
             for option in &version.payload.options {
-                options.add_row([
-                    option.key.clone(),
-                    option.text.clone(),
-                    if option.is_correct { "correcte" } else { "" }.to_owned(),
-                ]);
+                let correction = if option.is_correct { " · correcte" } else { "" };
+                model.add_paragraph(format!(
+                    "{}{} — {}",
+                    option.key,
+                    correction,
+                    option.text
+                ));
             }
-            model.add_table(options);
         }
 
-        let mut details = presentation::KeyValueGroup::new();
-        details.add("Explication", version.payload.explanation.clone());
-        details.add(
-            "Notions",
+        model.add_heading("Explication");
+        model.add_paragraph(version.payload.explanation.clone());
+        model.add_heading("Notions");
+        model.add_paragraph(
             version
                 .payload
                 .topic_ids
@@ -185,28 +185,83 @@ fn add_question_versions(
                 .collect::<Vec<_>>()
                 .join(", "),
         );
-        model.add_key_values(details);
 
         if !version.payload.evidence.is_empty() {
-            model.add_heading("Preuves");
-            let mut evidence = presentation::PresentationTable::new([
-                "Position",
-                "Ressource",
-                "Extrait",
-            ]);
+            model.add_heading("Preuves et provenance");
             for proof in &version.payload.evidence {
                 let location = match (proof.page_number, proof.start_ms, proof.end_ms) {
                     (Some(page), None, None) => format!("page {page}"),
                     (None, Some(start), Some(end)) => format!("{start}–{end} ms"),
                     _ => "position invalide".to_owned(),
                 };
-                evidence.add_row([
-                    location,
-                    proof.material_id.short_ref(),
-                    proof.quote_or_excerpt.as_deref().unwrap_or("—").replace('\n', " "),
-                ]);
+                model.add_paragraph(format!(
+                    "Ressource {} · {location}",
+                    proof.material_id.short_ref()
+                ));
+                if let Some(quote) = proof.quote_or_excerpt.as_deref() {
+                    model.add_paragraph(format!("Citation : {}", quote.replace('\n', " ")));
+                }
             }
-            model.add_table(evidence);
         }
+    }
+}
+
+
+#[cfg(test)]
+mod presentation_tests {
+    use std::io::Cursor;
+
+    use super::add_question_versions;
+    use nemo_core::PresentationModel;
+    use nemo_domain::{
+        MaterialId, QuestionEvidence, QuestionId, QuestionOption, QuestionPayload, QuestionType,
+        QuestionVersion, TopicId,
+    };
+
+    #[test]
+    fn question_version_presentation_includes_options_explanation_and_evidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let material_id = MaterialId::new();
+        let payload = QuestionPayload::new(
+            QuestionType::SingleChoice,
+            "Quel mécanisme réduit la variance ?",
+            vec![
+                QuestionOption::new(
+                    "a",
+                    "La régularisation limite les coefficients excessifs",
+                    true,
+                )?,
+                QuestionOption::new("b", "La mémorisation", false)?,
+            ],
+            "La pénalisation limite les coefficients excessifs.",
+            vec![TopicId::new()],
+            vec![QuestionEvidence::new(
+                material_id,
+                Some(4),
+                None,
+                None,
+                Some(
+                    "limiter la complexité du modèle sans introduire de biais excessif".to_owned(),
+                ),
+            )?],
+        )?;
+        let version = QuestionVersion::draft(QuestionId::new(), 1, payload)?;
+        let mut model = PresentationModel::with_title("Question");
+        add_question_versions(&mut model, std::slice::from_ref(&version));
+
+        let mut output = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut output, false, &model, false)?;
+        let rendered = String::from_utf8(output.into_inner())?;
+        for expected in [
+            "Quel mécanisme réduit la variance ?",
+            "La régularisation limite les coefficients excessifs",
+            "correcte",
+            "La pénalisation limite les coefficients excessifs.",
+            "limiter la complexité du modèle sans introduire de biais excessif",
+            "page 4",
+        ] {
+            assert!(rendered.contains(expected), "détail de question absent : {expected}");
+        }
+        Ok(())
     }
 }

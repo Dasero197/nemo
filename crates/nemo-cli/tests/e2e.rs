@@ -255,6 +255,58 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
     assert_eq!(relinked_report["sessions"][0]["id"], session_id);
     assert_eq!(relinked_report["sessions"][0]["title"], "E2E local workflow");
 
+    let empty_archived_list = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["doc", "list", "--archived", "--session", session_id]),
+    )?;
+    assert_eq!(empty_archived_list.as_array().map(Vec::len), Some(0));
+    let empty_archived_human = run_nemo_human(
+        &vault,
+        &config_home,
+        string_args(&["doc", "list", "--archived", "--session", session_id]),
+    )?;
+    assert!(empty_archived_human.contains("Aucune ressource archivée."));
+
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["--yes", "doc", "remove", report_id]),
+    )?;
+    let archived_documents = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["doc", "list", "--archived", "--session", session_id]),
+    )?;
+    assert_eq!(archived_documents.as_array().map(Vec::len), Some(1));
+    let archived_report = &archived_documents[0];
+    assert_eq!(archived_report["id"], report_id);
+    assert!(required_string(archived_report, "archived_at")?.contains('T'));
+    assert!(archived_report.get("open_command").is_none());
+    assert_eq!(archived_report["sessions"].as_array().map(Vec::len), Some(1));
+    let archived_human = run_nemo_human(
+        &vault,
+        &config_home,
+        string_args(&["doc", "list", "--archived", "--session", session_id]),
+    )?;
+    assert!(archived_human.contains("Ressources archivées"));
+    assert!(archived_human.contains("Archivée le"));
+    assert!(archived_human.contains("nemo ingest add <fichier>"));
+
+    let mut reactivate_args = string_args(&["ingest", "add"]);
+    reactivate_args.push(report_path.as_os_str().to_owned());
+    reactivate_args.extend(string_args(&["--source", "lab_report", "--session", session_id]));
+    let reactivated = run_nemo(&vault, &config_home, reactivate_args)?;
+    assert_eq!(required_string(&reactivated["material"], "id")?, report_id);
+    let active_after_reactivation = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["doc", "list", "--session", session_id]),
+    )?;
+    assert!(active_after_reactivation.as_array().is_some_and(|items| {
+        items.iter().any(|item| item["id"] == report_id && item.get("archived_at").is_none())
+    }));
+
     let topic = run_nemo(
         &vault,
         &config_home,
