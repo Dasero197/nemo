@@ -316,6 +316,7 @@ nemo build <SESSION_REF> --format md|pdf|anki-tsv|obsidian
 nemo build <SESSION_REF> --format pdf [--profile essential|understanding|practice|exam|complete]
   [--include KIND,KIND,... | --exclude KIND,KIND,...] [--detail-level compact|standard|detailed] [--theme THEME]
 nemo pdf theme list|init|validate <THEME>
+nemo pdf theme demo [THEME] [--output PATH] [--open]
 nemo history status|log|diff|checkpoint|sync|restore
 nemo history -- <GIT_ARGUMENTS...>
 nemo backup [--exclude-media] [--verify]

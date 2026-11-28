@@ -2611,7 +2611,8 @@ Usage: nemo pdf theme [OPTIONS] <COMMAND>
 Commands:
   list      Liste les thèmes installés
   init      Crée un nouveau thème de départ sans écraser un thème existant
-  validate  Valide le thème et compile un document de fixture
+  validate  Valide le thème et compile un document de démonstration complet
+  demo      Génère un PDF complet avec le renderer intégré ou un template installé
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2664,7 +2665,7 @@ Options:
 ## `nemo pdf theme validate`
 
 ```text
-Valide le thème et compile un document de fixture
+Valide le thème et compile un document de démonstration complet
 
 Usage: nemo pdf theme validate [OPTIONS] <NAME>
 
@@ -2679,6 +2680,28 @@ Options:
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
+```
+
+## `nemo pdf theme demo`
+
+```text
+Génère un PDF complet avec le renderer intégré ou un template installé
+
+Usage: nemo pdf theme demo [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  Thème installé à prévisualiser ; absent, le renderer intégré est utilisé
+
+Options:
+      --output <OUTPUT>  Chemin du PDF à créer ; sans cette option, un nom Nemo est choisi
+      --open              Ouvre le PDF après sa création
+      --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
+      --json              Produit une sortie JSON destinée aux scripts
+      --quiet             Masque les progressions et notifications non essentielles via le renderer
+      --info              Enregistre les événements INFO dans les journaux
+      --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
+      --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
+  -h, --help              Print help
 ```
 
 ## `nemo jobs`

@@ -58,6 +58,57 @@ pub(crate) fn run_pdf_theme_command(command: PdfCommand, json_output: bool) -> R
                 crate::nemo_println!("Thème valide et compilé : {name}");
             }
         }
+        PdfThemeCommand::Demo { name, output, open } => {
+            let theme_bundle = name
+                .as_deref()
+                .map(|theme_name| pdf_export::load_theme(&directory, theme_name))
+                .transpose()?;
+            let theme = theme_bundle
+                .as_ref()
+                .map(|bundle| bundle.theme.clone())
+                .unwrap_or_default();
+            let document = pdf_export::demo_document()?;
+            let default_name = name
+                .as_deref()
+                .map(|theme_name| format!("nemo-theme-demo-{theme_name}.pdf"))
+                .unwrap_or_else(|| "nemo-theme-demo.pdf".to_owned());
+            let output = output.unwrap_or_else(|| PathBuf::from(default_name));
+            let manifest = pdf_export::compile_pdf_document(
+                &document,
+                &theme,
+                theme_bundle.as_ref(),
+                &output,
+            )?;
+            let output = fs::canonicalize(&output)
+                .with_context(|| format!("résolution du PDF de démonstration {}", output.display()))?;
+            let manifest = fs::canonicalize(&manifest)
+                .with_context(|| format!("résolution du manifeste PDF {}", manifest.display()))?;
+            if open {
+                open_in_system_app(&output)?;
+            }
+            let item_count =
+                document.sections.iter().map(|section| section.items.len()).sum::<usize>();
+            let payload = serde_json::json!({
+                "status": "theme_demo_created",
+                "theme": name.as_deref().unwrap_or("built_in"),
+                "path": output,
+                "manifest_path": manifest,
+                "item_count": item_count,
+                "category_count": document.selected_categories.len(),
+                "opened": open,
+            });
+            let mut model = presentation_from_data("Aperçu du template Typst", &payload)?;
+            let mut details = KeyValueGroup::with_title("Fichiers générés");
+            details
+                .add("PDF", output.display().to_string())
+                .add("Manifeste", manifest.display().to_string())
+                .add(
+                    "Dataset",
+                    format!("{} catégories · {item_count} éléments", document.selected_categories.len()),
+                );
+            model.add_key_values(details);
+            emit_presentation(json_output, &model)?;
+        }
     }
     Ok(())
 }

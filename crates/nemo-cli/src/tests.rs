@@ -2134,6 +2134,28 @@ fn pdf_build_and_theme_commands_parse() -> Result<(), Box<dyn std::error::Error>
             command: super::PdfCommand::Theme { command: super::PdfThemeCommand::Init { .. } }
         }
     ));
+    let demo_builtin = Cli::try_parse_from(["nemo", "pdf", "theme", "demo"])?;
+    assert!(matches!(
+        demo_builtin.command,
+        super::Command::Pdf {
+            command: super::PdfCommand::Theme {
+                command: super::PdfThemeCommand::Demo { name: None, output: None, open: false }
+            }
+        }
+    ));
+    let demo_custom = Cli::try_parse_from([
+        "nemo", "pdf", "theme", "demo", "academic", "--output", "preview.pdf", "--open",
+    ])?;
+    assert!(matches!(
+        demo_custom.command,
+        super::Command::Pdf {
+            command: super::PdfCommand::Theme {
+                command: super::PdfThemeCommand::Demo {
+                    name: Some(name), output: Some(output), open: true
+                }
+            }
+        } if name == "academic" && output == std::path::PathBuf::from("preview.pdf")
+    ));
     Ok(())
 }
 

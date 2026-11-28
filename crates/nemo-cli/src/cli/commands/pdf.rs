@@ -133,8 +133,19 @@ pub(crate) enum PdfThemeCommand {
     List,
     /// Crée un nouveau thème de départ sans écraser un thème existant.
     Init { name: String },
-    /// Valide le thème et compile un document de fixture.
+    /// Valide le thème et compile un document de fixture complet.
     Validate { name: String },
+    /// Génère un PDF de démonstration avec toutes les catégories et données Typst.
+    Demo {
+        /// Thème installé à prévisualiser ; absent, le renderer intégré est utilisé.
+        name: Option<String>,
+        /// Chemin du PDF à créer ; sans cette option, un nom Nemo est choisi.
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Ouvre le PDF après sa création.
+        #[arg(long)]
+        open: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]

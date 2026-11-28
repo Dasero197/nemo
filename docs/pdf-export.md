@@ -59,7 +59,37 @@ le thème et ses empreintes, la version de Typst et l'empreinte/taille du PDF.
 Un utilisateur ordinaire n'a besoin que du thème TOML. Les templates sont
 destinés aux personnes qui souhaitent personnaliser la hiérarchie, l'ordre ou
 la structure des pages. Les commandes de gestion sont
-`nemo pdf theme list|init|validate`.
+`nemo pdf theme list|init|validate|demo`.
+
+`nemo pdf theme demo` compile un PDF autonome avec le renderer intégré.
+`nemo pdf theme demo <nom>` charge le `theme.toml`, le `template.typ` et les
+assets du thème installé, puis compile le même dataset de démonstration avec
+ce template. Il n'existe pas de sélection globale persistée d'un template
+installé : `nemo build --theme <nom>` choisit un thème pour cette commande
+uniquement ; le nom doit donc être fourni explicitement pour prévisualiser un
+template personnalisé. Sans nom, `demo` exerce le renderer intégré et son
+thème TOML par défaut. Exemples :
+
+```sh
+nemo pdf theme demo --open
+nemo pdf theme demo academic --output ./academic-preview.pdf --open
+```
+
+La sortie par défaut est `nemo-theme-demo.pdf` ou
+`nemo-theme-demo-<nom>.pdf` dans le répertoire courant ; `--output PATH`
+permet de choisir une autre destination et `--open` ouvre le PDF après sa
+création. Comme pour les exports normaux, un PDF ou son manifeste existant
+n'est jamais écrasé. Le manifeste sidecar permet également de vérifier le
+thème, le template, ses assets et la version Typst utilisés.
+
+Le dataset de démonstration est synthétique et autonome : il contient un
+élément pour chacune des 19 catégories du contrat documentaire, les champs
+optionnels (variantes compactes/détaillées, LaTeX, explication, importance,
+finalités, sujets et preuves), plusieurs types de provenance (pages et
+intervalles temporels), plusieurs ressources et plusieurs preuves pour un
+même élément. Aucun vault, digest réel ou fournisseur IA n'est requis.
+`nemo pdf theme validate <nom>` compile également ce dataset complet dans un
+répertoire temporaire, sans publier de PDF dans le répertoire courant.
 
 Le thème TOML utilise les tables `[theme]`, `[page]`, `[typography]`, `[colors]` et `[elements.<category>]`. Le schéma actuel est volontairement borné : formats A4/A5/Letter, orientation portrait/paysage, longueurs en `pt`, `mm`, `cm` ou `in`, couleurs `#RRGGBB`, colonnes de 1 à 4 et dispositions `auto`, `card`, `formula_block` ou `code_block`. Le nom de police est traité comme une valeur textuelle ; Nemo ne télécharge pas de police.
 
