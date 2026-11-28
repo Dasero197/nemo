@@ -166,7 +166,7 @@ fn result(
 #[cfg(test)]
 mod tests {
     use super::{FileKind, Vault};
-    use std::{fs, os::unix::fs::symlink};
+    use std::fs;
 
     #[test]
     fn detection_uses_signatures_not_only_extensions() -> Result<(), Box<dyn std::error::Error>> {
@@ -190,12 +190,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn inspection_rejects_directories_and_symlinks() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let target = dir.path().join("target.pdf");
         fs::write(&target, b"%PDF-1.7")?;
         let link = dir.path().join("link.pdf");
-        symlink(&target, &link)?;
+        std::os::unix::fs::symlink(&target, &link)?;
         assert!(Vault::inspect_file(&link).is_err());
         assert!(Vault::inspect_file(dir.path()).is_err());
         Ok(())

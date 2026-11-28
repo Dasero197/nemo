@@ -1218,10 +1218,7 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
         http_add.command,
         super::Command::Config {
             command: super::ConfigCommand::Providers {
-                command: super::ProviderConfigCommand::Add {
-                    allow_insecure_http: true,
-                    ..
-                }
+                command: super::ProviderConfigCommand::Add { allow_insecure_http: true, .. }
             }
         }
     ));
@@ -1865,9 +1862,8 @@ fn digest_runs_list_and_resume_parse() -> Result<(), Box<dyn std::error::Error>>
     assert!(matches!(forced.command, super::Command::Digest {
             command: super::DigestCommand::Resume(super::DigestResumeArgs { run_reference, force: true, no_fallback: false })
         } if run_reference == "01a1b163fd385b86"));
-    let primary_only = Cli::try_parse_from([
-        "nemo", "digest", "resume", "01a1b163fd385b86", "--primary-only",
-    ])?;
+    let primary_only =
+        Cli::try_parse_from(["nemo", "digest", "resume", "01a1b163fd385b86", "--primary-only"])?;
     assert!(matches!(primary_only.command, super::Command::Digest {
             command: super::DigestCommand::Resume(super::DigestResumeArgs { run_reference, no_fallback: true, .. })
         } if run_reference == "01a1b163fd385b86"));

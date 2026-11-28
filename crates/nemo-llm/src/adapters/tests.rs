@@ -19,15 +19,8 @@ use crate::ProviderConfigError;
 struct StaticResolver;
 
 impl CredentialResolver for StaticResolver {
-    fn resolve(
-        &self,
-        profile: &ProviderProfile,
-    ) -> Result<Option<String>, ProviderConfigError> {
-        if profile.credential_env.is_some() {
-            Ok(Some("test-secret".to_owned()))
-        } else {
-            Ok(None)
-        }
+    fn resolve(&self, profile: &ProviderProfile) -> Result<Option<String>, ProviderConfigError> {
+        if profile.credential_env.is_some() { Ok(Some("test-secret".to_owned())) } else { Ok(None) }
     }
 }
 
@@ -73,10 +66,7 @@ struct TestServer {
     handle: JoinHandle<()>,
 }
 
-fn spawn_server(
-    body: &'static str,
-    status: &'static str,
-) -> Result<TestServer, Box<dyn Error>> {
+fn spawn_server(body: &'static str, status: &'static str) -> Result<TestServer, Box<dyn Error>> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
     let (sender, receiver) = mpsc::channel();
@@ -115,9 +105,7 @@ fn read_request(stream: &mut TcpStream) -> String {
                                 .flatten()
                         })
                         .unwrap_or(0);
-                    if bytes.len()
-                        >= header_end.saturating_add(4).saturating_add(content_length)
-                    {
+                    if bytes.len() >= header_end.saturating_add(4).saturating_add(content_length) {
                         break;
                     }
                 }
@@ -198,9 +186,7 @@ fn normalized_gemini_schema_uses_json_schema_types_and_nullable_type_arrays()
     assert_eq!(evidence["properties"]["page_number"]["type"], json!(["integer", "null"]));
     assert_eq!(evidence["additionalProperties"], Value::Bool(false));
     assert!(item["required"].as_array().is_some_and(|required| {
-        item["properties"]
-            .as_object()
-            .is_some_and(|properties| required.len() == properties.len())
+        item["properties"].as_object().is_some_and(|properties| required.len() == properties.len())
     }));
     assert!(!normalized.to_string().contains("nullable"));
     Ok(())
@@ -255,8 +241,7 @@ fn openai_adapter_uses_json_schema_chat_completions() -> Result<(), Box<dyn Erro
 #[test]
 fn openai_compatible_adapter_uses_portable_json_mode_and_local_schema_validation()
 -> Result<(), Box<dyn Error>> {
-    let body =
-        r#"{"choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}"#;
+    let body = r#"{"choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}"#;
     let TestServer { base_url, receiver, handle } = spawn_server(body, "200 OK")?;
     let profile = profile(ProviderKind::OpenAiCompatible, format!("{base_url}/v1"), false);
     let adapter = ProviderAdapter::from_profile(profile, &StaticResolver)?;
@@ -271,10 +256,8 @@ fn openai_compatible_adapter_uses_portable_json_mode_and_local_schema_validation
 }
 
 #[test]
-fn ollama_adapter_uses_native_schema_format_and_non_streaming_chat()
--> Result<(), Box<dyn Error>> {
-    let body =
-        r#"{"message":{"content":"{\"ok\":true}"},"prompt_eval_count":10,"eval_count":5}"#;
+fn ollama_adapter_uses_native_schema_format_and_non_streaming_chat() -> Result<(), Box<dyn Error>> {
+    let body = r#"{"message":{"content":"{\"ok\":true}"},"prompt_eval_count":10,"eval_count":5}"#;
     let TestServer { base_url, receiver, handle } = spawn_server(body, "200 OK")?;
     let profile = profile(ProviderKind::Ollama, base_url, false);
     let adapter = ProviderAdapter::from_profile(profile, &StaticResolver)?;
@@ -336,15 +319,9 @@ fn output_limit_finish_reasons_are_detected_for_native_and_compatible_protocols(
     let stopped = json!({"candidates": [{"finishReason": "STOP"}]});
 
     assert_eq!(output_limit_finish_reason(ProviderKind::Gemini, &gemini), Some("MAX_TOKENS"));
-    assert_eq!(
-        output_limit_finish_reason(ProviderKind::Anthropic, &anthropic),
-        Some("max_tokens")
-    );
+    assert_eq!(output_limit_finish_reason(ProviderKind::Anthropic, &anthropic), Some("max_tokens"));
     assert_eq!(output_limit_finish_reason(ProviderKind::OpenAi, &openai), Some("length"));
-    assert_eq!(
-        output_limit_finish_reason(ProviderKind::OpenAiCompatible, &openai),
-        Some("length")
-    );
+    assert_eq!(output_limit_finish_reason(ProviderKind::OpenAiCompatible, &openai), Some("length"));
     assert_eq!(output_limit_finish_reason(ProviderKind::LlamaCpp, &openai), Some("length"));
     assert_eq!(output_limit_finish_reason(ProviderKind::Ollama, &ollama), Some("length"));
     assert_eq!(output_limit_finish_reason(ProviderKind::Gemini, &stopped), None);

@@ -165,7 +165,6 @@ pub(crate) enum Command {
     Today,
 }
 
-
 // Domain-specific argument and command definitions.
 pub(crate) mod academic;
 pub(crate) mod audio;

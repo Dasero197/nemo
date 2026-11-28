@@ -4,11 +4,13 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::provenance::{
-    build_source_map, validate_evidence, DigestEvidence, DigestEvidenceSource, SourceMap,
-};
-use crate::{LlmError, DIGEST_SCHEMA_VERSION, LEGACY_DIGEST_SCHEMA_VERSION, supports_digest_schema_version};
 use crate::contracts::MAX_DIGEST_RESPONSE_BYTES;
+use crate::provenance::{
+    DigestEvidence, DigestEvidenceSource, SourceMap, build_source_map, validate_evidence,
+};
+use crate::{
+    DIGEST_SCHEMA_VERSION, LEGACY_DIGEST_SCHEMA_VERSION, LlmError, supports_digest_schema_version,
+};
 
 const MAX_DIGEST_ITEMS: usize = 500;
 const MAX_ITEM_ID_CHARS: usize = 128;

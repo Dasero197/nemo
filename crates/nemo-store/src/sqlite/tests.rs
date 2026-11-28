@@ -258,12 +258,9 @@ fn migration_runner_rejects_a_gapped_history_without_mutating_the_schema()
     )?;
     assert_eq!(academic_schema_exists, 0);
     let versions: Vec<i64> = {
-        let mut statement = connection.prepare(
-            "SELECT version FROM schema_migrations ORDER BY version",
-        )?;
-        statement
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<Vec<_>, _>>()?
+        let mut statement =
+            connection.prepare("SELECT version FROM schema_migrations ORDER BY version")?;
+        statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?
     };
     assert_eq!(versions, vec![1, 3]);
     Ok(())
@@ -299,12 +296,9 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
     )?;
     assert_eq!(academic_schema_exists, 0);
     let versions: Vec<i64> = {
-        let mut statement = connection.prepare(
-            "SELECT version FROM schema_migrations ORDER BY version",
-        )?;
-        statement
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<Vec<_>, _>>()?
+        let mut statement =
+            connection.prepare("SELECT version FROM schema_migrations ORDER BY version")?;
+        statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?
     };
     assert_eq!(versions, vec![11]);
     Ok(())
@@ -474,11 +468,8 @@ fn migration_v9_rolls_back_when_existing_materials_have_broken_foreign_keys()
     let foreign_keys_enabled: i64 =
         connection.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
     assert_eq!(foreign_keys_enabled, 1);
-    let latest_version: i64 = connection.query_row(
-        "SELECT MAX(version) FROM schema_migrations",
-        [],
-        |row| row.get(0),
-    )?;
+    let latest_version: i64 =
+        connection.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get(0))?;
     assert_eq!(latest_version, 8);
     let replacement_table_exists: i64 = connection.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'materials_replacement'",

@@ -1,5 +1,5 @@
-use clap::{Args, Subcommand};
 use super::system::StatusArgs;
+use clap::{Args, Subcommand};
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum ConfigCommand {

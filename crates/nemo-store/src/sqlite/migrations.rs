@@ -23,9 +23,8 @@ const LATEST_MIGRATION_VERSION: i64 = 10;
 /// A database with an unsupported version must be opened by a compatible Nemo
 /// release; applying older migrations on top of it could corrupt its schema.
 fn validate_migration_history(connection: &Connection) -> Result<(), StoreError> {
-    let mut statement = connection.prepare(
-        "SELECT version FROM schema_migrations ORDER BY version ASC",
-    )?;
+    let mut statement =
+        connection.prepare("SELECT version FROM schema_migrations ORDER BY version ASC")?;
     let versions = statement.query_map([], |row| row.get::<_, i64>(0))?;
     for (expected_version, version) in (1_i64..).zip(versions) {
         let version = version?;

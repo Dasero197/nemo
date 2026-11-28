@@ -162,7 +162,12 @@ impl ProcessingJobRepository for SqliteStore {
         collect_rows(
             statement
                 .query_map(
-                    params![target.target_type(), target.target_id(), job_type.as_str(), limit as i64],
+                    params![
+                        target.target_type(),
+                        target.target_id(),
+                        job_type.as_str(),
+                        limit as i64
+                    ],
                     row_to_processing_job,
                 )
                 .map_err(map_sql_error)?,

@@ -189,7 +189,6 @@ pub(crate) fn run_ingest_record(
     emit_recorded_capture(app, false, &outcome)
 }
 
-
 fn run_capture_control_loop(
     app: &NemoApp,
     capture: &mut nemo_app::ActiveAudioCapture,
@@ -222,9 +221,7 @@ fn run_capture_function_key_loop(
                 &mut active_elapsed,
                 &mut active_since,
             )?,
-            TerminalKey::Function(2)
-            | TerminalKey::Escape
-            | TerminalKey::Interrupt => break,
+            TerminalKey::Function(2) | TerminalKey::Escape | TerminalKey::Interrupt => break,
             TerminalKey::Timeout
             | TerminalKey::Enter
             | TerminalKey::Up
@@ -255,10 +252,7 @@ fn run_capture_function_key_loop(
     Ok(())
 }
 
-fn run_capture_line_loop(
-    app: &NemoApp,
-    capture: &mut nemo_app::ActiveAudioCapture,
-) -> Result<()> {
+fn run_capture_line_loop(app: &NemoApp, capture: &mut nemo_app::ActiveAudioCapture) -> Result<()> {
     let mut paused = false;
     let mut active_elapsed = Duration::ZERO;
     let mut active_since = Some(Instant::now());

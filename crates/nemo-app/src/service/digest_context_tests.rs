@@ -1008,7 +1008,11 @@ fn digest_prepare_reuses_persisted_ocr_extraction_when_pdf_has_no_native_text()
         nemo_domain::ProcessingJobType::Extraction,
         100,
     )?;
-    assert_eq!(extraction_jobs.len(), 1, "le run OCR validé doit être réutilisé sans relancer l'extraction");
+    assert_eq!(
+        extraction_jobs.len(),
+        1,
+        "le run OCR validé doit être réutilisé sans relancer l'extraction"
+    );
     Ok(())
 }
 

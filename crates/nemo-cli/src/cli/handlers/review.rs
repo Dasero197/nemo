@@ -105,7 +105,10 @@ pub(crate) fn emit_review_iteration(
         }
         if let Some(selected) = item.selected_option.as_deref() {
             let mut selected_group = presentation::KeyValueGroup::new();
-            selected_group.add("Dernier choix", format!("{selected} (conservation disponible dans le panneau)"));
+            selected_group.add(
+                "Dernier choix",
+                format!("{selected} (conservation disponible dans le panneau)"),
+            );
             model.add_key_values(selected_group);
         }
         let mut options =
@@ -298,7 +301,8 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                             option.key,
                             option.label,
                             if option.recommended { " · recommandé" } else { "" },
-                            option.description
+                            option
+                                .description
                                 .as_deref()
                                 .map(|description| format!(" — {description}"))
                                 .unwrap_or_default(),

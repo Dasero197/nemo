@@ -70,8 +70,7 @@ fn rejects_non_matching_resource_only_quote() -> Result<(), LlmError> {
         .as_object_mut()
         .ok_or_else(|| LlmError::InvalidDigest("preuve de test absente".to_owned()))?;
     evidence.remove("page_number");
-    evidence
-        .insert("quote_or_excerpt".to_owned(), Value::String("citation inventée".to_owned()));
+    evidence.insert("quote_or_excerpt".to_owned(), Value::String("citation inventée".to_owned()));
     assert!(DigestDraft::parse_and_validate(&value.to_string(), &[text_source]).is_err());
     Ok(())
 }
@@ -84,8 +83,7 @@ fn rejects_resource_only_quote_for_paged_sources() -> Result<(), LlmError> {
         .as_object_mut()
         .ok_or_else(|| LlmError::InvalidDigest("preuve de test absente".to_owned()))?;
     evidence.remove("page_number");
-    evidence
-        .insert("quote_or_excerpt".to_owned(), Value::String("extrait sans page".to_owned()));
+    evidence.insert("quote_or_excerpt".to_owned(), Value::String("extrait sans page".to_owned()));
     assert!(DigestDraft::parse_and_validate(&value.to_string(), &[source()]).is_err());
     Ok(())
 }
@@ -121,8 +119,7 @@ fn rejects_references_to_unknown_resources_or_pages() {
 }
 
 #[test]
-fn rejects_invalid_time_ranges_and_unlocated_evidence() -> Result<(), Box<dyn std::error::Error>>
-{
+fn rejects_invalid_time_ranges_and_unlocated_evidence() -> Result<(), Box<dyn std::error::Error>> {
     let invalid = serde_json::json!({
         "schema_version": 1,
         "items": [{
@@ -215,32 +212,23 @@ fn v2_digest_accepts_pedagogical_metadata_and_optional_variants() {
 fn v2_digest_requires_non_empty_unique_purposes_importance_and_presentation() {
     let mut missing_purpose: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
     missing_purpose["items"][0]["purposes"] = serde_json::json!([]);
-    assert!(
-        DigestDraft::parse_and_validate(&missing_purpose.to_string(), &[source()]).is_err()
-    );
+    assert!(DigestDraft::parse_and_validate(&missing_purpose.to_string(), &[source()]).is_err());
 
     let mut duplicate_purpose: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
     duplicate_purpose["items"][0]["purposes"] = serde_json::json!(["apply", "apply"]);
-    assert!(
-        DigestDraft::parse_and_validate(&duplicate_purpose.to_string(), &[source()]).is_err()
-    );
+    assert!(DigestDraft::parse_and_validate(&duplicate_purpose.to_string(), &[source()]).is_err());
 
     let mut missing_importance: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
-    let _ = missing_importance["items"][0]
-        .as_object_mut()
-        .and_then(|item| item.remove("importance"));
-    assert!(
-        DigestDraft::parse_and_validate(&missing_importance.to_string(), &[source()]).is_err()
-    );
+    let _ =
+        missing_importance["items"][0].as_object_mut().and_then(|item| item.remove("importance"));
+    assert!(DigestDraft::parse_and_validate(&missing_importance.to_string(), &[source()]).is_err());
 
-    let mut missing_presentation: Value =
-        serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
+    let mut missing_presentation: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
     let _ = missing_presentation["items"][0]
         .as_object_mut()
         .and_then(|item| item.remove("presentation"));
     assert!(
-        DigestDraft::parse_and_validate(&missing_presentation.to_string(), &[source()])
-            .is_err()
+        DigestDraft::parse_and_validate(&missing_presentation.to_string(), &[source()]).is_err()
     );
 
     let mut empty_variant: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
@@ -252,16 +240,11 @@ fn v2_digest_requires_non_empty_unique_purposes_importance_and_presentation() {
 fn v2_digest_rejects_invalid_importance_and_oversized_variants() {
     let mut invalid_importance: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
     invalid_importance["items"][0]["importance"] = serde_json::json!("critical");
-    assert!(
-        DigestDraft::parse_and_validate(&invalid_importance.to_string(), &[source()]).is_err()
-    );
+    assert!(DigestDraft::parse_and_validate(&invalid_importance.to_string(), &[source()]).is_err());
 
     let mut oversized_compact: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
-    oversized_compact["items"][0]["presentation"]["compact"] =
-        serde_json::json!("x".repeat(4_001));
-    assert!(
-        DigestDraft::parse_and_validate(&oversized_compact.to_string(), &[source()]).is_err()
-    );
+    oversized_compact["items"][0]["presentation"]["compact"] = serde_json::json!("x".repeat(4_001));
+    assert!(DigestDraft::parse_and_validate(&oversized_compact.to_string(), &[source()]).is_err());
 
     let mut unknown_presentation_field: Value =
         serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
@@ -348,9 +331,7 @@ fn embedded_digest_prompt_and_schema_are_versioned_and_parseable() {
     assert!(schema.is_ok());
     let schema = schema.ok();
     assert_eq!(
-        schema
-            .as_ref()
-            .and_then(|value| value["properties"]["schema_version"]["const"].as_u64()),
+        schema.as_ref().and_then(|value| value["properties"]["schema_version"]["const"].as_u64()),
         Some(2)
     );
     assert_eq!(
@@ -360,9 +341,10 @@ fn embedded_digest_prompt_and_schema_are_versioned_and_parseable() {
         Some(1)
     );
     assert_eq!(
-        schema.as_ref().and_then(|value| value["$defs"]["item"]["properties"]["presentation"]
-            ["required"][0]
-            .as_str()),
+        schema
+            .as_ref()
+            .and_then(|value| value["$defs"]["item"]["properties"]["presentation"]["required"][0]
+                .as_str()),
         Some("compact")
     );
 }
@@ -452,9 +434,7 @@ fn generated_questions_must_use_unique_digest_items_topics_and_evidence()
     })
     .to_string();
     let allowed_topics = vec!["topic-distributed-database".to_owned()];
-    assert!(
-        QuestionDraftBatch::parse_and_validate(&valid, &items, &allowed_topics, 10).is_ok()
-    );
+    assert!(QuestionDraftBatch::parse_and_validate(&valid, &items, &allowed_topics, 10).is_ok());
 
     let mut malformed_keys: Value = serde_json::from_str(&valid)?;
     malformed_keys["questions"][0]["options"][0]["key"] = serde_json::json!("A");
@@ -483,13 +463,8 @@ fn generated_questions_must_use_unique_digest_items_topics_and_evidence()
 
     let fabricated_evidence = valid.replace("\"page_number\":2", "\"page_number\":9");
     assert!(
-        QuestionDraftBatch::parse_and_validate(
-            &fabricated_evidence,
-            &items,
-            &allowed_topics,
-            10,
-        )
-        .is_err()
+        QuestionDraftBatch::parse_and_validate(&fabricated_evidence, &items, &allowed_topics, 10,)
+            .is_err()
     );
 
     let unknown_topic = valid.replace("topic-distributed-database", "unknown-topic");
@@ -500,8 +475,7 @@ fn generated_questions_must_use_unique_digest_items_topics_and_evidence()
 
     let mut duplicate_source_item: Value = serde_json::from_str(&valid)?;
     let mut repeated_question = duplicate_source_item["questions"][0].clone();
-    repeated_question["prompt"] =
-        serde_json::json!("Pourquoi les données sont-elles réparties ?");
+    repeated_question["prompt"] = serde_json::json!("Pourquoi les données sont-elles réparties ?");
     duplicate_source_item["questions"]
         .as_array_mut()
         .ok_or("questions doit être un tableau")?
@@ -527,10 +501,7 @@ fn question_draft_schema_and_prompt_are_versioned() -> Result<(), Box<dyn std::e
     assert_eq!(QUESTION_DRAFT_GENERATION_PROMPT_VERSION, "question-drafts-v2");
     assert!(question_draft_generation_prompt().contains("Nemo"));
     assert!(question_draft_generation_prompt().contains("clés uniques"));
-    assert_eq!(
-        question_draft_generation_schema(12)?["properties"]["questions"]["maxItems"],
-        12
-    );
+    assert_eq!(question_draft_generation_schema(12)?["properties"]["questions"]["maxItems"], 12);
     assert_eq!(
         question_draft_generation_schema(12)?["$defs"]["question"]["properties"]["options"]["maxItems"],
         8
@@ -571,8 +542,7 @@ fn topic_suggestions_reject_unknown_topics_and_unsupported_evidence() {
     let fabricated_quote =
         valid.replace("régularisation L2 réduit le surapprentissage", "texte inventé");
     assert!(
-        TopicSuggestionDraft::parse_and_validate(&fabricated_quote, &sources, &allowed)
-            .is_err()
+        TopicSuggestionDraft::parse_and_validate(&fabricated_quote, &sources, &allowed).is_err()
     );
 }
 
@@ -609,11 +579,7 @@ fn topic_suggestion_validator_rejects_duplicate_targets_and_invalid_target_shape
     })
     .to_string();
     assert!(
-        TopicSuggestionDraft::parse_and_validate(
-            &both_targets,
-            &sources,
-            &["topic-1".to_owned()],
-        )
-        .is_err()
+        TopicSuggestionDraft::parse_and_validate(&both_targets, &sources, &["topic-1".to_owned()],)
+            .is_err()
     );
 }

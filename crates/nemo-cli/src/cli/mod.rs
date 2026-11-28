@@ -36,10 +36,10 @@ use nemo_app::{
     ListTopicRelationsInput, ListTopicSuggestionsInput, ListTopicsInput, ListYearsInput,
     LoadDigestExportCatalogInput, LoadDigestReviewInput, LoadTranscriptionEditDraftInput,
     MAX_FORCED_DIGEST_JOB_ATTEMPTS, MergeTopicsInput, NemoApp, NormalizeAudioInput,
-    PrepareDigestContextInput, QuestionPayload, QuestionState,
-    QuestionType, QuizStatisticsInput, RebuildSearchIndexInput, RecoverAudioCaptureInput,
-    RelateTopicsInput, RemoveMaterialInput, RenameCourseInput, RenameSessionInput,
-    RenameTopicInput, RenameYearInput, ReopenReviewIterationInput, ResolveSessionForContextInput,
+    PrepareDigestContextInput, QuestionPayload, QuestionState, QuestionType, QuizStatisticsInput,
+    RebuildSearchIndexInput, RecoverAudioCaptureInput, RelateTopicsInput, RemoveMaterialInput,
+    RenameCourseInput, RenameSessionInput, RenameTopicInput, RenameYearInput,
+    ReopenReviewIterationInput, ResolveSessionForContextInput,
     ResolveTranscriptionForMaterialInput, RespondReviewItemInput, RestoreBackupInput,
     ResumeDigestRunInput, RetryAiOperationInput, RetryProcessingJobInput, ReviewDigestItemInput,
     ReviseQuestionInput, RunDigestInput, SaveTranscriptionRevisionInput, SelectDigestRunInput,
@@ -52,9 +52,9 @@ use nemo_app::{
     short_ref_from_str,
 };
 use nemo_core::{
-    AudioNormalizationOptions, ExecutionProgress, KeyValueGroup,
-    OperationEvent, OperationEventKind, PresentationBadge, PresentationList, PresentationModel,
-    PresentationTable, SelectedReference, TranscriptionOptions,
+    AudioNormalizationOptions, ExecutionProgress, KeyValueGroup, OperationEvent,
+    OperationEventKind, PresentationBadge, PresentationList, PresentationModel, PresentationTable,
+    SelectedReference, TranscriptionOptions,
 };
 use nemo_domain::MediaKind;
 use nemo_export::{

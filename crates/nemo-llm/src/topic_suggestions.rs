@@ -4,9 +4,11 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::provenance::{build_source_map, validate_evidence, DigestEvidence, DigestEvidenceSource};
-use crate::{LlmError, TOPIC_SUGGESTION_SCHEMA_VERSION};
 use crate::contracts::MAX_DIGEST_RESPONSE_BYTES;
+use crate::provenance::{
+    DigestEvidence, DigestEvidenceSource, build_source_map, validate_evidence,
+};
+use crate::{LlmError, TOPIC_SUGGESTION_SCHEMA_VERSION};
 
 const MAX_TOPIC_SUGGESTIONS: usize = 100;
 const MAX_TOPIC_SUGGESTION_REASON_CHARS: usize = 1_000;

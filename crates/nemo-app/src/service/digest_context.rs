@@ -56,8 +56,7 @@ impl NemoApp {
         let material_directory = Path::new(&material.stored_path)
             .parent()
             .ok_or_else(|| CoreError::Conflict("chemin de stockage PDF invalide".to_owned()))?;
-        let expected_extractions_directory =
-            material_directory.join("derived").join("extractions");
+        let expected_extractions_directory = material_directory.join("derived").join("extractions");
 
         for job in jobs {
             if job.state != JobState::Succeeded {
@@ -79,12 +78,12 @@ impl NemoApp {
                 let Some(run_directory) = relative_output.parent() else {
                     continue;
                 };
-                let is_expected_run_directory =
-                    run_directory.parent() == Some(expected_extractions_directory.as_path())
-                        && run_directory
-                            .file_name()
-                            .is_some_and(|name| name.to_string_lossy().starts_with("run-"))
-                        && relative_output.file_name().is_some_and(|name| name == "extraction.json");
+                let is_expected_run_directory = run_directory.parent()
+                    == Some(expected_extractions_directory.as_path())
+                    && run_directory
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with("run-"))
+                    && relative_output.file_name().is_some_and(|name| name == "extraction.json");
                 if !is_expected_run_directory {
                     continue;
                 }
@@ -126,32 +125,34 @@ impl NemoApp {
                     }
                 };
 
-                let artifact_matches_material =
-                    artifact.schema_version == PDF_EXTRACTION_SCHEMA_VERSION
-                        && artifact.artifact_kind == "pdf_extraction"
-                        && artifact.material_id == material.id.to_string()
-                        && artifact.source.original_path == material.stored_path
-                        && artifact.source.sha256 == material.sha256
-                        && artifact.source.size_bytes == material.size_bytes
-                        && artifact.engine.id == nemo_docs::EXTRACTION_ENGINE_ID
-                        && artifact.extraction.source_path == material.stored_path
-                        && artifact.extraction.pages.iter().any(|page| !page.text.trim().is_empty())
-                        && artifact.options.ocr_strategy == nemo_docs::OCR_STRATEGY
-                        && artifact.options.low_text_char_threshold
-                            == nemo_docs::MIN_NATIVE_TEXT_CHARS_FOR_PAGE_OCR
-                        && run.options.get("source_sha256").and_then(serde_json::Value::as_str)
-                            == Some(material.sha256.as_str())
-                        && run.options.get("source_size_bytes").and_then(serde_json::Value::as_u64)
-                            == Some(material.size_bytes)
-                        && run.options.get("ocr").and_then(serde_json::Value::as_bool)
-                            == Some(artifact.options.ocr)
-                        && run.options.get("ocr_languages").and_then(serde_json::Value::as_str)
-                            == Some(artifact.options.ocr_languages.as_str())
-                        && run.options.get("ocr_strategy").and_then(serde_json::Value::as_str)
-                            == Some(artifact.options.ocr_strategy.as_str())
-                        && run.options.get("low_text_char_threshold")
-                            .and_then(serde_json::Value::as_u64)
-                            == u64::try_from(artifact.options.low_text_char_threshold).ok();
+                let artifact_matches_material = artifact.schema_version
+                    == PDF_EXTRACTION_SCHEMA_VERSION
+                    && artifact.artifact_kind == "pdf_extraction"
+                    && artifact.material_id == material.id.to_string()
+                    && artifact.source.original_path == material.stored_path
+                    && artifact.source.sha256 == material.sha256
+                    && artifact.source.size_bytes == material.size_bytes
+                    && artifact.engine.id == nemo_docs::EXTRACTION_ENGINE_ID
+                    && artifact.extraction.source_path == material.stored_path
+                    && artifact.extraction.pages.iter().any(|page| !page.text.trim().is_empty())
+                    && artifact.options.ocr_strategy == nemo_docs::OCR_STRATEGY
+                    && artifact.options.low_text_char_threshold
+                        == nemo_docs::MIN_NATIVE_TEXT_CHARS_FOR_PAGE_OCR
+                    && run.options.get("source_sha256").and_then(serde_json::Value::as_str)
+                        == Some(material.sha256.as_str())
+                    && run.options.get("source_size_bytes").and_then(serde_json::Value::as_u64)
+                        == Some(material.size_bytes)
+                    && run.options.get("ocr").and_then(serde_json::Value::as_bool)
+                        == Some(artifact.options.ocr)
+                    && run.options.get("ocr_languages").and_then(serde_json::Value::as_str)
+                        == Some(artifact.options.ocr_languages.as_str())
+                    && run.options.get("ocr_strategy").and_then(serde_json::Value::as_str)
+                        == Some(artifact.options.ocr_strategy.as_str())
+                    && run
+                        .options
+                        .get("low_text_char_threshold")
+                        .and_then(serde_json::Value::as_u64)
+                        == u64::try_from(artifact.options.low_text_char_threshold).ok();
                 let artifact_satisfies_ocr = !requested_ocr
                     || (artifact.options.ocr
                         && artifact.options.ocr_languages == requested_languages);
@@ -247,16 +248,14 @@ impl NemoApp {
             match material.media_kind {
                 MediaKind::Pdf => {
                     verify_material_fingerprint(&material, &source_path)?;
-                    let extracted = match self.load_reusable_pdf_extraction(
-                        &material,
-                        ocr,
-                        ocr_languages,
-                    )? {
-                        Some(extraction) => extraction,
-                        None => self
-                            .extract_pdf(&material.id.short_ref(), ocr, ocr_languages)?
-                            .extraction,
-                    };
+                    let extracted =
+                        match self.load_reusable_pdf_extraction(&material, ocr, ocr_languages)? {
+                            Some(extraction) => extraction,
+                            None => {
+                                self.extract_pdf(&material.id.short_ref(), ocr, ocr_languages)?
+                                    .extraction
+                            }
+                        };
                     verify_material_fingerprint(&material, &source_path)?;
                     let chunk_count_before = chunks.len();
                     for page in extracted.pages {

@@ -412,10 +412,8 @@ pub(crate) fn default_credential_env(kind: ProviderKind) -> Option<&'static str>
 }
 
 pub(crate) fn prompt_provider_profile() -> Result<SetupProviderOptions> {
-    let labels = SETUP_PROVIDER_CHOICES
-        .iter()
-        .map(|(_, label, _)| (*label).to_owned())
-        .collect::<Vec<_>>();
+    let labels =
+        SETUP_PROVIDER_CHOICES.iter().map(|(_, label, _)| (*label).to_owned()).collect::<Vec<_>>();
     let selected = prompt_function_key_choice("Choisis le fournisseur IA", &labels)?;
     let kind = SETUP_PROVIDER_CHOICES
         .get(selected)
@@ -437,7 +435,12 @@ pub(crate) fn prompt_provider_profile_from<R: BufRead, W: Write>(
 ) -> Result<SetupProviderOptions> {
     super::super::output::render_paragraph_to(output, "Choisis le fournisseur :", true, false)?;
     for (number, label, _) in SETUP_PROVIDER_CHOICES {
-        super::super::output::render_paragraph_to(output, &format!("  {number}. {label}"), true, false)?;
+        super::super::output::render_paragraph_to(
+            output,
+            &format!("  {number}. {label}"),
+            true,
+            false,
+        )?;
     }
     let kind = loop {
         let choice = prompt_line_from(input, output, "Fournisseur [1-6] > ")?;
@@ -520,7 +523,12 @@ pub(crate) fn prompt_required_line_from<R: BufRead, W: Write>(
         if !answer.trim().is_empty() {
             return Ok(answer);
         }
-        super::super::output::render_paragraph_to(output, "Cette valeur est obligatoire.", true, false)?;
+        super::super::output::render_paragraph_to(
+            output,
+            "Cette valeur est obligatoire.",
+            true,
+            false,
+        )?;
     }
 }
 

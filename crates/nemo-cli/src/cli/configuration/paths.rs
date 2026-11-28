@@ -14,7 +14,6 @@ pub(crate) fn defaults_config_path() -> Result<PathBuf> {
     Ok(user_config_directory()?.join("defaults.toml"))
 }
 
-
 pub(crate) fn default_vault_path() -> Option<PathBuf> {
     directories::ProjectDirs::from("org", "Nemo", "Nemo")
         .map(|directories| directories.data_dir().join("vault"))

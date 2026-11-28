@@ -20,7 +20,11 @@ pub(super) fn endpoint(profile: &ProviderProfile) -> String {
     }
 }
 
-pub(super) fn request_payload(profile: &ProviderProfile, request: &StructuredRequest, schema: &Value) -> Value {
+pub(super) fn request_payload(
+    profile: &ProviderProfile,
+    request: &StructuredRequest,
+    schema: &Value,
+) -> Value {
     match profile.kind {
         ProviderKind::Anthropic => json!({
             "model": request.model,

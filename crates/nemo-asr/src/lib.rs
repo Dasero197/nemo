@@ -374,9 +374,7 @@ fn parse_json_hex_unit(input: &[u8], start: usize) -> Option<u16> {
     Some(value)
 }
 
-fn parse_whisper_json_with_diagnostics(
-    bytes: &[u8],
-) -> CoreResult<(TranscriptionOutput, bool)> {
+fn parse_whisper_json_with_diagnostics(bytes: &[u8]) -> CoreResult<(TranscriptionOutput, bool)> {
     let (sanitized_bytes, repaired_unicode) = sanitize_whisper_json(bytes);
     let document: Value = serde_json::from_slice(&sanitized_bytes).map_err(|error| {
         external_error("parse_output", format!("JSON Whisper invalide : {error}"))
@@ -747,7 +745,8 @@ mod tests {
     }
 
     #[test]
-    fn repairs_isolated_unicode_surrogates_in_whisper_text() -> Result<(), Box<dyn std::error::Error>> {
+    fn repairs_isolated_unicode_surrogates_in_whisper_text()
+    -> Result<(), Box<dyn std::error::Error>> {
         let malformed = r#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"Début \uD800 fin \uDC00"}]}"#.as_bytes();
         let (output, repaired) = super::parse_whisper_json_with_diagnostics(malformed)?;
         assert!(repaired);

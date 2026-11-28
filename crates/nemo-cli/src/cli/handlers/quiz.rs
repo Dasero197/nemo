@@ -58,9 +58,9 @@ pub(crate) fn run_quiz_flow(
         let started = Instant::now();
         let raw_answer = match scripted {
             Some(value) => value.clone(),
-            None if planned.payload.question_type == QuestionType::MultiSelect => {
-                prompt_line("Réponse multiple (clés séparées par des virgules, vide pour passer) > ")?
-            }
+            None if planned.payload.question_type == QuestionType::MultiSelect => prompt_line(
+                "Réponse multiple (clés séparées par des virgules, vide pour passer) > ",
+            )?,
             None => {
                 let mut choices = planned
                     .payload

@@ -320,29 +320,26 @@ impl NemoApp {
                 progress(ExecutionProgress::activity("Extraction PDF native/OCR en cours"));
                 let mut progress_error = None;
                 let mut extraction = {
-                    let mut report_page_progress =
-                        |completed_pages: usize, total_pages: usize| {
-                            let completed = completed_pages.min(total_pages.max(1));
-                            let percent = 10_usize
-                                .saturating_add(
-                                    completed.saturating_mul(75) / total_pages.max(1),
-                                )
-                                .min(85);
-                            let percent = u8::try_from(percent).unwrap_or(85);
-                            if let Err(error) = self.update_processing_progress(
-                                &job_reference,
-                                ProcessingStage::Extract,
-                                f64::from(percent) / 100.0,
-                            ) {
-                                if progress_error.is_none() {
-                                    progress_error = Some(error.to_string());
-                                }
+                    let mut report_page_progress = |completed_pages: usize, total_pages: usize| {
+                        let completed = completed_pages.min(total_pages.max(1));
+                        let percent = 10_usize
+                            .saturating_add(completed.saturating_mul(75) / total_pages.max(1))
+                            .min(85);
+                        let percent = u8::try_from(percent).unwrap_or(85);
+                        if let Err(error) = self.update_processing_progress(
+                            &job_reference,
+                            ProcessingStage::Extract,
+                            f64::from(percent) / 100.0,
+                        ) {
+                            if progress_error.is_none() {
+                                progress_error = Some(error.to_string());
                             }
-                            progress(ExecutionProgress::percentage(
-                                percent,
-                                format!("Extraction PDF · page {completed_pages}/{total_pages}"),
-                            ));
-                        };
+                        }
+                        progress(ExecutionProgress::percentage(
+                            percent,
+                            format!("Extraction PDF · page {completed_pages}/{total_pages}"),
+                        ));
+                    };
                     extractor(&source_path, options, &mut report_page_progress)?
                 };
                 if let Some(error) = progress_error {

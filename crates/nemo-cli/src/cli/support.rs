@@ -15,9 +15,7 @@ pub(super) fn resolve_provider_route_profiles(
         return Ok(vec![primary_profile.clone()]);
     }
 
-    registry
-        .fallback_chain(&primary_profile.id)
-        .with_context(|| fallback_error_context.to_owned())
+    registry.fallback_chain(&primary_profile.id).with_context(|| fallback_error_context.to_owned())
 }
 
 pub(super) fn run_git_history(vault_root: &Path, git_args: &[OsString]) -> Result<ExitCode> {
@@ -228,13 +226,7 @@ impl OperationProgressReporter {
                             | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                         }
-                        render_progress_event(
-                            current.clone(),
-                            started_at,
-                            &mut tick,
-                            false,
-                            true,
-                        );
+                        render_progress_event(current.clone(), started_at, &mut tick, false, true);
                     }
                     finish_progress_line(true, false);
                 })?;

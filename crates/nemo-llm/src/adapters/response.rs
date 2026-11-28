@@ -90,11 +90,7 @@ pub(super) fn parse_response(
         usage,
         finish_reason: response_finish_reason(profile.kind, value).map(str::to_owned),
     };
-    response.validate_for_profile(
-        profile.kind.as_str(),
-        &profile.id,
-        &profile.model,
-    )?;
+    response.validate_for_profile(profile.kind.as_str(), &profile.id, &profile.model)?;
     Ok(response)
 }
 

@@ -30,11 +30,7 @@ struct UnixTerminalMode {
 #[cfg(unix)]
 impl UnixTerminalMode {
     fn try_enter() -> Result<Option<Self>> {
-        let state = match ProcessCommand::new("stty")
-            .arg("-g")
-            .stdin(Stdio::inherit())
-            .output()
-        {
+        let state = match ProcessCommand::new("stty").arg("-g").stdin(Stdio::inherit()).output() {
             Ok(output) if output.status.success() => output,
             Ok(_) => return Ok(None),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -161,9 +157,7 @@ fn function_key_choice_action(
     page_count: usize,
 ) -> FunctionKeyChoiceAction {
     match key {
-        TerminalKey::Function(number)
-            if number > 0 && usize::from(number) <= visible_options =>
-        {
+        TerminalKey::Function(number) if number > 0 && usize::from(number) <= visible_options => {
             FunctionKeyChoiceAction::Select(start + usize::from(number - 1))
         }
         TerminalKey::Function(11) if page_count > 1 && page > 0 => {
@@ -455,10 +449,7 @@ mod tests {
             TerminalKey::Other(b'x'),
             TerminalKey::Function(10),
         ] {
-            assert_eq!(
-                function_key_choice_action(key, 0, 7, 0, 1),
-                FunctionKeyChoiceAction::Wait,
-            );
+            assert_eq!(function_key_choice_action(key, 0, 7, 0, 1), FunctionKeyChoiceAction::Wait,);
         }
     }
 

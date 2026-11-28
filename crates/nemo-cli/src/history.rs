@@ -856,7 +856,7 @@ mod tests {
         fs::create_dir_all(media.parent().ok_or_else(|| anyhow::anyhow!("media parent missing"))?)?;
         fs::write(&media, b"%PDF-1.7")?;
 
-        checkpoint(&vault, Some("approved notes"), false, true, true)?;
+        let _ = checkpoint(&vault, Some("approved notes"), false, true, true)?;
         let tracked = run_git(&vault, ["ls-tree", "-r", "--name-only", "HEAD"])?;
         assert!(
             tracked.contains("academic-years/2026-2027/courses/c1/sessions/s1/notes/digest.md")
@@ -880,7 +880,7 @@ mod tests {
         run_git(&vault, ["commit", "-m", "notes"])?;
         fs::remove_file(note)?;
 
-        checkpoint(&vault, Some("remove notes"), false, true, true)?;
+        let _ = checkpoint(&vault, Some("remove notes"), false, true, true)?;
         let tracked = run_git(&vault, ["ls-tree", "-r", "--name-only", "HEAD"])?;
         assert!(!tracked.lines().any(|path| path == relative));
         Ok(())
@@ -916,7 +916,7 @@ mod tests {
         fs::write(&note, "# Working copy\n")?;
 
         let destination = directory.path().join("restored.md");
-        restore(&vault, "HEAD", relative, &destination, false)?;
+        let _ = restore(&vault, "HEAD", relative, &destination, false)?;
         assert_eq!(fs::read_to_string(&destination)?, "# Version one\n");
         assert!(restore(&vault, "HEAD", relative, &destination, false).is_err());
         Ok(())
@@ -944,7 +944,7 @@ mod tests {
         )?;
         run_git(&vault, ["commit", "-m", "notes"])?;
 
-        sync(&vault, false, true, true)?;
+        let _ = sync(&vault, false, true, true)?;
         let remote_log =
             run_git(directory.path(), ["--git-dir", &remote_text, "log", "--format=%s", "main"])?;
         assert!(remote_log.lines().any(|line| line == "notes"));

@@ -27,7 +27,6 @@ mod payload;
 mod response;
 mod schema;
 
-
 use http::{
     checked_header_value, http_provider_status_message, map_transport_error, parse_retry_after,
     read_limited,
@@ -155,7 +154,6 @@ impl ProviderAdapter {
             ))
         })
     }
-
 }
 
 impl LlmProvider for ProviderAdapter {
@@ -203,11 +201,9 @@ impl LlmProvider for ProviderAdapter {
         tracing::info!("requête structurée fournisseur démarrée");
 
         let request_started = std::time::Instant::now();
-        let result = self
-            .send(request)
-            .and_then(|(raw, value)| {
-                parse_response(&self.profile, raw, &value, request.max_output_tokens)
-            });
+        let result = self.send(request).and_then(|(raw, value)| {
+            parse_response(&self.profile, raw, &value, request.max_output_tokens)
+        });
         let duration_ms = u64::try_from(request_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match &result {
             Ok(response) => tracing::info!(
