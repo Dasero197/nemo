@@ -941,6 +941,11 @@ fn orphaned_partial_capture_is_listed_imported_and_keeps_original_run_interrupte
         app.begin_audio_capture(&session.id.short_ref(), "professor_lecture", None)?;
     drop(capture);
 
+    let manifest_path = app.vault().resolve_relative(&started.manifest_path)?;
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+    manifest["process_id"] = serde_json::Value::from(0_u32);
+    std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+
     let report = app.list_audio_capture_recoveries(Some(&session.id.short_ref()))?;
     assert!(report.issues.is_empty());
     assert_eq!(report.candidates.len(), 1);
@@ -995,6 +1000,11 @@ fn orphaned_paused_capture_is_recoverable_without_reopening_its_run()
         app.begin_audio_capture(&session.id.short_ref(), "professor_lecture", None)?;
     app.pause_audio_capture(&mut capture)?;
     drop(capture);
+
+    let manifest_path = app.vault().resolve_relative(&started.manifest_path)?;
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+    manifest["process_id"] = serde_json::Value::from(0_u32);
+    std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
 
     let report = app.list_audio_capture_recoveries(Some(&session.id.short_ref()))?;
     assert_eq!(report.candidates.len(), 1);
