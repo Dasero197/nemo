@@ -1,9 +1,12 @@
-#let accent = rgb("#245A8D")
-#let accent-soft = rgb("#EAF1F7")
-#let text-muted = rgb("#687583")
-#let border = rgb("#D5DDE5")
-#let card = rgb("#F6F8FA")
-#let warning = rgb("#FFF4DF")
+#let ink = rgb("#24313D")
+#let accent = rgb("#176B68")
+#let accent-soft = rgb("#EAF3F2")
+#let text-muted = rgb("#71808C")
+#let border = rgb("#DCE5E8")
+#let card = rgb("#FFFFFF")
+#let soft = rgb("#F5F8F9")
+#let warning = rgb("#FFF7E8")
+#let warning-accent = rgb("#B7791F")
 
 #let category_label(category) = {
   if category == "course_outline" { "Plan du cours" }
@@ -28,94 +31,235 @@
   else { category }
 }
 
-#let title_page(metadata) = {
-  v(1.2em)
+#let category_heading_label(category) = {
+  if category == "course_outline" { "Plan du cours" }
+  else if category == "section" { "Sections" }
+  else if category == "summary" { "Résumés" }
+  else if category == "definition" { "Définitions" }
+  else if category == "formula" { "Formules" }
+  else if category == "example" { "Exemples" }
+  else if category == "exercise" { "Exercices" }
+  else if category == "professor_emphasis" { "Points soulignés par le professeur" }
+  else if category == "uncertainty" { "Points à clarifier" }
+  else if category == "glossary_entry" { "Glossaire" }
+  else if category == "flashcard_draft" { "Cartes mémoire proposées" }
+  else if category == "question_draft" { "Questions proposées" }
+  else if category == "essential_point" { "Points essentiels" }
+  else if category == "comprehension_question" { "Questions de compréhension" }
+  else if category == "application" { "Applications pratiques" }
+  else if category == "key_command" { "Commande / syntaxe" }
+  else if category == "comparison" { "Comparaisons" }
+  else if category == "exam_guidance" { "Conseils d'examen" }
+  else if category == "revision_checklist" { "Listes de révision" }
+  else { category }
+}
+
+#let badge(label, tone: "neutral") = {
+  let fill_color = if tone == "accent" { accent-soft }
+    else if tone == "warning" { warning }
+    else { soft }
+  let text_color = if tone == "accent" { accent }
+    else if tone == "warning" { warning-accent }
+    else { text-muted }
+  box(
+    fill: fill_color,
+    stroke: 0.35pt + border,
+    inset: (x: 6pt, y: 2.5pt),
+    radius: 3pt,
+  )[
+    #text(label, size: 6.8pt, weight: "bold", fill: text_color)
+  ]
+}
+
+#let title_page(metadata, title_size: 23pt) = {
+  v(8pt)
   block(
+    breakable: false,
     fill: accent-soft,
     stroke: (left: 3pt + accent),
-    inset: (x: 16pt, y: 15pt),
-    radius: 4pt,
+    inset: (x: 16pt, y: 14pt),
+    radius: 6pt,
   )[
-    #text("SUPPORT DE RÉVISION", size: 8pt, weight: "bold", fill: accent)
+    #text("SUPPORT DE COURS", size: 7.5pt, weight: "bold", fill: accent)
+    #v(6pt)
+    #text(metadata.title, size: title_size, weight: "bold", fill: ink)
+    #v(11pt)
+    #grid(
+      columns: (1fr, 1fr),
+      gutter: 12pt,
+      [
+        #text("COURS", size: 6.5pt, weight: "bold", fill: text-muted)
+        #v(2pt)
+        #text(if metadata.course_title == none { "—" } else { metadata.course_title }, size: 9pt, weight: "medium", fill: ink)
+      ],
+      [
+        #text("SÉANCE", size: 6.5pt, weight: "bold", fill: text-muted)
+        #v(2pt)
+        #text(if metadata.session_title == none { "—" } else { metadata.session_title }, size: 9pt, weight: "medium", fill: ink)
+      ],
+    )
     #v(8pt)
-    #text(metadata.title, size: 23pt, weight: "bold", fill: accent)
-    #v(9pt)
-    #if metadata.course_title != none {
-      text(metadata.course_title, size: 12pt, weight: "medium")
-      v(3pt)
-    }
-    #if metadata.session_title != none {
-      text(metadata.session_title, size: 10pt)
-      v(3pt)
-    }
-    #if metadata.session_date != none {
-      text(metadata.session_date, size: 9pt, fill: text-muted)
-    }
+    #grid(
+      columns: (1fr, 1fr),
+      gutter: 12pt,
+      [
+        #text("DATE", size: 6.5pt, weight: "bold", fill: text-muted)
+        #v(2pt)
+        #text(if metadata.session_date == none { "—" } else { metadata.session_date }, size: 8pt, fill: ink)
+      ],
+      [
+        #text("RÉVISION APPROUVÉE", size: 6.5pt, weight: "bold", fill: text-muted)
+        #v(2pt)
+        #text("Révision " + str(metadata.review_revision), size: 8pt, fill: ink)
+      ],
+    )
+    #v(7pt)
+    #text("Digest · " + metadata.digest_run_ref, size: 6.5pt, fill: text-muted)
   ]
   v(8pt)
-  text("Document construit à partir du digest approuvé", size: 8pt, fill: text-muted)
-  text("Révision " + str(metadata.review_revision), size: 8pt, fill: text-muted)
-  v(1em)
 }
 
 #let table_of_contents(sections) = {
   heading(level: 1)[Sommaire]
-  for section in sections {
+  for (index, section) in sections.enumerate() {
     grid(
       columns: (1fr, auto),
       gutter: 8pt,
-      [#text(section.title, weight: "medium")],
-      [#text(str(section.items.len()) + " élément(s)", size: 8pt, fill: text-muted)],
+      [#text(section.title, weight: "medium", fill: ink)],
+      [#text(str(section.items.len()) + " élément(s)", size: 7pt, fill: text-muted)],
     )
-    line(length: 100%, stroke: 0.35pt + border)
-    v(4pt)
+    line(length: 100%, stroke: 0.4pt + border)
+    v(5pt)
   }
 }
 
-#let section_heading(title, level: 2) = {
-  v(5pt)
-  heading(level: level)[#text(title, fill: accent)]
-  v(2pt)
+#let section_heading(title, level: 2, size: 15pt) = {
+  v(8pt)
+  block(
+    inset: (left: 8pt, y: 2pt),
+    stroke: (left: 2.2pt + accent),
+  )[
+    #heading(level: level, numbering: none)[
+      #text(title, size: size, weight: "bold", fill: ink)
+    ]
+  ]
+  v(4pt)
+}
+
+#let item_badges(item) = {
+  let tags = ()
+  if item.importance != none {
+    tags.push((
+      label: if item.importance == "essential" { "ESSENTIEL" }
+        else if item.importance == "important" { "IMPORTANT" }
+        else { "COMPLÉMENTAIRE" },
+      tone: "accent",
+    ))
+  }
+  for purpose in item.purposes {
+    tags.push((
+      label: if purpose == "memorize" { "À MÉMORISER" }
+        else if purpose == "understand" { "À COMPRENDRE" }
+        else if purpose == "apply" { "À APPLIQUER" }
+        else if purpose == "revise" { "À RÉVISER" }
+        else { "PRÉPARATION ÉVALUATION" },
+      tone: "neutral",
+    ))
+  }
+  for topic in item.topic_ids {
+    tags.push((label: "NOTION · " + topic, tone: "neutral"))
+  }
+  if tags.len() > 0 {
+    [
+      #for tag in tags {
+        badge(tag.label, tone: tag.tone)
+        h(4pt)
+      }
+    ]
+    v(6pt)
+  }
+}
+
+#let lead_content(value, category) = {
+  let parts = value.split(": ")
+  if parts.len() > 1 {
+    let label = parts.first().trim()
+    let remainder = parts.slice(1).join(": ")
+    if label == category_label(category) or label == category_heading_label(category) {
+      text(remainder, fill: ink)
+    } else {
+      [
+        #text(label, weight: "bold", fill: accent)
+        #text(": ")
+        #text(remainder, fill: ink)
+      ]
+    }
+  } else {
+    text(value, fill: ink)
+  }
+}
+
+#let format_time(milliseconds) = {
+  let minutes = calc.floor(milliseconds / 60000)
+  let seconds = calc.floor(milliseconds / 1000) - minutes * 60
+  let remainder = milliseconds - calc.floor(milliseconds / 1000) * 1000
+  let seconds_text = if seconds < 10 { "0" + str(seconds) } else { str(seconds) }
+  let remainder_text = if remainder < 10 { "00" + str(remainder) }
+    else if remainder < 100 { "0" + str(remainder) }
+    else { str(remainder) }
+  let minutes_text = if minutes < 10 { "0" + str(minutes) } else { str(minutes) }
+  minutes_text + ":" + seconds_text + "." + remainder_text
 }
 
 #let source_reference(evidence) = {
   if evidence.len() > 0 {
-    v(5pt)
-    line(length: 100%, stroke: 0.35pt + border)
-    v(3pt)
-    text("Sources", size: 7.5pt, weight: "bold", fill: text-muted)
-    for source in evidence {
-      let title = source.at("resource_title", default: none)
-      let label = if title == none { source.resource_id } else { title + " · " + source.resource_id }
-      let page_number = source.at("page_number", default: none)
-      let start_ms = source.at("start_ms", default: none)
-      let quote_or_excerpt = source.at("quote_or_excerpt", default: none)
-      let location = if page_number != none {
-        "p. " + str(page_number)
-      } else if start_ms != none {
-        "timecode " + str(start_ms) + " ms"
-      } else {
-        none
+    v(7pt)
+    block(
+      breakable: false,
+      fill: soft,
+      inset: (x: 8pt, y: 6pt),
+      radius: 4pt,
+      stroke: 0.35pt + border,
+    )[
+      #text("RÉFÉRENCES", size: 6.5pt, weight: "bold", fill: text-muted)
+      #v(4pt)
+      #for (index, source) in evidence.enumerate() {
+        let title = source.at("resource_title", default: none)
+        let label = if title == none { source.resource_id } else { title }
+        let page_number = source.at("page_number", default: none)
+        let start_ms = source.at("start_ms", default: none)
+        let end_ms = source.at("end_ms", default: none)
+        let location = if page_number != none {
+          "p. " + str(page_number)
+        } else if start_ms != none {
+          format_time(start_ms) + (if end_ms == none { "" } else { "–" + format_time(end_ms) })
+        } else {
+          none
+        }
+        grid(
+          columns: (1fr, auto),
+          gutter: 6pt,
+          [
+            #text(label, size: 7.5pt, weight: "medium", fill: ink)
+            #linebreak()
+            #text(source.resource_id, size: 6.2pt, fill: text-muted)
+          ],
+          [#if location != none [#badge(location, tone: "accent")]],
+        )
+        if source.at("quote_or_excerpt", default: none) != none {
+          v(2pt)
+          block(inset: (left: 6pt, right: 3pt), stroke: (left: 1pt + border))[
+            #text(source.quote_or_excerpt, size: 7pt, style: "italic", fill: text-muted)
+          ]
+        }
+        if index < evidence.len() - 1 {
+          v(4pt)
+          line(length: 100%, stroke: 0.3pt + border)
+          v(4pt)
+        }
       }
-      text(label, size: 7.5pt, fill: text-muted)
-      if location != none {
-        text(" — " + location, size: 7.5pt, fill: text-muted)
-      }
-      if quote_or_excerpt != none {
-        v(2pt)
-        block(inset: (left: 6pt, right: 3pt), stroke: (left: 1pt + border))[
-          text(quote_or_excerpt, size: 7.5pt, fill: text-muted)
-        ]
-      }
-    }
+    ]
   }
-}
-
-#let item_labels(item) = {
-  let purposes = item.purposes.map(str).join(" · ")
-  if item.importance == none { purposes }
-  else if purposes == "" { str(item.importance) }
-  else { str(item.importance) + " · " + purposes }
 }
 
 #let render_item(item, layout: "auto") = {
@@ -124,34 +268,44 @@
     else if item.category == "key_command" { "code_block" }
     else { "card" }
   } else { layout }
+  let is_uncertain = item.category == "uncertainty"
+  let edge_color = if is_uncertain { warning-accent } else { accent }
   block(
-    inset: (x: 9pt, y: 8pt),
-    radius: 3pt,
-    fill: if item.category == "uncertainty" { warning } else { card },
-    stroke: 0.45pt + border,
+    breakable: false,
+    inset: (x: 11pt, y: 9pt),
+    radius: 5pt,
+    fill: if is_uncertain { warning } else { card },
+    stroke: (left: 2pt + edge_color),
   )[
-    #text(category_label(item.category), size: 8pt, weight: "bold", fill: accent)
-    #if item_labels(item) != "" {
-      v(3pt)
-      text(item_labels(item), size: 7.5pt, fill: text-muted)
-    }
-    v(4pt)
+    #item_badges(item)
     #if effective_layout == "code_block" {
-      block(fill: rgb("#EEF1F4"), inset: 6pt, radius: 2pt)[
-        raw(item.content, block: true)
+      block(fill: rgb("#F1F4F6"), inset: 8pt, radius: 4pt)[
+        #raw(item.content, block: true)
       ]
     } else if effective_layout == "formula_block" {
-      align(center)[#text(item.content, weight: "medium")]
+      block(fill: accent-soft, inset: 9pt, radius: 4pt)[
+        #text("FORMULE", size: 6.5pt, weight: "bold", fill: accent)
+        #v(4pt)
+        #align(center)[#lead_content(item.content, item.category)]
+      ]
     } else {
-      text(item.content)
+      lead_content(item.content, item.category)
     }
     #if item.latex != none {
-      v(5pt)
-      align(center)[#raw(item.latex, block: true)]
+      v(6pt)
+      block(fill: accent-soft, inset: 8pt, radius: 4pt)[
+        #text("EXPRESSION", size: 6.5pt, weight: "bold", fill: accent)
+        #v(3pt)
+        #raw(item.latex, block: true)
+      ]
     }
-    #if item.explanation != none {
-      v(4pt)
-      text(item.explanation, size: 9pt)
+    #if item.explanation != none and not item.content.contains(item.explanation) {
+      v(6pt)
+      block(fill: soft, inset: 7pt, radius: 4pt)[
+        #text("EXPLICATION", size: 6.5pt, weight: "bold", fill: text-muted)
+        #v(2pt)
+        #text(item.explanation, size: 9pt, fill: ink)
+      ]
     }
     #source_reference(item.evidence)
   ]

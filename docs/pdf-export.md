@@ -51,6 +51,15 @@ dupliqués, les métadonnées invalides et les catégories indisponibles sont
 validés avant le rendu. Le manifeste garde les informations de génération,
 le thème et ses empreintes, la version de Typst et l'empreinte/taille du PDF.
 
+Le thème intégré `default` utilise une typographie sans empattement Inter (avec polices de repli), une
+hiérarchie de titres dimensionnée par le thème et sans répétition du libellé de catégorie dans chaque carte,
+des badges discrets pour l'importance, les finalités et les notions, ainsi que
+des références documentaires séparées du contenu principal. Les libellés
+introduisant une définition ou une précision avant `:` sont mis en évidence.
+Chaque page porte l'identité Nemo, le nom du thème utilisé et son numéro. Les
+cartes restent solidaires de leurs références pour éviter les blocs de sources
+orphelins en haut d'une page suivante.
+
 ## Deux niveaux de personnalisation
 
 - `theme.toml` sert à régler les styles, sans écrire de code : page, marges, polices, tailles, couleurs, colonnes et disposition des types d'éléments.

@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use nemo_export::{
-    ApprovedDigestDocument, DetailLevel, DocumentMetadata, ElementCategory, PdfProfile, PdfTheme,
+    ApprovedDigestDocument, DetailLevel, DocumentMetadata, PdfProfile, PdfTheme,
     ReviewState, ReviewedDigestItem, SelectionOptions, TypstTemplateModules, render_typst_source,
     render_typst_template_modules, typst_template_entry_point,
 };
@@ -1053,10 +1053,7 @@ pub fn demo_document() -> Result<ApprovedDigestDocument> {
                 importance: (index != 18).then_some(importance),
                 presentation: (index != 18).then(|| DigestItemPresentation {
                     compact: Some(format!("Version courte : {}", content)),
-                    detailed: Some(format!(
-                        "{}\n\nDétail complémentaire : {}",
-                        content, explanation
-                    )),
+                    detailed: Some(content.to_owned()),
                 }),
             };
             ReviewedDigestItem { item, review_state: ReviewState::Approved }
@@ -1552,7 +1549,8 @@ mod demo_tests {
             evidence.start_ms.is_some() && evidence.end_ms.is_some()
         })));
         assert!(items.iter().any(|item| item.evidence.len() > 1));
-        assert!(items.iter().any(|item| item.content.contains("Détail complémentaire")));
+        assert!(items.iter().any(|item| item.explanation.is_some()));
+        assert!(items.iter().all(|item| !item.content.contains("Détail complémentaire")));
         assert!(items.iter().any(|item| item.content == item.canonical_content));
         assert!(items.iter().any(|item| item.evidence.iter().any(|evidence| {
             evidence.page_number.is_none()

@@ -26,87 +26,165 @@ pub fn render_typst_source(
         std::mem::swap(&mut width, &mut height);
     }
 
+    let heading_size = typst_length(&theme.typography.heading_size)?;
     let mut source = String::new();
+    source.push_str("#set page(\n");
+    writeln!(source, "  width: {width}, height: {height},").map_err(render_error)?;
     writeln!(
         source,
-        "#set page(width: {width}, height: {height}, margin: (top: {}, bottom: {}, left: {}, right: {}))",
-        theme.page.margin_top,
-        theme.page.margin_bottom,
-        theme.page.margin_left,
-        theme.page.margin_right
+        "  margin: (top: {}, bottom: {}, left: {}, right: {}),",
+        theme.page.margin_top, theme.page.margin_bottom, theme.page.margin_left, theme.page.margin_right
     )
-    .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
+    .map_err(render_error)?;
+    source.push_str("  header: context [\n");
     writeln!(
         source,
-        "#set text(font: {}, size: {}, fill: rgb({}))",
+        "    #grid(columns: (1fr, auto), gutter: 8pt, [#text(\"NEMO\", size: 8pt, weight: \"bold\", fill: rgb({}))], [#text(\"SUPPORT PÉDAGOGIQUE\", size: 6.8pt, weight: \"medium\", fill: rgb(\"#71808C\"))])",
+        typst_string(&theme.colors.accent)
+    )
+    .map_err(render_error)?;
+    writeln!(
+        source,
+        "    #line(length: 100%, stroke: 0.5pt + rgb({}))",
+        typst_string(&theme.colors.border)
+    )
+    .map_err(render_error)?;
+    source.push_str("  ],\n  footer: context [\n");
+    writeln!(
+        source,
+        "    #line(length: 100%, stroke: 0.5pt + rgb({}))",
+        typst_string(&theme.colors.border)
+    )
+    .map_err(render_error)?;
+    writeln!(
+        source,
+        "    #grid(columns: (1fr, auto), gutter: 8pt, [#text({}, size: 6.8pt, weight: \"bold\", fill: rgb({}))], [#text(\"PAGE\", size: 6.5pt, weight: \"bold\", fill: rgb(\"#71808C\")) #h(3pt) #counter(page).display()])",
+        typst_string(&format!("GÉNÉRÉ AVEC NEMO · THÈME {}", theme.theme.name.to_uppercase())),
+        typst_string(&theme.colors.accent)
+    )
+    .map_err(render_error)?;
+    source.push_str("  ],\n)\n");
+
+    writeln!(
+        source,
+        "#set text(font: ({}, \"Libertinus Serif\"), size: {}, fill: rgb({}))",
         typst_string(&theme.typography.body_font),
         theme.typography.body_size,
         typst_string(&theme.colors.text)
     )
-    .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
+    .map_err(render_error)?;
     writeln!(
         source,
-        "#set par(leading: {:.3}em, spacing: {})",
+        "#set heading(numbering: none)\n#show heading: set text(font: ({}, {}, \"Libertinus Serif\"), weight: \"bold\")",
+        typst_string(&theme.typography.heading_font),
+        typst_string(&theme.typography.body_font)
+    )
+    .map_err(render_error)?;
+    writeln!(
+        source,
+        "#set par(leading: {:.3}em, spacing: {}, first-line-indent: 0pt, justify: false)",
         theme.typography.line_spacing - 1.0,
         theme.typography.paragraph_spacing
     )
-    .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
+    .map_err(render_error)?;
 
-    source.push_str("\n#align(center)[\n");
+    source.push_str("\n#v(8pt)\n");
     writeln!(
         source,
-        "  #text({}, size: {}, weight: \"bold\", font: {}, fill: rgb({}))",
-        typst_string(&document.metadata.title),
-        theme.typography.heading_size,
-        typst_string(&theme.typography.heading_font),
+        "#block(breakable: false, fill: rgb(\"#EAF3F2\"), stroke: (left: 3pt + rgb({})), inset: (x: 16pt, y: 14pt), radius: 6pt)[",
         typst_string(&theme.colors.accent)
     )
-    .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
-    source.push_str("]\n#v(1em)\n");
-
-    let mut metadata_lines = Vec::new();
-    if let Some(course) = &document.metadata.course_title {
-        metadata_lines.push(format!("Cours : {course}"));
-    }
-    if let Some(session) = &document.metadata.session_title {
-        metadata_lines.push(format!("Séance : {session}"));
-    }
-    if let Some(date) = &document.metadata.session_date {
-        metadata_lines.push(format!("Date : {date}"));
-    }
-    metadata_lines.push(format!(
-        "Digest : {} · révision de revue {}",
-        document.metadata.digest_run_ref, document.metadata.review_revision
-    ));
-    for line in metadata_lines {
-        writeln!(source, "#align(center)[#text({})]", typst_string(&line))
-            .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
-    }
-    source.push_str("\n#v(1em)\n");
+    .map_err(render_error)?;
+    writeln!(
+        source,
+        "  #text(\"SUPPORT DE COURS\", size: 7.5pt, weight: \"bold\", fill: rgb({}))",
+        typst_string(&theme.colors.accent)
+    )
+    .map_err(render_error)?;
+    source.push_str("  #v(6pt)\n");
+    writeln!(
+        source,
+        "  #text({}, size: {} * 1.28, weight: \"bold\", font: ({}, {}, \"Libertinus Serif\"), fill: rgb(\"#24313D\"))",
+        typst_string(&document.metadata.title),
+        heading_size,
+        typst_string(&theme.typography.heading_font),
+        typst_string(&theme.typography.body_font)
+    )
+    .map_err(render_error)?;
+    source.push_str("  #v(11pt)\n");
+    source.push_str("  #grid(columns: (1fr, 1fr), gutter: 12pt,\n");
+    writeln!(
+        source,
+        "    [#text(\"COURS\", size: 6.5pt, weight: \"bold\", fill: rgb(\"#71808C\")) #v(2pt) #text({}, size: 9pt, weight: \"medium\")],",
+        typst_string(document.metadata.course_title.as_deref().unwrap_or("—"))
+    )
+    .map_err(render_error)?;
+    writeln!(
+        source,
+        "    [#text(\"SÉANCE\", size: 6.5pt, weight: \"bold\", fill: rgb(\"#71808C\")) #v(2pt) #text({}, size: 9pt, weight: \"medium\")],",
+        typst_string(document.metadata.session_title.as_deref().unwrap_or("—"))
+    )
+    .map_err(render_error)?;
+    source.push_str("  )\n  #v(8pt)\n  #grid(columns: (1fr, 1fr), gutter: 12pt,\n");
+    writeln!(
+        source,
+        "    [#text(\"DATE\", size: 6.5pt, weight: \"bold\", fill: rgb(\"#71808C\")) #v(2pt) #text({}, size: 8pt)],",
+        typst_string(document.metadata.session_date.as_deref().unwrap_or("—"))
+    )
+    .map_err(render_error)?;
+    writeln!(
+        source,
+        "    [#text(\"RÉVISION APPROUVÉE\", size: 6.5pt, weight: \"bold\", fill: rgb(\"#71808C\")) #v(2pt) #text({}, size: 8pt)],",
+        typst_string(&format!("Révision {}", document.metadata.review_revision))
+    )
+    .map_err(render_error)?;
+    source.push_str("  )\n  #v(7pt)\n");
+    writeln!(
+        source,
+        "  #text({}, size: 6.5pt, fill: rgb(\"#71808C\"))",
+        typst_string(&format!("Digest · {}", document.metadata.digest_run_ref))
+    )
+    .map_err(render_error)?;
+    source.push_str("]\n#v(8pt)\n");
 
     for section in &document.sections {
+        source.push_str("#v(8pt)\n");
         writeln!(
             source,
-            "#heading(level: 2)[#text({}, font: {}, fill: rgb({}))]",
-            typst_string(&section.title),
-            typst_string(&theme.typography.heading_font),
+            "#block(inset: (left: 8pt, y: 2pt), stroke: (left: 2.2pt + rgb({})))[",
             typst_string(&theme.colors.accent)
         )
-        .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
+        .map_err(render_error)?;
+        writeln!(
+            source,
+            "  #text({}, size: {} * 0.85, weight: \"bold\", font: ({}, {}, \"Libertinus Serif\"), fill: rgb({}))",
+            typst_string(&section.title),
+            heading_size,
+            typst_string(&theme.typography.heading_font),
+            typst_string(&theme.typography.body_font),
+            typst_string(&theme.colors.text)
+        )
+        .map_err(render_error)?;
+        writeln!(
+            source,
+            "  #text({}, size: 6.5pt, fill: rgb(\"#71808C\"))",
+            typst_string(&format!(
+                "{} élément{}",
+                section.items.len(),
+                if section.items.len() > 1 { "s" } else { "" }
+            ))
+        )
+        .map_err(render_error)?;
+        source.push_str("]\n#v(4pt)\n");
 
         let element_theme = theme.elements.get(&section.category).cloned().unwrap_or_default();
         if element_theme.columns > 1 {
-            writeln!(
-                source,
-                "#columns({}, gutter: {})[",
-                element_theme.columns, element_theme.spacing
-            )
-            .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
+            writeln!(source, "#columns({}, gutter: {})[", element_theme.columns, element_theme.spacing)
+                .map_err(render_error)?;
         }
         for item in &section.items {
             render_item(&mut source, item, &element_theme.layout, theme)?;
-            writeln!(source, "#v({})", element_theme.spacing)
-                .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
+            writeln!(source, "#v({})", element_theme.spacing).map_err(render_error)?;
         }
         if element_theme.columns > 1 {
             source.push_str("]\n");
@@ -115,6 +193,9 @@ pub fn render_typst_source(
     Ok(source)
 }
 
+fn render_error(error: std::fmt::Error) -> ExportError {
+    ExportError::InvalidDocument(error.to_string())
+}
 /// Prépare les modules de données et le kit pour un template Typst personnalisé.
 pub fn render_typst_template_modules(
     document: &ApprovedDigestDocument,
@@ -332,117 +413,291 @@ fn render_item(
         },
         layout => *layout,
     };
-    writeln!(
-        source,
-        "#block(inset: 8pt, radius: 3pt, fill: rgb({}), stroke: 0.5pt + rgb({}))[",
-        typst_string(&theme.colors.card),
-        typst_string(&theme.colors.border)
-    )
-    .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
-    writeln!(
-        source,
-        "  #text({}, weight: \"bold\", fill: rgb({}))",
-        typst_string(item.category.label()),
-        typst_string(&theme.colors.accent)
-    )
-    .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
-    source.push_str("  #parbreak()\n");
-
-    let labels = item_labels(item);
-    if !labels.is_empty() {
-        writeln!(source, "  #text({})", typst_string(&labels))
-            .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
-        source.push_str("  #parbreak()\n");
-    }
-
-    if matches!(layout, ElementLayout::CodeBlock) {
-        writeln!(source, "  #raw({}, block: true)", typst_string(&item.content))
+    let (fill, edge) = if matches!(item.category, ElementCategory::Uncertainty) {
+        ("#FFF7E8", "#B7791F")
     } else {
-        writeln!(source, "  #text({})", typst_string(&item.content))
+        ("#FFFFFF", theme.colors.accent.as_str())
+    };
+    writeln!(
+        source,
+        "#block(breakable: false, inset: (x: 11pt, y: 9pt), radius: 5pt, fill: rgb({}), stroke: (left: 2pt + rgb({})))[",
+        typst_string(fill),
+        typst_string(edge)
+    )
+    .map_err(render_error)?;
+
+    write_item_badges(source, item)?;
+
+    match layout {
+        ElementLayout::CodeBlock => {
+            source.push_str("  #block(fill: rgb(\"#F1F4F6\"), inset: 8pt, radius: 4pt)[\n");
+            writeln!(source, "    #raw({}, block: true)", typst_string(&item.content))
+                .map_err(render_error)?;
+            source.push_str("  ]\n");
+        }
+        ElementLayout::FormulaBlock => {
+            source.push_str("  #block(fill: rgb(\"#EAF3F2\"), inset: 9pt, radius: 4pt)[\n");
+            source.push_str(
+                "    #text(\"FORMULE\", size: 6.5pt, weight: \"bold\", fill: rgb(\"#176B68\"))\n",
+            );
+            write_labeled_content(
+                source,
+                &item.content,
+                item.category,
+                &theme.colors.accent,
+            )?;
+            source.push_str("  ]\n");
+        }
+        ElementLayout::Auto | ElementLayout::Card => {
+            write_labeled_content(
+                source,
+                &item.content,
+                item.category,
+                &theme.colors.accent,
+            )?;
+        }
     }
-    .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
 
     if let Some(latex) = &item.latex {
-        source.push_str("  #parbreak()\n");
-        writeln!(source, "  #raw({}, block: true)", typst_string(latex))
-            .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
+        source.push_str(
+            "  #v(6pt)\n  #block(fill: rgb(\"#EAF3F2\"), inset: 8pt, radius: 4pt)[\n",
+        );
+        source.push_str(
+            "    #text(\"EXPRESSION\", size: 6.5pt, weight: \"bold\", fill: rgb(\"#176B68\"))\n",
+        );
+        writeln!(source, "    #raw({}, block: true)", typst_string(latex)).map_err(render_error)?;
+        source.push_str("  ]\n");
     }
 
-    if let Some(explanation) = &item.explanation {
-        source.push_str("  #parbreak()\n");
-        writeln!(source, "  #text({})", typst_string(explanation))
-            .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
+    if let Some(explanation) = &item.explanation
+        && !item.content.contains(explanation)
+    {
+        source.push_str(
+            "  #v(6pt)\n  #block(fill: rgb(\"#F5F8F9\"), inset: 7pt, radius: 4pt)[\n",
+        );
+        source.push_str(
+            "    #text(\"EXPLICATION\", size: 6.5pt, weight: \"bold\", fill: rgb(\"#71808C\"))\n",
+        );
+        writeln!(source, "    #text({}, size: 9pt)", typst_string(explanation))
+            .map_err(render_error)?;
+        source.push_str("  ]\n");
     }
 
-    let evidence = item
-        .evidence
-        .iter()
-        .map(|entry| {
-            let source = entry.resource_title.as_ref().map_or_else(
-                || entry.resource_id.clone(),
-                |title| format!("{title} ({})", entry.resource_id),
-            );
-            let mut details = vec![source];
-            if let Some(page) = entry.page_number {
-                details.push(format!("p. {page}"));
-            }
-            if let (Some(start), Some(end)) = (entry.start_ms, entry.end_ms) {
-                details.push(format!("{}–{}", format_time(start), format_time(end)));
-            }
-            if let Some(excerpt) = &entry.quote_or_excerpt {
-                details.push(format!("«{excerpt}»"));
-            }
-            details.join(" · ")
-        })
-        .collect::<Vec<_>>()
-        .join(" ; ");
-    source.push_str("  #parbreak()\n");
-    writeln!(
-        source,
-        "  #text({}, size: 8pt, fill: rgb({}))",
-        typst_string(&format!("Sources : {evidence}")),
-        typst_string(&theme.colors.text)
-    )
-    .map_err(|error| ExportError::InvalidDocument(error.to_string()))?;
+    write_source_references(source, &item.evidence)?;
     source.push_str("]\n");
     Ok(())
 }
 
-fn item_labels(item: &DocumentItem) -> String {
-    let mut labels = Vec::new();
+fn write_item_badges(source: &mut String, item: &DocumentItem) -> Result<(), ExportError> {
+    let mut badges = Vec::new();
     if let Some(importance) = item.importance {
-        labels.push(format!("Importance : {}", importance_label(importance)));
+        let label = match importance {
+            DigestImportance::Essential => "ESSENTIEL",
+            DigestImportance::Important => "IMPORTANT",
+            DigestImportance::Supplementary => "COMPLÉMENTAIRE",
+        };
+        badges.push((label.to_owned(), "accent"));
     }
-    if !item.purposes.is_empty() {
-        labels.push(format!(
-            "Finalités : {}",
-            item.purposes.iter().copied().map(purpose_label).collect::<Vec<_>>().join(", ")
-        ));
+    for purpose in &item.purposes {
+        badges.push((purpose_badge_label(*purpose).to_owned(), "neutral"));
     }
-    if !item.topic_ids.is_empty() {
-        labels.push(format!("Notions : {}", item.topic_ids.join(", ")));
+    for topic in &item.topic_ids {
+        badges.push((format!("NOTION · {topic}"), "neutral"));
     }
-    labels.join(" · ")
+    if badges.is_empty() {
+        return Ok(());
+    }
+
+    for (index, (label, tone)) in badges.iter().enumerate() {
+        if index > 0 {
+            source.push_str("  #h(4pt)\n");
+        }
+        let (fill, text) = if *tone == "accent" {
+            ("#EAF3F2", "#176B68")
+        } else {
+            ("#F5F8F9", "#71808C")
+        };
+        writeln!(
+            source,
+            "  #box(fill: rgb({}), stroke: 0.35pt + rgb(\"#DCE5E8\"), inset: (x: 6pt, y: 2.5pt), radius: 3pt)[#text({}, size: 6.8pt, weight: \"bold\", fill: rgb({}))]",
+            typst_string(fill),
+            typst_string(label),
+            typst_string(text)
+        )
+        .map_err(render_error)?;
+    }
+    source.push_str("  #v(6pt)\n");
+    Ok(())
 }
 
-const fn importance_label(importance: DigestImportance) -> &'static str {
-    match importance {
-        DigestImportance::Essential => "essentielle",
-        DigestImportance::Important => "importante",
-        DigestImportance::Supplementary => "complémentaire",
+fn write_labeled_content(
+    source: &mut String,
+    value: &str,
+    category: ElementCategory,
+    accent: &str,
+) -> Result<(), ExportError> {
+    if let Some((label, remainder)) = value.split_once(": ") {
+        if is_category_content_prefix(category, label.trim()) {
+            writeln!(source, "  #text({})", typst_string(remainder))
+                .map_err(render_error)?;
+        } else {
+            writeln!(
+                source,
+                "  #text({}, weight: \"bold\", fill: rgb({}))#text(\": \")#text({})",
+                typst_string(label.trim()),
+                typst_string(accent),
+                typst_string(remainder)
+            )
+            .map_err(render_error)?;
+        }
+    } else {
+        writeln!(source, "  #text({})", typst_string(value)).map_err(render_error)?;
+    }
+    Ok(())
+}
+
+fn is_category_content_prefix(category: ElementCategory, label: &str) -> bool {
+    match category {
+        ElementCategory::CourseOutline => label.eq_ignore_ascii_case("Plan du cours"),
+        ElementCategory::Section => {
+            label.eq_ignore_ascii_case("Section") || label.eq_ignore_ascii_case("Sections")
+        }
+        ElementCategory::Summary => {
+            label.eq_ignore_ascii_case("Résumé") || label.eq_ignore_ascii_case("Résumés")
+        }
+        ElementCategory::Definition => {
+            label.eq_ignore_ascii_case("Définition") || label.eq_ignore_ascii_case("Définitions")
+        }
+        ElementCategory::Formula => {
+            label.eq_ignore_ascii_case("Formule") || label.eq_ignore_ascii_case("Formules")
+        }
+        ElementCategory::Example => {
+            label.eq_ignore_ascii_case("Exemple") || label.eq_ignore_ascii_case("Exemples")
+        }
+        ElementCategory::Exercise => {
+            label.eq_ignore_ascii_case("Exercice") || label.eq_ignore_ascii_case("Exercices")
+        }
+        ElementCategory::ProfessorEmphasis => {
+            label.eq_ignore_ascii_case("Point souligné par le professeur")
+                || label.eq_ignore_ascii_case("Points soulignés par le professeur")
+                || label.eq_ignore_ascii_case("À retenir du cours")
+        }
+        ElementCategory::Uncertainty => {
+            label.eq_ignore_ascii_case("Point à clarifier")
+                || label.eq_ignore_ascii_case("Points à clarifier")
+                || label.eq_ignore_ascii_case("À clarifier")
+        }
+        ElementCategory::GlossaryEntry => {
+            label.eq_ignore_ascii_case("Glossaire") || label.eq_ignore_ascii_case("Entrée de glossaire")
+        }
+        ElementCategory::FlashcardDraft => {
+            label.eq_ignore_ascii_case("Carte mémoire")
+                || label.eq_ignore_ascii_case("Cartes mémoire proposées")
+        }
+        ElementCategory::QuestionDraft => {
+            label.eq_ignore_ascii_case("Question proposée")
+                || label.eq_ignore_ascii_case("Questions proposées")
+        }
+        ElementCategory::EssentialPoint => {
+            label.eq_ignore_ascii_case("Point essentiel") || label.eq_ignore_ascii_case("Points essentiels")
+        }
+        ElementCategory::ComprehensionQuestion => {
+            label.eq_ignore_ascii_case("Question de compréhension")
+                || label.eq_ignore_ascii_case("Questions de compréhension")
+                || label.eq_ignore_ascii_case("Compréhension")
+        }
+        ElementCategory::Application => {
+            label.eq_ignore_ascii_case("Application") || label.eq_ignore_ascii_case("Applications pratiques")
+        }
+        ElementCategory::KeyCommand => {
+            label.eq_ignore_ascii_case("Commande") || label.eq_ignore_ascii_case("Commande / syntaxe")
+        }
+        ElementCategory::Comparison => {
+            label.eq_ignore_ascii_case("Comparaison") || label.eq_ignore_ascii_case("Comparaisons")
+        }
+        ElementCategory::ExamGuidance => {
+            label.eq_ignore_ascii_case("Conseil d'examen") || label.eq_ignore_ascii_case("Conseils d'examen")
+        }
+        ElementCategory::RevisionChecklist => {
+            label.eq_ignore_ascii_case("Liste de révision")
+                || label.eq_ignore_ascii_case("Listes de révision")
+                || label.eq_ignore_ascii_case("Checklist de révision")
+        }
     }
 }
 
-const fn purpose_label(purpose: DigestPurpose) -> &'static str {
+fn write_source_references(
+    source: &mut String,
+    evidence: &[crate::DocumentEvidence],
+) -> Result<(), ExportError> {
+    if evidence.is_empty() {
+        return Ok(());
+    }
+    source.push_str(
+        "  #v(7pt)\n  #block(breakable: false, fill: rgb(\"#F5F8F9\"), inset: (x: 8pt, y: 6pt), radius: 4pt, stroke: 0.35pt + rgb(\"#DCE5E8\"))[\n",
+    );
+    source.push_str(
+        "    #text(\"RÉFÉRENCES\", size: 6.5pt, weight: \"bold\", fill: rgb(\"#71808C\"))\n    #v(4pt)\n",
+    );
+    for (index, entry) in evidence.iter().enumerate() {
+        let label = entry.resource_title.as_deref().unwrap_or(&entry.resource_id);
+        let mut locations = Vec::new();
+        if let Some(page) = entry.page_number {
+            locations.push(format!("p. {page}"));
+        }
+        if let (Some(start), Some(end)) = (entry.start_ms, entry.end_ms) {
+            locations.push(format!("{}–{}", format_time(start), format_time(end)));
+        }
+        source.push_str("    #grid(columns: (1fr, auto), gutter: 6pt,\n");
+        writeln!(
+            source,
+            "      [#text({}, size: 7.5pt, weight: \"medium\", fill: rgb(\"#24313D\")) #linebreak() #text({}, size: 6.2pt, fill: rgb(\"#71808C\"))],",
+            typst_string(label),
+            typst_string(&entry.resource_id)
+        )
+        .map_err(render_error)?;
+        if locations.is_empty() {
+            source.push_str("      [],\n");
+        } else {
+            writeln!(
+                source,
+                "      [#box(fill: rgb(\"#EAF3F2\"), inset: (x: 5pt, y: 2pt), radius: 3pt)[#text({}, size: 6.8pt, weight: \"bold\", fill: rgb(\"#176B68\"))]],",
+                typst_string(&locations.join(" · "))
+            )
+            .map_err(render_error)?;
+        }
+        source.push_str("    )\n");
+        if let Some(excerpt) = &entry.quote_or_excerpt {
+            source.push_str(
+                "    #v(2pt)\n    #block(inset: (left: 6pt, right: 3pt), stroke: (left: 1pt + rgb(\"#DCE5E8\")))[\n",
+            );
+            writeln!(
+                source,
+                "      #text({}, size: 7pt, style: \"italic\", fill: rgb(\"#71808C\"))",
+                typst_string(excerpt)
+            )
+            .map_err(render_error)?;
+            source.push_str("    ]\n");
+        }
+        if index + 1 < evidence.len() {
+            source.push_str(
+                "    #v(4pt)\n    #line(length: 100%, stroke: 0.3pt + rgb(\"#DCE5E8\"))\n    #v(4pt)\n",
+            );
+        }
+    }
+    source.push_str("  ]\n");
+    Ok(())
+}
+
+fn purpose_badge_label(purpose: DigestPurpose) -> &'static str {
     match purpose {
-        DigestPurpose::Memorize => "mémoriser",
-        DigestPurpose::Understand => "comprendre",
-        DigestPurpose::Apply => "appliquer",
-        DigestPurpose::Revise => "réviser",
-        DigestPurpose::PrepareExam => "préparer une évaluation",
+        DigestPurpose::Memorize => "À MÉMORISER",
+        DigestPurpose::Understand => "À COMPRENDRE",
+        DigestPurpose::Apply => "À APPLIQUER",
+        DigestPurpose::Revise => "À RÉVISER",
+        DigestPurpose::PrepareExam => "PRÉPARATION ÉVALUATION",
     }
 }
-
 fn format_time(milliseconds: u64) -> String {
     let minutes = milliseconds / 60_000;
     let seconds = (milliseconds / 1_000) % 60;
@@ -532,11 +787,12 @@ mod tests {
         let source = render_typst_source(&document(hostile_content), &PdfTheme::default())
             .expect("source Typst");
         assert!(source.contains(r##"#text("#include \"/etc/passwd\"\n#let injected = true")"##));
-        assert!(
-            source.contains("Sources : resource-1 · p. 3 · 00:01.250–00:03.500 · «extrait source»")
-        );
+        assert!(source.contains("#text(\"RÉFÉRENCES\""));
+        assert!(source.contains("#text(\"resource-1\""));
+        assert!(source.contains("p. 3 · 00:01.250–00:03.500"));
+        assert!(!source.contains("Sources : resource-1"));
         assert!(!source.contains("\n#include \"/etc/passwd\""));
-        assert!(source.contains("révision de revue 4"));
+        assert!(source.contains("Révision 4"));
     }
 
     #[test]
@@ -546,7 +802,8 @@ mod tests {
             Some("Cours de mathématiques.pdf".to_owned());
 
         let source = render_typst_source(&document, &PdfTheme::default()).expect("source Typst");
-        assert!(source.contains("Sources : Cours de mathématiques.pdf (resource-1)"));
+        assert!(source.contains("#text(\"Cours de mathématiques.pdf\""));
+        assert!(source.contains("#text(\"resource-1\""));
 
         let modules = render_typst_template_modules(&document, &PdfTheme::default())
             .expect("modules du template");
@@ -568,7 +825,7 @@ mod tests {
         );
         let source =
             render_typst_source(&document("Contenu fidèle."), &theme).expect("source Typst");
-        assert!(source.contains("#set page(width: 297mm, height: 210mm"));
+        assert!(source.contains("width: 297mm, height: 210mm"));
         assert!(source.contains("#columns(2, gutter: 10pt)"));
         assert!(source.contains("#raw(\"Contenu fidèle.\", block: true)"));
     }
@@ -603,7 +860,37 @@ mod tests {
         assert!(modules.theme_data.contains(r#""margins":"#));
         assert!(modules.theme_data.contains(r#""elements": (:)"#));
         assert!(modules.nemo_kit.contains("#let render_item(item"));
+        assert!(modules.nemo_kit.contains("#let category_label(category)"));
+        assert!(modules.nemo_kit.contains("RÉFÉRENCES"));
+        assert!(modules.nemo_kit.contains("#let lead_content(value, category)"));
         assert!(typst_template_entry_point().contains("#render(doc, theme, kit)"));
+    }
+
+    #[test]
+    fn typst_renderer_has_modern_branding_pagination_and_structured_metadata() {
+        let source = render_typst_source(&document("Concept : une notion clairement présentée."), &PdfTheme::default())
+            .expect("source Typst");
+        assert!(source.contains("NEMO"));
+        assert!(source.contains("GÉNÉRÉ AVEC NEMO · THÈME DEFAULT"));
+        assert!(source.contains("counter(page).display()"));
+        assert!(source.contains("#set heading(numbering: none)"));
+        assert!(source.contains("#show heading: set text(font:"));
+        assert!(!source.contains("#set heading(numbering: none, font:"));
+        assert!(source.contains("#box(fill: rgb(\"#EAF3F2\")"));
+        assert!(source.contains("weight: \"bold\", fill: rgb("));
+        assert!(source.contains("#text(\"Concept\", weight: \"bold\", fill: rgb("));
+        assert!(!source.contains(r##"#text("Définition", weight: "bold""##));
+    }
+
+    #[test]
+    fn typst_renderer_does_not_repeat_category_prefix_inside_item_cards() {
+        let source = render_typst_source(
+            &document("Définition : une variable aléatoire associe une valeur à chaque issue."),
+            &PdfTheme::default(),
+        )
+        .expect("source Typst");
+        assert!(!source.contains(r##"#text("Définition", weight: "bold""##));
+        assert!(source.contains("une variable aléatoire associe une valeur à chaque issue."));
     }
 
     #[test]
