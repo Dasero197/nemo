@@ -65,7 +65,10 @@ pub(crate) fn save_provider_registry(path: &Path, registry: &ProviderRegistry) -
             let tokenizer_path = Path::new(tokenizer_file);
             if tokenizer_path.is_absolute() {
                 if let Ok(relative_path) = tokenizer_path.strip_prefix(&config_directory) {
-                    *tokenizer_file = relative_path.to_string_lossy().into_owned();
+                    // Persist relative paths with portable separators. Windows paths use
+                    // backslashes natively, but TOML configuration should remain stable
+                    // and readable when moved between supported platforms.
+                    *tokenizer_file = relative_path.to_string_lossy().replace('\\', "/");
                 }
             }
         }
