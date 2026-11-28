@@ -47,13 +47,10 @@ pub(super) fn dispatch(
                 }
                 AudioCommand::Inspect { reference } => {
                     let input = InspectAudioInput { material_reference: reference };
-                    let result = run_with_cli_operation_events(
-                        "audio.inspect",
-                        cli.json,
-                        |progress| {
+                    let result =
+                        run_with_cli_operation_events("audio.inspect", cli.json, |progress| {
                             app.inspect_audio_use_case(&input, progress).map(|result| result.data)
-                        },
-                    )?;
+                        })?;
                     emit_audio_inspect_outcome(cli.json, &result)?;
                 }
                 AudioCommand::Play { reference, normalized } => {
@@ -74,13 +71,10 @@ pub(super) fn dispatch(
                         ..AudioNormalizationOptions::default()
                     };
                     let input = NormalizeAudioInput { material_reference: reference, options };
-                    let outcome = run_with_cli_operation_events(
-                        "audio.normalize",
-                        cli.json,
-                        |progress| {
+                    let outcome =
+                        run_with_cli_operation_events("audio.normalize", cli.json, |progress| {
                             app.normalize_audio_use_case(&input, progress).map(|result| result.data)
-                        },
-                    )?;
+                        })?;
                     if open {
                         let path = app.vault().resolve_relative(&outcome.output_path)?;
                         open_in_system_app(&path)?;
@@ -128,13 +122,10 @@ pub(super) fn dispatch(
                     model_path: model,
                     options,
                 };
-                let outcome = run_with_cli_operation_events(
-                    "audio.transcribe",
-                    cli.json,
-                    |progress| {
+                let outcome =
+                    run_with_cli_operation_events("audio.transcribe", cli.json, |progress| {
                         app.transcribe_audio_use_case(&input, progress).map(|result| result.data)
-                    },
-                )?;
+                    })?;
                 emit_transcription_summary(cli.json, app, &outcome)?;
             };
             Ok(None)

@@ -107,8 +107,7 @@ fn pretty_renderer_wraps_cells_and_keeps_status_semantics() -> Result<(), Box<dy
 
 #[test]
 fn pretty_renderer_colors_table_headers_without_coloring_regular_rows()
--> Result<(), Box<dyn std::error::Error>>
-{
+-> Result<(), Box<dyn std::error::Error>> {
     let mut model = PresentationModel::new();
     let mut table = PresentationTable::new(["Nom", "État"]).with_status_columns([1]);
     table.add_row(["Ressource A", "active"]);

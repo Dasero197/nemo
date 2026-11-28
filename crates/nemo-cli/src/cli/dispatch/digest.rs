@@ -35,14 +35,11 @@ pub(super) fn dispatch(
                     ocr_languages: languages.to_owned(),
                     excluded_material_references: args.excluded_materials.clone(),
                 };
-                let packet = run_with_cli_operation_events(
-                    "digest.prepare",
-                    cli.json,
-                    |progress| {
+                let packet =
+                    run_with_cli_operation_events("digest.prepare", cli.json, |progress| {
                         app.prepare_digest_context_use_case(&input, progress)
                             .map(|result| result.data)
-                    },
-                )?;
+                    })?;
                 if args.session.is_some() {
                     app.use_reference_use_case(&UseReferenceInput {
                         reference: session_reference.to_owned(),

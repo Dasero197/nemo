@@ -28,13 +28,9 @@ pub(super) fn dispatch(
                     ocr,
                     ocr_languages: languages.to_owned(),
                 };
-                let result = run_with_cli_operation_events(
-                    "pdf.extract",
-                    cli.json,
-                    |progress| {
-                        app.extract_pdf_use_case(&input, progress).map(|result| result.data)
-                    },
-                )?;
+                let result = run_with_cli_operation_events("pdf.extract", cli.json, |progress| {
+                    app.extract_pdf_use_case(&input, progress).map(|result| result.data)
+                })?;
                 let extraction = &result.extraction;
                 let rendered = extraction
                     .pages

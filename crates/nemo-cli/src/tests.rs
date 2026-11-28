@@ -2144,7 +2144,14 @@ fn pdf_build_and_theme_commands_parse() -> Result<(), Box<dyn std::error::Error>
         }
     ));
     let demo_custom = Cli::try_parse_from([
-        "nemo", "pdf", "theme", "demo", "academic", "--output", "preview.pdf", "--open",
+        "nemo",
+        "pdf",
+        "theme",
+        "demo",
+        "academic",
+        "--output",
+        "preview.pdf",
+        "--open",
     ])?;
     assert!(matches!(
         demo_custom.command,
@@ -2154,7 +2161,7 @@ fn pdf_build_and_theme_commands_parse() -> Result<(), Box<dyn std::error::Error>
                     name: Some(name), output: Some(output), open: true
                 }
             }
-        } if name == "academic" && output == std::path::PathBuf::from("preview.pdf")
+        } if name == "academic" && output == *"preview.pdf"
     ));
     Ok(())
 }

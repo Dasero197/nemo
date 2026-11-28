@@ -10,8 +10,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use nemo_export::{
-    ApprovedDigestDocument, DetailLevel, DocumentMetadata, PdfProfile, PdfTheme,
-    ReviewState, ReviewedDigestItem, SelectionOptions, TypstTemplateModules, render_typst_source,
+    ApprovedDigestDocument, DetailLevel, DocumentMetadata, PdfProfile, PdfTheme, ReviewState,
+    ReviewedDigestItem, SelectionOptions, TypstTemplateModules, render_typst_source,
     render_typst_template_modules, typst_template_entry_point,
 };
 use nemo_llm::{
@@ -982,12 +982,7 @@ pub fn demo_document() -> Result<ApprovedDigestDocument> {
             let (resource_id, page_number, start_ms, end_ms) = if index == 18 {
                 ("demo-unresolved-source", None, None, None)
             } else if index % 2 == 0 {
-                (
-                    "demo-course-handout",
-                    Some(u32::try_from(index + 1).unwrap_or(1)),
-                    None,
-                    None,
-                )
+                ("demo-course-handout", Some(u32::try_from(index + 1).unwrap_or(1)), None, None)
             } else {
                 let start = u64::try_from(index).unwrap_or(0) * 12_000;
                 ("demo-lecture-recording", None, Some(start), Some(start + 8_500))
@@ -1011,9 +1006,8 @@ pub fn demo_document() -> Result<ApprovedDigestDocument> {
                 page_number,
                 start_ms,
                 end_ms,
-                quote_or_excerpt: (index != 18).then(|| {
-                    format!("Extrait de démonstration pour l'élément {}.", index + 1)
-                }),
+                quote_or_excerpt: (index != 18)
+                    .then(|| format!("Extrait de démonstration pour l'élément {}.", index + 1)),
             }];
             if index == 4 {
                 evidence.push(DigestEvidence {
@@ -1099,6 +1093,8 @@ pub fn demo_document() -> Result<ApprovedDigestDocument> {
 
 #[cfg(all(test, unix))]
 fn validation_fixture() -> Result<ApprovedDigestDocument> {
+    use nemo_export::ElementCategory;
+
     let item = DigestItem {
         id: "theme-validation".to_owned(),
         kind: DigestItemKind::Definition,
@@ -1146,13 +1142,14 @@ const DEFAULT_TEMPLATE: &str = include_str!("../../../templates/default.typ");
 mod tests {
     #![allow(clippy::expect_used)]
 
+    use nemo_export::ElementCategory;
+
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
     fn test_document() -> ApprovedDigestDocument {
         validation_fixture().expect("document de test")
     }
-
 
     fn fake_typst(directory: &Path, contents: &str) -> PathBuf {
         let path = directory.join("typst");
@@ -1495,7 +1492,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod demo_tests {
     #![allow(clippy::expect_used)]
@@ -1544,10 +1540,16 @@ mod demo_tests {
                 && evidence.quote_or_excerpt.is_none()
         })));
         assert!(items.iter().any(|item| item.latex.is_some()));
-        assert!(items.iter().any(|item| item.evidence.iter().any(|evidence| evidence.page_number.is_some())));
-        assert!(items.iter().any(|item| item.evidence.iter().any(|evidence| {
-            evidence.start_ms.is_some() && evidence.end_ms.is_some()
-        })));
+        assert!(
+            items
+                .iter()
+                .any(|item| item.evidence.iter().any(|evidence| evidence.page_number.is_some()))
+        );
+        assert!(items.iter().any(|item| {
+            item.evidence
+                .iter()
+                .any(|evidence| evidence.start_ms.is_some() && evidence.end_ms.is_some())
+        }));
         assert!(items.iter().any(|item| item.evidence.len() > 1));
         assert!(items.iter().any(|item| item.explanation.is_some()));
         assert!(items.iter().all(|item| !item.content.contains("Détail complémentaire")));

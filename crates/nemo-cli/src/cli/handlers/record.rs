@@ -174,22 +174,18 @@ pub(crate) fn run_ingest_record(
 
     if let Some(duration) = bounded_duration {
         wait_for_bounded_capture(app, &capture, duration, json)?;
-        let outcome = run_with_cli_operation_events(
-            "audio.capture.stop",
-            json,
-            |_progress| app.stop_audio_capture(capture),
-        )?;
+        let outcome = run_with_cli_operation_events("audio.capture.stop", json, |_progress| {
+            app.stop_audio_capture(capture)
+        })?;
         app.use_reference_use_case(&UseReferenceInput { reference: session.id.to_string() })?;
         return emit_recorded_capture(app, json, &outcome);
     }
 
     run_capture_control_loop(app, &mut capture, function_key_reader)?;
 
-    let outcome = run_with_cli_operation_events(
-        "audio.capture.stop",
-        false,
-        |_progress| app.stop_audio_capture(capture),
-    )?;
+    let outcome = run_with_cli_operation_events("audio.capture.stop", false, |_progress| {
+        app.stop_audio_capture(capture)
+    })?;
     app.use_reference_use_case(&UseReferenceInput { reference: session.id.to_string() })?;
 
     emit_recorded_capture(app, false, &outcome)
@@ -263,10 +259,7 @@ fn run_capture_function_key_loop(
     Ok(())
 }
 
-fn run_capture_line_loop(
-    app: &NemoApp,
-    capture: &mut nemo_app::ActiveAudioCapture,
-) -> Result<()> {
+fn run_capture_line_loop(app: &NemoApp, capture: &mut nemo_app::ActiveAudioCapture) -> Result<()> {
     let mut paused = false;
     loop {
         let state = if paused { "pause" } else { "capture" };

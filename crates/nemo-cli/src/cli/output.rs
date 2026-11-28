@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use anyhow::Result;
 use nemo_core::{
     BadgeTone, JsonRenderer, PresentationBadge, PresentationModel, PresentationRenderer,
-    PrettyRenderer, PresentationSection,
+    PresentationSection, PrettyRenderer,
 };
 use serde::Serialize;
 
@@ -79,7 +79,6 @@ impl CliRenderer {
                     | PresentationEventClass::Interaction
             )
     }
-
 }
 
 static CLI_RENDERER: OnceLock<CliRenderer> = OnceLock::new();
@@ -206,11 +205,7 @@ pub(crate) fn render_model_to<W: Write>(
 /// Déduit la classe d'un modèle standard à partir de sa sémantique de présentation.
 /// Les producteurs n'ont ainsi pas besoin de connaître la politique `--quiet`.
 fn event_class_for_model(model: &PresentationModel) -> PresentationEventClass {
-    if model
-        .sections
-        .iter()
-        .any(|section| matches!(section, PresentationSection::Interaction(_)))
-    {
+    if model.sections.iter().any(|section| matches!(section, PresentationSection::Interaction(_))) {
         return PresentationEventClass::Interaction;
     }
 
@@ -273,10 +268,7 @@ pub(crate) fn render_transient_progress_stderr(
     render_transient_model_stderr(&model, replace_line)
 }
 
-fn render_transient_model_stderr(
-    model: &PresentationModel,
-    replace_line: bool,
-) -> io::Result<()> {
+fn render_transient_model_stderr(model: &PresentationModel, replace_line: bool) -> io::Result<()> {
     let stderr = io::stderr();
     if replace_line && !stderr.is_terminal() {
         return Ok(());
@@ -357,13 +349,10 @@ mod tests {
     }
 
     #[test]
-    fn notices_keep_their_semantic_badge_in_json_output()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let model = notice_model(
-            "Une vérification est nécessaire",
-            "Attention",
-            BadgeTone::Warning,
-        );
+    fn notices_keep_their_semantic_badge_in_json_output() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let model =
+            notice_model("Une vérification est nécessaire", "Attention", BadgeTone::Warning);
         let mut output = Cursor::new(Vec::new());
         render_model_to(&mut output, true, &model, false)?;
         let rendered = String::from_utf8(output.into_inner())?;
@@ -393,22 +382,15 @@ mod tests {
             .with_badge(nemo_core::PresentationBadge::info("À RELIRE"));
         let content = PresentationModel::with_title("Résultat");
 
-        assert_eq!(
-            super::event_class_for_model(&warning),
-            super::PresentationEventClass::Warning
-        );
-        assert_eq!(
-            super::event_class_for_model(&success),
-            super::PresentationEventClass::Result
-        );
+        assert_eq!(super::event_class_for_model(&warning), super::PresentationEventClass::Warning);
+        assert_eq!(super::event_class_for_model(&success), super::PresentationEventClass::Result);
         let informational_result_class = super::event_class_for_model(&informational_result);
         assert_eq!(informational_result_class, super::PresentationEventClass::Content);
-        assert!(super::CliRenderer::new(super::RendererOptions { quiet: true })
-            .should_render(informational_result_class));
-        assert_eq!(
-            super::event_class_for_model(&content),
-            super::PresentationEventClass::Content
+        assert!(
+            super::CliRenderer::new(super::RendererOptions { quiet: true })
+                .should_render(informational_result_class)
         );
+        assert_eq!(super::event_class_for_model(&content), super::PresentationEventClass::Content);
     }
 
     #[test]
@@ -427,10 +409,9 @@ mod tests {
             assert!(renderer.should_render(event), "{event:?} should remain visible");
         }
 
-        for event in [
-            super::PresentationEventClass::Progress,
-            super::PresentationEventClass::Notification,
-        ] {
+        for event in
+            [super::PresentationEventClass::Progress, super::PresentationEventClass::Notification]
+        {
             assert!(!renderer.should_render(event), "{event:?} should be hidden");
         }
     }

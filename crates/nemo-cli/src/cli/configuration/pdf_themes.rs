@@ -63,10 +63,8 @@ pub(crate) fn run_pdf_theme_command(command: PdfCommand, json_output: bool) -> R
                 .as_deref()
                 .map(|theme_name| pdf_export::load_theme(&directory, theme_name))
                 .transpose()?;
-            let theme = theme_bundle
-                .as_ref()
-                .map(|bundle| bundle.theme.clone())
-                .unwrap_or_default();
+            let theme =
+                theme_bundle.as_ref().map(|bundle| bundle.theme.clone()).unwrap_or_default();
             let document = pdf_export::demo_document()?;
             let default_name = name
                 .as_deref()
@@ -79,8 +77,9 @@ pub(crate) fn run_pdf_theme_command(command: PdfCommand, json_output: bool) -> R
                 theme_bundle.as_ref(),
                 &output,
             )?;
-            let output = fs::canonicalize(&output)
-                .with_context(|| format!("résolution du PDF de démonstration {}", output.display()))?;
+            let output = fs::canonicalize(&output).with_context(|| {
+                format!("résolution du PDF de démonstration {}", output.display())
+            })?;
             let manifest = fs::canonicalize(&manifest)
                 .with_context(|| format!("résolution du manifeste PDF {}", manifest.display()))?;
             if open {
@@ -104,7 +103,10 @@ pub(crate) fn run_pdf_theme_command(command: PdfCommand, json_output: bool) -> R
                 .add("Manifeste", manifest.display().to_string())
                 .add(
                     "Dataset",
-                    format!("{} catégories · {item_count} éléments", document.selected_categories.len()),
+                    format!(
+                        "{} catégories · {item_count} éléments",
+                        document.selected_categories.len()
+                    ),
                 );
             model.add_key_values(details);
             emit_presentation(json_output, &model)?;

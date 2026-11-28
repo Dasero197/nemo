@@ -41,11 +41,8 @@ pub(super) fn run() -> Result<ExitCode> {
     super::logging::initialize(&cli, vault_path.as_deref())?;
 
     // Snapshot only the options used by domain dispatchers before moving `cli.command`.
-    let dispatch_options = DispatchOptions {
-        json: cli.json,
-        no_interactive: cli.no_interactive,
-        yes: cli.yes,
-    };
+    let dispatch_options =
+        DispatchOptions { json: cli.json, no_interactive: cli.no_interactive, yes: cli.yes };
 
     match cli.command {
         Command::Setup(args) => {
@@ -74,13 +71,9 @@ pub(super) fn run() -> Result<ExitCode> {
                 destination: args.destination.clone(),
                 dry_run: args.dry_run,
             };
-            let report = run_with_cli_operation_events(
-                "backup.restore",
-                cli.json,
-                |_progress| {
-                    NemoApp::restore_backup_use_case(&restore_input).map(|result| result.data)
-                },
-            )?;
+            let report = run_with_cli_operation_events("backup.restore", cli.json, |_progress| {
+                NemoApp::restore_backup_use_case(&restore_input).map(|result| result.data)
+            })?;
             emit_restore_report(cli.json, &report)?;
         }
         Command::History(args) => {

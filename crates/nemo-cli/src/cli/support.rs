@@ -85,11 +85,7 @@ impl DigestProgressReporter {
                             Ok(DigestProgressMessage::Event(event, class)) => {
                                 if class != super::output::PresentationEventClass::Progress {
                                     render_progress_event_with_class(
-                                        event,
-                                        class,
-                                        &mut tick,
-                                        false,
-                                        true,
+                                        event, class, &mut tick, false, true,
                                     );
                                     render_current = false;
                                 } else {
@@ -192,10 +188,9 @@ impl DigestProgressReporter {
             OperationEventKind::IntermediateResult { name } => {
                 (ExecutionProgress::intermediate_result(name), EventClass::Result)
             }
-            OperationEventKind::InteractionRequested(request) => (
-                ExecutionProgress::interaction_requested(request),
-                EventClass::Interaction,
-            ),
+            OperationEventKind::InteractionRequested(request) => {
+                (ExecutionProgress::interaction_requested(request), EventClass::Interaction)
+            }
             OperationEventKind::Failed { failure } => (
                 ExecutionProgress::error(format!("{} ({})", failure.message, failure.code)),
                 EventClass::Error,
@@ -253,7 +248,8 @@ impl OperationProgressReporter {
             let worker = thread::Builder::new()
                 .name(format!("nemo-progress-{operation_name}"))
                 .spawn(move || {
-                    let mut current = ExecutionProgress::activity(format!("Démarrage de {operation_name}"));
+                    let mut current =
+                        ExecutionProgress::activity(format!("Démarrage de {operation_name}"));
                     let mut current_class = super::output::PresentationEventClass::Progress;
                     let mut tick = 0_usize;
                     loop {
@@ -262,11 +258,7 @@ impl OperationProgressReporter {
                             Ok(OperationProgressMessage::Event(event, class)) => {
                                 if class != super::output::PresentationEventClass::Progress {
                                     render_progress_event_with_class(
-                                        event,
-                                        class,
-                                        &mut tick,
-                                        false,
-                                        true,
+                                        event, class, &mut tick, false, true,
                                     );
                                     render_current = false;
                                 } else {
@@ -393,10 +385,9 @@ where
                 OperationEventKind::IntermediateResult { name } => {
                     (ExecutionProgress::intermediate_result(name), EventClass::Result)
                 }
-                OperationEventKind::InteractionRequested(request) => (
-                    ExecutionProgress::interaction_requested(request),
-                    EventClass::Interaction,
-                ),
+                OperationEventKind::InteractionRequested(request) => {
+                    (ExecutionProgress::interaction_requested(request), EventClass::Interaction)
+                }
                 OperationEventKind::Failed { failure } => (
                     ExecutionProgress::error(format!("{} ({})", failure.message, failure.code)),
                     EventClass::Error,
@@ -482,10 +473,9 @@ where
                 OperationEventKind::IntermediateResult { name } => {
                     (ExecutionProgress::intermediate_result(name), EventClass::Result)
                 }
-                OperationEventKind::InteractionRequested(request) => (
-                    ExecutionProgress::interaction_requested(request),
-                    EventClass::Interaction,
-                ),
+                OperationEventKind::InteractionRequested(request) => {
+                    (ExecutionProgress::interaction_requested(request), EventClass::Interaction)
+                }
                 OperationEventKind::Failed { failure } => (
                     ExecutionProgress::error(format!("{} ({})", failure.message, failure.code)),
                     EventClass::Error,
@@ -502,13 +492,7 @@ where
             if let Some(run_id) = run_id {
                 progress = progress.with_run_id(run_id);
             }
-            render_progress_event_with_class(
-                progress,
-                class,
-                &mut tick,
-                false,
-                stderr_is_terminal,
-            );
+            render_progress_event_with_class(progress, class, &mut tick, false, stderr_is_terminal);
         };
         let mut action_callback =
             |request: &nemo_core::InteractionRequest| match prompt_operation_action(request) {
@@ -577,9 +561,7 @@ pub(super) fn render_progress_event(
     render_progress_event_with_class(event, class, tick, json, stderr_is_terminal);
 }
 
-fn class_for_progress_event(
-    event: &ExecutionProgress,
-) -> super::output::PresentationEventClass {
+fn class_for_progress_event(event: &ExecutionProgress) -> super::output::PresentationEventClass {
     use super::output::PresentationEventClass as EventClass;
     match &event.kind {
         nemo_core::ExecutionProgressKind::Activity
@@ -632,13 +614,7 @@ fn render_progress_event_with_class(
         } else {
             ("Terminé", nemo_core::BadgeTone::Success)
         };
-        emit_progress_notice(
-            stderr_is_terminal,
-            class,
-            &safe_message,
-            label,
-            tone,
-        );
+        emit_progress_notice(stderr_is_terminal, class, &safe_message, label, tone);
         return;
     }
 
@@ -764,9 +740,7 @@ fn progress_badge(kind: &nemo_core::ExecutionProgressKind) -> nemo_core::Present
         nemo_core::ExecutionProgressKind::Warning => {
             nemo_core::PresentationBadge::warning("ATTENTION")
         }
-        nemo_core::ExecutionProgressKind::Error => {
-            nemo_core::PresentationBadge::error("ÉCHEC")
-        }
+        nemo_core::ExecutionProgressKind::Error => nemo_core::PresentationBadge::error("ÉCHEC"),
         nemo_core::ExecutionProgressKind::IntermediateResult { .. } => {
             nemo_core::PresentationBadge::success("RÉSULTAT")
         }

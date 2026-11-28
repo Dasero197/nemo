@@ -33,7 +33,10 @@ pub fn render_typst_source(
     writeln!(
         source,
         "  margin: (top: {}, bottom: {}, left: {}, right: {}),",
-        theme.page.margin_top, theme.page.margin_bottom, theme.page.margin_left, theme.page.margin_right
+        theme.page.margin_top,
+        theme.page.margin_bottom,
+        theme.page.margin_left,
+        theme.page.margin_right
     )
     .map_err(render_error)?;
     source.push_str("  header: context [\n");
@@ -179,8 +182,12 @@ pub fn render_typst_source(
 
         let element_theme = theme.elements.get(&section.category).cloned().unwrap_or_default();
         if element_theme.columns > 1 {
-            writeln!(source, "#columns({}, gutter: {})[", element_theme.columns, element_theme.spacing)
-                .map_err(render_error)?;
+            writeln!(
+                source,
+                "#columns({}, gutter: {})[",
+                element_theme.columns, element_theme.spacing
+            )
+            .map_err(render_error)?;
         }
         for item in &section.items {
             render_item(&mut source, item, &element_theme.layout, theme)?;
@@ -440,28 +447,16 @@ fn render_item(
             source.push_str(
                 "    #text(\"FORMULE\", size: 6.5pt, weight: \"bold\", fill: rgb(\"#176B68\"))\n",
             );
-            write_labeled_content(
-                source,
-                &item.content,
-                item.category,
-                &theme.colors.accent,
-            )?;
+            write_labeled_content(source, &item.content, item.category, &theme.colors.accent)?;
             source.push_str("  ]\n");
         }
         ElementLayout::Auto | ElementLayout::Card => {
-            write_labeled_content(
-                source,
-                &item.content,
-                item.category,
-                &theme.colors.accent,
-            )?;
+            write_labeled_content(source, &item.content, item.category, &theme.colors.accent)?;
         }
     }
 
     if let Some(latex) = &item.latex {
-        source.push_str(
-            "  #v(6pt)\n  #block(fill: rgb(\"#EAF3F2\"), inset: 8pt, radius: 4pt)[\n",
-        );
+        source.push_str("  #v(6pt)\n  #block(fill: rgb(\"#EAF3F2\"), inset: 8pt, radius: 4pt)[\n");
         source.push_str(
             "    #text(\"EXPRESSION\", size: 6.5pt, weight: \"bold\", fill: rgb(\"#176B68\"))\n",
         );
@@ -472,9 +467,7 @@ fn render_item(
     if let Some(explanation) = &item.explanation
         && !item.content.contains(explanation)
     {
-        source.push_str(
-            "  #v(6pt)\n  #block(fill: rgb(\"#F5F8F9\"), inset: 7pt, radius: 4pt)[\n",
-        );
+        source.push_str("  #v(6pt)\n  #block(fill: rgb(\"#F5F8F9\"), inset: 7pt, radius: 4pt)[\n");
         source.push_str(
             "    #text(\"EXPLICATION\", size: 6.5pt, weight: \"bold\", fill: rgb(\"#71808C\"))\n",
         );
@@ -512,11 +505,8 @@ fn write_item_badges(source: &mut String, item: &DocumentItem) -> Result<(), Exp
         if index > 0 {
             source.push_str("  #h(4pt)\n");
         }
-        let (fill, text) = if *tone == "accent" {
-            ("#EAF3F2", "#176B68")
-        } else {
-            ("#F5F8F9", "#71808C")
-        };
+        let (fill, text) =
+            if *tone == "accent" { ("#EAF3F2", "#176B68") } else { ("#F5F8F9", "#71808C") };
         writeln!(
             source,
             "  #box(fill: rgb({}), stroke: 0.35pt + rgb(\"#DCE5E8\"), inset: (x: 6pt, y: 2.5pt), radius: 3pt)[#text({}, size: 6.8pt, weight: \"bold\", fill: rgb({}))]",
@@ -538,8 +528,7 @@ fn write_labeled_content(
 ) -> Result<(), ExportError> {
     if let Some((label, remainder)) = value.split_once(": ") {
         if is_category_content_prefix(category, label.trim()) {
-            writeln!(source, "  #text({})", typst_string(remainder))
-                .map_err(render_error)?;
+            writeln!(source, "  #text({})", typst_string(remainder)).map_err(render_error)?;
         } else {
             writeln!(
                 source,
@@ -588,7 +577,8 @@ fn is_category_content_prefix(category: ElementCategory, label: &str) -> bool {
                 || label.eq_ignore_ascii_case("À clarifier")
         }
         ElementCategory::GlossaryEntry => {
-            label.eq_ignore_ascii_case("Glossaire") || label.eq_ignore_ascii_case("Entrée de glossaire")
+            label.eq_ignore_ascii_case("Glossaire")
+                || label.eq_ignore_ascii_case("Entrée de glossaire")
         }
         ElementCategory::FlashcardDraft => {
             label.eq_ignore_ascii_case("Carte mémoire")
@@ -599,7 +589,8 @@ fn is_category_content_prefix(category: ElementCategory, label: &str) -> bool {
                 || label.eq_ignore_ascii_case("Questions proposées")
         }
         ElementCategory::EssentialPoint => {
-            label.eq_ignore_ascii_case("Point essentiel") || label.eq_ignore_ascii_case("Points essentiels")
+            label.eq_ignore_ascii_case("Point essentiel")
+                || label.eq_ignore_ascii_case("Points essentiels")
         }
         ElementCategory::ComprehensionQuestion => {
             label.eq_ignore_ascii_case("Question de compréhension")
@@ -607,16 +598,19 @@ fn is_category_content_prefix(category: ElementCategory, label: &str) -> bool {
                 || label.eq_ignore_ascii_case("Compréhension")
         }
         ElementCategory::Application => {
-            label.eq_ignore_ascii_case("Application") || label.eq_ignore_ascii_case("Applications pratiques")
+            label.eq_ignore_ascii_case("Application")
+                || label.eq_ignore_ascii_case("Applications pratiques")
         }
         ElementCategory::KeyCommand => {
-            label.eq_ignore_ascii_case("Commande") || label.eq_ignore_ascii_case("Commande / syntaxe")
+            label.eq_ignore_ascii_case("Commande")
+                || label.eq_ignore_ascii_case("Commande / syntaxe")
         }
         ElementCategory::Comparison => {
             label.eq_ignore_ascii_case("Comparaison") || label.eq_ignore_ascii_case("Comparaisons")
         }
         ElementCategory::ExamGuidance => {
-            label.eq_ignore_ascii_case("Conseil d'examen") || label.eq_ignore_ascii_case("Conseils d'examen")
+            label.eq_ignore_ascii_case("Conseil d'examen")
+                || label.eq_ignore_ascii_case("Conseils d'examen")
         }
         ElementCategory::RevisionChecklist => {
             label.eq_ignore_ascii_case("Liste de révision")
@@ -868,8 +862,11 @@ mod tests {
 
     #[test]
     fn typst_renderer_has_modern_branding_pagination_and_structured_metadata() {
-        let source = render_typst_source(&document("Concept : une notion clairement présentée."), &PdfTheme::default())
-            .expect("source Typst");
+        let source = render_typst_source(
+            &document("Concept : une notion clairement présentée."),
+            &PdfTheme::default(),
+        )
+        .expect("source Typst");
         assert!(source.contains("NEMO"));
         assert!(source.contains("GÉNÉRÉ AVEC NEMO · THÈME DEFAULT"));
         assert!(source.contains("counter(page).display()"));

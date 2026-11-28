@@ -62,27 +62,21 @@ pub(super) fn dispatch(
                             "--exclude-media et --verify ne s'appliquent qu'à `nemo backup` sans sous-commande"
                         );
                     }
-                    let verification = run_with_cli_operation_events(
-                        "backup.verify",
-                        cli.json,
-                        |_progress| {
+                    let verification =
+                        run_with_cli_operation_events("backup.verify", cli.json, |_progress| {
                             app.verify_backup_use_case(&VerifyBackupInput { reference })
                                 .map(|result| result.data)
-                        },
-                    )?;
+                        })?;
                     emit_backup_verification(cli.json, &verification)?;
                 }
                 None => {
-                    let summary = run_with_cli_operation_events(
-                        "backup.create",
-                        cli.json,
-                        |_progress| {
+                    let summary =
+                        run_with_cli_operation_events("backup.create", cli.json, |_progress| {
                             app.create_backup_use_case(&CreateBackupInput {
                                 exclude_media: args.exclude_media,
                             })
                             .map(|result| result.data)
-                        },
-                    )?;
+                        })?;
                     let verification = if args.verify {
                         Some(run_with_cli_operation_events(
                             "backup.verify",
