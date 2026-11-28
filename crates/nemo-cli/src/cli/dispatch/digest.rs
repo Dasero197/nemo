@@ -35,11 +35,14 @@ pub(super) fn dispatch(
                     ocr_languages: languages.to_owned(),
                     excluded_material_references: args.excluded_materials.clone(),
                 };
-                let packet =
-                    run_with_cli_operation_events("digest.prepare", cli.json, |progress| {
+                let packet = run_with_cli_operation_events(
+                    "digest.prepare",
+                    cli.json,
+                    |progress| {
                         app.prepare_digest_context_use_case(&input, progress)
                             .map(|result| result.data)
-                    })?;
+                    },
+                )?;
                 if args.session.is_some() {
                     app.use_reference_use_case(&UseReferenceInput {
                         reference: session_reference.to_owned(),
@@ -161,19 +164,21 @@ pub(super) fn dispatch(
                                 || detail.contains("502")
                                 || detail.contains("504"))
                         {
-                            crate::nemo_eprintln!(
-                                "\nLe fournisseur est temporairement indisponible. La préparation et le dernier paquet sont conservés."
-                            );
-                            crate::nemo_eprintln!(
-                                "Attends quelques instants, puis relance : nemo digest run"
-                            );
+                            super::output::emit_notice_to_stderr(
+                                false,
+                                super::output::PresentationEventClass::Warning,
+                                "Le fournisseur est temporairement indisponible. La préparation et le dernier paquet sont conservés. Attends quelques instants, puis relance : nemo digest run.",
+                                "Fournisseur indisponible",
+                                nemo_core::BadgeTone::Warning,
+                            )?;
                         } else if !cli.json && detail.contains("429") {
-                            crate::nemo_eprintln!(
-                                "\nLe quota ou le débit du fournisseur est atteint."
-                            );
-                            crate::nemo_eprintln!(
-                                "Vérifie le compte Gemini puis relance : nemo digest run"
-                            );
+                            super::output::emit_notice_to_stderr(
+                                false,
+                                super::output::PresentationEventClass::Warning,
+                                "Le quota ou le débit du fournisseur est atteint. Vérifie le compte Gemini puis relance : nemo digest run.",
+                                "Quota fournisseur",
+                                nemo_core::BadgeTone::Warning,
+                            )?;
                         }
                         return Err(error.into());
                     }
@@ -469,17 +474,19 @@ pub(super) fn dispatch(
                 );
                 progress.finish()?;
                 let outcome = resumed?;
-                if args.force
-                    && candidate.attempt_count >= candidate.max_attempts
-                    && !cli.json
-                    && !cli.quiet
-                {
-                    crate::nemo_eprintln!(
-                        "Option --force appliquée : plafond porté de {} à {} tentatives (maximum absolu : {}).",
-                        candidate.max_attempts,
-                        candidate.max_attempts.saturating_add(1),
-                        MAX_FORCED_DIGEST_JOB_ATTEMPTS,
-                    );
+                if args.force && candidate.attempt_count >= candidate.max_attempts && !cli.json {
+                    super::output::emit_notice_to_stderr(
+                        false,
+                        super::output::PresentationEventClass::Notification,
+                        &format!(
+                            "Option --force appliquée : plafond porté de {} à {} tentatives (maximum absolu : {}).",
+                            candidate.max_attempts,
+                            candidate.max_attempts.saturating_add(1),
+                            MAX_FORCED_DIGEST_JOB_ATTEMPTS,
+                        ),
+                        "Information",
+                        nemo_core::BadgeTone::Info,
+                    )?;
                 }
                 emit_digest_run_outcome(
                     cli.json,

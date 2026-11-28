@@ -172,18 +172,22 @@ pub(crate) fn run_ingest_record(
 
     if let Some(duration) = bounded_duration {
         wait_for_bounded_capture(app, &capture, duration, json)?;
-        let outcome = run_with_cli_operation_events("audio.capture.stop", json, |_progress| {
-            app.stop_audio_capture(capture)
-        })?;
+        let outcome = run_with_cli_operation_events(
+            "audio.capture.stop",
+            json,
+            |_progress| app.stop_audio_capture(capture),
+        )?;
         app.use_reference_use_case(&UseReferenceInput { reference: session.id.to_string() })?;
         return emit_recorded_capture(app, json, &outcome);
     }
 
     run_capture_control_loop(app, &mut capture)?;
 
-    let outcome = run_with_cli_operation_events("audio.capture.stop", false, |_progress| {
-        app.stop_audio_capture(capture)
-    })?;
+    let outcome = run_with_cli_operation_events(
+        "audio.capture.stop",
+        false,
+        |_progress| app.stop_audio_capture(capture),
+    )?;
     app.use_reference_use_case(&UseReferenceInput { reference: session.id.to_string() })?;
 
     emit_recorded_capture(app, false, &outcome)
@@ -205,8 +209,6 @@ fn run_capture_function_key_loop(
     reader: &mut FunctionKeyReader,
 ) -> Result<()> {
     let mut paused = false;
-    let mut active_elapsed = Duration::ZERO;
-    let mut active_since = Some(Instant::now());
     let mut last_render = Instant::now();
     let mut first_render = true;
     let mut tick = 0_usize;
@@ -214,13 +216,9 @@ fn run_capture_function_key_loop(
 
     loop {
         match reader.read_key()? {
-            TerminalKey::Function(1) => toggle_capture_pause(
-                app,
-                capture,
-                &mut paused,
-                &mut active_elapsed,
-                &mut active_since,
-            )?,
+            TerminalKey::Function(1) => {
+                toggle_capture_pause(app, capture, &mut paused)?;
+            }
             TerminalKey::Function(2) | TerminalKey::Escape | TerminalKey::Interrupt => break,
             TerminalKey::Timeout
             | TerminalKey::Enter
@@ -231,19 +229,21 @@ fn run_capture_function_key_loop(
         }
 
         if first_render || last_render.elapsed() >= Duration::from_millis(250) {
-            let elapsed =
-                active_elapsed + active_since.map(|started| started.elapsed()).unwrap_or_default();
-            let frames = app.audio_capture_frames_written(capture)?;
+            // Vérifie le writer même lorsque le renderer masque le statut visuel.
+            let _frames_written = app.audio_capture_frames_written(capture)?;
             let status = if paused { "PAUSE" } else { "REC" };
             let action = if paused { "F1 reprendre" } else { "F1 pause" };
             let message = format!(
-                "{} {status} · {:02}:{:02} actif · {frames} frames · {action} · F2 arrêter · Échap arrêter",
+                "{} {status} · {action} · F2 arrêter · Échap arrêter",
                 spinner[tick % spinner.len()],
-                elapsed.as_secs() / 60,
-                elapsed.as_secs() % 60,
             );
             tick = tick.wrapping_add(1);
-            super::output::render_transient_stderr(&message, true)?;
+            super::output::render_transient_progress_stderr(
+                &message,
+                "Capture",
+                nemo_core::BadgeTone::Info,
+                true,
+            )?;
             last_render = Instant::now();
             first_render = false;
         }
@@ -252,39 +252,26 @@ fn run_capture_function_key_loop(
     Ok(())
 }
 
-fn run_capture_line_loop(app: &NemoApp, capture: &mut nemo_app::ActiveAudioCapture) -> Result<()> {
+fn run_capture_line_loop(
+    app: &NemoApp,
+    capture: &mut nemo_app::ActiveAudioCapture,
+) -> Result<()> {
     let mut paused = false;
-    let mut active_elapsed = Duration::ZERO;
-    let mut active_since = Some(Instant::now());
     loop {
-        let elapsed =
-            active_elapsed + active_since.map(|started| started.elapsed()).unwrap_or_default();
-        let seconds = elapsed.as_secs();
         let state = if paused { "pause" } else { "capture" };
-        let line = prompt_line(&format!(
-            "[{state} · {:02}:{:02}] Commande (p = pause, r = reprise, s = arrêt) > ",
-            seconds / 60,
-            seconds % 60
-        ))?;
+        let prompt = format!("[{state}] Commande (p = pause, r = reprise, s = arrêt) > ");
+        let line = prompt_line(&prompt)?;
         match line.trim().to_ascii_lowercase().as_str() {
-            "p" | "pause" if !paused => toggle_capture_pause(
-                app,
-                capture,
-                &mut paused,
-                &mut active_elapsed,
-                &mut active_since,
-            )?,
+            "p" | "pause" if !paused => {
+                toggle_capture_pause(app, capture, &mut paused)?;
+            }
             "p" | "pause" => emit_presentation(
                 false,
                 &PresentationModel::with_title("La capture est déjà en pause"),
             )?,
-            "r" | "reprendre" if paused => toggle_capture_pause(
-                app,
-                capture,
-                &mut paused,
-                &mut active_elapsed,
-                &mut active_since,
-            )?,
+            "r" | "reprendre" if paused => {
+                toggle_capture_pause(app, capture, &mut paused)?;
+            }
             "r" | "reprendre" => emit_presentation(
                 false,
                 &PresentationModel::with_title("La capture est déjà active"),
@@ -298,16 +285,6 @@ fn run_capture_line_loop(app: &NemoApp, capture: &mut nemo_app::ActiveAudioCaptu
                 emit_presentation(false, &model)?;
             }
         }
-        let frames = app.audio_capture_frames_written(capture)?;
-        let elapsed =
-            active_elapsed + active_since.map(|started| started.elapsed()).unwrap_or_default();
-        let mut model = PresentationModel::new();
-        let mut group = KeyValueGroup::new();
-        group
-            .add("Temps actif", format!("{} s", elapsed.as_secs()))
-            .add("Frames PCM écrites", frames.to_string());
-        model.add_key_values(group);
-        emit_presentation(false, &model)?;
     }
     Ok(())
 }
@@ -316,14 +293,11 @@ fn toggle_capture_pause(
     app: &NemoApp,
     capture: &mut nemo_app::ActiveAudioCapture,
     paused: &mut bool,
-    active_elapsed: &mut Duration,
-    active_since: &mut Option<Instant>,
 ) -> Result<()> {
     if *paused {
         run_with_cli_operation_events("audio.capture.resume", false, |_progress| {
             app.resume_audio_capture(capture)
         })?;
-        *active_since = Some(Instant::now());
         *paused = false;
         emit_presentation(
             false,
@@ -334,9 +308,6 @@ fn toggle_capture_pause(
         run_with_cli_operation_events("audio.capture.pause", false, |_progress| {
             app.pause_audio_capture(capture)
         })?;
-        if let Some(started) = active_since.take() {
-            *active_elapsed += started.elapsed();
-        }
         *paused = true;
         emit_presentation(
             false,
@@ -390,22 +361,12 @@ fn wait_for_bounded_capture(
         }
         // Vérifie régulièrement le writer/le périphérique au lieu d'attendre la fin
         // de la durée si le backend a déjà signalé une erreur.
-        let frames_written = app.audio_capture_frames_written(capture)?;
+        let _frames_written = app.audio_capture_frames_written(capture)?;
         let percent = bounded_capture_percent(elapsed, duration);
         let bucket = percent / 10;
         if (stderr_is_terminal && !json) || last_bucket != Some(bucket) {
-            let remaining = duration.saturating_sub(elapsed).as_secs();
             render_progress_event(
-                ExecutionProgress::percentage(
-                    percent,
-                    format!(
-                        "Capture audio · {} s écoulées · {} s restantes · {} frames",
-                        elapsed.as_secs(),
-                        remaining,
-                        frames_written,
-                    ),
-                ),
-                started_at,
+                ExecutionProgress::percentage(percent, "Capture audio"),
                 &mut tick,
                 json,
                 stderr_is_terminal,
@@ -420,7 +381,6 @@ fn wait_for_bounded_capture(
             100,
             "Durée de capture atteinte · finalisation du fichier audio",
         ),
-        started_at,
         &mut tick,
         json,
         stderr_is_terminal,

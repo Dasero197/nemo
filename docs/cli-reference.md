@@ -9,12 +9,12 @@
 - Toutes les sorties Nemo, y compris l'aide Clap, les diagnostics textuels, les tableaux, les prompts et les résumés d'opérations, passent par `nemo-cli::cli::output` et les renderers `PrettyRenderer`/`JsonRenderer` de `nemo-core`. Aucun format JSON historique n'est maintenu : le contrat structuré unique est volontairement breaking pendant le développement.
 - `nemo ingest record` est une commande interactive réservée à un TTY ; ses panneaux, états, prompts et progression utilisent le même renderer. Le mode JSON est refusé pour cette capture non bornée.
 - Les serveurs temporaires de quiz web et d’import mobile retournent leurs informations de démarrage à la CLI ; ils n’écrivent jamais directement dans le terminal. L’adaptateur CLI les présente avec le renderer commun.
-- `--quiet` limite les messages du terminal aux avertissements et erreurs, sans masquer le suivi d’une génération longue.
-- Par défaut, les journaux INFO sont écrits dans `.nemo/logs/nemo-AAAA-MM-JJ.log` (rotation quotidienne, segments de 10 Mio et conservation de 14 jours) ; les avertissements et erreurs restent visibles sur `stderr`.
-- `--info` affiche aussi les journaux INFO sur `stderr`, sans les retirer du fichier journal.
-- `--debug` affiche les journaux DEBUG sur `stderr` et active leur enregistrement dans le fichier journal.
-- Avec `--json`, les journaux techniques restent dans le fichier même si `--info` ou `--debug` est fourni, afin de réserver `stderr` à la progression NDJSON.
-- `RUST_LOG` peut fournir un filtre avancé ; `NEMO_LOG_DIR` permet de choisir explicitement le dossier des journaux.
+- `--quiet` demande au renderer de masquer les progressions et notifications routinières ; les débuts/fins de tâche, résultats, interactions, avertissements et erreurs restent visibles.
+- Par défaut, WARN/ERROR sont enregistrés dans `.nemo/logs/nemo-AAAA-MM-JJ.log` (rotation quotidienne, segments de 10 Mio et conservation de 14 jours). Les événements techniques ne sont jamais imprimés directement dans le terminal.
+- `--info` active l’enregistrement des événements techniques INFO et supérieurs dans les fichiers journaux.
+- `--debug` active l’enregistrement des événements techniques DEBUG et supérieurs dans les fichiers journaux.
+- `--info` et `--debug` n’affectent pas l’interface et restent applicables avec `--quiet` ou `--json`.
+- Sans option de verbosité explicite, `RUST_LOG` fournit le filtre avancé du fichier ; `--info` et `--debug` ont priorité sur cette variable. `NEMO_LOG_DIR` permet de choisir explicitement le dossier des journaux.
 - `--no-interactive` refuse toute question interactive.
 - `--yes` confirme les opérations qui affichent un aperçu et demandent normalement un accord.
 - `-h/--help` affiche l’aide ; `-V/--version` affiche la version.
@@ -97,8 +97,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -118,8 +118,8 @@ Options:
       --json                       Produit une sortie JSON destinée aux scripts
       --provider <PROVIDER>        Type de fournisseur IA à configurer (anthropic, gemini, openai, openai-compatible, ollama, llama-cpp)
       --model <MODEL>              Identifiant exact du modèle à utiliser
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive             Interdit les questions interactives ; les paramètres requis doivent être fournis
       --provider-id <PROVIDER_ID>  Identifiant local du profil ; défaut : `<provider>-main`
       --base-url <BASE_URL>        URL racine personnalisée ; sinon l'URL recommandée du type choisi
@@ -141,8 +141,8 @@ Options:
       --timezone <TIMEZONE>  Fuseau horaire IANA (défaut : Africa/Porto-Novo)
       --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json                 Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help                 Print help
@@ -165,8 +165,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -186,8 +186,8 @@ Options:
       --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --end <END>            
       --json                 Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --timezone <TIMEZONE>  
       --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
@@ -204,8 +204,8 @@ Usage: nemo year list [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -224,8 +224,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -244,8 +244,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -269,8 +269,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -290,8 +290,8 @@ Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --year <YEAR>     
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -308,8 +308,8 @@ Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --year <YEAR>     
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -328,8 +328,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -349,8 +349,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -369,8 +369,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -394,8 +394,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -413,8 +413,8 @@ Options:
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --date <DATE>      
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --title <TITLE>    
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
@@ -432,8 +432,8 @@ Options:
       --course <COURSE>  
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -452,8 +452,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -473,8 +473,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -493,8 +493,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -517,9 +517,9 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
-      --debug           Affiche les journaux DEBUG et les archive
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
+      --debug           Enregistre les événements DEBUG dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -536,9 +536,9 @@ Options:
       --course <COURSE>  Filtre les informations sur un cours
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
-      --debug           Affiche les journaux DEBUG et les archive
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
+      --debug           Enregistre les événements DEBUG dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -557,9 +557,9 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
-      --debug           Affiche les journaux DEBUG et les archive
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
+      --debug           Enregistre les événements DEBUG dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -578,9 +578,9 @@ Options:
       --session <SESSION> Séance à sélectionner
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
-      --debug            Affiche les journaux DEBUG et les archive
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
+      --debug            Enregistre les événements DEBUG dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -596,9 +596,9 @@ Usage: nemo context clear [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
-      --debug           Affiche les journaux DEBUG et les archive
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
+      --debug           Enregistre les événements DEBUG dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -621,8 +621,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -643,8 +643,8 @@ Options:
       --vault <VAULT>      Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json               Produit une sortie JSON destinée aux scripts
       --upload-tunnel      Expose l'import LAN via un Cloudflare Quick Tunnel HTTPS temporaire
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --source <SOURCE>    Provenance intellectuelle : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other
       --course <COURSE>    Cours propriétaire ; facultatif si --session est fourni
       --no-interactive     Interdit les questions interactives ; les paramètres requis doivent être fournis
@@ -666,9 +666,9 @@ Options:
       --json               Produit une sortie JSON destinée aux scripts
       --source <SOURCE>    Provenance intellectuelle ; demandée interactivement si elle est absente
       --device <DEVICE>    Identifiant exact d'un périphérique listé par `nemo audio devices`
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
-      --debug              Affiche les journaux DEBUG et les archive
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
+      --debug              Enregistre les événements DEBUG dans les journaux
       --no-interactive     Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help               Print help
@@ -684,9 +684,9 @@ Usage: nemo ingest record devices [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
-      --debug           Affiche les journaux DEBUG et les archive
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
+      --debug           Enregistre les événements DEBUG dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -704,8 +704,8 @@ Options:
       --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --import <CAPTURE_ID>  Importe explicitement une capture par son identifiant exact
       --json                 Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help                 Print help
@@ -724,8 +724,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -751,8 +751,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -773,8 +773,8 @@ Options:
       --vault <VAULT>      Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json               Produit une sortie JSON destinée aux scripts
       --upload-tunnel      Expose l'import LAN via un Cloudflare Quick Tunnel HTTPS temporaire
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --source <SOURCE>    Provenance intellectuelle : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other
       --course <COURSE>    Cours propriétaire ; facultatif si --session est fourni
       --no-interactive     Interdit les questions interactives ; les paramètres requis doivent être fournis
@@ -795,8 +795,8 @@ Options:
       --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --course [<COURSE>]    Limite à un cours ; sans valeur, utilise le cours courant
       --json                 Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --session [<SESSION>]  Limite à une séance ; sans valeur, utilise la séance courante
       --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
@@ -816,8 +816,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -836,8 +836,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -857,8 +857,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -878,8 +878,8 @@ Options:
       --session <SESSION>  Séance cible ; défaut : séance active
       --vault <VAULT>      Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json               Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive     Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help               Print help
@@ -898,8 +898,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -922,8 +922,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -939,8 +939,8 @@ Usage: nemo audio devices [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -959,8 +959,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -980,8 +980,8 @@ Options:
       --normalized      Ouvre la dernière dérivation WAV normalisée au lieu du fichier original
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1002,8 +1002,8 @@ Options:
       --vault <VAULT>      Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json               Produit une sortie JSON destinée aux scripts
       --open               Ouvre la dérivation produite avec l'application système
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive     Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help               Print help
@@ -1024,8 +1024,8 @@ Options:
       --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json                 Produit une sortie JSON destinée aux scripts
       --language <LANGUAGE>  Langue parlée : auto, fr, en, pt, etc. ; sinon default puis auto
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --threads <THREADS>    Nombre de threads CPU (1 à 64) ; sinon default puis 4
       --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
       --prompt <PROMPT>      Contexte initial facultatif transmis à Whisper (400 caractères max après composition)
@@ -1050,8 +1050,8 @@ Options:
       --json                           Produit une sortie JSON destinée aux scripts
       --no-ocr                         Désactive l'OCR même si un default l'active
       --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; sinon default puis fra+eng
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive                 Interdit les questions interactives ; les paramètres requis doivent être fournis
       --output <OUTPUT>                Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé
       --open                           Ouvre l'extraction dans l'application système
@@ -1073,8 +1073,8 @@ Options:
       --limit <LIMIT>   Nombre maximal de résultats (1 à 100) [default: 10]
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1094,8 +1094,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1111,8 +1111,8 @@ Usage: nemo index rebuild [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1138,8 +1138,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1161,8 +1161,8 @@ Options:
       --json                           Produit une sortie JSON destinée aux scripts
       --no-ocr                         Désactive l'OCR même si un default l'active
       --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; sinon default puis fra+eng
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --exclude <RESSOURCE>            Exclut une ressource liée à la séance ; option répétable
       --no-interactive                 Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                            Confirme les opérations qui affichent un aperçu et demandent normalement un accord
@@ -1186,8 +1186,8 @@ Options:
       --model <MODEL>              Remplace le modèle du profil pour ce run uniquement
       --detail-level <DETAIL_LEVEL> Niveau de détail : concise, standard ou detailed ; défaut global Nemo [possible values: concise, standard, detailed]
       --packet <PACKET_REFERENCE>  Référence complète ou courte du paquet préparé ; défaut : dernier paquet préparé
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive             Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                        Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help                       Print help
@@ -1208,8 +1208,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1226,8 +1226,8 @@ Options:
       --limit <LIMIT>   [default: 20]
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1247,8 +1247,8 @@ Options:
       --budget          
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1268,8 +1268,8 @@ Options:
       --force           Autorise une tentative supplémentaire si le plafond du job est atteint (dans la limite absolue de Nemo)
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1291,8 +1291,8 @@ Options:
       --json                 Produit une sortie JSON destinée aux scripts
       --provider <PROVIDER>  Profil fournisseur à inspecter ; défaut : fournisseur digest sélectionné
       --packet <PACKET>      Paquet préparé facultatif ; défaut : dernier paquet de la séance
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help                 Print help
@@ -1313,8 +1313,8 @@ Options:
       --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json                 Produit une sortie JSON destinée aux scripts
       --packet <PACKET>      
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help                 Print help
@@ -1333,8 +1333,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1360,8 +1360,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1380,8 +1380,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1401,8 +1401,8 @@ Options:
       --reason <REASON>  
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -1424,8 +1424,8 @@ Options:
       --json                       Produit une sortie JSON destinée aux scripts
       --latex <LATEX>              
       --explanation <EXPLANATION>  
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive             Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                        Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help                       Print help
@@ -1441,8 +1441,8 @@ Usage: nemo review <RUN_REFERENCE> adopt [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1462,8 +1462,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1482,8 +1482,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1514,8 +1514,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1532,8 +1532,8 @@ Options:
       --course <COURSE>  
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -1555,8 +1555,8 @@ Options:
       --json                       Produit une sortie JSON destinée aux scripts
       --parent <PARENT>            Topic parent facultatif, obligatoirement du même cours
       --alias <ALIASES>            Alias de recherche ; l'option peut être répétée
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --description <DESCRIPTION>  Description courte de la notion
       --no-interactive             Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                        Confirme les opérations qui affichent un aperçu et demandent normalement un accord
@@ -1578,8 +1578,8 @@ Options:
       --course <COURSE>  
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -1600,8 +1600,8 @@ Options:
       --course <COURSE>  
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -1623,8 +1623,8 @@ Options:
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --course <COURSE>  
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -1644,8 +1644,8 @@ Options:
       --course <COURSE>  
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -1666,8 +1666,8 @@ Options:
       --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json                 Produit une sortie JSON destinée aux scripts
       --material <MATERIAL>  Ressource cible ; exclusif avec --session
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help                 Print help
@@ -1688,8 +1688,8 @@ Options:
       --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json                 Produit une sortie JSON destinée aux scripts
       --material <MATERIAL>  Ressource cible ; exclusif avec --session
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help                 Print help
@@ -1710,8 +1710,8 @@ Options:
       --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json                 Produit une sortie JSON destinée aux scripts
       --model <MODEL>        
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help                 Print help
@@ -1729,8 +1729,8 @@ Options:
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
       --state <STATE>    pending, accepted ou rejected
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -1749,8 +1749,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1769,8 +1769,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1796,8 +1796,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -1816,9 +1816,9 @@ Options:
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --course <COURSE>  Cours propriétaire ; à défaut, cours courant ou cours unique du contexte
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
-      --debug            Affiche les journaux DEBUG et les archive
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
+      --debug            Enregistre les événements DEBUG dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -1839,8 +1839,8 @@ Options:
       --max-questions <MAX_QUESTIONS>  Nombre maximal de questions candidates ; défaut global Nemo
       --vault <VAULT>              Chemin du vault Nemo (défaut : répertoire de données utilisateur)
       --json                       Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive             Interdit les questions interactives
       --yes                        Confirme les opérations qui affichent un aperçu
   -h, --help                       Print help
@@ -1859,8 +1859,8 @@ Options:
       --json             Produit une sortie JSON destinée aux scripts
       --state <STATE>    draft, active, disabled ou archived
       --limit <LIMIT>    Nombre maximal de questions (1 à 500) [default: 50]
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -1880,8 +1880,8 @@ Options:
       --course <COURSE>  
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -1901,8 +1901,8 @@ Options:
       --course <COURSE>  
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -1924,9 +1924,9 @@ Options:
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --course <COURSE>  Cours propriétaire ; à défaut, cours courant ou cours unique du contexte
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
-      --debug            Affiche les journaux DEBUG et les archive
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
+      --debug            Enregistre les événements DEBUG dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -1946,8 +1946,8 @@ Options:
       --course <COURSE>  
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -2009,8 +2009,8 @@ Arguments:
 Options:
       --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json              Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
       --answer <ANSWERS>  Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
@@ -2030,8 +2030,8 @@ Arguments:
 Options:
       --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json              Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
       --answer <ANSWERS>  Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
@@ -2051,8 +2051,8 @@ Arguments:
 Options:
       --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json              Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
       --answer <ANSWERS>  Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
@@ -2071,8 +2071,8 @@ Options:
       --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json              Produit une sortie JSON destinée aux scripts
       --limit <LIMIT>     [default: 20]
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
       --answer <ANSWERS>  Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
@@ -2091,8 +2091,8 @@ Options:
       --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --course <COURSE>   
       --json              Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --topic <TOPICS>    Filtre inclusif par notion ; option répétable
       --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
@@ -2112,8 +2112,8 @@ Options:
       --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json              Produit une sortie JSON destinée aux scripts
       --ttl <TTL>         Durée de validité du serveur et du jeton (1 à 1440 minutes) [default: 30]
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
       --answer <ANSWERS>  Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
@@ -2132,8 +2132,8 @@ Options:
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
       --topic <TOPICS>   Filtre inclusif par notion ; option répétable
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --sessions         Affiche aussi les sessions individuelles
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
@@ -2165,8 +2165,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2187,8 +2187,8 @@ Options:
       --vault <VAULT>      Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --course <COURSE>    
       --json               Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --run <RUN>          Run de digest pour `kind=digest`
       --no-interactive     Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                Confirme les opérations qui affichent un aperçu et demandent normalement un accord
@@ -2205,8 +2205,8 @@ Usage: nemo iter show [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2223,8 +2223,8 @@ Options:
       --limit <LIMIT>   Nombre maximal d'itérations à afficher (1 à 100) [default: 10]
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2240,8 +2240,8 @@ Usage: nemo iter resume [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2257,8 +2257,8 @@ Usage: nemo iter pause [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2278,8 +2278,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2299,8 +2299,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2322,8 +2322,8 @@ Options:
       --json                       Produit une sortie JSON destinée aux scripts
       --latex <LATEX>              
       --explanation <EXPLANATION>  
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive             Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                        Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help                       Print help
@@ -2342,8 +2342,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2362,8 +2362,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2379,8 +2379,8 @@ Usage: nemo iter confirm [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2396,8 +2396,8 @@ Usage: nemo iter cancel [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2418,8 +2418,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2493,8 +2493,8 @@ Options:
       --editor <EDITOR>  Exécutable de l'éditeur ; sinon VISUAL puis EDITOR sont consultés
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -2516,8 +2516,8 @@ Options:
       --json                         Produit une sortie JSON destinée aux scripts
       --profile <PROFILE>            Profil pédagogique ; défaut : understanding [default: understanding] [possible values: essential, understanding, practice, exam, complete]
       --include <INCLUDE>            Catégories à inclure à la place du profil
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --exclude <EXCLUDE>            Catégories à retirer du profil
       --no-interactive               Interdit les questions interactives ; les paramètres requis doivent être fournis
       --detail-level <DETAIL_LEVEL>  Variante de contenu à sélectionner sans modifier le contenu canonique [default: standard] [possible values: compact, standard, detailed]
@@ -2545,9 +2545,9 @@ Options:
       --course <COURSE>  Référence du cours à inspecter
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
-      --debug            Affiche les journaux DEBUG et les archive
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
+      --debug            Enregistre les événements DEBUG dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -2569,9 +2569,9 @@ Options:
       --include <INCLUDE>            Catégories à inclure à la place du profil
       --json            Produit une sortie JSON destinée aux scripts
       --exclude <EXCLUDE>            Catégories à retirer du profil
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
-      --debug           Affiche les journaux DEBUG et les archive
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
+      --debug           Enregistre les événements DEBUG dans les journaux
       --detail-level <DETAIL_LEVEL>  Variante de contenu à sélectionner sans modifier le contenu canonique [possible values: compact, standard, detailed]
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
@@ -2594,8 +2594,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2617,8 +2617,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2634,8 +2634,8 @@ Usage: nemo pdf theme list [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2654,8 +2654,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2674,8 +2674,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2698,8 +2698,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2717,8 +2717,8 @@ Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
       --limit <LIMIT>   Nombre maximal de jobs (1 à 100) [default: 20]
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2737,8 +2737,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2757,8 +2757,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2777,8 +2777,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2800,8 +2800,8 @@ Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
       --exclude-media   Exclut explicitement les fichiers médias d'origine et les dérivations audio
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --verify          Relit indépendamment le manifest et vérifie les empreintes après la copie
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
@@ -2818,8 +2818,8 @@ Usage: nemo backup list [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2838,8 +2838,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2860,8 +2860,8 @@ Options:
       --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --dry-run           Vérifie manifest, empreintes, configuration, migrations et index sans créer la destination
       --json              Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help              Print help
@@ -2889,8 +2889,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2906,8 +2906,8 @@ Usage: nemo history status [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2924,8 +2924,8 @@ Options:
       --limit <LIMIT>   Nombre d'entrées à afficher (1 à 100) [default: 20]
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2944,8 +2944,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -2962,8 +2962,8 @@ Options:
       --message <MESSAGE>  Message du commit ; par défaut, un message daté est généré
       --vault <VAULT>      Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json               Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive     Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help               Print help
@@ -2979,8 +2979,8 @@ Usage: nemo history sync [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3001,8 +3001,8 @@ Options:
       --to <DESTINATION>  
       --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json              Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help              Print help
@@ -3024,8 +3024,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3039,8 +3039,8 @@ Usage: nemo config show [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3063,8 +3063,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3080,9 +3080,9 @@ Usage: nemo config defaults list [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
-      --debug           Affiche les journaux DEBUG et les archive
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
+      --debug           Enregistre les événements DEBUG dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3102,8 +3102,8 @@ Usage: nemo config defaults show [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3123,8 +3123,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3143,8 +3143,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3178,8 +3178,8 @@ Commands:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3195,8 +3195,8 @@ Usage: nemo config providers list [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3215,8 +3215,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3280,8 +3280,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3300,8 +3300,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3321,8 +3321,8 @@ Options:
       --fallback <FALLBACK_PROFILES>  
       --vault <VAULT>                 Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json                          Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive                Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes                           Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help                          Print help
@@ -3342,8 +3342,8 @@ Options:
       --tokens <TOKENS>  
       --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
@@ -3571,8 +3571,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3591,8 +3591,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3611,8 +3611,8 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3631,9 +3631,9 @@ Arguments:
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
-      --debug           Affiche les journaux DEBUG et les archive
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
+      --debug           Enregistre les événements DEBUG dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3650,8 +3650,8 @@ Options:
       --full            Ajoute les diagnostics non bloquants des outils spécialisés
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
@@ -3667,8 +3667,8 @@ Usage: nemo today [OPTIONS]
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Limite les messages du terminal aux avertissements et erreurs
-      --info            Affiche aussi les journaux INFO sur stderr
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
       --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help

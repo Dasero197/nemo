@@ -74,14 +74,17 @@ pub(super) fn dispatch(
                         );
                     }
                 }
-                let outcome =
-                    run_with_cli_operation_events("audio.capture.recover", cli.json, |progress| {
+                let outcome = run_with_cli_operation_events(
+                    "audio.capture.recover",
+                    cli.json,
+                    |progress| {
                         app.recover_audio_capture_use_case(
                             &RecoverAudioCaptureInput { capture_id: capture_id.to_owned() },
                             progress,
                         )
                         .map(|result| result.data)
-                    })?;
+                    },
+                )?;
                 if let Some(session_reference) = selected_session.as_deref() {
                     app.use_reference_use_case(&UseReferenceInput {
                         reference: session_reference.to_owned(),
@@ -281,14 +284,17 @@ pub(super) fn dispatch(
         }
         Command::Index { command: IndexCommand::Rebuild } => {
             {
-                let indexed =
-                    run_with_cli_operation_events("search.rebuild", cli.json, |progress| {
+                let indexed = run_with_cli_operation_events(
+                    "search.rebuild",
+                    cli.json,
+                    |progress| {
                         app.rebuild_search_index_use_case_with_progress(
                             &RebuildSearchIndexInput {},
                             progress,
                         )
                         .map(|result| result.data)
-                    })?;
+                    },
+                )?;
                 emit(cli.json, &serde_json::json!({"status":"rebuilt", "documents":indexed}))?;
             };
             Ok(None)

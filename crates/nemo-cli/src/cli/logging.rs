@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, IsTerminal, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -20,32 +20,18 @@ const LOG_FILE_PREFIX: &str = "nemo-";
 const MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const LOG_RETENTION: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
-/// Initialise deux destinations indépendantes : fichier rotatif par défaut et terminal
-/// uniquement pour les niveaux explicitement demandés.
+/// Initialise la journalisation technique vers les seuls fichiers rotatifs.
+/// Les messages destinés à l'utilisateur sont émis séparément par le renderer.
 pub(super) fn initialize(cli: &Cli, vault_path: Option<&Path>) -> Result<()> {
     let log_directory = resolve_log_directory(vault_path)?;
     prune_expired_logs(&log_directory)?;
     open_daily_log(&log_directory).context("création du fichier journal Nemo")?;
 
-    let env_filter_is_set = std::env::var_os("RUST_LOG").is_some();
     let file_filter = if cli.debug {
-        EnvFilter::new("debug")
-    } else if env_filter_is_set {
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
-    } else {
-        EnvFilter::new("info")
-    };
-    let console_filter = if cli.json {
-        // Le mode JSON réserve stderr au flux NDJSON de progression ; les journaux
-        // techniques restent dans le fichier même si --info/--debug est demandé.
-        EnvFilter::new("off")
-    } else if cli.debug {
         EnvFilter::new("debug")
     } else if cli.info {
         EnvFilter::new("info")
-    } else if cli.quiet {
-        EnvFilter::new("warn")
-    } else if env_filter_is_set {
+    } else if std::env::var_os("RUST_LOG").is_some() {
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"))
     } else {
         EnvFilter::new("warn")
@@ -56,15 +42,9 @@ pub(super) fn initialize(cli: &Cli, vault_path: Option<&Path>) -> Result<()> {
         .with_target(true)
         .with_writer(daily_log_writer(log_directory))
         .with_filter(file_filter);
-    let console_layer = tracing_subscriber::fmt::layer()
-        .with_ansi(io::stderr().is_terminal())
-        .with_target(false)
-        .with_writer(io::stderr)
-        .with_filter(console_filter);
 
     tracing_subscriber::registry()
         .with(file_layer)
-        .with(console_layer)
         .try_init()
         .context("initialisation du système de journalisation")
 }
@@ -267,7 +247,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         fs::create_dir(directory.path().join(".nemo"))?;
         let path = vault_log_directory(directory.path())?.ok_or("répertoire de logs absent")?;
-        assert_eq!(path, directory.path().join(".nemo/logs"));
+        assert_eq!(path, fs::canonicalize(directory.path().join(".nemo/logs"))?);
         assert!(path.is_dir());
         #[cfg(unix)]
         {

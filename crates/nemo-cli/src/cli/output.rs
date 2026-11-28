@@ -5,15 +5,100 @@
 
 use std::fmt;
 use std::io::{self, IsTerminal, Write};
+use std::sync::OnceLock;
 
 use anyhow::Result;
-use nemo_core::{JsonRenderer, PresentationModel, PresentationRenderer, PrettyRenderer};
+use nemo_core::{
+    BadgeTone, JsonRenderer, PresentationBadge, PresentationModel, PresentationRenderer,
+    PrettyRenderer, PresentationSection,
+};
 use serde::Serialize;
 
 #[derive(Clone, Copy)]
 enum OutputStream {
     Stdout,
     Stderr,
+}
+
+/// Nature d'un événement destiné à l'interface, indépendamment de son producteur.
+/// Les décisions de visibilité appartiennent exclusivement au renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PresentationEventClass {
+    Content,
+    TaskStarted,
+    TaskCompleted,
+    Progress,
+    Notification,
+    Warning,
+    Error,
+    Result,
+    Interaction,
+}
+
+impl PresentationEventClass {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Content => "content",
+            Self::TaskStarted => "task_started",
+            Self::TaskCompleted => "task_completed",
+            Self::Progress => "progress",
+            Self::Notification => "notification",
+            Self::Warning => "warning",
+            Self::Error => "error",
+            Self::Result => "result",
+            Self::Interaction => "interaction",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RendererOptions {
+    pub(crate) quiet: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CliRenderer {
+    options: RendererOptions,
+}
+
+impl CliRenderer {
+    const fn new(options: RendererOptions) -> Self {
+        Self { options }
+    }
+
+    const fn should_render(self, event: PresentationEventClass) -> bool {
+        !self.options.quiet
+            || matches!(
+                event,
+                PresentationEventClass::Content
+                    | PresentationEventClass::TaskStarted
+                    | PresentationEventClass::TaskCompleted
+                    | PresentationEventClass::Warning
+                    | PresentationEventClass::Error
+                    | PresentationEventClass::Result
+                    | PresentationEventClass::Interaction
+            )
+    }
+
+}
+
+static CLI_RENDERER: OnceLock<CliRenderer> = OnceLock::new();
+
+/// Configure une seule fois le renderer CLI avant le dispatch des commandes.
+pub(crate) fn initialize(options: RendererOptions) {
+    let _ = CLI_RENDERER.set(CliRenderer::new(options));
+}
+
+fn renderer() -> CliRenderer {
+    CLI_RENDERER
+        .get()
+        .copied()
+        .unwrap_or_else(|| CliRenderer::new(RendererOptions { quiet: false }))
+}
+
+/// Le renderer est l'unique autorité de visibilité pour les événements d'interface.
+pub(crate) fn should_render(event: PresentationEventClass) -> bool {
+    renderer().should_render(event)
 }
 
 pub(crate) fn write_stdout(arguments: fmt::Arguments<'_>, newline: bool) -> io::Result<()> {
@@ -69,6 +154,9 @@ fn write_rendered<W: Write>(writer: &mut W, mut rendered: String, newline: bool)
 
 /// Émet un modèle complet vers stdout. Le choix Pretty/JSON ne change pas le modèle métier.
 pub(crate) fn emit_model(json: bool, model: &PresentationModel) -> Result<()> {
+    if !should_render(event_class_for_model(model)) {
+        return Ok(());
+    }
     let stdout = io::stdout();
     let mut lock = stdout.lock();
     render_model_to(&mut lock, json, model, stdout.is_terminal())
@@ -76,6 +164,9 @@ pub(crate) fn emit_model(json: bool, model: &PresentationModel) -> Result<()> {
 
 /// Émet un événement ou un modèle de diagnostic vers stderr.
 pub(crate) fn emit_model_to_stderr(json: bool, model: &PresentationModel) -> Result<()> {
+    if !should_render(event_class_for_model(model)) {
+        return Ok(());
+    }
     let stderr = io::stderr();
     let mut lock = stderr.lock();
     render_model_to(&mut lock, json, model, stderr.is_terminal())
@@ -112,20 +203,89 @@ pub(crate) fn render_model_to<W: Write>(
     Ok(())
 }
 
-/// Affiche une progression transitoire. Seuls les caractères de contrôle de curseur sont écrits
-/// ici ; le contenu visible est rendu par `PrettyRenderer`.
-pub(crate) fn render_transient_stderr(message: &str, replace_line: bool) -> io::Result<()> {
+/// Déduit la classe d'un modèle standard à partir de sa sémantique de présentation.
+/// Les producteurs n'ont ainsi pas besoin de connaître la politique `--quiet`.
+fn event_class_for_model(model: &PresentationModel) -> PresentationEventClass {
+    if model
+        .sections
+        .iter()
+        .any(|section| matches!(section, PresentationSection::Interaction(_)))
+    {
+        return PresentationEventClass::Interaction;
+    }
+
+    match model.badge.as_ref().map(|badge| badge.tone) {
+        Some(BadgeTone::Success) => PresentationEventClass::Result,
+        Some(BadgeTone::Warning) => PresentationEventClass::Warning,
+        Some(BadgeTone::Error) => PresentationEventClass::Error,
+        // Les badges Info/Muted décrivent souvent un contenu métier (état, brouillon,
+        // résultat à relire). Une notification n'est masquée que si elle est émise
+        // explicitement avec PresentationEventClass::Notification.
+        Some(BadgeTone::Info | BadgeTone::Muted | BadgeTone::Default) | None => {
+            PresentationEventClass::Content
+        }
+    }
+}
+
+/// Construit un message d'interface sémantique, sans métadonnées de journalisation.
+fn notice_model(message: &str, label: &str, tone: BadgeTone) -> PresentationModel {
+    PresentationModel::with_title(message.to_owned())
+        .with_badge(PresentationBadge::new(label.to_owned(), tone))
+}
+
+/// Émet un événement utilisateur persistant via le renderer central.
+pub(crate) fn emit_notice_to_stderr(
+    json: bool,
+    event: PresentationEventClass,
+    message: &str,
+    label: &str,
+    tone: BadgeTone,
+) -> Result<()> {
+    let model = notice_model(message, label, tone);
+    emit_event_to_stderr(json, event, &model)
+}
+
+/// Émet un modèle selon sa nature sémantique ; le renderer applique notamment `--quiet`.
+pub(crate) fn emit_event_to_stderr(
+    json: bool,
+    event: PresentationEventClass,
+    model: &PresentationModel,
+) -> Result<()> {
+    if !should_render(event) {
+        return Ok(());
+    }
+    let stderr = io::stderr();
+    let mut lock = stderr.lock();
+    render_model_to(&mut lock, json, model, stderr.is_terminal())
+}
+
+/// Affiche un état transitoire de progression via PrettyRenderer.
+pub(crate) fn render_transient_progress_stderr(
+    message: &str,
+    label: &str,
+    tone: BadgeTone,
+    replace_line: bool,
+) -> io::Result<()> {
+    if !should_render(PresentationEventClass::Progress) {
+        return Ok(());
+    }
+    let model = notice_model(message, label, tone);
+    render_transient_model_stderr(&model, replace_line)
+}
+
+fn render_transient_model_stderr(
+    model: &PresentationModel,
+    replace_line: bool,
+) -> io::Result<()> {
     let stderr = io::stderr();
     if replace_line && !stderr.is_terminal() {
         return Ok(());
     }
     let color = stderr.is_terminal();
     let mut lock = stderr.lock();
-    let mut model = PresentationModel::new();
-    model.add_paragraph(message.to_owned());
     let mut rendered =
-        PrettyRenderer::new(color).render(&model).unwrap_or_else(|never| match never {});
-    if rendered.ends_with('\n') {
+        PrettyRenderer::new(color).render(model).unwrap_or_else(|never| match never {});
+    while rendered.ends_with('\n') {
         rendered.pop();
     }
     if replace_line && stderr.is_terminal() {
@@ -139,6 +299,9 @@ pub(crate) fn render_transient_stderr(message: &str, replace_line: bool) -> io::
 }
 
 pub(crate) fn finish_transient_stderr() -> io::Result<()> {
+    if !should_render(PresentationEventClass::Progress) {
+        return Ok(());
+    }
     let stderr = io::stderr();
     if !stderr.is_terminal() {
         return Ok(());
@@ -152,9 +315,11 @@ pub(crate) fn finish_transient_stderr() -> io::Result<()> {
 mod tests {
     use std::io::Cursor;
 
-    use nemo_core::{KeyValueGroup, PresentationModel, PresentationRenderer, PrettyRenderer};
+    use nemo_core::{
+        BadgeTone, KeyValueGroup, PresentationModel, PresentationRenderer, PrettyRenderer,
+    };
 
-    use super::{render_model_to, render_paragraph_to};
+    use super::{notice_model, render_model_to, render_paragraph_to};
 
     #[test]
     fn pretty_output_has_exactly_one_terminal_newline() -> Result<(), Box<dyn std::error::Error>> {
@@ -192,10 +357,99 @@ mod tests {
     }
 
     #[test]
+    fn notices_keep_their_semantic_badge_in_json_output()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let model = notice_model(
+            "Une vérification est nécessaire",
+            "Attention",
+            BadgeTone::Warning,
+        );
+        let mut output = Cursor::new(Vec::new());
+        render_model_to(&mut output, true, &model, false)?;
+        let rendered = String::from_utf8(output.into_inner())?;
+        let value: serde_json::Value = serde_json::from_str(&rendered)?;
+
+        assert_eq!(value["title"], "Une vérification est nécessaire");
+        assert_eq!(value["badge"]["label"], "Attention");
+        assert_eq!(value["badge"]["tone"], "warning");
+        Ok(())
+    }
+
+    #[test]
     fn pretty_renderer_does_not_display_machine_data() {
         let model = PresentationModel::with_title("Données")
             .with_data(serde_json::json!({"secret":"hidden"}));
         let rendered = PrettyRenderer::new(false).render(&model).unwrap_or_default();
         assert!(!rendered.contains("hidden"));
+    }
+
+    #[test]
+    fn presentation_models_are_classified_from_their_semantic_badges() {
+        let warning = PresentationModel::with_title("Attention")
+            .with_badge(nemo_core::PresentationBadge::warning("Attention"));
+        let success = PresentationModel::with_title("Terminé")
+            .with_badge(nemo_core::PresentationBadge::success("Terminé"));
+        let informational_result = PresentationModel::with_title("À relire")
+            .with_badge(nemo_core::PresentationBadge::info("À RELIRE"));
+        let content = PresentationModel::with_title("Résultat");
+
+        assert_eq!(
+            super::event_class_for_model(&warning),
+            super::PresentationEventClass::Warning
+        );
+        assert_eq!(
+            super::event_class_for_model(&success),
+            super::PresentationEventClass::Result
+        );
+        let informational_result_class = super::event_class_for_model(&informational_result);
+        assert_eq!(informational_result_class, super::PresentationEventClass::Content);
+        assert!(super::CliRenderer::new(super::RendererOptions { quiet: true })
+            .should_render(informational_result_class));
+        assert_eq!(
+            super::event_class_for_model(&content),
+            super::PresentationEventClass::Content
+        );
+    }
+
+    #[test]
+    fn quiet_policy_is_applied_by_the_renderer_to_event_classes() {
+        let renderer = super::CliRenderer::new(super::RendererOptions { quiet: true });
+
+        for event in [
+            super::PresentationEventClass::Content,
+            super::PresentationEventClass::TaskStarted,
+            super::PresentationEventClass::TaskCompleted,
+            super::PresentationEventClass::Warning,
+            super::PresentationEventClass::Error,
+            super::PresentationEventClass::Result,
+            super::PresentationEventClass::Interaction,
+        ] {
+            assert!(renderer.should_render(event), "{event:?} should remain visible");
+        }
+
+        for event in [
+            super::PresentationEventClass::Progress,
+            super::PresentationEventClass::Notification,
+        ] {
+            assert!(!renderer.should_render(event), "{event:?} should be hidden");
+        }
+    }
+
+    #[test]
+    fn normal_renderer_keeps_all_event_classes_visible() {
+        let renderer = super::CliRenderer::new(super::RendererOptions { quiet: false });
+        for event in [
+            super::PresentationEventClass::Content,
+            super::PresentationEventClass::TaskStarted,
+            super::PresentationEventClass::TaskCompleted,
+            super::PresentationEventClass::Progress,
+            super::PresentationEventClass::Notification,
+            super::PresentationEventClass::Warning,
+            super::PresentationEventClass::Error,
+            super::PresentationEventClass::Result,
+            super::PresentationEventClass::Interaction,
+        ] {
+            assert!(renderer.should_render(event));
+        }
     }
 }

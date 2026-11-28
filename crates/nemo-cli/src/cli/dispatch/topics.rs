@@ -189,8 +189,10 @@ pub(super) fn dispatch(
                     apply_digest_profile_defaults(&mut profile, model.as_deref(), &defaults)?;
                     let adapter =
                         ProviderAdapter::from_profile(profile.clone(), &KeyringCredentialResolver)?;
-                    let outcome =
-                        run_with_cli_operation_events("topics.suggest", cli.json, |progress| {
+                    let outcome = run_with_cli_operation_events(
+                        "topics.suggest",
+                        cli.json,
+                        |progress| {
                             app.suggest_topics_for_session_use_case(
                                 &SuggestTopicsForSessionInput {
                                     session_reference: session_reference.clone(),
@@ -200,7 +202,8 @@ pub(super) fn dispatch(
                                 progress,
                             )
                             .map(|result| result.data)
-                        })?;
+                        },
+                    )?;
                     emit_topic_suggestions_outcome(cli.json, &outcome)?;
                 }
                 TopicsCommand::Suggestions { course, state } => {

@@ -120,16 +120,17 @@ CLI est maintenue à partir du `--help` Clap dans
 ## Progression `run` et `resume`
 
 En terminal, `nemo digest run` et `nemo digest resume` affichent un spinner
-continu sur `stderr`, le temps écoulé et l'étape actuelle. Le libellé suit les
-étapes réellement signalées par l'application : résolution du profil et du
-paquet, comptage/planification, appels One-Shot ou Map, checkpoints réutilisés,
-appels Reduce, validation et persistance. À la fin, les dernières étapes sont
-affichées en petit historique.
+continu via le renderer et l'étape actuelle, sans horodatage ni durée technique.
+Le libellé suit les étapes réellement signalées par l'application : résolution du
+profil et du paquet, comptage/planification, appels One-Shot ou Map, checkpoints
+réutilisés, appels Reduce, validation et persistance. À la fin, les dernières
+étapes sont affichées en petit historique. Les notifications (informations,
+avertissements, erreurs et résultats intermédiaires) sont présentées séparément
+avec leur tonalité sémantique.
 
-En sortie redirigée, les changements d'étape sont écrits en lignes sur `stderr`.
+En sortie redirigée, les changements d'étape sont rendus en lignes sur `stderr`.
 Avec `--json`, les événements de progression sont émis au format NDJSON sur
-`stderr`; l'objet résultat reste sur `stdout`. `--quiet` ne supprime pas le suivi
-nécessaire d'un traitement long. Aucun pourcentage global fictif n'est calculé.
+`stderr`; l'objet résultat reste sur `stdout`. `--quiet` est appliqué par le renderer : il masque les progressions et notifications routinières, mais conserve les débuts/fins de tâche, résultats, avertissements, erreurs et demandes d'interaction. Aucun pourcentage global fictif n'est calculé.
 
 ## Vérification
 

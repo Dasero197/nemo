@@ -475,7 +475,7 @@ fn cli_setup_creates_and_reopens_a_vault_and_configures_a_local_provider() -> Re
 }
 
 #[test]
-fn cli_logs_to_rotating_vault_file_and_console_is_opt_in() -> Result<()> {
+fn cli_keeps_technical_logs_in_rotating_files_without_console_output() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let vault = workspace.path().join("vault");
     let config_home = workspace.path().join("config");
@@ -517,8 +517,12 @@ fn cli_logs_to_rotating_vault_file_and_console_is_opt_in() -> Result<()> {
                 .is_some_and(|name| name.starts_with("nemo-") && name.ends_with(".log"))
         })
         .context("fichier journal quotidien absent dans .nemo/logs")?;
-    let log_contents = fs::read_to_string(log_file)?;
-    assert!(log_contents.contains("démarrage de l'opération"));
+    // Sans option de verbosité, le fichier conserve le niveau WARN par défaut.
+    // Les événements INFO de l'opération ne sont donc pas attendus ici.
+    let default_log_contents = fs::read_to_string(&log_file)?;
+    assert!(!default_log_contents.contains("démarrage de l'opération"));
+    assert!(!default_log_contents.contains(" INFO operation"));
+    assert!(!default_log_contents.contains(" DEBUG operation"));
 
     let json_info = Command::new(env!("CARGO_BIN_EXE_nemo"))
         .args(["--vault"])
@@ -532,6 +536,8 @@ fn cli_logs_to_rotating_vault_file_and_console_is_opt_in() -> Result<()> {
     assert!(json_info.status.success(), "{}", String::from_utf8_lossy(&json_info.stderr));
     let _: Value = serde_json::from_slice(&json_info.stdout)?;
     assert!(!String::from_utf8_lossy(&json_info.stderr).contains(" INFO operation"));
+    let json_info_log_contents = fs::read_to_string(&log_file)?;
+    assert!(json_info_log_contents.contains("démarrage de l'opération"));
 
     let explicit_info = Command::new(env!("CARGO_BIN_EXE_nemo"))
         .args(["--vault"])
@@ -544,6 +550,8 @@ fn cli_logs_to_rotating_vault_file_and_console_is_opt_in() -> Result<()> {
         .output()?;
     assert!(explicit_info.status.success(), "{}", String::from_utf8_lossy(&explicit_info.stderr));
     assert!(String::from_utf8_lossy(&explicit_info.stdout).contains("Sauvegarde créée"));
-    assert!(String::from_utf8_lossy(&explicit_info.stderr).contains(" INFO operation"));
+    assert!(!String::from_utf8_lossy(&explicit_info.stderr).contains(" INFO operation"));
+    let explicit_info_log_contents = fs::read_to_string(&log_file)?;
+    assert!(explicit_info_log_contents.contains("démarrage de l'opération"));
     Ok(())
 }

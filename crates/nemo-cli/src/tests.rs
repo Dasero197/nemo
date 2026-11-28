@@ -239,10 +239,17 @@ fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
     };
     super::save_provider_registry(&providers_path, &registry)?;
     let loaded = super::load_provider_registry(&providers_path)?;
-    assert_eq!(
-        loaded.providers[0].model_contract.tokenizer.tokenizer_file.as_deref(),
-        Some(config_directory.join("models/tokenizer.json").to_string_lossy().as_ref())
-    );
+    let resolved_tokenizer = loaded.providers[0]
+        .model_contract
+        .tokenizer
+        .tokenizer_file
+        .as_deref()
+        .ok_or("chemin de tokenizer absent")?;
+    let expected_tokenizer = std::fs::canonicalize(&config_directory)?
+        .join("models/tokenizer.json")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(resolved_tokenizer, expected_tokenizer.as_str());
     super::save_provider_registry(&providers_path, &loaded)?;
     let persisted = std::fs::read_to_string(&providers_path)?;
     assert!(persisted.contains("tokenizer_file = \"models/tokenizer.json\""));
@@ -277,7 +284,7 @@ fn provider_http_opt_in_is_persisted_in_the_profile_registry()
 }
 
 #[test]
-fn logging_verbosity_flags_are_explicit_and_mutually_exclusive()
+fn technical_verbosity_is_independent_from_interface_quiet_mode()
 -> Result<(), Box<dyn std::error::Error>> {
     let info = Cli::try_parse_from(["nemo", "--info", "discover"])?;
     assert!(info.info);
@@ -290,7 +297,10 @@ fn logging_verbosity_flags_are_explicit_and_mutually_exclusive()
     assert!(quiet.quiet);
 
     assert!(Cli::try_parse_from(["nemo", "--info", "--debug", "discover"]).is_err());
-    assert!(Cli::try_parse_from(["nemo", "--quiet", "--info", "discover"]).is_err());
+    let quiet_info = Cli::try_parse_from(["nemo", "--quiet", "--info", "discover"])?;
+    assert!(quiet_info.quiet && quiet_info.info);
+    let quiet_debug = Cli::try_parse_from(["nemo", "--quiet", "--debug", "discover"])?;
+    assert!(quiet_debug.quiet && quiet_debug.debug);
     Ok(())
 }
 
@@ -416,7 +426,7 @@ fn history_passthrough_uses_vault_root_and_relays_git_exit_code()
         std::fs::read_to_string(vault_root.join("invocation.txt"))?,
         format!(
             "cwd={}\narg=status\narg=--short\narg=argument with spaces; still one argument\n",
-            vault_root.display()
+            std::fs::canonicalize(&vault_root)?.display()
         )
     );
     Ok(())

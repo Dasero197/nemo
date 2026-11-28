@@ -56,12 +56,11 @@ pub(super) fn run_git_history_with_binary(
 }
 
 enum DigestProgressMessage {
-    Event(ExecutionProgress),
+    Event(ExecutionProgress, super::output::PresentationEventClass),
     Finish,
 }
 
 pub(super) struct DigestProgressReporter {
-    started_at: Instant,
     tick: usize,
     json: bool,
     stderr_is_terminal: bool,
@@ -71,7 +70,6 @@ pub(super) struct DigestProgressReporter {
 
 impl DigestProgressReporter {
     pub(super) fn new(json: bool) -> Result<Self> {
-        let started_at = Instant::now();
         let stderr_is_terminal = io::stderr().is_terminal();
         let (sender, worker) = if stderr_is_terminal && !json {
             let (sender, receiver) = mpsc::channel();
@@ -79,30 +77,49 @@ impl DigestProgressReporter {
                 move || {
                     let mut current = ExecutionProgress::activity("Démarrage du digest");
                     let mut history = VecDeque::new();
-                    history.push_back(current.message.clone());
+                    history.push_back(nemo_core::redact_secrets(&current.message));
                     let mut tick = 0_usize;
                     loop {
+                        let mut render_current = true;
                         match receiver.recv_timeout(Duration::from_millis(100)) {
-                            Ok(DigestProgressMessage::Event(event)) => {
-                                if history.back() != Some(&event.message) {
-                                    history.push_back(event.message.clone());
-                                    while history.len() > 4 {
-                                        history.pop_front();
+                            Ok(DigestProgressMessage::Event(event, class)) => {
+                                if class != super::output::PresentationEventClass::Progress {
+                                    render_progress_event_with_class(
+                                        event,
+                                        class,
+                                        &mut tick,
+                                        false,
+                                        true,
+                                    );
+                                    render_current = false;
+                                } else {
+                                    let safe_message = nemo_core::redact_secrets(&event.message);
+                                    if history.back() != Some(&safe_message) {
+                                        history.push_back(safe_message);
+                                        while history.len() > 4 {
+                                            history.pop_front();
+                                        }
                                     }
+                                    current = event;
                                 }
-                                current = event;
                             }
                             Ok(DigestProgressMessage::Finish)
                             | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                         }
-                        render_digest_spinner(&current, started_at, &mut tick);
+                        if render_current {
+                            render_digest_spinner(&current, &mut tick);
+                        }
                     }
                     let _ = super::output::finish_transient_stderr();
                     if history.len() > 1 {
                         let mut model = nemo_core::PresentationModel::with_title("Étapes récentes");
                         model.add_list(nemo_core::PresentationList::bullet(history));
-                        let _ = super::output::emit_model_to_stderr(false, &model);
+                        let _ = super::output::emit_event_to_stderr(
+                            false,
+                            super::output::PresentationEventClass::Notification,
+                            &model,
+                        );
                     }
                 },
             )?;
@@ -110,60 +127,83 @@ impl DigestProgressReporter {
         } else {
             (None, None)
         };
-        Ok(Self { started_at, tick: 0, json, stderr_is_terminal, sender, worker })
+        Ok(Self { tick: 0, json, stderr_is_terminal, sender, worker })
     }
 
     pub(super) fn report(&mut self, event: ExecutionProgress) {
+        let class = class_for_progress_event(&event);
+        self.report_with_class(event, class);
+    }
+
+    fn report_with_class(
+        &mut self,
+        event: ExecutionProgress,
+        class: super::output::PresentationEventClass,
+    ) {
         if let Some(sender) = &self.sender {
-            if sender.send(DigestProgressMessage::Event(event.clone())).is_ok() {
+            if sender.send(DigestProgressMessage::Event(event.clone(), class)).is_ok() {
                 return;
             }
             self.sender = None;
         }
-        render_progress_event(
+        render_progress_event_with_class(
             event,
-            self.started_at,
+            class,
             &mut self.tick,
             self.json,
             self.stderr_is_terminal,
         );
     }
 
-    /// Adapte le flux d'événements applicatifs au reporter de progression historique du Digest.
+    /// Adapte le flux d'événements applicatifs au reporter de progression du Digest.
     pub(super) fn report_operation_event(&mut self, event: OperationEvent) {
         let operation_id = event.operation_id;
         let ai_operation_id = event.ai_operation_id;
         let run_id = event.run_id;
-        let mut progress = match event.kind {
-            OperationEventKind::Started => {
-                ExecutionProgress::activity("Démarrage de l'opération Digest")
+        use super::output::PresentationEventClass as EventClass;
+        let (mut progress, class) = match event.kind {
+            OperationEventKind::Started => (
+                ExecutionProgress::activity("Démarrage de l'opération Digest"),
+                EventClass::TaskStarted,
+            ),
+            OperationEventKind::StepStarted { step } => {
+                (ExecutionProgress::step_started(step), EventClass::Progress)
             }
-            OperationEventKind::StepStarted { step } => ExecutionProgress::step_started(step),
-            OperationEventKind::Progress { percent, message } => ExecutionProgress {
-                percent,
-                message,
-                kind: nemo_core::ExecutionProgressKind::Activity,
-                operation_id: None,
-                ai_operation_id: None,
-                run_id: None,
-            },
+            OperationEventKind::Progress { percent, message } => (
+                ExecutionProgress {
+                    percent,
+                    message,
+                    kind: nemo_core::ExecutionProgressKind::Activity,
+                    operation_id: None,
+                    ai_operation_id: None,
+                    run_id: None,
+                },
+                EventClass::Progress,
+            ),
             OperationEventKind::Informational { message } => {
-                ExecutionProgress::informational(message)
+                (ExecutionProgress::informational(message), EventClass::Notification)
             }
-            OperationEventKind::Warning { message } => ExecutionProgress::warning(message),
-            OperationEventKind::Error { message } => ExecutionProgress::error(message),
+            OperationEventKind::Warning { message } => {
+                (ExecutionProgress::warning(message), EventClass::Warning)
+            }
+            OperationEventKind::Error { message } => {
+                (ExecutionProgress::error(message), EventClass::Error)
+            }
             OperationEventKind::IntermediateResult { name } => {
-                ExecutionProgress::intermediate_result(name)
+                (ExecutionProgress::intermediate_result(name), EventClass::Result)
             }
-            OperationEventKind::InteractionRequested(request) => {
-                ExecutionProgress::interaction_requested(request)
-            }
-            OperationEventKind::Failed { failure } => {
-                ExecutionProgress::error(format!("{} ({})", failure.message, failure.code))
-            }
-            OperationEventKind::Completed => {
-                ExecutionProgress::informational("Opération Digest terminée")
-            }
+            OperationEventKind::InteractionRequested(request) => (
+                ExecutionProgress::interaction_requested(request),
+                EventClass::Interaction,
+            ),
+            OperationEventKind::Failed { failure } => (
+                ExecutionProgress::error(format!("{} ({})", failure.message, failure.code)),
+                EventClass::Error,
+            ),
+            OperationEventKind::Completed => (
+                ExecutionProgress::informational("Opération Digest terminée"),
+                EventClass::TaskCompleted,
+            ),
         };
         progress = progress.with_operation_id(operation_id);
         if let Some(ai_operation_id) = ai_operation_id {
@@ -172,7 +212,7 @@ impl DigestProgressReporter {
         if let Some(run_id) = run_id {
             progress = progress.with_run_id(run_id);
         }
-        self.report(progress);
+        self.report_with_class(progress, class);
     }
 
     pub(super) fn finish(&mut self) -> Result<()> {
@@ -191,15 +231,13 @@ impl DigestProgressReporter {
 }
 
 enum OperationProgressMessage {
-    Event(ExecutionProgress),
+    Event(ExecutionProgress, super::output::PresentationEventClass),
     Finish,
 }
 
 /// Reporter commun pour les opérations longues de la CLI.
-/// Sur terminal, un worker rafraîchit le spinner même lorsque l'adaptateur externe
-/// (Poppler, Tesseract, Whisper ou un fournisseur distant) ne fournit pas de progression.
+/// Le renderer décide si les progressions sont visibles ou si elles sont filtrées.
 pub(super) struct OperationProgressReporter {
-    started_at: Instant,
     tick: usize,
     json: bool,
     stderr_is_terminal: bool,
@@ -209,24 +247,46 @@ pub(super) struct OperationProgressReporter {
 
 impl OperationProgressReporter {
     pub(super) fn new(operation_name: &'static str, json: bool) -> Result<Self> {
-        let started_at = Instant::now();
         let stderr_is_terminal = io::stderr().is_terminal();
         let (sender, worker) = if stderr_is_terminal && !json {
             let (sender, receiver) = mpsc::sync_channel(1);
             let worker = thread::Builder::new()
                 .name(format!("nemo-progress-{operation_name}"))
                 .spawn(move || {
-                    let mut current =
-                        ExecutionProgress::activity(format!("Démarrage de {operation_name}"));
+                    let mut current = ExecutionProgress::activity(format!("Démarrage de {operation_name}"));
+                    let mut current_class = super::output::PresentationEventClass::Progress;
                     let mut tick = 0_usize;
                     loop {
+                        let mut render_current = true;
                         match receiver.recv_timeout(Duration::from_millis(100)) {
-                            Ok(OperationProgressMessage::Event(event)) => current = event,
+                            Ok(OperationProgressMessage::Event(event, class)) => {
+                                if class != super::output::PresentationEventClass::Progress {
+                                    render_progress_event_with_class(
+                                        event,
+                                        class,
+                                        &mut tick,
+                                        false,
+                                        true,
+                                    );
+                                    render_current = false;
+                                } else {
+                                    current = event;
+                                    current_class = class;
+                                }
+                            }
                             Ok(OperationProgressMessage::Finish)
                             | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                         }
-                        render_progress_event(current.clone(), started_at, &mut tick, false, true);
+                        if render_current {
+                            render_progress_event_with_class(
+                                current.clone(),
+                                current_class,
+                                &mut tick,
+                                false,
+                                true,
+                            );
+                        }
                     }
                     finish_progress_line(true, false);
                 })?;
@@ -235,23 +295,23 @@ impl OperationProgressReporter {
             (None, None)
         };
 
-        Ok(Self { started_at, tick: 0, json, stderr_is_terminal, sender, worker })
+        Ok(Self { tick: 0, json, stderr_is_terminal, sender, worker })
     }
 
-    pub(super) fn report(&mut self, event: ExecutionProgress) {
-        let sender_disconnected = match self.sender.as_ref() {
-            Some(sender) => match sender.try_send(OperationProgressMessage::Event(event.clone())) {
-                Ok(()) | Err(mpsc::TrySendError::Full(_)) => return,
-                Err(mpsc::TrySendError::Disconnected(_)) => true,
-            },
-            None => false,
-        };
-        if sender_disconnected {
-            self.sender = None;
+    fn report_with_class(
+        &mut self,
+        event: ExecutionProgress,
+        class: super::output::PresentationEventClass,
+    ) {
+        if let Some(sender) = self.sender.as_ref() {
+            match sender.send(OperationProgressMessage::Event(event.clone(), class)) {
+                Ok(()) => return,
+                Err(_) => self.sender = None,
+            }
         }
-        render_progress_event(
+        render_progress_event_with_class(
             event,
-            self.started_at,
+            class,
             &mut self.tick,
             self.json,
             self.stderr_is_terminal,
@@ -273,19 +333,20 @@ impl OperationProgressReporter {
     }
 }
 
-fn render_digest_spinner(event: &ExecutionProgress, started_at: Instant, tick: &mut usize) {
+fn render_digest_spinner(event: &ExecutionProgress, tick: &mut usize) {
     const SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
     let symbol = SPINNER[*tick % SPINNER.len()];
     *tick = tick.wrapping_add(1);
-    let seconds = started_at.elapsed().as_secs();
-    let _render_result = super::output::render_transient_stderr(
-        &format!("{symbol} {} · {:02}:{:02}", event.message, seconds / 60, seconds % 60),
+    let safe_message = nemo_core::redact_secrets(&event.message);
+    let _render_result = super::output::render_transient_progress_stderr(
+        &format!("{symbol} {safe_message}"),
+        "Digest",
+        nemo_core::BadgeTone::Info,
         true,
     );
 }
 
-/// Exécute un traitement long derrière le contrat d'événements commun et conserve les
-/// diagnostics natifs pour la CLI. Le renderer historique ne reçoit que la progression utile.
+/// Adapte les événements applicatifs au renderer central et préserve les erreurs de domaine.
 pub(super) fn run_with_cli_operation_events<T, F>(
     operation_name: &'static str,
     json: bool,
@@ -300,36 +361,50 @@ where
             let operation_id = event.operation_id;
             let ai_operation_id = event.ai_operation_id;
             let run_id = event.run_id;
-            let mut progress = match event.kind {
-                OperationEventKind::Started => {
-                    ExecutionProgress::activity(format!("Démarrage de {operation_name}"))
+            use super::output::PresentationEventClass as EventClass;
+            let (mut progress, class) = match event.kind {
+                OperationEventKind::Started => (
+                    ExecutionProgress::activity(format!("Démarrage de {operation_name}")),
+                    EventClass::TaskStarted,
+                ),
+                OperationEventKind::StepStarted { step } => {
+                    (ExecutionProgress::step_started(step), EventClass::Progress)
                 }
-                OperationEventKind::StepStarted { step } => ExecutionProgress::step_started(step),
-                OperationEventKind::Progress { percent, message } => ExecutionProgress {
-                    percent,
-                    message,
-                    kind: nemo_core::ExecutionProgressKind::Activity,
-                    operation_id: None,
-                    ai_operation_id: None,
-                    run_id: None,
-                },
+                OperationEventKind::Progress { percent, message } => (
+                    ExecutionProgress {
+                        percent,
+                        message,
+                        kind: nemo_core::ExecutionProgressKind::Activity,
+                        operation_id: None,
+                        ai_operation_id: None,
+                        run_id: None,
+                    },
+                    EventClass::Progress,
+                ),
                 OperationEventKind::Informational { message } => {
-                    ExecutionProgress::informational(message)
+                    (ExecutionProgress::informational(message), EventClass::Notification)
                 }
-                OperationEventKind::Warning { message } => ExecutionProgress::warning(message),
-                OperationEventKind::Error { message } => ExecutionProgress::error(message),
+                OperationEventKind::Warning { message } => {
+                    (ExecutionProgress::warning(message), EventClass::Warning)
+                }
+                OperationEventKind::Error { message } => {
+                    (ExecutionProgress::error(message), EventClass::Error)
+                }
                 OperationEventKind::IntermediateResult { name } => {
-                    ExecutionProgress::intermediate_result(name)
+                    (ExecutionProgress::intermediate_result(name), EventClass::Result)
                 }
-                OperationEventKind::InteractionRequested(request) => {
-                    ExecutionProgress::interaction_requested(request)
-                }
-                OperationEventKind::Failed { failure } => {
-                    ExecutionProgress::error(format!("{} ({})", failure.message, failure.code))
-                }
-                OperationEventKind::Completed => {
-                    ExecutionProgress::informational("Opération terminée")
-                }
+                OperationEventKind::InteractionRequested(request) => (
+                    ExecutionProgress::interaction_requested(request),
+                    EventClass::Interaction,
+                ),
+                OperationEventKind::Failed { failure } => (
+                    ExecutionProgress::error(format!("{} ({})", failure.message, failure.code)),
+                    EventClass::Error,
+                ),
+                OperationEventKind::Completed => (
+                    ExecutionProgress::informational("Opération terminée"),
+                    EventClass::TaskCompleted,
+                ),
             };
             progress = progress.with_operation_id(operation_id);
             if let Some(ai_operation_id) = ai_operation_id {
@@ -338,7 +413,7 @@ where
             if let Some(run_id) = run_id {
                 progress = progress.with_run_id(run_id);
             }
-            reporter.report(progress);
+            reporter.report_with_class(progress, class);
         };
 
         nemo_app::run_with_operation_events(operation_name, None, &mut on_event, execute)
@@ -363,7 +438,6 @@ where
         );
     }
 
-    let started_at = Instant::now();
     let stderr_is_terminal = io::stderr().is_terminal();
     let mut tick = 0_usize;
     let mut prompt_error = None;
@@ -376,36 +450,50 @@ where
             let operation_id = event.operation_id;
             let ai_operation_id = event.ai_operation_id;
             let run_id = event.run_id;
-            let mut progress = match event.kind {
-                OperationEventKind::Started => {
-                    ExecutionProgress::activity(format!("Démarrage de {operation_name}"))
+            use super::output::PresentationEventClass as EventClass;
+            let (mut progress, class) = match event.kind {
+                OperationEventKind::Started => (
+                    ExecutionProgress::activity(format!("Démarrage de {operation_name}")),
+                    EventClass::TaskStarted,
+                ),
+                OperationEventKind::StepStarted { step } => {
+                    (ExecutionProgress::step_started(step), EventClass::Progress)
                 }
-                OperationEventKind::StepStarted { step } => ExecutionProgress::step_started(step),
-                OperationEventKind::Progress { percent, message } => ExecutionProgress {
-                    percent,
-                    message,
-                    kind: nemo_core::ExecutionProgressKind::Activity,
-                    operation_id: None,
-                    ai_operation_id: None,
-                    run_id: None,
-                },
+                OperationEventKind::Progress { percent, message } => (
+                    ExecutionProgress {
+                        percent,
+                        message,
+                        kind: nemo_core::ExecutionProgressKind::Activity,
+                        operation_id: None,
+                        ai_operation_id: None,
+                        run_id: None,
+                    },
+                    EventClass::Progress,
+                ),
                 OperationEventKind::Informational { message } => {
-                    ExecutionProgress::informational(message)
+                    (ExecutionProgress::informational(message), EventClass::Notification)
                 }
-                OperationEventKind::Warning { message } => ExecutionProgress::warning(message),
-                OperationEventKind::Error { message } => ExecutionProgress::error(message),
+                OperationEventKind::Warning { message } => {
+                    (ExecutionProgress::warning(message), EventClass::Warning)
+                }
+                OperationEventKind::Error { message } => {
+                    (ExecutionProgress::error(message), EventClass::Error)
+                }
                 OperationEventKind::IntermediateResult { name } => {
-                    ExecutionProgress::intermediate_result(name)
+                    (ExecutionProgress::intermediate_result(name), EventClass::Result)
                 }
-                OperationEventKind::InteractionRequested(request) => {
-                    ExecutionProgress::interaction_requested(request)
-                }
-                OperationEventKind::Failed { failure } => {
-                    ExecutionProgress::error(format!("{} ({})", failure.message, failure.code))
-                }
-                OperationEventKind::Completed => {
-                    ExecutionProgress::informational("Opération terminée")
-                }
+                OperationEventKind::InteractionRequested(request) => (
+                    ExecutionProgress::interaction_requested(request),
+                    EventClass::Interaction,
+                ),
+                OperationEventKind::Failed { failure } => (
+                    ExecutionProgress::error(format!("{} ({})", failure.message, failure.code)),
+                    EventClass::Error,
+                ),
+                OperationEventKind::Completed => (
+                    ExecutionProgress::informational("Opération terminée"),
+                    EventClass::TaskCompleted,
+                ),
             };
             progress = progress.with_operation_id(operation_id);
             if let Some(ai_operation_id) = ai_operation_id {
@@ -414,7 +502,13 @@ where
             if let Some(run_id) = run_id {
                 progress = progress.with_run_id(run_id);
             }
-            render_progress_event(progress, started_at, &mut tick, false, stderr_is_terminal);
+            render_progress_event_with_class(
+                progress,
+                class,
+                &mut tick,
+                false,
+                stderr_is_terminal,
+            );
         };
         let mut action_callback =
             |request: &nemo_core::InteractionRequest| match prompt_operation_action(request) {
@@ -475,57 +569,138 @@ fn prompt_operation_action(
 
 pub(super) fn render_progress_event(
     event: ExecutionProgress,
-    started_at: Instant,
     tick: &mut usize,
     json: bool,
     stderr_is_terminal: bool,
 ) {
-    let elapsed = started_at.elapsed();
-    let elapsed_ms = elapsed.as_millis();
+    let class = class_for_progress_event(&event);
+    render_progress_event_with_class(event, class, tick, json, stderr_is_terminal);
+}
+
+fn class_for_progress_event(
+    event: &ExecutionProgress,
+) -> super::output::PresentationEventClass {
+    use super::output::PresentationEventClass as EventClass;
+    match &event.kind {
+        nemo_core::ExecutionProgressKind::Activity
+        | nemo_core::ExecutionProgressKind::StepStarted => EventClass::Progress,
+        nemo_core::ExecutionProgressKind::Informational => EventClass::Notification,
+        nemo_core::ExecutionProgressKind::Warning => EventClass::Warning,
+        nemo_core::ExecutionProgressKind::Error => EventClass::Error,
+        nemo_core::ExecutionProgressKind::IntermediateResult { .. } => EventClass::Result,
+        nemo_core::ExecutionProgressKind::InteractionRequested(_) => EventClass::Interaction,
+    }
+}
+
+fn render_progress_event_with_class(
+    event: ExecutionProgress,
+    class: super::output::PresentationEventClass,
+    tick: &mut usize,
+    json: bool,
+    stderr_is_terminal: bool,
+) {
+    use super::output::PresentationEventClass as EventClass;
+
+    // Aucune source ne décide de la visibilité : le renderer applique sa politique ici.
+    if !super::output::should_render(class) {
+        return;
+    }
+
+    let safe_message = nemo_core::redact_secrets(&event.message);
     if json {
         let data = serde_json::json!({
             "event": "progress",
-            "elapsed_ms": elapsed_ms,
             "operation_id": event.operation_id,
             "ai_operation_id": event.ai_operation_id,
             "run_id": event.run_id,
             "percent": event.percent,
             "kind": event.kind.redacted(),
-            "message": nemo_core::redact_secrets(&event.message),
+            "message": safe_message,
+            "presentation_class": class.as_str(),
         });
-        let mut model = nemo_core::PresentationModel::with_title("Progression").with_data(data);
-        model.add_paragraph(nemo_core::redact_secrets(&event.message));
-        let _render_result = super::output::emit_model_to_stderr(true, &model);
+        let mut model = nemo_core::PresentationModel::with_title("Progression")
+            .with_data(data)
+            .with_badge(progress_badge(&event.kind));
+        model.add_paragraph(safe_message);
+        let _render_result = super::output::emit_event_to_stderr(true, class, &model);
         return;
     }
 
-    let seconds = elapsed.as_secs();
+    if matches!(class, EventClass::TaskStarted | EventClass::TaskCompleted) {
+        let (label, tone) = if class == EventClass::TaskStarted {
+            ("Démarrage", nemo_core::BadgeTone::Info)
+        } else {
+            ("Terminé", nemo_core::BadgeTone::Success)
+        };
+        emit_progress_notice(
+            stderr_is_terminal,
+            class,
+            &safe_message,
+            label,
+            tone,
+        );
+        return;
+    }
+
     let display_message = match &event.kind {
-        nemo_core::ExecutionProgressKind::Activity => event.message.clone(),
-        nemo_core::ExecutionProgressKind::StepStarted => format!("Étape : {}", event.message),
-        nemo_core::ExecutionProgressKind::Informational => event.message.clone(),
-        nemo_core::ExecutionProgressKind::Warning => format!("Attention : {}", event.message),
-        nemo_core::ExecutionProgressKind::Error => format!("Échec : {}", event.message),
+        nemo_core::ExecutionProgressKind::Activity
+        | nemo_core::ExecutionProgressKind::StepStarted => safe_message,
+        nemo_core::ExecutionProgressKind::Informational => {
+            emit_progress_notice(
+                stderr_is_terminal,
+                class,
+                &safe_message,
+                "Information",
+                nemo_core::BadgeTone::Info,
+            );
+            return;
+        }
+        nemo_core::ExecutionProgressKind::Warning => {
+            emit_progress_notice(
+                stderr_is_terminal,
+                class,
+                &safe_message,
+                "Attention",
+                nemo_core::BadgeTone::Warning,
+            );
+            return;
+        }
+        nemo_core::ExecutionProgressKind::Error => {
+            emit_progress_notice(
+                stderr_is_terminal,
+                class,
+                &safe_message,
+                "Échec",
+                nemo_core::BadgeTone::Error,
+            );
+            return;
+        }
         nemo_core::ExecutionProgressKind::IntermediateResult { name } => {
-            format!("Résultat intermédiaire disponible : {name}")
+            emit_progress_notice(
+                stderr_is_terminal,
+                class,
+                &format!("Résultat disponible : {}", nemo_core::redact_secrets(name)),
+                "Résultat",
+                nemo_core::BadgeTone::Success,
+            );
+            return;
         }
         nemo_core::ExecutionProgressKind::InteractionRequested(request) => {
-            format!("Interaction requise : {}", nemo_core::redact_secrets(&request.prompt))
+            emit_progress_notice(
+                stderr_is_terminal,
+                class,
+                &format!("Action requise : {}", nemo_core::redact_secrets(&request.prompt)),
+                "Action",
+                nemo_core::BadgeTone::Info,
+            );
+            return;
         }
     };
+
     let message = match event.percent {
         Some(percent) => {
             let filled = ((percent as usize * 24) / 100).min(24);
             let bar = format!("{}{}", "━".repeat(filled), "─".repeat(24 - filled));
-            let eta = if percent > 0 {
-                let remaining_ms = elapsed_ms
-                    .saturating_mul(100u128.saturating_sub(percent as u128))
-                    / percent as u128;
-                let remaining_seconds = (remaining_ms / 1000) as u64;
-                format!(" · reste ~{:02}:{:02}", remaining_seconds / 60, remaining_seconds % 60)
-            } else {
-                String::new()
-            };
             let symbol = if stderr_is_terminal {
                 const SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
                 let symbol = SPINNER[*tick % SPINNER.len()];
@@ -534,12 +709,7 @@ pub(super) fn render_progress_event(
             } else {
                 "•"
             };
-            format!(
-                "{symbol} {}  {bar} [{percent:3}%] · {:02}:{:02}{eta}",
-                display_message,
-                seconds / 60,
-                seconds % 60
-            )
+            format!("{symbol} {display_message}  {bar} [{percent:3}%]")
         }
         None => {
             let symbol = if stderr_is_terminal {
@@ -550,10 +720,60 @@ pub(super) fn render_progress_event(
             } else {
                 "•"
             };
-            format!("{symbol} {} · {:02}:{:02}", display_message, seconds / 60, seconds % 60)
+            format!("{symbol} {display_message}")
         }
     };
-    let _render_result = super::output::render_transient_stderr(&message, stderr_is_terminal);
+    let label = match event.kind {
+        nemo_core::ExecutionProgressKind::StepStarted => "Étape",
+        _ => "En cours",
+    };
+    let _render_result = super::output::render_transient_progress_stderr(
+        &message,
+        label,
+        nemo_core::BadgeTone::Muted,
+        stderr_is_terminal,
+    );
+}
+
+fn emit_progress_notice(
+    stderr_is_terminal: bool,
+    class: super::output::PresentationEventClass,
+    message: &str,
+    label: &str,
+    tone: nemo_core::BadgeTone,
+) {
+    // Termine la ligne transitoire avant d'émettre un message persistant afin que les deux
+    // sorties ne se chevauchent pas dans le terminal.
+    if stderr_is_terminal {
+        let _ = super::output::finish_transient_stderr();
+    }
+    let _ = super::output::emit_notice_to_stderr(false, class, message, label, tone);
+}
+
+fn progress_badge(kind: &nemo_core::ExecutionProgressKind) -> nemo_core::PresentationBadge {
+    match kind {
+        nemo_core::ExecutionProgressKind::Activity => {
+            nemo_core::PresentationBadge::info("EN COURS")
+        }
+        nemo_core::ExecutionProgressKind::StepStarted => {
+            nemo_core::PresentationBadge::info("ÉTAPE")
+        }
+        nemo_core::ExecutionProgressKind::Informational => {
+            nemo_core::PresentationBadge::info("INFO")
+        }
+        nemo_core::ExecutionProgressKind::Warning => {
+            nemo_core::PresentationBadge::warning("ATTENTION")
+        }
+        nemo_core::ExecutionProgressKind::Error => {
+            nemo_core::PresentationBadge::error("ÉCHEC")
+        }
+        nemo_core::ExecutionProgressKind::IntermediateResult { .. } => {
+            nemo_core::PresentationBadge::success("RÉSULTAT")
+        }
+        nemo_core::ExecutionProgressKind::InteractionRequested(_) => {
+            nemo_core::PresentationBadge::info("ACTION")
+        }
+    }
 }
 
 pub(super) fn finish_progress_line(stderr_is_terminal: bool, json: bool) {

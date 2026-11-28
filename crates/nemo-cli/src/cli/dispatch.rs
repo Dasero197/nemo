@@ -35,6 +35,7 @@ pub(super) fn run() -> Result<ExitCode> {
             return Ok(ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2)));
         }
     };
+    super::output::initialize(super::output::RendererOptions { quiet: cli.quiet });
     nemo_config::initialize().context("chargement des valeurs par défaut de Nemo")?;
     let vault_path = resolve_vault_path(cli.vault.clone())?;
     super::logging::initialize(&cli, vault_path.as_deref())?;
@@ -42,7 +43,6 @@ pub(super) fn run() -> Result<ExitCode> {
     // Snapshot only the options used by domain dispatchers before moving `cli.command`.
     let dispatch_options = DispatchOptions {
         json: cli.json,
-        quiet: cli.quiet,
         no_interactive: cli.no_interactive,
         yes: cli.yes,
     };
@@ -74,9 +74,13 @@ pub(super) fn run() -> Result<ExitCode> {
                 destination: args.destination.clone(),
                 dry_run: args.dry_run,
             };
-            let report = run_with_cli_operation_events("backup.restore", cli.json, |_progress| {
-                NemoApp::restore_backup_use_case(&restore_input).map(|result| result.data)
-            })?;
+            let report = run_with_cli_operation_events(
+                "backup.restore",
+                cli.json,
+                |_progress| {
+                    NemoApp::restore_backup_use_case(&restore_input).map(|result| result.data)
+                },
+            )?;
             emit_restore_report(cli.json, &report)?;
         }
         Command::History(args) => {
@@ -192,7 +196,6 @@ pub(super) fn run() -> Result<ExitCode> {
 #[derive(Debug, Clone, Copy)]
 struct DispatchOptions {
     json: bool,
-    quiet: bool,
     no_interactive: bool,
     yes: bool,
 }

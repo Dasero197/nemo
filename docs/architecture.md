@@ -44,11 +44,14 @@ Les prompts et les commandes interactives utilisent la même façade de rendu av
 lecture d'entrée. Les caractères de contrôle du curseur utilisés pour remplacer une ligne
 de progression ne transportent aucun contenu métier.
 
-Les logs `tracing` sont un flux technique distinct : par défaut, INFO/DEBUG sont archivés
-dans les journaux rotatifs et seuls WARN/ERROR atteignent le terminal. `--info` ou `--debug`
-active explicitement les niveaux correspondants sur stderr en mode humain. En mode JSON,
-les logs techniques restent dans le fichier pour ne pas polluer stdout ni le canal NDJSON
-de progression.
+Les événements `tracing` constituent un flux exclusivement technique, écrit dans les
+fichiers journaux rotatifs : aucune couche `tracing` ne les imprime sur stdout ou stderr.
+Par défaut, WARN/ERROR sont enregistrés ; `--info` active INFO et `--debug` active DEBUG
+(les niveaux supérieurs restent inclus). Sans option CLI explicite, `RUST_LOG` permet un filtre technique avancé ; `--info` et `--debug` sont prioritaires.
+Ces options n'influencent jamais le renderer ni les messages visibles par l'utilisateur.
+`--quiet` est une politique du renderer, jamais une condition dans les commandes : il masque les événements explicitement classés comme progressions ou notifications routinières, mais conserve le contenu, les débuts/fins de tâche, les résultats, les demandes d'interaction, les avertissements et les erreurs. Les événements sont classés par leur nature de présentation, indépendamment de leur producteur ; un badge informatif sur un résultat ne transforme pas ce résultat en notification.
+Un message destiné aux deux canaux doit être émis séparément comme événement `tracing`
+et comme événement de présentation/progression ; aucun pont automatique ne mélange les flux.
 
 Les interfaces CLI utilisent `nemo-app` pour les opérations académiques, les lectures enrichies et les ressources audio. Le contexte actif est distinct des defaults configurés : `nemo context set` modifie uniquement le contexte courant, tandis que `nemo config defaults` modifie les préférences persistées. `nemo discover` est généré depuis les définitions Clap réelles du binaire et ne maintient pas une liste manuelle de commande.
 
@@ -278,13 +281,16 @@ progression réelle, sans inventer de pourcentage lorsqu'il n'est pas disponible
 
 ## Journalisation CLI
 
-Le binaire CLI installe deux couches `tracing` indépendantes. La couche fichier écrit
-les événements INFO par défaut dans `.nemo/logs/` du vault actif (ou dans le dossier
-de données utilisateur avant l'initialisation d'un vault). Les journaux sont quotidiens,
-découpés par segments de 10 Mio et conservés 14 jours. La couche terminale affiche
-WARN/ERROR par défaut ; `--info` active INFO et `--debug` active DEBUG. `RUST_LOG`
-reste disponible pour les filtres avancés. La progression NDJSON demeure sur `stderr`
-et les résultats `--json` sur `stdout`.
+Le binaire CLI installe une seule destination `tracing` : les fichiers rotatifs dans
+`.nemo/logs/` du vault actif (ou dans le dossier de données utilisateur avant l'initialisation
+d'un vault). Il n'existe aucune couche console pour les événements techniques. Les journaux
+sont quotidiens, découpés par segments de 10 Mio et conservés 14 jours. WARN/ERROR sont
+journalisés par défaut ; `--info` active INFO et `--debug` active DEBUG. En l'absence
+de ces options, `RUST_LOG` règle ce filtre de fichier. `--quiet` n'altère pas ce filtre : il agit uniquement sur
+les progressions et notifications routinières du renderer. Les messages applicatifs
+conservent leur présentation sémantique via `PresentationModel`/`PrettyRenderer` ou
+`JsonRenderer`. La progression NDJSON demeure sur `stderr` et les résultats `--json`
+sur `stdout`.
 
 ## Renderers communs pour les vues métier spécialisées
 
@@ -301,8 +307,8 @@ Toutes les autres sorties textuelles, y compris les erreurs Clap, les sorties d'
 externes capturées et les vues de progression, passent par `cli::output`. Les macros Rust
 natives d'écriture terminal sont interdites et vérifiées par `scripts/check-cli-renderer.sh`.
 Les seuls accès explicites à stdout/stderr sont confinés à l'implémentation du renderer,
-aux adaptateurs qui lui transmettent un handle, aux tests de capacité TTY et au canal
-`tracing` réservé aux journaux techniques explicitement demandés. Les macros `nemo_*`
+aux adaptateurs qui lui transmettent un handle et aux tests de capacité TTY. Les événements
+`tracing` sont dirigés vers les fichiers rotatifs, sans destination console. Les macros `nemo_*`
 sont de simples façades vers `cli::output` : elles ne possèdent aucun formatage métier.
 Les caractères de contrôle du curseur ne servent qu'au remplacement d'une ligne transitoire.
 Le crate `nemo-web` ne possède aucun affichage terminal : il remet les informations de
@@ -330,10 +336,12 @@ appelées via leur cas d'utilisation typé ; elles publient l'identifiant d'opé
 identifiant de run avant l'appel fournisseur. Les API historiques restent compatibles et
 utilisent un callback silencieux lorsqu'aucun adaptateur de progression n'est fourni.
 
-La journalisation fichier rotative reste indépendante des sorties métier : INFO est écrit dans
-le fichier par défaut, le terminal n'affiche que WARN/ERROR sauf activation explicite, et le
-mode JSON réserve `stdout` au résultat et `stderr` à la progression NDJSON. La corrélation
-ajoutée n'autorise donc aucun log technique à être écrit dans les payloads JSON métier.
+La journalisation fichier rotative reste indépendante des sorties métier : WARN/ERROR sont
+écrits par défaut, `--info`, `--debug` et `RUST_LOG` modifient uniquement le filtre du fichier.
+Aucun événement `tracing` n'est affiché dans le terminal. Les notifications utilisateur sont
+émises séparément et rendues par la façade centrale ; le mode JSON réserve `stdout` au résultat
+et `stderr` aux événements NDJSON de progression. Aucun log technique n'est injecté dans les
+payloads JSON métier.
 
 Depuis le 27 novembre 2026, les 120 entrées de cas d'utilisation publiques de `NemoApp`
 (y compris la variante avec progression) sont instrumentées par un span portant un nom

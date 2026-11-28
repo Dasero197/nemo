@@ -45,7 +45,7 @@ impl ExecutionProgressKind {
 /// Progression d'une opération locale ou d'un processus externe.
 ///
 /// `percent` reste absent lorsque l'outil ne fournit pas de mesure fiable ;
-/// Nemo affiche alors une activité et un temps écoulé, sans inventer un pourcentage.
+/// Nemo affiche alors une activité sans inventer un pourcentage ni une durée estimée.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionProgress {
     pub percent: Option<u8>,
