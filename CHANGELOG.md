@@ -1,5 +1,7 @@
 ## Unreleased — consolidation architecturale des crates (27–28 novembre 2026)
 
+- Corrige le bloc `PATH` généré par l’installateur Unix : les nouveaux fichiers de démarrage restent syntaxiquement valides, le marqueur d’installation n’est écrit qu’une fois et le mode existant est conservé. Le test CI exécute le bloc réellement défini dans le script et vérifie aussi l’inclusion des scripts PowerShell dans les archives de revue.
+- Permet d'autoriser explicitement HTTP par profil fournisseur via `nemo config providers add --allow-insecure-http`, pour les reverse proxies/réseaux locaux de confiance ; HTTPS reste obligatoire par défaut et la documentation signale que prompts, réponses et credentials circulent alors sans chiffrement.
 - Réorganise `nemo-cli` par responsabilités : définitions Clap par domaine, dispatchers spécialisés, configuration (defaults, providers, setup, chemins et thèmes PDF) et handlers. Les façades `commands.rs`, `configuration.rs` et `dispatch.rs` conservent les points d'accès internes nécessaires ; le renderer unique et la découverte depuis Clap restent inchangés.
 - Réorganise `nemo-llm` autour de contrats dédiés, de modèles Digest/provenance/suggestions, de schémas, de providers (modèles, profils, registres, credentials) et d'adaptateurs (payloads, HTTP, réponses et schémas). Les façades publiques provider et adapter sont conservées.
 - Sépare dans `nemo-app` les helpers transversaux du service et les responsabilités de sauvegarde (base SQLite, système de fichiers et manifeste), sans modifier volontairement les contrats métier.

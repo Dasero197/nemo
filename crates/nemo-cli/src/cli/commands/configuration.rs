@@ -72,6 +72,9 @@ pub(crate) enum ProviderConfigCommand {
         /// URL racine facultative ; utile pour les API compatibles OpenAI et les serveurs locaux.
         #[arg(long)]
         base_url: Option<String>,
+        /// Autorise HTTP non chiffré pour cet endpoint distant de confiance.
+        #[arg(long, visible_alias = "force-http")]
+        allow_insecure_http: bool,
         /// Nom de variable d'environnement contenant la clé API, jamais la clé elle-même.
         #[arg(long)]
         api_key_env: Option<String>,

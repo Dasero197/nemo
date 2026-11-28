@@ -225,6 +225,92 @@ fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> 
 }
 
 #[test]
+fn migration_runner_rejects_a_gapped_history_without_mutating_the_schema()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("gapped.sqlite3");
+    {
+        let connection = rusqlite::Connection::open(&path)?;
+        connection.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
+        )?;
+        connection.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (1, 'legacy')",
+            [],
+        )?;
+        connection.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (3, 'legacy')",
+            [],
+        )?;
+    }
+
+    let error = match SqliteStore::open(&path) {
+        Ok(_) => return Err("un historique de migrations incomplet a été accepté".into()),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("version 2 attendue"));
+
+    let connection = rusqlite::Connection::open(&path)?;
+    let academic_schema_exists: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'academic_years'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(academic_schema_exists, 0);
+    let versions: Vec<i64> = {
+        let mut statement = connection.prepare(
+            "SELECT version FROM schema_migrations ORDER BY version",
+        )?;
+        statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    assert_eq!(versions, vec![1, 3]);
+    Ok(())
+}
+
+#[test]
+fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("future.sqlite3");
+    {
+        let connection = rusqlite::Connection::open(&path)?;
+        connection.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
+        )?;
+        connection.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (11, 'future')",
+            [],
+        )?;
+    }
+
+    let error = match SqliteStore::open(&path) {
+        Ok(_) => return Err("une version de migration future a été acceptée".into()),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("ne prend en charge que jusqu'à 10"));
+
+    let connection = rusqlite::Connection::open(&path)?;
+    let academic_schema_exists: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'academic_years'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(academic_schema_exists, 0);
+    let versions: Vec<i64> = {
+        let mut statement = connection.prepare(
+            "SELECT version FROM schema_migrations ORDER BY version",
+        )?;
+        statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    assert_eq!(versions, vec![11]);
+    Ok(())
+}
+
+#[test]
 fn migration_v2_backfills_existing_material_titles() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("state.sqlite3");
@@ -337,6 +423,78 @@ fn lab_report_migration_preserves_existing_materials_and_session_links()
     assert_eq!(source_kind, "exercise");
     assert_eq!(original_name, "énoncé.txt");
     assert_eq!(linked_material, "legacy-material");
+    Ok(())
+}
+
+#[test]
+fn migration_v9_rolls_back_when_existing_materials_have_broken_foreign_keys()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("orphaned-material.sqlite3");
+    let connection = rusqlite::Connection::open(&path)?;
+    connection.pragma_update(None, "foreign_keys", "ON")?;
+    connection.execute_batch(
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
+    )?;
+
+    let legacy_migrations = [
+        include_str!("../../migrations/0001_foundation.sql"),
+        include_str!("../../migrations/0002_search_index.sql"),
+        include_str!("../../migrations/0003_search_document_titles.sql"),
+        include_str!("../../migrations/0004_processing_job_attempts.sql"),
+        include_str!("../../migrations/0005_topic_suggestion_review.sql"),
+        include_str!("../../migrations/0006_review_iterations.sql"),
+        include_str!("../../migrations/0007_question_version_integrity.sql"),
+        include_str!("../../migrations/0008_quiz_attempt_persistence.sql"),
+    ];
+    for (index, migration) in legacy_migrations.iter().enumerate() {
+        let version = i64::try_from(index + 1)?;
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(migration)?;
+        transaction.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, 'legacy')",
+            [version],
+        )?;
+        transaction.commit()?;
+    }
+
+    // Simulate a legacy database whose material row predates reliable FK
+    // enforcement. Migration 9 must detect it and leave the old schema intact.
+    connection.pragma_update(None, "foreign_keys", "OFF")?;
+    connection.execute(
+        "INSERT INTO materials(id, course_id, source_kind, media_kind, original_name, stored_path, sha256, size_bytes, metadata_json, created_at)
+         VALUES ('orphan-material', 'missing-course', 'personal_note', 'pdf', 'orphan.pdf', 'orphan.pdf', ?1, 1, '{}', 'legacy')",
+        ["a".repeat(64)],
+    )?;
+    connection.pragma_update(None, "foreign_keys", "ON")?;
+
+    let migration_result = super::migrations::migrate(&connection);
+    assert!(migration_result.is_err());
+
+    let foreign_keys_enabled: i64 =
+        connection.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
+    assert_eq!(foreign_keys_enabled, 1);
+    let latest_version: i64 = connection.query_row(
+        "SELECT MAX(version) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(latest_version, 8);
+    let replacement_table_exists: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'materials_replacement'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(replacement_table_exists, 0);
+    let original_material_count: i64 =
+        connection.query_row("SELECT COUNT(*) FROM materials", [], |row| row.get(0))?;
+    assert_eq!(original_material_count, 1);
+    let original_material_schema: String = connection.query_row(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'materials'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(!original_material_schema.contains("lab_report"));
     Ok(())
 }
 

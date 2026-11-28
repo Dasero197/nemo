@@ -79,6 +79,9 @@ pub(crate) struct QuestionGenerateArgs {
     /// Nombre maximal de questions candidates ; défaut global Nemo.
     #[arg(long)]
     pub(crate) max_questions: Option<usize>,
+    /// Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives.
+    #[arg(long = "no-fallback", visible_alias = "primary-only")]
+    pub(crate) no_fallback: bool,
 }
 
 #[derive(Debug, Args)]

@@ -120,6 +120,10 @@ pub struct ProviderProfile {
     /// URL racine ; `None` signifie que l'URL par défaut du type est utilisée.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    /// Autorise explicitement HTTP pour un endpoint non-loopback de confiance.
+    /// Désactivé par défaut : HTTP ne chiffre ni les requêtes ni les identifiants.
+    #[serde(default)]
+    pub allow_insecure_http: bool,
     /// Nom d'une variable d'environnement contenant le secret ; jamais le secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_env: Option<String>,
@@ -167,6 +171,7 @@ impl ProviderProfile {
             kind,
             model,
             base_url: None,
+            allow_insecure_http: false,
             credential_env: None,
             timeout_seconds: default_timeout_seconds(),
             legacy_max_output_tokens: None,
@@ -394,7 +399,7 @@ impl ProviderProfile {
                 ));
             }
         }
-        validate_base_url(self.effective_base_url())?;
+        validate_base_url(self.effective_base_url(), self.allow_insecure_http)?;
         Ok(())
     }
 }
@@ -421,7 +426,7 @@ fn valid_environment_name(value: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-fn validate_base_url(value: &str) -> Result<(), ProviderConfigError> {
+fn validate_base_url(value: &str, allow_insecure_http: bool) -> Result<(), ProviderConfigError> {
     if value.is_empty() || value.len() > 2_048 || value.chars().any(char::is_whitespace) {
         return Err(ProviderConfigError::Invalid("base_url vide ou invalide".to_owned()));
     }
@@ -490,11 +495,10 @@ fn validate_base_url(value: &str) -> Result<(), ProviderConfigError> {
         || normalized_host.ends_with(".localhost")
         || normalized_host == "127.0.0.1"
         || normalized_host == "::1";
-    if scheme == "http" && loopback {
+    if scheme == "http" && (loopback || allow_insecure_http) {
         return Ok(());
     }
     Err(ProviderConfigError::Invalid(
-        "les endpoints distants doivent utiliser HTTPS ; HTTP est réservé à localhost/loopback"
-            .to_owned(),
+        "les endpoints distants doivent utiliser HTTPS ; pour autoriser explicitement HTTP sur un endpoint de confiance, ajoute --allow-insecure-http (trafic non chiffré)".to_owned(),
     ))
 }

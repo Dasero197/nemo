@@ -99,54 +99,54 @@ pub(super) fn dispatch(
                     && !cli.no_interactive
                     && io::stdin().is_terminal()
                     && io::stdout().is_terminal()
-                    && report.candidates.iter().any(|candidate| candidate.recoverable)
                 {
-                    let mut prompt =
-                        PresentationModel::with_title("Importer une capture récupérable");
-                    prompt.add_paragraph(
-                        "Saisis l'identifiant exact ; Entrée seule conserve les artefacts.",
-                    );
-                    emit_presentation(false, &prompt)?;
-                    let selected = prompt_line("Identifiant de capture > ")?;
-                    if !selected.is_empty() {
-                        if let Some(session_reference) = args.session.as_deref() {
-                            let scoped = app
-                                .list_audio_capture_recoveries_use_case(
-                                    &ListAudioCaptureRecoveriesInput {
-                                        session_reference: Some(session_reference.to_owned()),
-                                    },
-                                )?
-                                .data;
-                            if !scoped.candidates.iter().any(|candidate| {
-                                candidate.capture_id == selected && candidate.recoverable
-                            }) {
-                                anyhow::bail!(
-                                    "la capture `{selected}` n'est pas récupérable dans la séance `{session_reference}`"
-                                );
-                            }
-                        }
-                        let selected_session = report
-                            .candidates
+                    let candidates = report
+                        .candidates
+                        .iter()
+                        .filter(|candidate| candidate.recoverable)
+                        .collect::<Vec<_>>();
+                    if !candidates.is_empty() {
+                        let mut choices = candidates
                             .iter()
-                            .find(|candidate| candidate.capture_id == selected)
-                            .map(|candidate| candidate.session_id.clone());
-                        let outcome = run_with_cli_operation_events(
-                            "audio.capture.recover",
-                            cli.json,
-                            |progress| {
-                                app.recover_audio_capture_use_case(
-                                    &RecoverAudioCaptureInput { capture_id: selected.to_owned() },
-                                    progress,
+                            .map(|candidate| {
+                                format!(
+                                    "{} · {} · {} · {}",
+                                    candidate.capture_id,
+                                    candidate.device_name,
+                                    format_duration_ms(candidate.duration_ms),
+                                    format_size_bytes(candidate.size_bytes),
                                 )
-                                .map(|result| result.data)
-                            },
+                            })
+                            .collect::<Vec<_>>();
+                        let skip_index = choices.len();
+                        choices.push("Ne rien importer maintenant".to_owned());
+                        let selected_index = prompt_function_key_choice(
+                            "Importer une capture récupérable",
+                            &choices,
                         )?;
-                        if let Some(session_reference) = selected_session.as_deref() {
+                        if selected_index != skip_index {
+                            let candidate = candidates
+                                .get(selected_index)
+                                .context("capture sélectionnée indisponible")?;
+                            let selected_session = candidate.session_id.clone();
+                            let outcome = run_with_cli_operation_events(
+                                "audio.capture.recover",
+                                cli.json,
+                                |progress| {
+                                    app.recover_audio_capture_use_case(
+                                        &RecoverAudioCaptureInput {
+                                            capture_id: candidate.capture_id.clone(),
+                                        },
+                                        progress,
+                                    )
+                                    .map(|result| result.data)
+                                },
+                            )?;
                             app.use_reference_use_case(&UseReferenceInput {
-                                reference: session_reference.to_owned(),
+                                reference: selected_session,
                             })?;
+                            emit_recovery_outcome(app, cli.json, &outcome)?;
                         }
-                        emit_recovery_outcome(app, cli.json, &outcome)?;
                     }
                 }
             }

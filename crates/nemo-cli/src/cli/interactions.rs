@@ -1,4 +1,110 @@
 use super::*;
+use std::io::Read;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminalKey {
+    Function(u8),
+    Enter,
+    Escape,
+    Interrupt,
+    Up,
+    Down,
+    Other(u8),
+    Timeout,
+}
+
+/// Lecteur temporaire de touches fonctionnelles.
+///
+/// Sous Unix, le terminal passe en mode non canonique avec écho désactivé et un délai de lecture
+/// court. Le mode exact précédent est restauré automatiquement à la destruction du lecteur.
+pub(crate) struct FunctionKeyReader {
+    #[cfg(unix)]
+    _terminal_mode: UnixTerminalMode,
+}
+
+#[cfg(unix)]
+struct UnixTerminalMode {
+    previous_state: String,
+}
+
+#[cfg(unix)]
+impl UnixTerminalMode {
+    fn try_enter() -> Result<Option<Self>> {
+        let state = match ProcessCommand::new("stty")
+            .arg("-g")
+            .stdin(Stdio::inherit())
+            .output()
+        {
+            Ok(output) if output.status.success() => output,
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error).context("lecture de l'état du terminal impossible"),
+        };
+        let previous_state = String::from_utf8_lossy(&state.stdout).trim().to_owned();
+        if previous_state.is_empty() {
+            return Ok(None);
+        }
+
+        let status = ProcessCommand::new("stty")
+            .args(["-icanon", "-echo", "-isig", "min", "0", "time", "1"])
+            .stdin(Stdio::inherit())
+            .status()
+            .context("configuration du terminal pour les touches fonctionnelles impossible")?;
+        if !status.success() {
+            restore_terminal_state(&previous_state);
+            bail!("impossible d'activer la lecture immédiate des touches du terminal");
+        }
+        Ok(Some(Self { previous_state }))
+    }
+}
+
+#[cfg(unix)]
+fn restore_terminal_state(previous_state: &str) {
+    let _restore = ProcessCommand::new("stty")
+        .arg(previous_state)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(unix)]
+impl Drop for UnixTerminalMode {
+    fn drop(&mut self) {
+        // La restauration est best-effort dans Drop ; toutes les sorties normales et les erreurs
+        // passent ici, sans remplacer l'erreur primaire par une erreur de nettoyage.
+        restore_terminal_state(&self.previous_state);
+    }
+}
+
+impl FunctionKeyReader {
+    /// Retourne `None` lorsque l'entrée/sortie n'est pas un terminal ou que `stty` est absent.
+    /// L'appelant peut alors conserver le parcours textuel compatible avec les pipes et Windows.
+    pub(crate) fn try_new() -> Result<Option<Self>> {
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        {
+            let Some(terminal_mode) = UnixTerminalMode::try_enter()? else {
+                return Ok(None);
+            };
+            Ok(Some(Self { _terminal_mode: terminal_mode }))
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(None)
+        }
+    }
+
+    /// Lit une seule touche. `Timeout` est émis périodiquement pour permettre aux opérations
+    /// longues d'actualiser leur compteur sans attendre une nouvelle entrée utilisateur.
+    pub(crate) fn read_key(&mut self) -> Result<TerminalKey> {
+        let stdin = io::stdin();
+        let mut input = stdin.lock();
+        read_terminal_key(&mut input).context("lecture d'une touche du terminal impossible")
+    }
+}
 
 pub(crate) fn prompt_line(prompt: &str) -> Result<String> {
     let stdin = io::stdin();
@@ -24,7 +130,157 @@ pub(crate) fn prompt_line_from<R: BufRead, W: Write>(
     Ok(answer.trim().to_owned())
 }
 
+/// Présente une sélection paginée et retourne immédiatement l'index de la touche F choisie.
+/// Jusqu'à 12 options sont directement liées à F1–F12. Au-delà, F1–F10 sélectionnent et
+/// F11/F12 naviguent entre les pages. Échap annule la sélection.
+pub(crate) fn prompt_function_key_choice(prompt: &str, options: &[String]) -> Result<usize> {
+    if options.is_empty() {
+        bail!("aucune option disponible pour cette sélection");
+    }
+    if let Some(mut reader) = FunctionKeyReader::try_new()? {
+        return prompt_function_key_choice_with_reader(prompt, options, &mut reader);
+    }
+    prompt_function_key_choice_from_line(prompt, options)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FunctionKeyChoiceAction {
+    Select(usize),
+    PreviousPage,
+    NextPage,
+    Cancel,
+    Interrupt,
+    Wait,
+}
+
+fn function_key_choice_action(
+    key: TerminalKey,
+    start: usize,
+    visible_options: usize,
+    page: usize,
+    page_count: usize,
+) -> FunctionKeyChoiceAction {
+    match key {
+        TerminalKey::Function(number)
+            if number > 0 && usize::from(number) <= visible_options =>
+        {
+            FunctionKeyChoiceAction::Select(start + usize::from(number - 1))
+        }
+        TerminalKey::Function(11) if page_count > 1 && page > 0 => {
+            FunctionKeyChoiceAction::PreviousPage
+        }
+        TerminalKey::Function(12) if page_count > 1 && page + 1 < page_count => {
+            FunctionKeyChoiceAction::NextPage
+        }
+        TerminalKey::Escape => FunctionKeyChoiceAction::Cancel,
+        TerminalKey::Interrupt => FunctionKeyChoiceAction::Interrupt,
+        TerminalKey::Timeout
+        | TerminalKey::Enter
+        | TerminalKey::Up
+        | TerminalKey::Down
+        | TerminalKey::Other(_)
+        | TerminalKey::Function(_) => FunctionKeyChoiceAction::Wait,
+    }
+}
+
+fn prompt_function_key_choice_with_reader(
+    prompt: &str,
+    options: &[String],
+    reader: &mut FunctionKeyReader,
+) -> Result<usize> {
+    let page_size = if options.len() <= 12 { 12 } else { 10 };
+    let mut page = 0_usize;
+    let page_count = options.len().div_ceil(page_size);
+
+    loop {
+        let start = page * page_size;
+        let end = (start + page_size).min(options.len());
+        let mut model = PresentationModel::with_title(prompt);
+        let mut table = PresentationTable::new(["Touche", "Action"]);
+        for (offset, label) in options[start..end].iter().enumerate() {
+            table.add_row([format!("F{}", offset + 1), label.clone()]);
+        }
+        if page_count > 1 {
+            table.add_row([
+                "F11".to_owned(),
+                if page > 0 { "Page précédente" } else { "Début de liste" }.to_owned(),
+            ]);
+            table.add_row([
+                "F12".to_owned(),
+                if page + 1 < page_count { "Page suivante" } else { "Fin de liste" }.to_owned(),
+            ]);
+        }
+        model.add_table(table);
+        model.add_paragraph(format!(
+            "Appuie directement sur F1–F{} pour choisir{} ; Échap pour annuler.",
+            end - start,
+            if page_count > 1 { " · F11/F12 pour naviguer" } else { "" },
+        ));
+        emit_presentation(false, &model)?;
+
+        // Un délai de lecture n'est pas un changement d'état de l'interface : on reste
+        // dans cette boucle sans réémettre le panneau. Seule une navigation change de page.
+        let next_page = loop {
+            let action = function_key_choice_action(
+                reader.read_key()?,
+                start,
+                end - start,
+                page,
+                page_count,
+            );
+            match action {
+                FunctionKeyChoiceAction::Select(index) => return Ok(index),
+                FunctionKeyChoiceAction::PreviousPage => break page - 1,
+                FunctionKeyChoiceAction::NextPage => break page + 1,
+                FunctionKeyChoiceAction::Cancel => bail!("sélection annulée"),
+                FunctionKeyChoiceAction::Interrupt => {
+                    bail!("sélection annulée par Ctrl+C");
+                }
+                FunctionKeyChoiceAction::Wait => {}
+            }
+        };
+        page = next_page;
+    }
+}
+
+fn prompt_function_key_choice_from_line(prompt: &str, options: &[String]) -> Result<usize> {
+    let mut model = PresentationModel::with_title(prompt);
+    let mut table = PresentationTable::new(["Touche", "Action"]);
+    for (index, label) in options.iter().enumerate() {
+        table.add_row([format!("F{} / {}", (index % 12) + 1, index + 1), label.clone()]);
+    }
+    model.add_table(table);
+    emit_presentation(false, &model)?;
+    loop {
+        let answer = prompt_line("Choix (F1–F12 ou numéro) > ")?;
+        let normalized = answer.trim();
+        let key_number = normalized
+            .strip_prefix('f')
+            .or_else(|| normalized.strip_prefix('F'))
+            .and_then(|value| value.parse::<usize>().ok());
+        let index = key_number
+            .filter(|number| (1..=12).contains(number))
+            .map(|number| number - 1)
+            .or_else(|| normalized.parse::<usize>().ok().and_then(|value| value.checked_sub(1)))
+            .filter(|index| *index < options.len())
+            .or_else(|| options.iter().position(|option| option.eq_ignore_ascii_case(normalized)));
+        if let Some(index) = index {
+            return Ok(index);
+        }
+        emit_presentation(
+            false,
+            &PresentationModel::with_title("Choix invalide")
+                .with_badge(PresentationBadge::warning("Valeur refusée")),
+        )?;
+    }
+}
+
 pub(crate) fn prompt_yes_no(prompt: &str) -> Result<bool> {
+    if let Some(mut reader) = FunctionKeyReader::try_new()? {
+        let choices = ["Oui".to_owned(), "Non".to_owned()];
+        return prompt_function_key_choice_with_reader(prompt, &choices, &mut reader)
+            .map(|index| index == 0);
+    }
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut input = stdin.lock();
@@ -47,5 +303,196 @@ pub(crate) fn prompt_yes_no_from<R: BufRead, W: Write>(
                 super::output::render_paragraph_to(output, "Répondez par oui ou non.", true, false)?
             }
         }
+    }
+}
+
+fn read_terminal_key<R: Read>(input: &mut R) -> io::Result<TerminalKey> {
+    let Some(first) = read_byte(input)? else {
+        return Ok(TerminalKey::Timeout);
+    };
+    match first {
+        b'\r' | b'\n' => Ok(TerminalKey::Enter),
+        0x1b => read_escape_key(input),
+        0x03 => Ok(TerminalKey::Interrupt),
+        byte => Ok(TerminalKey::Other(byte)),
+    }
+}
+
+fn read_escape_key<R: Read>(input: &mut R) -> io::Result<TerminalKey> {
+    let Some(prefix) = read_byte(input)? else {
+        return Ok(TerminalKey::Escape);
+    };
+    match prefix {
+        b'O' => {
+            let Some(code) = read_byte(input)? else {
+                return Ok(TerminalKey::Escape);
+            };
+            Ok(match code {
+                b'P' => TerminalKey::Function(1),
+                b'Q' => TerminalKey::Function(2),
+                b'R' => TerminalKey::Function(3),
+                b'S' => TerminalKey::Function(4),
+                _ => TerminalKey::Other(code),
+            })
+        }
+        b'[' => {
+            let Some(first) = read_byte(input)? else {
+                return Ok(TerminalKey::Escape);
+            };
+            if first == b'[' {
+                let Some(code) = read_byte(input)? else {
+                    return Ok(TerminalKey::Escape);
+                };
+                return Ok(match code {
+                    b'A' => TerminalKey::Function(1),
+                    b'B' => TerminalKey::Function(2),
+                    b'C' => TerminalKey::Function(3),
+                    b'D' => TerminalKey::Function(4),
+                    b'E' => TerminalKey::Function(5),
+                    _ => TerminalKey::Other(code),
+                });
+            }
+            let mut sequence = vec![first];
+            while sequence.len() < 12 {
+                if sequence.last().is_some_and(|byte| (0x40..=0x7e).contains(byte)) {
+                    break;
+                }
+                let Some(byte) = read_byte(input)? else {
+                    break;
+                };
+                sequence.push(byte);
+            }
+            Ok(decode_csi_sequence(&sequence))
+        }
+        _ => Ok(TerminalKey::Escape),
+    }
+}
+
+fn read_byte<R: Read>(input: &mut R) -> io::Result<Option<u8>> {
+    let mut byte = [0_u8; 1];
+    match input.read(&mut byte)? {
+        0 => Ok(None),
+        _ => Ok(Some(byte[0])),
+    }
+}
+
+fn decode_csi_sequence(sequence: &[u8]) -> TerminalKey {
+    if sequence.is_empty() {
+        return TerminalKey::Escape;
+    }
+    let Some(&final_byte) = sequence.last() else {
+        return TerminalKey::Escape;
+    };
+    match final_byte {
+        b'A' => return TerminalKey::Up,
+        b'B' => return TerminalKey::Down,
+        _ => {}
+    }
+    if final_byte != b'~' {
+        return TerminalKey::Other(final_byte);
+    }
+    // Le dernier octet est le terminateur CSI (`~`), il ne fait pas partie
+    // du premier paramètre numérique (11, 12, ..., 24).
+    let parameters = &sequence[..sequence.len() - 1];
+    let number = parameters
+        .split(|byte| *byte == b';')
+        .next()
+        .and_then(|digits| std::str::from_utf8(digits).ok())
+        .and_then(|digits| digits.parse::<u8>().ok());
+    match number {
+        Some(11) => TerminalKey::Function(1),
+        Some(12) => TerminalKey::Function(2),
+        Some(13) => TerminalKey::Function(3),
+        Some(14) => TerminalKey::Function(4),
+        Some(15) => TerminalKey::Function(5),
+        Some(17) => TerminalKey::Function(6),
+        Some(18) => TerminalKey::Function(7),
+        Some(19) => TerminalKey::Function(8),
+        Some(20) => TerminalKey::Function(9),
+        Some(21) => TerminalKey::Function(10),
+        Some(23) => TerminalKey::Function(11),
+        Some(24) => TerminalKey::Function(12),
+        _ => TerminalKey::Other(final_byte),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        FunctionKeyChoiceAction, TerminalKey, decode_csi_sequence, function_key_choice_action,
+        read_terminal_key,
+    };
+    use std::io::Cursor;
+
+    #[test]
+    fn decodes_all_xterm_function_key_sequences() {
+        let cases = [
+            (&b"11~"[..], 1),
+            (&b"12~"[..], 2),
+            (&b"13~"[..], 3),
+            (&b"14~"[..], 4),
+            (&b"15~"[..], 5),
+            (&b"17~"[..], 6),
+            (&b"18~"[..], 7),
+            (&b"19~"[..], 8),
+            (&b"20~"[..], 9),
+            (&b"21~"[..], 10),
+            (&b"23~"[..], 11),
+            (&b"24~"[..], 12),
+        ];
+        for (sequence, expected) in cases {
+            assert_eq!(decode_csi_sequence(sequence), TerminalKey::Function(expected));
+        }
+    }
+
+    #[test]
+    fn non_selection_keys_keep_waiting_on_the_current_page() {
+        for key in [
+            TerminalKey::Timeout,
+            TerminalKey::Enter,
+            TerminalKey::Up,
+            TerminalKey::Down,
+            TerminalKey::Other(b'x'),
+            TerminalKey::Function(10),
+        ] {
+            assert_eq!(
+                function_key_choice_action(key, 0, 7, 0, 1),
+                FunctionKeyChoiceAction::Wait,
+            );
+        }
+    }
+
+    #[test]
+    fn function_key_choice_selects_the_option_on_the_current_page() {
+        assert_eq!(
+            function_key_choice_action(TerminalKey::Function(2), 10, 3, 1, 2),
+            FunctionKeyChoiceAction::Select(11),
+        );
+    }
+
+    #[test]
+    fn function_key_choice_navigates_only_when_another_page_exists() {
+        assert_eq!(
+            function_key_choice_action(TerminalKey::Function(11), 10, 3, 1, 2),
+            FunctionKeyChoiceAction::PreviousPage,
+        );
+        assert_eq!(
+            function_key_choice_action(TerminalKey::Function(12), 0, 10, 0, 2),
+            FunctionKeyChoiceAction::NextPage,
+        );
+        assert_eq!(
+            function_key_choice_action(TerminalKey::Function(12), 10, 3, 1, 2),
+            FunctionKeyChoiceAction::Wait,
+        );
+    }
+
+    #[test]
+    fn reads_function_keys_enter_and_escape_without_line_input() -> std::io::Result<()> {
+        assert_eq!(read_terminal_key(&mut Cursor::new(b"\x1bOP"))?, TerminalKey::Function(1));
+        assert_eq!(read_terminal_key(&mut Cursor::new(b"\x1b[24~"))?, TerminalKey::Function(12));
+        assert_eq!(read_terminal_key(&mut Cursor::new(b"\r"))?, TerminalKey::Enter);
+        assert_eq!(read_terminal_key(&mut Cursor::new(b"\x1b"))?, TerminalKey::Escape);
+        assert_eq!(read_terminal_key(&mut Cursor::new(b"\x03"))?, TerminalKey::Interrupt);
+        Ok(())
     }
 }

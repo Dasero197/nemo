@@ -33,7 +33,7 @@ while IFS= read -r -d '' path; do
             ;;
         crates/*|scripts/*|schemas/*|templates/*|prompts/*|config/*|docs/*)
             case "$path" in
-                *.rs|*.sh|*.js|*.ts|*.tsx|*.jsx|*.html|*.css|*.scss|*.sql|*.py|\
+                *.rs|*.sh|*.ps1|*.psm1|*.psd1|*.js|*.ts|*.tsx|*.jsx|*.html|*.css|*.scss|*.sql|*.py|\
                 *.toml|*.json|*.yaml|*.yml|*.md|*.mdx|*.rst|*.adoc|*.txt|*.typ)
                     files+=("$path")
                     ;;

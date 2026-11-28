@@ -691,9 +691,17 @@ impl NemoApp {
         ) = match processing_result {
             Ok(result) => result,
             Err(error) => {
-                let _remove_raw = self.vault.remove_file(&raw_output_relative);
                 let _remove_transcript = self.vault.remove_file(&transcript_relative);
-                let failure_message = truncate_failure_message(&error.to_string());
+                let mut failure_message = truncate_failure_message(&error.to_string());
+                let raw_output_exists = self
+                    .vault
+                    .resolve_relative(&raw_output_relative)
+                    .is_ok_and(|path| path.is_file());
+                if raw_output_exists {
+                    failure_message.push_str(&format!(
+                        " ; JSON Whisper brut conservé pour diagnostic : {raw_output_path}"
+                    ));
+                }
                 self.fail_processing_job(&job_reference, "transcription_failed", &failure_message)?;
                 return Err(error);
             }

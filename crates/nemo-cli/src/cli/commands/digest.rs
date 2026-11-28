@@ -111,6 +111,9 @@ pub(crate) struct DigestResumeArgs {
     /// Autorise une tentative supplémentaire si le plafond du job est atteint (dans la limite absolue de Nemo).
     #[arg(long)]
     pub(crate) force: bool,
+    /// Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives.
+    #[arg(long = "no-fallback", visible_alias = "primary-only")]
+    pub(crate) no_fallback: bool,
 }
 
 #[derive(Debug, Args)]
@@ -147,6 +150,9 @@ pub(crate) struct DigestRunArgs {
     /// Référence complète ou courte du paquet préparé ; défaut : dernier paquet préparé.
     #[arg(long = "packet")]
     pub(crate) packet_reference: Option<String>,
+    /// Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives.
+    #[arg(long = "no-fallback", visible_alias = "primary-only")]
+    pub(crate) no_fallback: bool,
 }
 
 #[derive(Debug, Args)]

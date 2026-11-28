@@ -58,11 +58,33 @@ pub(crate) fn run_quiz_flow(
         let started = Instant::now();
         let raw_answer = match scripted {
             Some(value) => value.clone(),
-            None => prompt_line(if planned.payload.question_type == QuestionType::MultiSelect {
-                "Réponse (plusieurs clés séparées par des virgules, vide pour passer) > "
-            } else {
-                "Réponse (clé, vide pour passer) > "
-            })?,
+            None if planned.payload.question_type == QuestionType::MultiSelect => {
+                prompt_line("Réponse multiple (clés séparées par des virgules, vide pour passer) > ")?
+            }
+            None => {
+                let mut choices = planned
+                    .payload
+                    .options
+                    .iter()
+                    .map(|option| format!("{} — {}", option.key, option.text))
+                    .collect::<Vec<_>>();
+                let pass_index = choices.len();
+                choices.push("Passer cette question".to_owned());
+                let selected = prompt_function_key_choice(
+                    &format!("Question {} — sélectionne une réponse", index + 1),
+                    &choices,
+                )?;
+                if selected == pass_index {
+                    "-".to_owned()
+                } else {
+                    planned
+                        .payload
+                        .options
+                        .get(selected)
+                        .map(|option| option.key.clone())
+                        .context("réponse sélectionnée indisponible")?
+                }
+            }
         };
         let selected_option_ids = parse_quiz_answer(&raw_answer);
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

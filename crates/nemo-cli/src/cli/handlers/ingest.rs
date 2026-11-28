@@ -94,8 +94,7 @@ pub(crate) fn run_ingest_add(
 }
 
 pub(crate) fn prompt_ingest_source() -> Result<String> {
-    let mut model = PresentationModel::with_title("Provenance de la ressource");
-    model.add_list(PresentationList::bullet([
+    const SOURCES: [&str; 7] = [
         "professor_lecture",
         "professor_material",
         "exercise",
@@ -103,18 +102,11 @@ pub(crate) fn prompt_ingest_source() -> Result<String> {
         "personal_note",
         "external_reference",
         "other",
-    ]));
-    emit_presentation(false, &model)?;
-    loop {
-        let source = prompt_line("Source > ")?;
-        match validate_ingest_source(&source) {
-            Ok(source) => return Ok(source),
-            Err(error) => {
-                let mut model = PresentationModel::with_title("Provenance invalide")
-                    .with_badge(PresentationBadge::warning("Valeur refusée"));
-                model.add_paragraph(format!("{error}"));
-                emit_presentation(false, &model)?;
-            }
-        }
-    }
+    ];
+    let options = SOURCES.iter().map(|source| (*source).to_owned()).collect::<Vec<_>>();
+    let selected = prompt_function_key_choice("Provenance de la ressource", &options)?;
+    SOURCES
+        .get(selected)
+        .map(|source| (*source).to_owned())
+        .context("provenance sélectionnée indisponible")
 }

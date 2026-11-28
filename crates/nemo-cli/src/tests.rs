@@ -250,6 +250,33 @@ fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
 }
 
 #[test]
+fn provider_http_opt_in_is_persisted_in_the_profile_registry()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let providers_path = directory.path().join("providers.toml");
+    let mut profile = ProviderProfile::new(
+        "reverse-proxy".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "test-model".to_owned(),
+    );
+    profile.base_url = Some("http://gateway.home.arpa/v1".to_owned());
+    profile.allow_insecure_http = true;
+    let registry = ProviderRegistry {
+        schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
+        default_provider: Some(profile.id.clone()),
+        providers: vec![profile],
+    };
+
+    super::save_provider_registry(&providers_path, &registry)?;
+    let persisted = std::fs::read_to_string(&providers_path)?;
+    assert!(persisted.contains("allow_insecure_http = true"));
+    let loaded = super::load_provider_registry(&providers_path)?;
+    assert!(loaded.providers[0].allow_insecure_http);
+    assert!(loaded.providers[0].validate().is_ok());
+    Ok(())
+}
+
+#[test]
 fn logging_verbosity_flags_are_explicit_and_mutually_exclusive()
 -> Result<(), Box<dyn std::error::Error>> {
     let info = Cli::try_parse_from(["nemo", "--info", "discover"])?;
@@ -1173,6 +1200,32 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
         }
     ));
 
+    let http_add = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "add",
+        "omniroute-best",
+        "--kind",
+        "openai-compatible",
+        "--model",
+        "best-model",
+        "--base-url",
+        "http://omniroute.home.arpa/v1",
+        "--force-http",
+    ])?;
+    assert!(matches!(
+        http_add.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Add {
+                    allow_insecure_http: true,
+                    ..
+                }
+            }
+        }
+    ));
+
     let fallbacks = Cli::try_parse_from([
         "nemo",
         "config",
@@ -1769,6 +1822,7 @@ fn digest_run_parses_provider_and_packet_selection() -> Result<(), Box<dyn std::
         "concise",
         "--packet",
         "packet-ref",
+        "--no-fallback",
     ])?;
     let super::Command::Digest { command: super::DigestCommand::Run(args) } = parsed.command else {
         return Err("commande digest run attendue".into());
@@ -1778,6 +1832,7 @@ fn digest_run_parses_provider_and_packet_selection() -> Result<(), Box<dyn std::
     assert_eq!(args.model.as_deref(), Some("claude-latest"));
     assert_eq!(args.detail_level.as_deref(), Some("concise"));
     assert_eq!(args.packet_reference.as_deref(), Some("packet-ref"));
+    assert!(args.no_fallback);
     let mut defaults = nemo_llm::DefaultsRegistry::default();
     defaults.set("digest.detail_level", "concise")?;
     assert_eq!(
@@ -1804,11 +1859,17 @@ fn digest_runs_list_and_resume_parse() -> Result<(), Box<dyn std::error::Error>>
     ));
     let resume = Cli::try_parse_from(["nemo", "digest", "resume", "01a1b163fd385b86"])?;
     assert!(matches!(resume.command, super::Command::Digest {
-            command: super::DigestCommand::Resume(super::DigestResumeArgs { run_reference, force: false })
+            command: super::DigestCommand::Resume(super::DigestResumeArgs { run_reference, force: false, no_fallback: false })
         } if run_reference == "01a1b163fd385b86"));
     let forced = Cli::try_parse_from(["nemo", "digest", "resume", "01a1b163fd385b86", "--force"])?;
     assert!(matches!(forced.command, super::Command::Digest {
-            command: super::DigestCommand::Resume(super::DigestResumeArgs { run_reference, force: true })
+            command: super::DigestCommand::Resume(super::DigestResumeArgs { run_reference, force: true, no_fallback: false })
+        } if run_reference == "01a1b163fd385b86"));
+    let primary_only = Cli::try_parse_from([
+        "nemo", "digest", "resume", "01a1b163fd385b86", "--primary-only",
+    ])?;
+    assert!(matches!(primary_only.command, super::Command::Digest {
+            command: super::DigestCommand::Resume(super::DigestResumeArgs { run_reference, no_fallback: true, .. })
         } if run_reference == "01a1b163fd385b86"));
     Ok(())
 }
@@ -2315,6 +2376,7 @@ fn question_commands_parse_crud_and_version_workflow() -> Result<(), Box<dyn std
         "topic-ref",
         "--max-questions",
         "12",
+        "--no-fallback",
     ])?;
     assert!(matches!(
         generate.command,
@@ -2323,6 +2385,7 @@ fn question_commands_parse_crud_and_version_workflow() -> Result<(), Box<dyn std
                 run,
                 topics,
                 max_questions,
+                no_fallback: true,
                 ..
             })
         } if run == "run-ref" && topics == ["topic-ref"] && max_questions == Some(12)

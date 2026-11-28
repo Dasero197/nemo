@@ -385,6 +385,34 @@ fn rejects_remote_plain_http_but_allows_local_runtimes() {
 }
 
 #[test]
+fn remote_http_requires_explicit_opt_in_and_persists_compatibly()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut remote = profile("reverse-proxy", ProviderKind::OpenAiCompatible);
+    remote.base_url = Some("http://omniroute.home.arpa/v1".to_owned());
+    let error = remote.validate().expect_err("HTTP distant doit être refusé par défaut");
+    assert!(error.to_string().contains("--allow-insecure-http"));
+
+    remote.allow_insecure_http = true;
+    remote.validate()?;
+
+    let serialized = serde_json::to_string(&remote)?;
+    assert!(serialized.contains("\"allow_insecure_http\":true"));
+    let restored: ProviderProfile = serde_json::from_str(&serialized)?;
+    assert!(restored.allow_insecure_http);
+    assert!(restored.validate().is_ok());
+
+    let legacy: ProviderProfile = serde_json::from_str(
+        r#"{"id":"legacy","kind":"openai-compatible","model":"legacy-model"}"#,
+    )?;
+    assert!(!legacy.allow_insecure_http);
+
+    let mut invalid_scheme = remote;
+    invalid_scheme.base_url = Some("ftp://omniroute.home.arpa/v1".to_owned());
+    assert!(invalid_scheme.validate().is_err());
+    Ok(())
+}
+
+#[test]
 fn provider_profile_default_ratios_load_without_recursive_deserialization() {
     let profile = ProviderProfile::new(
         "default-ratios".to_owned(),

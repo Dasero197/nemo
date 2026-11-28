@@ -137,6 +137,38 @@ impl ProcessingJobRepository for SqliteStore {
         )
     }
 
+    fn list_processing_jobs_for_target(
+        &self,
+        target: ProcessingTarget,
+        job_type: ProcessingJobType,
+        limit: usize,
+    ) -> CoreResult<Vec<ProcessingJob>> {
+        if !(1..=100).contains(&limit) {
+            return Err(CoreError::Conflict(
+                "la limite des jobs ciblés doit être comprise entre 1 et 100".to_owned(),
+            ));
+        }
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let mut statement = connection
+            .prepare(
+                "SELECT id,target_type,target_id,job_type,state,progress,stage,
+                        attempt_count,max_attempts,started_at,finished_at,
+                        error_code,error_message,created_at,updated_at
+                 FROM processing_jobs
+                 WHERE target_type=?1 AND target_id=?2 AND job_type=?3
+                 ORDER BY created_at DESC,id DESC LIMIT ?4",
+            )
+            .map_err(map_sql_error)?;
+        collect_rows(
+            statement
+                .query_map(
+                    params![target.target_type(), target.target_id(), job_type.as_str(), limit as i64],
+                    row_to_processing_job,
+                )
+                .map_err(map_sql_error)?,
+        )
+    }
+
     fn list_processing_runs(&self, job_id: JobId) -> CoreResult<Vec<ProcessingRun>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let mut statement = connection

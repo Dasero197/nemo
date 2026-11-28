@@ -190,13 +190,18 @@ impl NemoApp {
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ApplicationResult<PdfExtractionOutcome>, AppError> {
         progress(ExecutionProgress::activity("Validation de la ressource PDF"));
-        let outcome = self.extract_pdf_with_progress(
+        let outcome = self.extract_pdf_with_page_progress(
             &input.material_reference,
             input.ocr,
             &input.ocr_languages,
             progress,
-            |source_path, options| {
-                nemo_docs::PdfExtractor::extract(source_path, options).map_err(AppError::from)
+            |source_path, options, on_page_progress| {
+                nemo_docs::PdfExtractor::extract_with_progress(
+                    source_path,
+                    options,
+                    on_page_progress,
+                )
+                .map_err(AppError::from)
             },
         )?;
         progress(ExecutionProgress::activity("Extraction PDF terminée et artefact enregistré"));
@@ -233,6 +238,30 @@ impl NemoApp {
         F: FnOnce(
             &Path,
             nemo_docs::ExtractionOptions<'_>,
+        ) -> Result<nemo_docs::ExtractionOutput, AppError>,
+    {
+        self.extract_pdf_with_page_progress(
+            reference,
+            ocr,
+            ocr_languages,
+            progress,
+            |source_path, options, _on_page_progress| extractor(source_path, options),
+        )
+    }
+
+    fn extract_pdf_with_page_progress<F>(
+        &self,
+        reference: &str,
+        ocr: bool,
+        ocr_languages: &str,
+        progress: &mut ProgressCallback<'_>,
+        extractor: F,
+    ) -> Result<PdfExtractionOutcome, AppError>
+    where
+        F: FnOnce(
+            &Path,
+            nemo_docs::ExtractionOptions<'_>,
+            &mut dyn FnMut(usize, usize),
         ) -> Result<nemo_docs::ExtractionOutput, AppError>,
     {
         let material = self.resolve_material(reference)?;
@@ -289,7 +318,39 @@ impl NemoApp {
                 self.update_processing_progress(&job_reference, ProcessingStage::Extract, 0.10)?;
 
                 progress(ExecutionProgress::activity("Extraction PDF native/OCR en cours"));
-                let mut extraction = extractor(&source_path, options)?;
+                let mut progress_error = None;
+                let mut extraction = {
+                    let mut report_page_progress =
+                        |completed_pages: usize, total_pages: usize| {
+                            let completed = completed_pages.min(total_pages.max(1));
+                            let percent = 10_usize
+                                .saturating_add(
+                                    completed.saturating_mul(75) / total_pages.max(1),
+                                )
+                                .min(85);
+                            let percent = u8::try_from(percent).unwrap_or(85);
+                            if let Err(error) = self.update_processing_progress(
+                                &job_reference,
+                                ProcessingStage::Extract,
+                                f64::from(percent) / 100.0,
+                            ) {
+                                if progress_error.is_none() {
+                                    progress_error = Some(error.to_string());
+                                }
+                            }
+                            progress(ExecutionProgress::percentage(
+                                percent,
+                                format!("Extraction PDF · page {completed_pages}/{total_pages}"),
+                            ));
+                        };
+                    extractor(&source_path, options, &mut report_page_progress)?
+                };
+                if let Some(error) = progress_error {
+                    progress(ExecutionProgress::activity(format!(
+                        "Attention : progression PDF non enregistrée en base ({}) ; le traitement continue",
+                        truncate_failure_message(&error),
+                    )));
+                }
                 if extraction.pages.is_empty() {
                     return Err(CoreError::Conflict(
                         "l'extracteur PDF n'a renvoyé aucune page".to_owned(),

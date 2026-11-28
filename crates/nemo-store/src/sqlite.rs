@@ -15,7 +15,7 @@ use nemo_core::{
 };
 use nemo_domain::{
     AcademicYear, Course, CourseId, CourseStatus, JobId, JobState, Material, MaterialId,
-    ProcessingFailure, ProcessingJob, ProcessingRun, ProcessingRunState, ProcessingStage,
+    ProcessingFailure, ProcessingJob, ProcessingJobType, ProcessingRun, ProcessingRunState, ProcessingStage,
     ProcessingTarget, QuestionId, QuestionPayload, QuestionState, QuestionVersion,
     QuestionVersionId, QuestionVersionReviewAction, QuestionVersionReviewActionKind,
     QuestionVersionState, QuizPlanId, QuizQuestion, QuizSessionId, ReviewIteration,

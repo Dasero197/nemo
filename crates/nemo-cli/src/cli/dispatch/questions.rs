@@ -36,16 +36,20 @@ pub(super) fn dispatch(
                         })?;
                     let mut profile = stored_profile.clone();
                     apply_digest_profile_defaults(&mut profile, args.model.as_deref(), &defaults)?;
-                    if !stored_profile.fallback_profiles.is_empty()
+                    if !args.no_fallback
+                        && !stored_profile.fallback_profiles.is_empty()
                         && profile.model != stored_profile.model
                     {
                         bail!(
                             "le modèle a été remplacé pour cette génération, mais la chaîne fallback est liée aux limites de contexte du modèle enregistré ; modifie le profil avec `nemo config providers add` avant d'utiliser un autre modèle"
                         );
                     }
-                    let route_profiles = registry
-                        .fallback_chain(&profile.id)
-                        .context("impossible de résoudre la chaîne fallback pour les questions")?;
+                    let route_profiles = resolve_provider_route_profiles(
+                        &registry,
+                        &profile,
+                        args.no_fallback,
+                        "impossible de résoudre la chaîne fallback pour les questions",
+                    )?;
                     let provider_owner: Box<dyn LlmProvider> = if route_profiles.len() == 1 {
                         Box::new(ProviderAdapter::from_profile(
                             profile.clone(),

@@ -154,17 +154,21 @@ impl WhisperCliEngine {
                 format!("la sortie JSON dépasse la limite de {MAX_JSON_BYTES} octets"),
             ));
         }
-        match parse_whisper_json(&bytes) {
-            Ok(output) => {
+        match parse_whisper_json_with_diagnostics(&bytes) {
+            Ok((output, repaired_unicode)) => {
                 if let Some(callback) = progress.as_mut() {
+                    if repaired_unicode {
+                        callback(ExecutionProgress::warning(
+                            "La sortie Whisper contenait un substitut Unicode isolé ou une séquence UTF-8 invalide ; le caractère concerné a été remplacé par U+FFFD. Le JSON brut original est conservé.",
+                        ));
+                    }
                     callback(ExecutionProgress::activity("Transcription Whisper validée"));
                 }
                 Ok(output)
             }
-            Err(error) => {
-                let _remove_invalid_result = fs::remove_file(output_json);
-                Err(error)
-            }
+            // Conserver la sortie brute : elle permet d'inspecter une sortie upstream
+            // malformée et de corriger le parseur sans devoir relancer une transcription longue.
+            Err(error) => Err(error),
         }
     }
 }
@@ -276,8 +280,105 @@ fn validate_output_path(output_json: &Path) -> CoreResult<()> {
 }
 
 /// Parse le JSON officiel `--output-json` ; les offsets numériques upstream sont déjà en millisecondes.
+#[cfg(test)]
 fn parse_whisper_json(bytes: &[u8]) -> CoreResult<TranscriptionOutput> {
-    let document: Value = serde_json::from_slice(bytes).map_err(|error| {
+    parse_whisper_json_with_diagnostics(bytes).map(|(output, _)| output)
+}
+
+/// Répare uniquement les séquences Unicode qui ne peuvent pas représenter un scalaire valide.
+/// Les paires UTF-16 valides et les échappements JSON sans rapport sont copiés à l'identique.
+fn sanitize_whisper_json(bytes: &[u8]) -> (Vec<u8>, bool) {
+    let mut repaired = std::str::from_utf8(bytes).is_err();
+    let decoded = String::from_utf8_lossy(bytes);
+    let input = decoded.as_bytes();
+    let mut output = Vec::with_capacity(input.len());
+    let mut index = 0_usize;
+    let mut inside_string = false;
+
+    while index < input.len() {
+        let byte = input[index];
+        if !inside_string {
+            output.push(byte);
+            if byte == b'"' {
+                inside_string = true;
+            }
+            index += 1;
+            continue;
+        }
+
+        match byte {
+            b'"' => {
+                inside_string = false;
+                output.push(byte);
+                index += 1;
+            }
+            b'\\' if input.get(index + 1) == Some(&b'u') => {
+                let Some(code_unit) = parse_json_hex_unit(input, index + 2) else {
+                    // Laisser serde_json produire l'erreur précise pour un échappement invalide.
+                    output.push(byte);
+                    index += 1;
+                    continue;
+                };
+                if (0xD800..=0xDBFF).contains(&code_unit) {
+                    let low_start = index.saturating_add(6);
+                    let low_unit = if input.get(low_start) == Some(&b'\\')
+                        && input.get(low_start + 1) == Some(&b'u')
+                    {
+                        parse_json_hex_unit(input, low_start + 2)
+                    } else {
+                        None
+                    };
+                    if low_unit.is_some_and(|unit| (0xDC00..=0xDFFF).contains(&unit)) {
+                        output.extend_from_slice(&input[index..index + 12]);
+                        index += 12;
+                    } else {
+                        output.extend_from_slice(b"\\uFFFD");
+                        index += 6;
+                        repaired = true;
+                    }
+                } else if (0xDC00..=0xDFFF).contains(&code_unit) {
+                    output.extend_from_slice(b"\\uFFFD");
+                    index += 6;
+                    repaired = true;
+                } else {
+                    output.extend_from_slice(&input[index..index + 6]);
+                    index += 6;
+                }
+            }
+            b'\\' if index + 1 < input.len() => {
+                output.extend_from_slice(&input[index..index + 2]);
+                index += 2;
+            }
+            _ => {
+                output.push(byte);
+                index += 1;
+            }
+        }
+    }
+
+    (output, repaired)
+}
+
+fn parse_json_hex_unit(input: &[u8], start: usize) -> Option<u16> {
+    let digits = input.get(start..start.checked_add(4)?)?;
+    let mut value = 0_u16;
+    for digit in digits {
+        let nibble = match *digit {
+            b'0'..=b'9' => *digit - b'0',
+            b'a'..=b'f' => *digit - b'a' + 10,
+            b'A'..=b'F' => *digit - b'A' + 10,
+            _ => return None,
+        };
+        value = value.checked_mul(16)?.checked_add(u16::from(nibble))?;
+    }
+    Some(value)
+}
+
+fn parse_whisper_json_with_diagnostics(
+    bytes: &[u8],
+) -> CoreResult<(TranscriptionOutput, bool)> {
+    let (sanitized_bytes, repaired_unicode) = sanitize_whisper_json(bytes);
+    let document: Value = serde_json::from_slice(&sanitized_bytes).map_err(|error| {
         external_error("parse_output", format!("JSON Whisper invalide : {error}"))
     })?;
     let language = document
@@ -337,7 +438,7 @@ fn parse_whisper_json(bytes: &[u8]) -> CoreResult<TranscriptionOutput> {
     output.validate().map_err(|error| {
         external_error("validate_output", format!("résultat ASR incohérent : {error}"))
     })?;
-    Ok(output)
+    Ok((output, repaired_unicode))
 }
 
 fn parse_non_negative_integer(value: Option<&Value>) -> Option<u64> {
@@ -642,6 +743,35 @@ mod tests {
     fn accepts_a_valid_empty_transcription_for_silence() -> Result<(), Box<dyn std::error::Error>> {
         let output = parse_whisper_json(br#"{"result":{"language":"fr"},"transcription":[]}"#)?;
         assert!(output.segments.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn repairs_isolated_unicode_surrogates_in_whisper_text() -> Result<(), Box<dyn std::error::Error>> {
+        let malformed = r#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"Début \uD800 fin \uDC00"}]}"#.as_bytes();
+        let (output, repaired) = super::parse_whisper_json_with_diagnostics(malformed)?;
+        assert!(repaired);
+        assert_eq!(output.segments[0].text, "Début � fin �");
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_valid_unicode_surrogate_pairs() -> Result<(), Box<dyn std::error::Error>> {
+        let valid = r#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"visage \uD83D\uDE00"}]}"#.as_bytes();
+        let (output, repaired) = super::parse_whisper_json_with_diagnostics(valid)?;
+        assert!(!repaired);
+        assert_eq!(output.segments[0].text, "visage 😀");
+        Ok(())
+    }
+
+    #[test]
+    fn replaces_invalid_utf8_inside_whisper_text() -> Result<(), Box<dyn std::error::Error>> {
+        let mut malformed = br#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"mot "# .to_vec();
+        malformed.push(0xFF);
+        malformed.extend_from_slice(br#" fin"}]}"#);
+        let (output, repaired) = super::parse_whisper_json_with_diagnostics(&malformed)?;
+        assert!(repaired);
+        assert_eq!(output.segments[0].text, "mot � fin");
         Ok(())
     }
 

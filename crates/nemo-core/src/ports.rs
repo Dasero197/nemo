@@ -1,7 +1,7 @@
 use crate::CoreResult;
 use nemo_domain::{
     AcademicYear, Course, CourseId, JobId, JobState, Material, MaterialId, ProcessingJob,
-    ProcessingRun, QuestionId, QuestionPayload, QuestionState, QuestionVersion, QuestionVersionId,
+    ProcessingRun, ProcessingJobType, ProcessingTarget, QuestionId, QuestionPayload, QuestionState, QuestionVersion, QuestionVersionId,
     QuestionVersionReviewAction, QuestionVersionState, QuizPlanId, QuizQuestion, QuizSessionId,
     ReviewIteration, ReviewIterationId, Session, SessionId, Topic, TopicId, TopicRelation,
     TopicSuggestion, TopicSuggestionId, TopicSuggestionReviewAction, TopicSuggestionState, YearId,
@@ -321,6 +321,20 @@ pub trait ProcessingJobRepository: Send + Sync {
         state: Option<JobState>,
         limit: usize,
     ) -> CoreResult<Vec<ProcessingJob>>;
+
+    /// Liste les jobs d'une cible et d'une famille, du plus récent au plus ancien.
+    fn list_processing_jobs_for_target(
+        &self,
+        target: ProcessingTarget,
+        job_type: ProcessingJobType,
+        limit: usize,
+    ) -> CoreResult<Vec<ProcessingJob>> {
+        Ok(self
+            .list_processing_jobs(None, limit)?
+            .into_iter()
+            .filter(|job| job.target == target && job.job_type == job_type)
+            .collect())
+    }
 
     /// Retourne les runs d'un job dans l'ordre des tentatives.
     fn list_processing_runs(&self, job_id: JobId) -> CoreResult<Vec<ProcessingRun>>;

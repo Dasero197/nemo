@@ -3243,6 +3243,8 @@ Options:
           Identifiant exact du modèle sur le fournisseur choisi
       --base-url <BASE_URL>
           URL racine facultative ; utile pour les API compatibles OpenAI et les serveurs locaux
+      --allow-insecure-http
+          Autorise HTTP non chiffré pour cet endpoint distant de confiance [alias: --force-http]
       --quiet
           Réduit les messages non essentiels
       --api-key-env <API_KEY_ENV>

@@ -936,6 +936,83 @@ fn digest_prepare_includes_text_and_records_explicit_exclusions()
 }
 
 #[test]
+fn digest_prepare_reuses_persisted_ocr_extraction_when_pdf_has_no_native_text()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("PDF OCR vers Digest", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let source = directory.path().join("support-sans-texte-natif.pdf");
+    std::fs::write(&source, b"%PDF-1.7\nOCR-only fixture; source remains immutable\n")?;
+    let imported = app.ingest_add(
+        &source,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+
+    let recognized_text =
+        "La fragmentation horizontale répartit les lignes d'une relation entre plusieurs sites.";
+    let extraction = app.extract_pdf_with(
+        &imported.material.id.short_ref(),
+        true,
+        "fra+eng",
+        |input, options| {
+            assert!(input.is_file());
+            assert!(options.ocr);
+            assert_eq!(options.ocr_languages, "fra+eng");
+            Ok(nemo_docs::ExtractionOutput {
+                source_path: input.display().to_string(),
+                pages: vec![nemo_docs::ExtractedPage {
+                    page_number: 1,
+                    text: recognized_text.to_owned(),
+                    extraction_method: nemo_docs::ExtractionMethod::Ocr,
+                    blocks: vec![nemo_docs::ExtractedBlock {
+                        block_index: 1,
+                        origin: nemo_docs::ExtractionOrigin::Ocr,
+                        image_index: None,
+                        text: recognized_text.to_owned(),
+                        possible_overlap_with_native: false,
+                    }],
+                    ocr_attempted: true,
+                    duplicate_blocks_suppressed: 0,
+                }],
+                native_pages: 0,
+                ocr_pages: 1,
+                mixed_pages: 0,
+                ocr_attempted_pages: 1,
+                embedded_images_detected: 0,
+                empty_pages: 0,
+            })
+        },
+    )?;
+    assert_eq!(extraction.extraction.native_pages, 0);
+    assert_eq!(extraction.extraction.ocr_pages, 1);
+    assert_eq!(extraction.run.state, nemo_domain::ProcessingRunState::Succeeded);
+
+    // `digest prepare` n'active pas explicitement l'OCR. Il doit réutiliser
+    // l'artefact OCR déjà validé au lieu de relire uniquement le texte natif du PDF.
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+
+    assert_eq!(packet.chunks.len(), 1);
+    assert_eq!(packet.chunks[0].source_id, imported.material.id.to_string());
+    assert_eq!(packet.chunks[0].source_format, "pdf_page");
+    assert_eq!(packet.chunks[0].page_number, Some(1));
+    assert_eq!(packet.chunks[0].content, recognized_text);
+    assert!(packet.omitted_materials.is_empty());
+
+    let extraction_jobs = app.repository.list_processing_jobs_for_target(
+        nemo_domain::ProcessingTarget::Material(imported.material.id),
+        nemo_domain::ProcessingJobType::Extraction,
+        100,
+    )?;
+    assert_eq!(extraction_jobs.len(), 1, "le run OCR validé doit être réutilisé sans relancer l'extraction");
+    Ok(())
+}
+
+#[test]
 fn digest_uses_only_approved_transcription_revisions_and_keeps_lexicon()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;

@@ -17,6 +17,32 @@ pub(super) const MIGRATION_7: &str =
 const MIGRATION_8: &str = include_str!("../../migrations/0008_quiz_attempt_persistence.sql");
 const MIGRATION_9: &str = include_str!("../../migrations/0009_lab_report_source.sql");
 const MIGRATION_10: &str = include_str!("../../migrations/0010_material_archival.sql");
+const LATEST_MIGRATION_VERSION: i64 = 10;
+
+/// Refuse an incomplete or newer migration ledger before changing the schema.
+/// A database with an unsupported version must be opened by a compatible Nemo
+/// release; applying older migrations on top of it could corrupt its schema.
+fn validate_migration_history(connection: &Connection) -> Result<(), StoreError> {
+    let mut statement = connection.prepare(
+        "SELECT version FROM schema_migrations ORDER BY version ASC",
+    )?;
+    let versions = statement.query_map([], |row| row.get::<_, i64>(0))?;
+    for (expected_version, version) in (1_i64..).zip(versions) {
+        let version = version?;
+        if version > LATEST_MIGRATION_VERSION {
+            return Err(StoreError::Migration(format!(
+                "la base utilise la migration SQLite {version}, mais cette version de Nemo ne prend en charge que jusqu'à {LATEST_MIGRATION_VERSION}; mets Nemo à jour avant d'ouvrir cette base"
+            )));
+        }
+        if version != expected_version {
+            return Err(StoreError::Migration(format!(
+                "historique des migrations SQLite incomplet ou incohérent : version {expected_version} attendue, version {version} trouvée"
+            )));
+        }
+    }
+
+    Ok(())
+}
 
 pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
@@ -24,6 +50,8 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {
             version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL
         );",
     )?;
+    validate_migration_history(connection)?;
+
     let applied = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 1)",
         [],
@@ -154,6 +182,21 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {
         let migration_result = (|| {
             let transaction = connection.unchecked_transaction()?;
             transaction.execute_batch(MIGRATION_9)?;
+
+            // Check the rebuilt table before committing. If an old database
+            // already contains an orphaned reference, the migration must roll
+            // back instead of recording v9 as applied on an invalid schema.
+            let mut statement = transaction.prepare("PRAGMA foreign_key_check")?;
+            let mut rows = statement.query([])?;
+            if rows.next()?.is_some() {
+                return Err(StoreError::Migration(
+                    "la migration des provenances de ressources a détecté des références invalides"
+                        .to_owned(),
+                ));
+            }
+            drop(rows);
+            drop(statement);
+
             transaction.execute(
                 "INSERT INTO schema_migrations(version, applied_at) VALUES (9, ?1)",
                 params![Utc::now().to_rfc3339()],
@@ -164,14 +207,6 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {
         let foreign_keys_result = connection.pragma_update(None, "foreign_keys", "ON");
         migration_result?;
         foreign_keys_result?;
-        let mut statement = connection.prepare("PRAGMA foreign_key_check")?;
-        let mut rows = statement.query([])?;
-        if rows.next()?.is_some() {
-            return Err(StoreError::Migration(
-                "la migration des provenances de ressources a créé des références invalides"
-                    .to_owned(),
-            ));
-        }
     }
 
     let material_archival_migration_applied = connection.query_row(

@@ -20,7 +20,7 @@ Les fournisseurs compatibles OpenAI utilisent volontairement le mode JSON portab
 Les profils sont sauvegardés dans le répertoire de configuration utilisateur (`providers.toml`), pas dans `nemo-vault.toml`. `nemo setup` peut configurer le vault et le profil, puis proposer une saisie masquée de la clé pour l'enregistrer dans le trousseau ; hors mode interactif, ou pour la mise à jour ultérieure, utilise la commande dédiée :
 
 ```bash
-nemo config providers add <id> --kind <type> --model <model-id>   [--base-url <https-url>] [--api-key-env <ENV_NAME>] [--default]
+nemo config providers add <id> --kind <type> --model <model-id>   [--base-url <url>] [--allow-insecure-http] [--api-key-env <ENV_NAME>] [--default]
 nemo config providers list
 nemo config providers use <id>
 nemo config providers remove <id>
@@ -33,9 +33,12 @@ nemo config providers add claude --kind anthropic --model claude-model   --api-k
 nemo config providers add gemini --kind gemini --model gemini-model   --api-key-env GEMINI_API_KEY
 nemo config providers add openai --kind openai --model gpt-model   --api-key-env OPENAI_API_KEY --default
 nemo config providers add openrouter --kind openai-compatible --model model-id   --base-url https://openrouter.example/api/v1 --api-key-env OPENROUTER_API_KEY
+nemo config providers add omniroute-best --kind openai-compatible --model best-model   --base-url http://omniroute.me/v1 --allow-insecure-http
 nemo config providers add local --kind ollama --model gemma4:e2b
 nemo config providers add llama --kind llama-cpp --model local-model   --base-url http://127.0.0.1:8080/v1
 ```
+
+Par défaut, les endpoints distants doivent utiliser HTTPS ; HTTP reste accepté sans option pour les hôtes loopback (`localhost`, `127.0.0.1`, `::1`). Pour un endpoint HTTP supplémentaire explicitement considéré comme fiable (par exemple un reverse proxy sur un réseau local maîtrisé), ajoute `--allow-insecure-http` à `providers add` (alias `--force-http`). Cette dérogation est enregistrée dans le profil `providers.toml` sous `allow_insecure_http` et n'affecte aucun autre fournisseur. Elle ne doit être utilisée que sur un réseau de confiance : **HTTP ne chiffre ni les prompts et réponses, ni les en-têtes d'authentification contenant la clé API**. Un reverse proxy ne chiffre pas le tronçon client→proxy lorsqu'il est appelé en HTTP. Préfère HTTPS avec un certificat reconnu dès que possible. Pour revenir au comportement strict, recrée/met à jour le profil sans `--allow-insecure-http` (son endpoint doit alors être HTTPS ou loopback).
 
 Pour un profil distant dont l'utilisation est autorisée par les conditions du fournisseur, le parcours générique est :
 
@@ -47,7 +50,7 @@ nemo config providers credential-status <profile-id>
 
 Les clés API ne sont pas des arguments de commande et aucun champ de profil n'accepte une valeur secrète. `--api-key-env` ne stocke que le **nom** d'une variable d'environnement, jamais la valeur du secret. Le résolveur consulte d'abord le trousseau système (Secret Service sous Linux), puis cette variable en repli. `set-credential` saisit le secret de façon masquée, demande une confirmation, l'enregistre puis vérifie sa relecture ; `credential-status` diagnostique la source disponible sans révéler la valeur. Sous Linux, la compilation utilise le backend D-Bus Secret Service directement, sans dépendre du cache supplémentaire kernel-keyutils ; le trousseau de session doit rester disponible et déverrouillé. Sur Fedora, la compilation de ce backend nécessite les fichiers de développement D-Bus (`dbus-devel`) ; le service à l'exécution est fourni par GNOME Keyring ou un autre fournisseur Secret Service. `remove-credential` supprime le secret. La clé n'est chargée en mémoire que pour les appels. Vérifie toujours les conditions d'âge, les règles de confidentialité et les limites du fournisseur avant d'utiliser un adaptateur distant.
 
-Les endpoints distants doivent utiliser HTTPS. HTTP n'est accepté que pour les hôtes loopback (`localhost`, `127.0.0.1`, `::1`) utilisés par les runtimes locaux. Les redirections HTTP sont désactivées pour empêcher le transfert accidentel d'une clé vers un autre hôte. Les corps de réponse sont bornés ; les corps d'erreur ne sont pas recopiés dans les erreurs Nemo afin de ne pas exposer d'éventuels secrets renvoyés par un gateway.
+Les endpoints distants doivent utiliser HTTPS, sauf dérogation explicite `allow_insecure_http` limitée au profil concerné ; HTTP reste aussi accepté pour les hôtes loopback (`localhost`, `127.0.0.1`, `::1`) utilisés par les runtimes locaux. Les redirections HTTP sont désactivées pour empêcher le transfert accidentel d'une clé vers un autre hôte. Les corps de réponse sont bornés ; les corps d'erreur ne sont pas recopiés dans les erreurs Nemo afin de ne pas exposer d'éventuels secrets renvoyés par un gateway.
 
 Les erreurs HTTP sont classées sans exposer le corps fournisseur : `503/502/504` signifie une indisponibilité temporaire, `429` un quota ou une limite de débit, `401/403` un problème d'identification ou d'autorisation, et `404` un modèle ou endpoint inexistant. Les erreurs temporaires reconnues sont maintenant réessayées automatiquement selon la politique du profil ; les erreurs d'authentification, de configuration, de schéma et de réponse invalide ne sont jamais répétées automatiquement.
 

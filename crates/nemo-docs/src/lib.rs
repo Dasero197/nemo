@@ -8,7 +8,7 @@ use std::{
     process::{Command, Output},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 use thiserror::Error;
 
@@ -43,7 +43,7 @@ pub enum DocumentError {
     EmptyDocument,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractedBlock {
     pub block_index: u32,
     pub origin: ExtractionOrigin,
@@ -55,14 +55,14 @@ pub struct ExtractedBlock {
     pub possible_overlap_with_native: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExtractionOrigin {
     Native,
     Ocr,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractedPage {
     pub page_number: u32,
     /// Texte agrégé des blocs, natifs d'abord puis OCR.
@@ -73,7 +73,7 @@ pub struct ExtractedPage {
     pub duplicate_blocks_suppressed: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExtractionMethod {
     Native,
@@ -82,7 +82,7 @@ pub enum ExtractionMethod {
     Empty,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractionOutput {
     pub source_path: String,
     pub pages: Vec<ExtractedPage>,
@@ -136,6 +136,18 @@ impl PdfExtractor {
         input: &Path,
         options: ExtractionOptions<'_>,
     ) -> Result<ExtractionOutput, DocumentError> {
+        Self::extract_with_progress(input, options, |_, _| {})
+    }
+
+    /// Extrait le document et signale chaque page terminée sans imposer de modèle de progression.
+    pub fn extract_with_progress<F>(
+        input: &Path,
+        options: ExtractionOptions<'_>,
+        mut on_page_progress: F,
+    ) -> Result<ExtractionOutput, DocumentError>
+    where
+        F: FnMut(usize, usize),
+    {
         validate_pdf(input)?;
         let output = run_command(
             "pdftotext",
@@ -169,7 +181,8 @@ impl PdfExtractor {
             None
         };
 
-        let mut pages = Vec::with_capacity(native_pages.len());
+        let total_pages = native_pages.len();
+        let mut pages = Vec::with_capacity(total_pages);
         let mut extracted_image_bytes = 0_u64;
         for (page_index, native_page) in native_pages.into_iter().enumerate() {
             let page_number = u32::try_from(page_index + 1).unwrap_or(u32::MAX);
@@ -236,6 +249,7 @@ impl PdfExtractor {
             }
 
             pages.push(assemble_page(page_number, &native_page, ocr_candidates, should_ocr));
+            on_page_progress(page_index + 1, total_pages);
         }
 
         let count_pages = |method: ExtractionMethod| {

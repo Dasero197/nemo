@@ -286,9 +286,20 @@ pub(crate) fn provider_summary_presentation(
     let endpoint_rows = profiles
         .iter()
         .map(|profile| {
+            let endpoint = profile.effective_base_url();
+            let transport = if endpoint.starts_with("https://") {
+                "HTTPS".to_owned()
+            } else if endpoint.starts_with("http://") && profile.allow_insecure_http {
+                "HTTP non chiffré (dérogation active)".to_owned()
+            } else if endpoint.starts_with("http://") {
+                "HTTP loopback".to_owned()
+            } else {
+                "inconnu".to_owned()
+            };
             vec![
                 profile.id.clone(),
-                profile.effective_base_url().to_owned(),
+                endpoint.to_owned(),
+                transport,
                 profile.credential_env.as_deref().map_or_else(
                     || "Trousseau système".to_owned(),
                     |variable| format!("Trousseau système, puis {variable}"),
@@ -365,7 +376,7 @@ pub(crate) fn provider_summary_presentation(
     add_provider_summary_table(
         &mut model,
         "Endpoint et identifiants",
-        &["Profil", "Endpoint", "Source d'identifiant"],
+        &["Profil", "Endpoint", "Transport", "Source d'identifiant"],
         &endpoint_rows,
     );
     add_provider_summary_table(

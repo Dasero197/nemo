@@ -63,6 +63,7 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             kind,
             model,
             base_url,
+            allow_insecure_http,
             api_key_env,
             timeout_seconds,
             max_context_tokens,
@@ -97,6 +98,7 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                 profile.runtime = existing.runtime;
             }
             profile.base_url = base_url;
+            profile.allow_insecure_http = allow_insecure_http;
             profile.credential_env = api_key_env;
             profile.timeout_seconds = timeout_seconds;
             // Les anciennes limites absolues sont ignorées : le Digest calcule

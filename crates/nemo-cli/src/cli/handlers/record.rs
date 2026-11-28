@@ -68,26 +68,20 @@ pub(crate) fn run_ingest_record(
                 bail!("aucun périphérique audio par défaut ; indique un identifiant avec --device")
             }
             None => {
-                let mut model = PresentationModel::with_title("Aucun périphérique par défaut")
-                    .with_badge(PresentationBadge::warning("Sélection requise"));
-                let mut table = PresentationTable::new(["#", "Périphérique", "ID"]);
-                for (index, device) in devices.iter().enumerate() {
-                    table.add_row([
-                        (index + 1).to_string(),
-                        device.name.clone(),
-                        device.id.as_deref().unwrap_or("identifiant indisponible").to_owned(),
-                    ]);
-                }
-                model.add_table(table);
-                emit_presentation(false, &model)?;
-                let selection = prompt_line("Numéro du périphérique > ")?;
-                let index = selection
-                    .trim()
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|value| value.checked_sub(1))
-                    .filter(|index| *index < devices.len())
-                    .ok_or_else(|| anyhow::anyhow!("numéro de périphérique invalide"))?;
+                let choices = devices
+                    .iter()
+                    .map(|device| {
+                        format!(
+                            "{} · {}",
+                            device.name,
+                            device.id.as_deref().unwrap_or("identifiant indisponible")
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let index = prompt_function_key_choice(
+                    "Aucun périphérique par défaut · sélectionne une entrée",
+                    &choices,
+                )?;
                 let device = &devices[index];
                 if device.id.is_none() {
                     bail!(
@@ -136,9 +130,8 @@ pub(crate) fn run_ingest_record(
     if !json {
         emit_presentation(false, &preparation)?;
     }
-    if !bounded {
-        let _confirmation =
-            prompt_line("Appuie sur Entrée pour démarrer la capture ; Ctrl+C pour annuler > ")?;
+    if !bounded && !prompt_yes_no("Démarrer la capture audio maintenant ?")? {
+        bail!("capture annulée avant démarrage");
     }
 
     let selected_device_id = args.device.as_deref().or(selected_device.id.as_deref());
@@ -165,12 +158,12 @@ pub(crate) fn run_ingest_record(
     started_model.add_key_values(started_details);
     if bounded {
         started_model.add_paragraph(format!(
-            "Arrêt automatique dans {} seconde(s). Une interruption du processus laissera les artefacts disponibles pour `nemo ingest recover`.",
+            "Arrêt automatique dans {} seconde(s). Ctrl+C avant la fin laisse les artefacts disponibles pour `nemo ingest recover`.",
             bounded_duration.map_or(0, |duration| duration.as_secs()),
         ));
     } else {
         started_model.add_paragraph(
-            "Contrôles : p + Entrée = pause ; r + Entrée = reprise ; s + Entrée = arrêt.",
+            "Contrôles : F1 = pause/reprise · F2 = arrêter et importer · Échap/Ctrl+C = arrêter ; terminaux sans touches directes : p/r/s + Entrée.",
         );
     }
     if !json {
@@ -186,10 +179,89 @@ pub(crate) fn run_ingest_record(
         return emit_recorded_capture(app, json, &outcome);
     }
 
+    run_capture_control_loop(app, &mut capture)?;
+
+    let outcome = run_with_cli_operation_events("audio.capture.stop", false, |_progress| {
+        app.stop_audio_capture(capture)
+    })?;
+    app.use_reference_use_case(&UseReferenceInput { reference: session.id.to_string() })?;
+
+    emit_recorded_capture(app, false, &outcome)
+}
+
+
+fn run_capture_control_loop(
+    app: &NemoApp,
+    capture: &mut nemo_app::ActiveAudioCapture,
+) -> Result<()> {
+    if let Some(mut reader) = FunctionKeyReader::try_new()? {
+        return run_capture_function_key_loop(app, capture, &mut reader);
+    }
+    run_capture_line_loop(app, capture)
+}
+
+fn run_capture_function_key_loop(
+    app: &NemoApp,
+    capture: &mut nemo_app::ActiveAudioCapture,
+    reader: &mut FunctionKeyReader,
+) -> Result<()> {
     let mut paused = false;
     let mut active_elapsed = Duration::ZERO;
     let mut active_since = Some(Instant::now());
+    let mut last_render = Instant::now();
+    let mut first_render = true;
+    let mut tick = 0_usize;
+    let spinner = ["|", "/", "-", "\\"];
 
+    loop {
+        match reader.read_key()? {
+            TerminalKey::Function(1) => toggle_capture_pause(
+                app,
+                capture,
+                &mut paused,
+                &mut active_elapsed,
+                &mut active_since,
+            )?,
+            TerminalKey::Function(2)
+            | TerminalKey::Escape
+            | TerminalKey::Interrupt => break,
+            TerminalKey::Timeout
+            | TerminalKey::Enter
+            | TerminalKey::Up
+            | TerminalKey::Down
+            | TerminalKey::Other(_)
+            | TerminalKey::Function(_) => {}
+        }
+
+        if first_render || last_render.elapsed() >= Duration::from_millis(250) {
+            let elapsed =
+                active_elapsed + active_since.map(|started| started.elapsed()).unwrap_or_default();
+            let frames = app.audio_capture_frames_written(capture)?;
+            let status = if paused { "PAUSE" } else { "REC" };
+            let action = if paused { "F1 reprendre" } else { "F1 pause" };
+            let message = format!(
+                "{} {status} · {:02}:{:02} actif · {frames} frames · {action} · F2 arrêter · Échap arrêter",
+                spinner[tick % spinner.len()],
+                elapsed.as_secs() / 60,
+                elapsed.as_secs() % 60,
+            );
+            tick = tick.wrapping_add(1);
+            super::output::render_transient_stderr(&message, true)?;
+            last_render = Instant::now();
+            first_render = false;
+        }
+    }
+    super::output::finish_transient_stderr()?;
+    Ok(())
+}
+
+fn run_capture_line_loop(
+    app: &NemoApp,
+    capture: &mut nemo_app::ActiveAudioCapture,
+) -> Result<()> {
+    let mut paused = false;
+    let mut active_elapsed = Duration::ZERO;
+    let mut active_since = Some(Instant::now());
     loop {
         let elapsed =
             active_elapsed + active_since.map(|started| started.elapsed()).unwrap_or_default();
@@ -201,40 +273,29 @@ pub(crate) fn run_ingest_record(
             seconds % 60
         ))?;
         match line.trim().to_ascii_lowercase().as_str() {
-            "p" if !paused => {
-                run_with_cli_operation_events("audio.capture.pause", false, |_progress| {
-                    app.pause_audio_capture(&mut capture)
-                })?;
-                if let Some(started) = active_since.take() {
-                    active_elapsed += started.elapsed();
-                }
-                paused = true;
-                let mut model = PresentationModel::with_title("Capture en pause")
-                    .with_badge(PresentationBadge::warning("En pause"));
-                model.add_paragraph("La capture peut être reprise avec `r`.");
-                emit_presentation(false, &model)?;
-            }
-            "p" => emit_presentation(
+            "p" | "pause" if !paused => toggle_capture_pause(
+                app,
+                capture,
+                &mut paused,
+                &mut active_elapsed,
+                &mut active_since,
+            )?,
+            "p" | "pause" => emit_presentation(
                 false,
                 &PresentationModel::with_title("La capture est déjà en pause"),
             )?,
-            "r" if paused => {
-                run_with_cli_operation_events("audio.capture.resume", false, |_progress| {
-                    app.resume_audio_capture(&mut capture)
-                })?;
-                active_since = Some(Instant::now());
-                paused = false;
-                emit_presentation(
-                    false,
-                    &PresentationModel::with_title("Capture reprise")
-                        .with_badge(PresentationBadge::success("Active")),
-                )?;
-            }
-            "r" => emit_presentation(
+            "r" | "reprendre" if paused => toggle_capture_pause(
+                app,
+                capture,
+                &mut paused,
+                &mut active_elapsed,
+                &mut active_since,
+            )?,
+            "r" | "reprendre" => emit_presentation(
                 false,
                 &PresentationModel::with_title("La capture est déjà active"),
             )?,
-            "s" => break,
+            "s" | "stop" | "arrêter" => break,
             "" => continue,
             _ => {
                 let mut model = PresentationModel::with_title("Commande inconnue")
@@ -243,7 +304,7 @@ pub(crate) fn run_ingest_record(
                 emit_presentation(false, &model)?;
             }
         }
-        let frames = app.audio_capture_frames_written(&capture)?;
+        let frames = app.audio_capture_frames_written(capture)?;
         let elapsed =
             active_elapsed + active_since.map(|started| started.elapsed()).unwrap_or_default();
         let mut model = PresentationModel::new();
@@ -254,13 +315,42 @@ pub(crate) fn run_ingest_record(
         model.add_key_values(group);
         emit_presentation(false, &model)?;
     }
+    Ok(())
+}
 
-    let outcome = run_with_cli_operation_events("audio.capture.stop", false, |_progress| {
-        app.stop_audio_capture(capture)
-    })?;
-    app.use_reference_use_case(&UseReferenceInput { reference: session.id.to_string() })?;
-
-    emit_recorded_capture(app, false, &outcome)
+fn toggle_capture_pause(
+    app: &NemoApp,
+    capture: &mut nemo_app::ActiveAudioCapture,
+    paused: &mut bool,
+    active_elapsed: &mut Duration,
+    active_since: &mut Option<Instant>,
+) -> Result<()> {
+    if *paused {
+        run_with_cli_operation_events("audio.capture.resume", false, |_progress| {
+            app.resume_audio_capture(capture)
+        })?;
+        *active_since = Some(Instant::now());
+        *paused = false;
+        emit_presentation(
+            false,
+            &PresentationModel::with_title("Capture reprise")
+                .with_badge(PresentationBadge::success("Active")),
+        )?;
+    } else {
+        run_with_cli_operation_events("audio.capture.pause", false, |_progress| {
+            app.pause_audio_capture(capture)
+        })?;
+        if let Some(started) = active_since.take() {
+            *active_elapsed += started.elapsed();
+        }
+        *paused = true;
+        emit_presentation(
+            false,
+            &PresentationModel::with_title("Capture en pause")
+                .with_badge(PresentationBadge::warning("En pause")),
+        )?;
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_ingest_record_mode(

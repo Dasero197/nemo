@@ -23,7 +23,9 @@ jobs:
       - name: Check release installer scripts
         if: runner.os != 'Windows'
         shell: bash
-        run: bash -n scripts/*.sh
+        run: |
+          bash -n scripts/*.sh
+          bash scripts/test-release-installers.sh
       - name: Parse Windows installer
         if: runner.os == 'Windows'
         shell: pwsh

@@ -1,5 +1,25 @@
 use super::*;
 
+/// Résout les profils réellement autorisés pour une opération IA.
+///
+/// En mode primaire uniquement, cette fonction ne consulte même pas le registre
+/// des profils secondaires : un fallback absent, invalide ou de qualité inférieure
+/// ne peut donc pas être initialisé accidentellement.
+pub(super) fn resolve_provider_route_profiles(
+    registry: &ProviderRegistry,
+    primary_profile: &ProviderProfile,
+    no_fallback: bool,
+    fallback_error_context: &'static str,
+) -> Result<Vec<ProviderProfile>> {
+    if no_fallback {
+        return Ok(vec![primary_profile.clone()]);
+    }
+
+    registry
+        .fallback_chain(&primary_profile.id)
+        .with_context(|| fallback_error_context.to_owned())
+}
+
 pub(super) fn run_git_history(vault_root: &Path, git_args: &[OsString]) -> Result<ExitCode> {
     run_git_history_with_binary(vault_root, git_args, OsStr::new("git"))
 }
@@ -172,6 +192,95 @@ impl DigestProgressReporter {
     }
 }
 
+enum OperationProgressMessage {
+    Event(ExecutionProgress),
+    Finish,
+}
+
+/// Reporter commun pour les opérations longues de la CLI.
+/// Sur terminal, un worker rafraîchit le spinner même lorsque l'adaptateur externe
+/// (Poppler, Tesseract, Whisper ou un fournisseur distant) ne fournit pas de progression.
+pub(super) struct OperationProgressReporter {
+    started_at: Instant,
+    tick: usize,
+    json: bool,
+    stderr_is_terminal: bool,
+    sender: Option<mpsc::SyncSender<OperationProgressMessage>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl OperationProgressReporter {
+    pub(super) fn new(operation_name: &'static str, json: bool) -> Result<Self> {
+        let started_at = Instant::now();
+        let stderr_is_terminal = io::stderr().is_terminal();
+        let (sender, worker) = if stderr_is_terminal && !json {
+            let (sender, receiver) = mpsc::sync_channel(1);
+            let worker = thread::Builder::new()
+                .name(format!("nemo-progress-{operation_name}"))
+                .spawn(move || {
+                    let mut current =
+                        ExecutionProgress::activity(format!("Démarrage de {operation_name}"));
+                    let mut tick = 0_usize;
+                    loop {
+                        match receiver.recv_timeout(Duration::from_millis(100)) {
+                            Ok(OperationProgressMessage::Event(event)) => current = event,
+                            Ok(OperationProgressMessage::Finish)
+                            | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        }
+                        render_progress_event(
+                            current.clone(),
+                            started_at,
+                            &mut tick,
+                            false,
+                            true,
+                        );
+                    }
+                    finish_progress_line(true, false);
+                })?;
+            (Some(sender), Some(worker))
+        } else {
+            (None, None)
+        };
+
+        Ok(Self { started_at, tick: 0, json, stderr_is_terminal, sender, worker })
+    }
+
+    pub(super) fn report(&mut self, event: ExecutionProgress) {
+        let sender_disconnected = match self.sender.as_ref() {
+            Some(sender) => match sender.try_send(OperationProgressMessage::Event(event.clone())) {
+                Ok(()) | Err(mpsc::TrySendError::Full(_)) => return,
+                Err(mpsc::TrySendError::Disconnected(_)) => true,
+            },
+            None => false,
+        };
+        if sender_disconnected {
+            self.sender = None;
+        }
+        render_progress_event(
+            event,
+            self.started_at,
+            &mut self.tick,
+            self.json,
+            self.stderr_is_terminal,
+        );
+    }
+
+    pub(super) fn finish(&mut self) -> Result<()> {
+        if let Some(sender) = self.sender.take() {
+            let _sent = sender.try_send(OperationProgressMessage::Finish);
+        } else {
+            finish_progress_line(self.stderr_is_terminal, self.json);
+        }
+        if let Some(worker) = self.worker.take() {
+            worker.join().map_err(|_| {
+                anyhow::anyhow!("le rendu de progression de l'opération s'est interrompu")
+            })?;
+        }
+        Ok(())
+    }
+}
+
 fn render_digest_spinner(event: &ExecutionProgress, started_at: Instant, tick: &mut usize) {
     const SPINNER: [&str; 4] = ["|", "/", "-", "\\"];
     let symbol = SPINNER[*tick % SPINNER.len()];
@@ -193,54 +302,56 @@ pub(super) fn run_with_cli_operation_events<T, F>(
 where
     F: FnOnce(&mut nemo_core::ProgressCallback<'_>) -> Result<T, nemo_app::AppError>,
 {
-    let started_at = Instant::now();
-    let stderr_is_terminal = io::stderr().is_terminal();
-    let mut tick = 0_usize;
-    let mut on_event = |event: OperationEvent| {
-        let operation_id = event.operation_id;
-        let ai_operation_id = event.ai_operation_id;
-        let run_id = event.run_id;
-        let mut progress = match event.kind {
-            OperationEventKind::Started => {
-                ExecutionProgress::activity(format!("Démarrage de {operation_name}"))
+    let mut reporter = OperationProgressReporter::new(operation_name, json)?;
+    let result = {
+        let mut on_event = |event: OperationEvent| {
+            let operation_id = event.operation_id;
+            let ai_operation_id = event.ai_operation_id;
+            let run_id = event.run_id;
+            let mut progress = match event.kind {
+                OperationEventKind::Started => {
+                    ExecutionProgress::activity(format!("Démarrage de {operation_name}"))
+                }
+                OperationEventKind::StepStarted { step } => ExecutionProgress::step_started(step),
+                OperationEventKind::Progress { percent, message } => ExecutionProgress {
+                    percent,
+                    message,
+                    kind: nemo_core::ExecutionProgressKind::Activity,
+                    operation_id: None,
+                    ai_operation_id: None,
+                    run_id: None,
+                },
+                OperationEventKind::Informational { message } => {
+                    ExecutionProgress::informational(message)
+                }
+                OperationEventKind::Warning { message } => ExecutionProgress::warning(message),
+                OperationEventKind::Error { message } => ExecutionProgress::error(message),
+                OperationEventKind::IntermediateResult { name } => {
+                    ExecutionProgress::intermediate_result(name)
+                }
+                OperationEventKind::InteractionRequested(request) => {
+                    ExecutionProgress::interaction_requested(request)
+                }
+                OperationEventKind::Failed { failure } => {
+                    ExecutionProgress::error(format!("{} ({})", failure.message, failure.code))
+                }
+                OperationEventKind::Completed => {
+                    ExecutionProgress::informational("Opération terminée")
+                }
+            };
+            progress = progress.with_operation_id(operation_id);
+            if let Some(ai_operation_id) = ai_operation_id {
+                progress = progress.with_ai_operation_id(ai_operation_id);
             }
-            OperationEventKind::StepStarted { step } => ExecutionProgress::step_started(step),
-            OperationEventKind::Progress { percent, message } => ExecutionProgress {
-                percent,
-                message,
-                kind: nemo_core::ExecutionProgressKind::Activity,
-                operation_id: None,
-                ai_operation_id: None,
-                run_id: None,
-            },
-            OperationEventKind::Informational { message } => {
-                ExecutionProgress::informational(message)
+            if let Some(run_id) = run_id {
+                progress = progress.with_run_id(run_id);
             }
-            OperationEventKind::Warning { message } => ExecutionProgress::warning(message),
-            OperationEventKind::Error { message } => ExecutionProgress::error(message),
-            OperationEventKind::IntermediateResult { name } => {
-                ExecutionProgress::intermediate_result(name)
-            }
-            OperationEventKind::InteractionRequested(request) => {
-                ExecutionProgress::interaction_requested(request)
-            }
-            OperationEventKind::Failed { failure } => {
-                ExecutionProgress::error(format!("{} ({})", failure.message, failure.code))
-            }
-            OperationEventKind::Completed => ExecutionProgress::informational("Opération terminée"),
+            reporter.report(progress);
         };
-        progress = progress.with_operation_id(operation_id);
-        if let Some(ai_operation_id) = ai_operation_id {
-            progress = progress.with_ai_operation_id(ai_operation_id);
-        }
-        if let Some(run_id) = run_id {
-            progress = progress.with_run_id(run_id);
-        }
-        render_progress_event(progress, started_at, &mut tick, json, stderr_is_terminal);
-    };
 
-    let result = nemo_app::run_with_operation_events(operation_name, None, &mut on_event, execute);
-    finish_progress_line(stderr_is_terminal, json);
+        nemo_app::run_with_operation_events(operation_name, None, &mut on_event, execute)
+    };
+    reporter.finish()?;
     Ok(result?)
 }
 
@@ -350,28 +461,16 @@ fn prompt_operation_action(
             Ok(OperationAction::Confirm { request_id, accepted })
         }
         InteractionKind::Choice => {
-            let options = request
+            let display_options = request
                 .options
                 .iter()
-                .enumerate()
-                .map(|(index, option)| {
-                    format!("  [{}] {}", index + 1, nemo_core::redact_secrets(option))
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            let answer = prompt_line(&format!("{prompt}\n{options}\nChoix > "))?;
-            let selected = answer
-                .parse::<usize>()
-                .ok()
-                .and_then(|index| index.checked_sub(1))
-                .and_then(|index| request.options.get(index).cloned())
-                .or_else(|| {
-                    request
-                        .options
-                        .iter()
-                        .find(|option| option.eq_ignore_ascii_case(&answer))
-                        .cloned()
-                })
+                .map(|option| nemo_core::redact_secrets(option))
+                .collect::<Vec<_>>();
+            let index = prompt_function_key_choice(&prompt, &display_options)?;
+            let selected = request
+                .options
+                .get(index)
+                .cloned()
                 .ok_or_else(|| anyhow::anyhow!("choix invalide pour cette interaction"))?;
             Ok(OperationAction::Choose { request_id, selected })
         }
@@ -539,10 +638,69 @@ pub(super) fn emit_table(
 }
 
 #[cfg(test)]
-mod presentation_contract_tests {
-    use super::presentation_from_data;
+mod support_contract_tests {
+    use super::{presentation_from_data, resolve_provider_route_profiles};
+    use crate::cli::{ProviderKind, ProviderProfile, ProviderRegistry};
     use nemo_core::{JsonRenderer, PresentationRenderer};
     use serde::Serialize;
+
+    fn profile(id: &str) -> ProviderProfile {
+        ProviderProfile::new(id.to_owned(), ProviderKind::OpenAi, format!("{id}-model"))
+    }
+
+    fn registry(providers: Vec<ProviderProfile>) -> ProviderRegistry {
+        ProviderRegistry {
+            schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
+            default_provider: Some("primary".to_owned()),
+            providers,
+        }
+    }
+
+    #[test]
+    fn primary_only_never_resolves_or_initializes_configured_fallback_profiles()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut primary = profile("primary");
+        // Le secondaire est volontairement absent du registre. Le mode primaire
+        // doit rester utilisable sans tenter de résoudre la chaîne configurée.
+        primary.fallback_profiles = vec!["missing-secondary".to_owned()];
+        let registry = registry(vec![primary.clone()]);
+
+        let routes = resolve_provider_route_profiles(
+            &registry,
+            &primary,
+            true,
+            "résolution fallback inattendue",
+        )?;
+
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].id, "primary");
+        assert_eq!(routes[0].model, "primary-model");
+        Ok(())
+    }
+
+    #[test]
+    fn fallback_enabled_keeps_the_configured_transitive_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut primary = profile("primary");
+        primary.fallback_profiles = vec!["secondary".to_owned()];
+        let mut secondary = profile("secondary");
+        secondary.fallback_profiles = vec!["local".to_owned()];
+        let local = profile("local");
+        let registry = registry(vec![primary.clone(), secondary, local]);
+
+        let routes = resolve_provider_route_profiles(
+            &registry,
+            &primary,
+            false,
+            "impossible de résoudre la chaîne fallback",
+        )?;
+
+        assert_eq!(
+            routes.iter().map(|route| route.id.as_str()).collect::<Vec<_>>(),
+            ["primary", "secondary", "local"]
+        );
+        Ok(())
+    }
 
     #[derive(Serialize)]
     struct ExampleRecord {

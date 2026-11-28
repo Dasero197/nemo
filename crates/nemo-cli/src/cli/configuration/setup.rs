@@ -335,6 +335,7 @@ pub(crate) fn credential_env_available(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
+#[cfg(test)]
 pub(crate) fn provider_kind_from_setup_choice(value: &str) -> Option<ProviderKind> {
     SETUP_PROVIDER_CHOICES
         .iter()
@@ -411,13 +412,25 @@ pub(crate) fn default_credential_env(kind: ProviderKind) -> Option<&'static str>
 }
 
 pub(crate) fn prompt_provider_profile() -> Result<SetupProviderOptions> {
+    let labels = SETUP_PROVIDER_CHOICES
+        .iter()
+        .map(|(_, label, _)| (*label).to_owned())
+        .collect::<Vec<_>>();
+    let selected = prompt_function_key_choice("Choisis le fournisseur IA", &labels)?;
+    let kind = SETUP_PROVIDER_CHOICES
+        .get(selected)
+        .map(|(_, _, kind)| *kind)
+        .context("fournisseur sélectionné indisponible")?;
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut input = stdin.lock();
     let mut output = stdout.lock();
-    prompt_provider_profile_from(&mut input, &mut output)
+    prompt_provider_profile_details_from(&mut input, &mut output, kind)
 }
 
+/// Variante textuelle injectée pour les tests et les hôtes qui ne disposent pas d'un terminal
+/// capable de lire les touches fonctionnelles.
+#[cfg(test)]
 pub(crate) fn prompt_provider_profile_from<R: BufRead, W: Write>(
     input: &mut R,
     output: &mut W,
@@ -438,6 +451,14 @@ pub(crate) fn prompt_provider_profile_from<R: BufRead, W: Write>(
             false,
         )?;
     };
+    prompt_provider_profile_details_from(input, output, kind)
+}
+
+fn prompt_provider_profile_details_from<R: BufRead, W: Write>(
+    input: &mut R,
+    output: &mut W,
+    kind: ProviderKind,
+) -> Result<SetupProviderOptions> {
     let default_id = format!("{}-main", kind.as_str());
     let id = prompt_line_default_from(input, output, "Identifiant local du profil", &default_id)?;
     let model = prompt_required_line_from(

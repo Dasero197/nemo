@@ -146,14 +146,23 @@ append_path_block() {
   if [[ -f "$target" ]]; then
     cp -p "$target" "$temporary" || {
       printf 'ATTENTION: impossible de préserver le fichier : %s\n' "$target" >&2
+      rm -f -- "$temporary"
       return 1
     }
   fi
-  if ! cat >> "$temporary" <<'EOF'
-    printf 'ATTENTION: impossible de mettre à jour le fichier : %s\n' "$target" >&2
+  if [[ ! -f "$target" ]]; then
+    chmod 0644 "$temporary" || {
+      printf 'ATTENTION: impossible de définir les permissions du fichier : %s\n' "$temporary" >&2
+      rm -f -- "$temporary"
+      return 1
+    }
+  fi
+  if ! printf '\n' >> "$temporary"; then
+    printf 'ATTENTION: impossible de préparer le fichier : %s\n' "$target" >&2
+    rm -f -- "$temporary"
     return 1
-  }
-
+  fi
+  if ! cat >> "$temporary" <<'EOF'
 # Added by Nemo installer: user-local command directory.
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
@@ -163,10 +172,12 @@ export PATH
 EOF
   then
     printf 'ATTENTION: impossible de mettre à jour le fichier : %s\n' "$target" >&2
+    rm -f -- "$temporary"
     return 1
   fi
   mv -f -- "$temporary" "$target" || {
     printf 'ATTENTION: impossible de remplacer le fichier : %s\n' "$target" >&2
+    rm -f -- "$temporary"
     return 1
   }
 }

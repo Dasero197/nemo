@@ -105,7 +105,7 @@ pub(crate) fn emit_review_iteration(
         }
         if let Some(selected) = item.selected_option.as_deref() {
             let mut selected_group = presentation::KeyValueGroup::new();
-            selected_group.add("Dernier choix", format!("{selected} (Entrée pour le conserver)"));
+            selected_group.add("Dernier choix", format!("{selected} (conservation disponible dans le panneau)"));
             model.add_key_values(selected_group);
         }
         let mut options =
@@ -177,12 +177,15 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
             }
             nemo_app::ReviewIterationState::AwaitingConfirmation => {
                 emit_review_iteration(false, &iteration)?;
-                crate::nemo_println!(
-                    "\nTout est correct ? [o] confirmer · [r] revoir les choix · [t] appliquer une action groupée · [s] suspendre · [x] annuler"
-                );
-                let answer = prompt_line("Récapitulatif > ")?.to_ascii_lowercase();
-                match answer.as_str() {
-                    "o" | "oui" => {
+                let actions = [
+                    "Confirmer les décisions".to_owned(),
+                    "Revoir les choix".to_owned(),
+                    "Appliquer une action groupée positive".to_owned(),
+                    "Suspendre l'itération".to_owned(),
+                    "Annuler l'itération".to_owned(),
+                ];
+                match prompt_function_key_choice("Récapitulatif de la revue", &actions)? {
+                    0 => {
                         let completed =
                             run_with_cli_interaction_events("review.confirm", |context| {
                                 app.confirm_review_iteration_with_interaction_use_case(context)
@@ -199,14 +202,14 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                             "Confirmation annulée ; l'itération reste en attente."
                         );
                     }
-                    "r" | "revoir" => {
+                    1 => {
                         let _iteration = app
                             .reopen_review_iteration_use_case(&ReopenReviewIterationInput {
                                 item_reference: None,
                             })?
                             .data;
                     }
-                    "t" | "tout" => {
+                    2 => {
                         let bulk_key = if iteration
                             .items
                             .iter()
@@ -230,7 +233,7 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                             })?
                             .data;
                     }
-                    "s" | "suspendre" | "q" => {
+                    3 => {
                         let paused = app.suspend_review_iteration_use_case()?.data;
                         crate::nemo_println!(
                             "Itération suspendue : {}. Reprise avec `nemo iter resume`.",
@@ -238,12 +241,12 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                         );
                         return Ok(());
                     }
-                    "x" | "annuler" => {
+                    4 => {
                         let cancelled = app.cancel_review_iteration_use_case()?.data;
                         crate::nemo_println!("Itération annulée : {}.", cancelled.id.short_ref());
                         return Ok(());
                     }
-                    _ => crate::nemo_eprintln!("Choix invalide ; le récapitulatif est conservé."),
+                    _ => anyhow::bail!("action de revue inconnue"),
                 }
             }
             nemo_app::ReviewIterationState::InProgress => {
@@ -261,7 +264,7 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                 emit_review_item_details(&item.details)?;
                 if let Some(selected) = item.selected_option.as_deref() {
                     crate::nemo_println!(
-                        "Dernier choix : {selected} · Entrée conserve le choix et la réponse."
+                        "Dernier choix : {selected} · le panneau propose de le conserver avec une touche dédiée."
                     );
                 }
                 if let Some(payload) = item.selection_payload.as_ref() {
@@ -286,20 +289,34 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                         crate::nemo_println!("Dernière explication corrigée : {explanation}");
                     }
                 }
-                for option in &item.options {
-                    crate::nemo_println!(
-                        "  [{}] {}{} — {}",
-                        option.key,
-                        option.label,
-                        if option.recommended { " · recommandé" } else { "" },
-                        option.description.as_deref().unwrap_or("")
-                    );
-                }
-                let answer = prompt_line("Choix (clé, Entrée = conserver, p = suspendre) > ")?;
-                if answer.eq_ignore_ascii_case("p")
-                    || answer.eq_ignore_ascii_case("pause")
-                    || answer.eq_ignore_ascii_case("q")
-                {
+                let mut choices = item
+                    .options
+                    .iter()
+                    .map(|option| {
+                        format!(
+                            "{} — {}{}{}",
+                            option.key,
+                            option.label,
+                            if option.recommended { " · recommandé" } else { "" },
+                            option.description
+                                .as_deref()
+                                .map(|description| format!(" — {description}"))
+                                .unwrap_or_default(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let keep_previous_index = item.selected_option.as_ref().map(|selected| {
+                    let index = choices.len();
+                    choices.push(format!("Conserver le choix précédent ({selected})"));
+                    index
+                });
+                let pause_index = choices.len();
+                choices.push("Suspendre l'itération".to_owned());
+                let selected_index = prompt_function_key_choice(
+                    &format!("{} · choisissez une action", item.title),
+                    &choices,
+                )?;
+                if selected_index == pause_index {
                     let paused = app.suspend_review_iteration_use_case()?.data;
                     crate::nemo_println!(
                         "Itération suspendue : {}. Reprise avec `nemo iter resume`.",
@@ -307,29 +324,16 @@ pub(crate) fn run_review_iteration_interactive(app: &NemoApp) -> Result<()> {
                     );
                     return Ok(());
                 }
-                let reuse_previous = answer.is_empty();
+                let reuse_previous = keep_previous_index == Some(selected_index);
                 let selected = if reuse_previous {
                     item.selected_option.clone().ok_or_else(|| {
                         anyhow::anyhow!("aucun choix précédent ; sélectionnez une option")
                     })?
                 } else {
-                    let normalized = answer.to_ascii_lowercase();
-                    let matches = item
-                        .options
-                        .iter()
-                        .filter(|option| {
-                            option.key == normalized || option.key.starts_with(&normalized)
-                        })
-                        .map(|option| option.key.as_str())
-                        .collect::<Vec<_>>();
-                    match matches.as_slice() {
-                        [only] => (*only).to_owned(),
-                        [] => anyhow::bail!("option inconnue `{answer}`"),
-                        _ => anyhow::bail!(
-                            "préfixe ambigu `{answer}` ; choisissez une clé complète : {}",
-                            matches.join(", ")
-                        ),
-                    }
+                    item.options
+                        .get(selected_index)
+                        .map(|option| option.key.clone())
+                        .ok_or_else(|| anyhow::anyhow!("option de revue indisponible"))?
                 };
                 let payload = if reuse_previous {
                     item.selection_payload.clone()
