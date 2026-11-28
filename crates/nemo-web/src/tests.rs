@@ -292,7 +292,7 @@ async fn live_upload_server_returns_the_file_and_stops_after_success() -> Result
     let directory = tempfile::tempdir()?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
-    let (router, _state, mut shutdown_receiver) = upload_test_router(&directory, 100);
+    let (router, state, mut shutdown_receiver) = upload_test_router(&directory, 100);
     let server_task = tokio::spawn(async move {
         axum::serve(listener, router)
             .with_graceful_shutdown(async move {
@@ -316,11 +316,12 @@ async fn live_upload_server_returns_the_file_and_stops_after_success() -> Result
     assert!(response.contains("\"filename\":\"rapport TP.txt\""), "{response}");
     assert_eq!(std::fs::read(directory.path().join("rapport TP.txt"))?, body);
 
+    // La résolution de la tâche `serve` confirme que l'arrêt gracieux a
+    // terminé et que le listener a été libéré. Ne pas sonder ensuite le port :
+    // les pare-feu et piles TCP de Windows peuvent filtrer/refuser cette
+    // connexion avec un délai différent de celui de Linux et macOS.
     tokio::time::timeout(Duration::from_secs(2), server_task).await???;
-    let stopped =
-        tokio::time::timeout(Duration::from_millis(250), tokio::net::TcpStream::connect(address))
-            .await;
-    assert!(stopped.is_ok_and(|connection| connection.is_err()));
+    assert_eq!(state.upload_state.load(Ordering::Acquire), 2);
     Ok(())
 }
 
