@@ -13,8 +13,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use chrono::{NaiveDate, Utc};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use chrono::Utc;
+use clap::Parser;
 use nemo_app::{
     AbandonQuizInput, AccumulateQuestionsInput, AccumulateTopicsInput, AdoptDigestNotesInput,
     AnswerQuizInput, ArchiveCourseInput, ArchiveQuestionInput, ArchiveSessionInput,
@@ -28,7 +28,7 @@ use nemo_app::{
     DiffDigestRunsInput, DigestDetailLevel, DigestReviewAction, DigestRunDiagnosticsInput,
     DiscardAudioCaptureInput, DoctorInput, EditDigestItemInput, ExportAnkiCardsInput,
     ExtractPdfInput, FindInput, FinishQuizInput, GenerateQuestionDraftsInput, IngestAddInput,
-    InspectAudioInput, InspectDigestPlanInput, JobState, LinkMaterialInput, ListAiOperationsInput,
+    InspectAudioInput, InspectDigestPlanInput, LinkMaterialInput, ListAiOperationsInput,
     ListArchivedMaterialsInput, ListAudioCaptureRecoveriesInput, ListAudioInputDevicesInput,
     ListAudioResourcesInput, ListBackupsInput, ListCoursesInput, ListMaterialsInput,
     ListProcessingJobsInput, ListQuestionVersionsInput, ListQuestionsInput, ListQuizSessionsInput,
@@ -36,7 +36,7 @@ use nemo_app::{
     ListTopicRelationsInput, ListTopicSuggestionsInput, ListTopicsInput, ListYearsInput,
     LoadDigestExportCatalogInput, LoadDigestReviewInput, LoadTranscriptionEditDraftInput,
     MAX_FORCED_DIGEST_JOB_ATTEMPTS, MergeTopicsInput, NemoApp, NormalizeAudioInput,
-    PrepareDigestContextInput, QuestionEvidence, QuestionOption, QuestionPayload, QuestionState,
+    PrepareDigestContextInput, QuestionPayload, QuestionState,
     QuestionType, QuizStatisticsInput, RebuildSearchIndexInput, RecoverAudioCaptureInput,
     RelateTopicsInput, RemoveMaterialInput, RenameCourseInput, RenameSessionInput,
     RenameTopicInput, RenameYearInput, ReopenReviewIterationInput, ResolveSessionForContextInput,
@@ -52,11 +52,11 @@ use nemo_app::{
     short_ref_from_str,
 };
 use nemo_core::{
-    AudioEnhancementPreset, AudioNormalizationOptions, ExecutionProgress, KeyValueGroup,
+    AudioNormalizationOptions, ExecutionProgress, KeyValueGroup,
     OperationEvent, OperationEventKind, PresentationBadge, PresentationList, PresentationModel,
     PresentationTable, SelectedReference, TranscriptionOptions,
 };
-use nemo_domain::{MediaKind, TopicId};
+use nemo_domain::MediaKind;
 use nemo_export::{
     DetailLevel, ElementCategory, MAX_THEME_TOML_BYTES, PdfProfile, PdfTheme, SelectionOptions,
     render_typst_source,
@@ -68,9 +68,9 @@ use nemo_llm::{
     ProviderTokenCountingScope, ProviderTokenizerBackend, delete_provider_credential,
     inspect_provider_credential, store_provider_credential,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-mod commands;
+pub(crate) mod commands;
 mod configuration;
 #[path = "../discovery.rs"]
 mod discovery;
@@ -84,7 +84,14 @@ mod support;
 use crate::{history, pdf_export, presentation};
 use discovery::{discover_cli_tree, discovery_presentation_model};
 
-pub(crate) use commands::*;
+pub(crate) use commands::Cli;
+#[cfg(test)]
+pub(crate) use commands::Command;
+#[cfg(test)]
+pub(crate) use commands::{audio::*, digest::*, iteration::*, topics::*};
+pub(crate) use commands::{
+    configuration::*, pdf::*, questions::*, quiz::*, resources::*, system::*, transcript::*,
+};
 pub(crate) use configuration::*;
 pub(crate) use handlers::*;
 pub(crate) use interactions::*;

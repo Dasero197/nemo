@@ -1,4 +1,5 @@
 use super::*;
+use crate::cli::TranscriptFormat;
 
 pub(crate) fn emit_recovery_report(
     json: bool,
@@ -455,7 +456,7 @@ mod presentation_tests {
         transcript_presentation_model, transcription_confidence_summary,
         transcription_speaker_count,
     };
-    use crate::cli::commands::TranscriptFormat;
+    use crate::cli::TranscriptFormat;
     use nemo_app::{TranscriptionEditDraft, TranscriptionSegmentEdit};
     use nemo_core::{PresentationModel, TranscriptionOutput, TranscriptionSegment};
 

@@ -1,3 +1,12 @@
+## Unreleased — consolidation architecturale des crates (27–28 novembre 2026)
+
+- Réorganise `nemo-cli` par responsabilités : définitions Clap par domaine, dispatchers spécialisés, configuration (defaults, providers, setup, chemins et thèmes PDF) et handlers. Les façades `commands.rs`, `configuration.rs` et `dispatch.rs` conservent les points d'accès internes nécessaires ; le renderer unique et la découverte depuis Clap restent inchangés.
+- Réorganise `nemo-llm` autour de contrats dédiés, de modèles Digest/provenance/suggestions, de schémas, de providers (modèles, profils, registres, credentials) et d'adaptateurs (payloads, HTTP, réponses et schémas). Les façades publiques provider et adapter sont conservées.
+- Sépare dans `nemo-app` les helpers transversaux du service et les responsabilités de sauvegarde (base SQLite, système de fichiers et manifeste), sans modifier volontairement les contrats métier.
+- Formalise les responsabilités internes de `nemo-store` (repositories, migrations et mapping de lignes), `nemo-export` (catalogue, sélection, document, thème et Typst) et `nemo-web` (quiz, upload et utilitaires partagés).
+- Conserve les scénarios de tests existants lors des extractions et adapte les contrôles du renderer et de l'observabilité aux nouveaux chemins de modules.
+- Met à jour la documentation d'architecture et le guide développeur pour refléter les chemins réels des modules et le processus actuel d'ajout d'une commande CLI.
+
 ## Unreleased — préparation à la publication publique
 
 - Clarifie que les vaults Nemo sont stockés en clair et que les contenus utilisés avec un fournisseur LLM distant lui sont transmis.

@@ -70,20 +70,20 @@ Nemo est organisé en **workspace Cargo multi-crates** avec une architecture hex
 ```
 nemo/
 ├── crates/
-│   ├── nemo-domain/      # Entités métier pures — AUCUNE dépendance externe
-│   ├── nemo-core/        # Ports (traits) et cas d'usage
-│   ├── nemo-store/       # Adaptateur SQLite (implémente les ports de nemo-core)
-│   ├── nemo-vault/       # Gestion du système de fichiers du vault
-│   ├── nemo-config/      # Configuration TOML, defaults, schémas
+│   ├── nemo-domain/      # Entités métier pures — aucune dépendance infrastructure
+│   ├── nemo-core/        # Ports, contrats applicatifs et présentation
+│   ├── nemo-store/       # Adaptateur SQLite et repositories par domaine
+│   ├── nemo-vault/       # Gestion sûre du système de fichiers du vault
+│   ├── nemo-config/      # Configuration, defaults et validation
 │   ├── nemo-app/         # Orchestration des cas d'usage
-│   ├── nemo-cli/         # Interface CLI (clap)
-│   ├── nemo-media/       # Inspection des fichiers media
+│   ├── nemo-cli/         # Interface CLI (Clap, dispatch, handlers, output)
+│   ├── nemo-media/       # Inspection et normalisation des médias
 │   ├── nemo-asr/         # Adaptateur whisper.cpp
 │   ├── nemo-docs/        # Extraction PDF / OCR
-│   ├── nemo-llm/         # Ports LLM + adaptateurs multi-fournisseurs
-│   ├── nemo-export/      # Export PDF via Typst
-│   ├── nemo-web/         # Serveur web local (quiz)
-│   └── nemo-quiz/        # Logique quiz
+│   ├── nemo-llm/         # Contrats LLM, providers, adapters, retry et runtime
+│   ├── nemo-export/      # Sélection documentaire, thèmes et rendu Typst/PDF
+│   ├── nemo-web/         # Serveur local de quiz et réception de fichiers
+│   └── nemo-quiz/        # Logique quiz pure
 ├── config/defaults.json  # Valeurs par défaut centralisées
 ├── schemas/              # Schémas JSON (defaults, digest, vault…)
 ├── prompts/              # Templates de prompts LLM versionnés
@@ -96,7 +96,7 @@ nemo/
 ### Règles d'architecture fondamentales
 
 1. **`nemo-domain` est pur** : zéro dépendance vers adaptateurs, SQLite, CLI, async ou LLM.
-2. **Les cas d'usage de `nemo-core` consomment des ports (traits)**, jamais des adaptateurs.
+2. **Les cas d'usage de `nemo-app` consomment des ports (traits) déclarés dans `nemo-core`**, jamais des adaptateurs.
 3. **Les adaptateurs** (store, llm, asr, docs…) **implémentent les ports** de `nemo-core`.
 4. **Le CLI** (`nemo-cli`) **ne contient pas de logique métier** — il délègue à `nemo-app`.
 
@@ -226,12 +226,14 @@ ci: add Windows cross-compilation target
 
 ## 10. Ajouter une commande CLI
 
-1. Ajoute les arguments dans `crates/nemo-cli/src/cli/commands.rs`.
-2. Définis ou réutilise un port dans `crates/nemo-core/src/ports.rs` si nécessaire.
-3. Implémente le cas d'usage dans `crates/nemo-app/src/`.
-4. Relie la commande à son handler dans `crates/nemo-cli/src/cli/dispatch/`.
-5. Ajoute des tests dans le crate concerné et, si nécessaire, dans `crates/nemo-cli/tests/`.
-6. Documente dans `docs/cli-reference.md`.
+1. Ajoute la variante racine dans `crates/nemo-cli/src/cli/commands.rs` uniquement si une nouvelle commande de premier niveau est nécessaire. Place les arguments et sous-commandes dans `crates/nemo-cli/src/cli/commands/<domaine>.rs` ; réexporte les types nécessaires via la façade `commands.rs`.
+2. Définis ou réutilise un port dans `crates/nemo-core/src/ports.rs` si nécessaire ; les contrats doivent rester indépendants de Clap et du terminal.
+3. Implémente le cas d'usage dans `crates/nemo-app/src/` et ajoute les tests applicatifs correspondants.
+4. Relie la commande dans `crates/nemo-cli/src/cli/dispatch/<domaine>.rs`. Pour une opération de configuration, place l'implémentation dans `crates/nemo-cli/src/cli/configuration/<responsabilité>.rs`. Garde le rendu dans `handlers/` ou `cli::output`, et les interactions dans le module dédié.
+5. Préserve les comportements `--json`, `--no-interactive`, les erreurs, la progression et les règles de contexte/defaults. N'ajoute pas de traitement métier dans le dispatcher.
+6. Ajoute les tests de parsing Clap, de dispatch et de comportement applicatif dans le crate concerné.
+7. Vérifie `nemo discover` : l'arbre est construit depuis les définitions Clap, pas depuis une liste manuelle.
+8. Mets à jour `docs/cli-reference.md` et les guides concernés.
 
 ---
 

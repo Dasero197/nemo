@@ -9,6 +9,8 @@ MODELS_DOC_URL="https://ai.google.dev/api/models"
 TIMEOUT=45
 MAX_PROBES=0
 PAUSE=0.4
+MAX_RETRIES=3
+MAX_RETRY_WAIT=60
 DO_PROBE=1
 OUT_DIR=""
 API_KEY_ENV_NAME="API_KEY"
@@ -28,6 +30,7 @@ Options:
 
 La clé API est demandée sans affichage. Elle n'est jamais placée dans l'URL,
 ni dans les arguments de curl. Les réponses API brutes sont conservées.
+Les erreurs HTTP 429 et 503 déclenchent jusqu'à 3 nouvelles tentatives avec cooldown.
 Dépendances : bash, curl, jq.
 EOF
 }
@@ -131,6 +134,7 @@ while IFS= read -r model_json; do
   http_status=""
   curl_exit=0
   duration_ms=""
+  probe_attempts=0
   error_message=""
   curl_error=""
   quota_json='[]'
@@ -148,12 +152,45 @@ while IFS= read -r model_json; do
       probe_count=$((probe_count + 1))
       printf '[%d/%d] Test %-38s ' "$probe_count" "$total_models" "$model"
       start_ms="$(date +%s%3N 2>/dev/null || date +%s000)"
-      set +e
-      http_status="$(curl --config "$AUTH_CONFIG" --connect-timeout 15 --max-time "$TIMEOUT" -sS \
-        -H 'Content-Type: application/json' --data-binary "@$REQUEST_FILE" \
-        -o "$raw_abs" -w '%{http_code}' "$API_ROOT/models/$model:generateContent" 2>"$TMP_DIR/curl-error-$index.txt")"
-      curl_exit=$?
-      set -e
+      retry_count=0
+      while :; do
+        probe_attempts=$((probe_attempts + 1))
+        headers_file="$TMP_DIR/probe-headers-$index.txt"
+        set +e
+        http_status="$(curl --config "$AUTH_CONFIG" --connect-timeout 15 --max-time "$TIMEOUT" -sS \
+          -H 'Content-Type: application/json' --data-binary "@$REQUEST_FILE" \
+          -D "$headers_file" -o "$raw_abs" -w '%{http_code}' \
+          "$API_ROOT/models/$model:generateContent" 2>"$TMP_DIR/curl-error-$index.txt")"
+        curl_exit=$?
+        set -e
+        if ((curl_exit != 0)) || [[ "$http_status" != "429" && "$http_status" != "503" ]] || ((retry_count >= MAX_RETRIES)); then
+          break
+        fi
+
+        retry_after="$(awk 'tolower($1) == "retry-after:" {gsub("\r", "", $2); print $2; exit}' "$headers_file" 2>/dev/null || true)"
+        api_retry_delay="$(jq -r '[.error.details[]? | select((."@type" // "") | test("RetryInfo")) | .retryDelay] | map(select(. != null)) | first // empty' "$raw_abs" 2>/dev/null || true)"
+        if [[ "$retry_after" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+          cooldown="$retry_after"
+        elif [[ "$api_retry_delay" =~ ^([0-9]+([.][0-9]+)?)s$ ]]; then
+          cooldown="${BASH_REMATCH[1]}"
+        elif [[ -n "$retry_after" ]]; then
+          retry_epoch="$(date -d "$retry_after" +%s 2>/dev/null || true)"
+          now_epoch="$(date +%s)"
+          if [[ "$retry_epoch" =~ ^[0-9]+$ ]] && ((retry_epoch > now_epoch)); then
+            cooldown=$((retry_epoch - now_epoch))
+          else
+            cooldown=$((2 ** retry_count))
+          fi
+        else
+          cooldown=$((2 ** retry_count))
+        fi
+        if awk -v delay="$cooldown" -v maximum="$MAX_RETRY_WAIT" 'BEGIN { exit !(delay > maximum) }'; then
+          cooldown="$MAX_RETRY_WAIT"
+        fi
+        retry_count=$((retry_count + 1))
+        printf 'HTTP %s, nouvelle tentative %d/%d après %ss\n' "$http_status" "$retry_count" "$MAX_RETRIES" "$cooldown"
+        sleep "$cooldown"
+      done
       end_ms="$(date +%s%3N 2>/dev/null || date +%s000)"
       duration_ms=$((end_ms - start_ms))
       [[ -s "$raw_abs" ]] || printf '{}' > "$raw_abs"
@@ -202,7 +239,7 @@ while IFS= read -r model_json; do
     --arg model "$model" --arg resource "$resource" --arg display "$display" --arg description "$description" \
     --argjson context "${context:-null}" --argjson output "${output:-null}" --argjson methods "$methods" \
     --arg thinking "$thinking" --arg status "$test_status" --arg http "$http_status" \
-    --argjson curl_exit "$curl_exit" --argjson duration "${duration_ms:-null}" \
+    --argjson curl_exit "$curl_exit" --argjson duration "${duration_ms:-null}" --argjson attempts "$probe_attempts" \
     --arg err "$error_message" --arg curlerr "$curl_error" --arg finish "$finish_reason" --arg sample "$sample_text" \
     --argjson quota "$quota_json" --arg retry "$retry_delay" --arg free "$free_status" \
     --arg raw "$raw_file" --argjson priority "$priority" \
@@ -210,7 +247,8 @@ while IFS= read -r model_json; do
       input_token_limit:$context,output_token_limit:$output,supported_generation_methods:$methods,
       thinking:(if $thinking=="" then null else ($thinking=="true") end),
       test_status:$status,http_status:(if $http=="" then null else ($http|tonumber? // $http) end),
-      curl_exit_code:$curl_exit,duration_ms:$duration,error_message:(if $err=="" then null else $err end),
+      curl_exit_code:$curl_exit,duration_ms:$duration,probe_attempts:$attempts,
+      error_message:(if $err=="" then null else $err end),
       curl_error:(if $curlerr=="" then null else $curlerr end),
       finish_reason:(if $finish=="" then null else $finish end),sample_text:(if $sample=="" then null else $sample end),
       quota_violations:$quota,retry_delay:(if $retry=="" then null else $retry end),

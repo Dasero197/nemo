@@ -108,18 +108,41 @@ résultat avec un contrat différent.
 ## Organisation interne de `nemo-app`
 
 Les opérations de `NemoApp` sont réparties par responsabilité dans `crates/nemo-app/src/service/` :
-- `lifecycle` : ouverture/initialisation du vault et sauvegardes ;
+- `lifecycle` : ouverture/initialisation du vault et cycle de vie du stockage ;
 - `academic`, `sessions`, `topics`, `questions`, `quiz` : cas d'utilisation académiques ;
-- `ingest`, `materials`, `audio_capture`, `audio`, `processing` : ingestion et traitements locaux ;
+- `ingest`, `materials`, `audio_capture`, `audio`, `audio_recovery`, `processing` : ingestion et traitements locaux ;
 - `digest_context`, `digest_generation`, `digest_resume`, `digest_review`, `digest_artifacts` : étapes du cycle de vie Digest ;
+- `digest_calibration`, `digest_prompt`, `digest_review_support`, `digest_storage` : helpers spécialisés du pipeline Digest ;
 - `ai` : façade applicative des opérations IA persistantes ;
-- `diagnostics`, `resolvers` : diagnostics et résolution des références.
+- `diagnostics`, `diagnostic_helpers`, `resolvers`, `resource_helpers`, `transcription_revision` : diagnostics, résolution des références, chemins de ressources et révisions de transcription.
 
 `service/mod.rs` conserve la composition de `NemoApp`, les types de résultats partagés et les fonctions transversales. Les sous-modules étendent le même type `NemoApp` ; cette séparation est organisationnelle et ne doit pas créer de chemins métier concurrents. Les méthodes publiques restent accessibles par l'API `nemo_app` existante.
+
+Le sous-système de sauvegarde suit la même règle : `backup.rs` conserve la façade et les contrats ; `backup/create.rs`, `listing.rs` et `restore.rs` orchestrent les parcours, tandis que `database.rs`, `filesystem.rs` et `manifest.rs` isolent respectivement les contrôles SQLite, les opérations de fichiers et le format du manifeste. Les tests dédiés résident dans `backup/tests.rs`.
 
 La séparation des sous-modules vise à rendre les changements localisés et révisables.
 Les types partagés restent près de leur composition ; leur extraction doit suivre
 les dépendances réelles et être accompagnée de tests.
+
+## Organisation interne de la CLI
+
+`crates/nemo-cli/src/cli/` sépare les définitions Clap, le routage et les traitements de présentation :
+- `commands.rs` conserve `Cli`, la commande racine et la façade de réexportation ; `commands/` répartit les sous-commandes et arguments par domaine (`academic`, `resources`, `audio`, `digest`, `topics`, `questions`, `quiz`, `iteration`, `transcript`, `pdf`, `configuration` et `system`) ;
+- `dispatch.rs` conserve l'initialisation, les commandes transversales et le routage ; `dispatch/` contient les dispatchers par domaine ;
+- `configuration.rs` est la façade des opérations de configuration ; `configuration/` isole defaults, chemins, thèmes PDF, profils/providers, commandes provider et setup ;
+- `handlers/` contient les traitements de présentation ou d'interaction spécialisés ; `output.rs` est l'unique façade de rendu ; `interactions.rs`, `support.rs` et `logging.rs` portent les mécanismes transversaux correspondants.
+
+Les définitions Clap restent la source de vérité de `nemo discover`. La référence CLI documente ces définitions mais ne remplace pas le parsing réel du binaire. Une commande nouvelle doit préserver les réexportations attendues par les dispatchers et les tests.
+
+## Organisation interne de `nemo-llm`
+
+`nemo-llm/src/lib.rs` expose la façade publique. Les contrats communs sont répartis entre `contracts.rs`, `digest.rs`, `provenance.rs`, `topic_suggestions.rs` et `schema.rs`. Le module `providers.rs` réexporte les modèles, profils, registres et résolveurs d'identifiants de `providers/` (`model.rs`, `profile.rs`, `registry.rs`, `credentials.rs`). Le module `adapters.rs` orchestre les adaptateurs HTTP et réexporte les responsabilités de `adapters/` (`payload.rs`, `http.rs`, `response.rs`, `schema.rs`). Les mécanismes de runtime, retry, fallback, adaptation des budgets et génération restent dans leurs modules dédiés. Les chemins de façade existants doivent être préservés lors d'une extraction interne.
+
+## Organisation interne de `nemo-export` et `nemo-web`
+
+`nemo-export` sépare le catalogue (`catalog.rs`), les règles de sélection (`selection.rs`), le document normalisé (`document.rs`), les erreurs (`error.rs`), le thème (`theme.rs`) et le rendu Typst (`typst.rs`). `lib.rs` reste la façade de l'API d'export.
+
+`nemo-web` sépare le serveur de quiz (`quiz.rs`), le transfert de fichiers (`upload.rs`) et les composants HTTP/réseau partagés (`shared.rs`). `lib.rs` conserve les points d'entrée publics. Les spans des handlers et du serveur restent vérifiés par `scripts/check-observability.sh`.
 
 ## Modèle métier et ingestion
 
@@ -134,6 +157,8 @@ les dépendances réelles et être accompagnée de tests.
 Les migrations fondatrices et incrémentales couvrent les années, cours, séances, ressources, associations, jobs/runs, blocs extraits, thèmes, digests, preuves, questions, quiz et historique. Le moteur pur `nemo-quiz` reste indépendant de SQLite. Le port `QuizRepository` de `nemo-core` est implémenté par `nemo-store` : plans immuables, sessions, réponses liées à leur version UUID exacte et agrégats d'historique par question/thème. `nemo-app` orchestre ces cas d'usage et la CLI les expose notamment via `nemo questions`, `nemo quiz`, `nemo stats` et `nemo iter`.
 
 `SqliteStore::open` active les clés étrangères, WAL et `synchronous=NORMAL`, applique les migrations et expose des diagnostics d'intégrité et de disponibilité FTS5. `SearchRepository` conserve les documents canoniques dans `search_documents` ; les triggers maintiennent la projection FTS5 utilisée par `nemo find`.
+
+`crates/nemo-store/src/sqlite.rs` est la façade de connexion et de composition. Les repositories sont isolés dans `sqlite/` (`academic`, `context`, `materials`, `topics`, `questions`, `quiz`, `review_iterations`, `processing_jobs` et `search`). `migrations.rs` porte l'ordre et l'application des migrations ; `row_mapping.rs` regroupe les conversions de lignes et valeurs SQLite ; les tests du store sont dans `sqlite/tests.rs`. Toute évolution de schéma reste une migration incrémentale, testée depuis les versions antérieures, sans déplacer de logique hors des transactions qui garantissent les invariants.
 
 ## Vault
 

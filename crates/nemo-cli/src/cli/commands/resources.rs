@@ -1,0 +1,165 @@
+use clap::{Args, Subcommand};
+use serde::Serialize;
+use std::path::PathBuf;
+
+#[derive(Debug, Args)]
+pub(crate) struct IngestAddArgs {
+    /// Fichier source local à importer ; l'original n'est jamais modifié.
+    #[arg(required_unless_present = "upload", conflicts_with = "upload")]
+    pub(crate) path: Option<PathBuf>,
+    /// Reçoit un seul fichier depuis un appareil du réseau local au lieu d'un chemin local.
+    #[arg(long, conflicts_with = "path")]
+    pub(crate) upload: bool,
+    /// Expose l'import LAN via un Cloudflare Quick Tunnel HTTPS temporaire.
+    #[arg(long, requires = "upload", conflicts_with = "path")]
+    pub(crate) upload_tunnel: bool,
+    /// Provenance intellectuelle : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other.
+    #[arg(long)]
+    pub(crate) source: String,
+    /// Cours propriétaire ; facultatif si --session est fourni.
+    #[arg(long)]
+    pub(crate) course: Option<String>,
+    /// Séance cible ; permet de déduire le cours propriétaire.
+    #[arg(long, value_name = "SESSION")]
+    pub(crate) session: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct IngestRecordArgs {
+    /// Séance cible ; défaut : séance active ou séance unique du contexte.
+    #[arg(long, value_name = "SESSION")]
+    pub(crate) session: Option<String>,
+    /// Provenance intellectuelle ; demandée interactivement si elle est absente.
+    #[arg(long)]
+    pub(crate) source: Option<String>,
+    /// Identifiant exact d'un périphérique listé par `nemo audio devices`.
+    #[arg(long)]
+    pub(crate) device: Option<String>,
+    /// Arrête automatiquement la capture après cette durée (1 à 86 400 secondes).
+    /// Obligatoire avec --json, --no-interactive ou sans terminal.
+    #[arg(
+        long = "duration",
+        alias = "duration-seconds",
+        value_name = "SECONDS",
+        value_parser = parse_capture_duration_seconds
+    )]
+    pub(crate) duration_seconds: Option<u64>,
+}
+
+fn parse_capture_duration_seconds(value: &str) -> std::result::Result<u64, String> {
+    let seconds = value
+        .parse::<u64>()
+        .map_err(|_| "la durée doit être un nombre entier de secondes".to_owned())?;
+    if !(1..=86_400).contains(&seconds) {
+        return Err("la durée doit être comprise entre 1 et 86 400 secondes".to_owned());
+    }
+    Ok(seconds)
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct IngestRecordCommandArgs {
+    #[command(subcommand)]
+    pub(crate) command: Option<IngestRecordCommand>,
+    #[command(flatten)]
+    pub(crate) args: IngestRecordArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum IngestRecordCommand {
+    /// Liste les périphériques d'entrée audio locaux.
+    Devices,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct IngestRecoverArgs {
+    /// Filtre les captures sur une séance.
+    #[arg(long, value_name = "SESSION")]
+    pub(crate) session: Option<String>,
+    /// Importe explicitement une capture par son identifiant exact.
+    #[arg(long, value_name = "CAPTURE_ID")]
+    pub(crate) import: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum IngestCommand {
+    /// Importe un fichier et calcule signature, SHA-256 et taille.
+    Add(IngestAddArgs),
+    /// Enregistre le microphone dans une séance avec contrôles interactifs p/r/s.
+    Record(IngestRecordCommandArgs),
+    /// Liste les captures récupérables ; l'import nécessite une sélection explicite.
+    Recover(IngestRecoverArgs),
+    /// Supprime une capture récupérable encore présente en staging.
+    Discard { capture_id: String },
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct DocListArgs {
+    /// Affiche toutes les ressources actives du vault, même celles qui ne sont liées à aucune séance.
+    #[arg(long, conflicts_with_all = ["course", "session", "archived"])]
+    pub(crate) all: bool,
+    /// Affiche uniquement les ressources archivées ; peut être combiné avec --course ou --session.
+    #[arg(long, conflicts_with = "all")]
+    pub(crate) archived: bool,
+    /// Limite à un cours ; sans valeur, utilise le cours courant.
+    #[arg(long, num_args = 0..=1, default_missing_value = "")]
+    pub(crate) course: Option<String>,
+    /// Limite à une séance ; sans valeur, utilise la séance courante.
+    #[arg(long, num_args = 0..=1, default_missing_value = "")]
+    pub(crate) session: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct DocListEntry {
+    pub(crate) id: String,
+    pub(crate) original_name: String,
+    pub(crate) course_id: String,
+    pub(crate) course_name: String,
+    pub(crate) source_kind: String,
+    pub(crate) media_kind: String,
+    pub(crate) stored_path: String,
+    pub(crate) sha256: String,
+    pub(crate) size_bytes: u64,
+    pub(crate) metadata: serde_json::Value,
+    pub(crate) created_at: String,
+    pub(crate) sessions: Vec<DocListSession>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) archived_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) open_command: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct DocListSession {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) session_date: String,
+    pub(crate) status: String,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum DocCommand {
+    /// Ajoute un support (alias de ingest add).
+    Add(IngestAddArgs),
+    /// Liste les ressources.
+    List(DocListArgs),
+    /// Affiche les métadonnées d'une ressource.
+    Show { reference: String },
+    /// Ouvre le fichier original d'une ressource dans l'application système.
+    Open { reference: String },
+    /// Lie une ressource à une ou plusieurs séances du même cours.
+    Link {
+        resource: String,
+        /// Séances cibles ; défaut : séance active.
+        #[arg(value_name = "SESSION", num_args = 0..)]
+        sessions: Vec<String>,
+    },
+    /// Retire une association sans supprimer le fichier.
+    Unlink {
+        resource: String,
+        /// Séance cible ; défaut : séance active.
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// Retire une ressource du catalogue actif en conservant ses preuves et runs.
+    Remove { reference: String },
+}
