@@ -65,8 +65,17 @@ printf '%s\n' 'ModuleVersion = "1.0"' > "$ARCHIVE_REPO/scripts/Nemo.psd1"
 )
 ARCHIVE="$(find "$DOWNLOADS" -maxdepth 1 -type f -name 'nemo-code-docs_*.tar.gz' -print | head -n 1)"
 [[ -n "$ARCHIVE" ]] || fail "archive de revue non générée"
+
+# Read the complete listing before searching it. Piping tar directly to
+# `grep -q` can make grep close the pipe early; with `pipefail`, tar then
+# reports a broken stdout pipe and a present file is incorrectly reported
+# as missing (this is reproducible on some Ubuntu runner timings).
+ARCHIVE_CONTENTS="$TEMP_DIR/archive-contents.txt"
+tar -tzf "$ARCHIVE" > "$ARCHIVE_CONTENTS" \
+  || fail "impossible de lire le contenu de l'archive de revue"
 for expected in scripts/install.ps1 scripts/Nemo.psm1 scripts/Nemo.psd1; do
-  tar -tzf "$ARCHIVE" | grep -Fxq "$expected" || fail "fichier PowerShell absent de l'archive : $expected"
+  grep -Fxq "$expected" "$ARCHIVE_CONTENTS" \
+    || fail "fichier PowerShell absent de l'archive : $expected"
 done
 
 printf 'Installateurs et archive de revue : vérifications réussies.\n'
