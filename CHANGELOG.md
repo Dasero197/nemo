@@ -1,4 +1,25 @@
-## Unreleased — consolidation architecturale des crates (27–28 novembre 2026)
+# Changelog
+
+## [0.1.0] — 2026-11-28
+
+Première version publique de Nemo. Cette version rassemble les fonctionnalités développées depuis les fondations initiales du projet.
+
+### Fonctionnalités principales
+
+- Organiser les années, cours, séances et ressources dans un vault local, avec recherche, sauvegarde et historique.
+- Importer des documents et médias, extraire le texte des PDF, transcrire l'audio et réviser les transcriptions sans modifier les sources.
+- Générer et réviser des digests avec différents fournisseurs IA, gérer les topics et créer des questions et quiz, dont un quiz web local.
+- Exporter des supports pédagogiques en Typst/PDF et suivre la provenance des contenus.
+- Installer la CLI sur Linux, macOS et Windows à partir des archives publiées, avec sommes de contrôle.
+- Présenter l'origine personnelle du projet, son statut en développement et ses pistes d'évolution communautaires dans le README et la documentation.
+
+Les limites importantes sont détaillées dans le README : le vault local n'est pas chiffré par Nemo, et l'utilisation d'un fournisseur LLM distant transmet les contenus concernés à ce fournisseur.
+
+## Historique du développement pré-publication
+
+Les notes ci-dessous retracent les incréments qui composent cette première version publique. Leurs anciens libellés « Unreleased » décrivaient leur état avant cette publication.
+
+### Incrément — consolidation architecturale des crates (27–28 novembre 2026)
 
 - Corrige le bloc `PATH` généré par l’installateur Unix : les nouveaux fichiers de démarrage restent syntaxiquement valides, le marqueur d’installation n’est écrit qu’une fois et le mode existant est conservé. Le test CI exécute le bloc réellement défini dans le script et vérifie aussi l’inclusion des scripts PowerShell dans les archives de revue.
 - Permet d'autoriser explicitement HTTP par profil fournisseur via `nemo config providers add --allow-insecure-http`, pour les reverse proxies/réseaux locaux de confiance ; HTTPS reste obligatoire par défaut et la documentation signale que prompts, réponses et credentials circulent alors sans chiffrement.
@@ -9,7 +30,7 @@
 - Conserve les scénarios de tests existants lors des extractions et adapte les contrôles du renderer et de l'observabilité aux nouveaux chemins de modules.
 - Met à jour la documentation d'architecture et le guide développeur pour refléter les chemins réels des modules et le processus actuel d'ajout d'une commande CLI.
 
-## Unreleased — préparation à la publication publique
+### Incrément — préparation à la publication publique
 
 - Clarifie que les vaults Nemo sont stockés en clair et que les contenus utilisés avec un fournisseur LLM distant lui sont transmis.
 - Ajoute une CI de test/compilation Linux, macOS et Windows et un workflow de publication des binaires avec sommes SHA-256.
@@ -17,7 +38,7 @@
 - Documente précisément l'AGPL-3.0-only : usage commercial permis sous AGPL, sans redevance automatique; une licence commerciale distincte ne couvre qu'une exception convenue.
 - Retire les notes de patch et rapports d'avancement historiques qui ne servent plus à l'onboarding public.
 
-## Unreleased — defaults applicatifs centralisés et préparation open source
+### Incrément — defaults applicatifs centralisés et préparation open source
 
 - Ajouter `nemo-config` et regrouper les defaults applicatifs versionnés dans `config/defaults.json`, avec sections métier imbriquées et schéma JSON dédié.
 - Valider une seule fois le fichier au démarrage puis conserver une instance immuable partagée via `OnceLock` ; supporter `NEMO_DEFAULTS_PATH`, le fichier installé dans le répertoire de données Nemo et une copie embarquée de repli.
@@ -26,7 +47,7 @@
 - Installer le fichier de defaults avec le binaire ; documenter les priorités, le schéma et les règles d'ajout d'un paramètre.
 - Actualiser README, architecture, référence CLI, contribution et sécurité ; ajouter une checklist de publication GitHub.
 
-## Unreleased — patch 061 (Digest v2 – fondation pédagogique)
+### Incrément — patch 061 (Digest v2 – fondation pédagogique)
 
 - Versionne le contrat de digest en v2 avec finalités pédagogiques (`memorize`, `understand`, `apply`, `revise`, `prepare_exam`), importance (`essential`, `important`, `supplementary`) et représentations facultatives `compact` / `detailed`.
 - Ajoute les catégories `essential_point`, `comprehension_question`, `application`, `key_command`, `comparison`, `exam_guidance` et `revision_checklist` afin de séparer les contenus pédagogiques au lieu de les inférer depuis une mise en page.
@@ -34,25 +55,25 @@
 - Documente le modèle de sélection PDF, le niveau de détail, les thèmes TOML, l'API de composants Typst déclarative, les commandes Git directes `nemo history -- ...` et le report explicite de la gestion académique.
 - Ajoute des tests de compatibilité v1, de métadonnées v2, de variantes facultatives, de limites et de nouvelles catégories.
 
-## Unreleased — patch 062 (modèle documentaire PDF)
+### Incrément — patch 062 (modèle documentaire PDF)
 
 - Ajoute le crate `nemo-export` avec le catalogue des catégories exportables, les profils PDF, les filtres de sélection et les niveaux de détail.
 - Définit le modèle documentaire à partir des contenus approuvés du digest et couvre les catégories inconnues, dupliquées ou indisponibles.
 
-## Unreleased — patch 063 (catalogue PDF dans la CLI)
+### Incrément — patch 063 (catalogue PDF dans la CLI)
 
 - Ajoute `nemo build --format pdf --list-elements` pour afficher le catalogue dynamique du dernier digest de la séance et préparer une sélection par profil, filtres et niveau de détail.
 - Calcule le catalogue dans `nemo-app` depuis l'état de revue courant ; les éléments en attente, rejetés ou non pris en charge restent exclus.
 - Documente la sortie CLI et JSON ; la génération PDF demeure reportée au moteur de rendu des prochains incréments.
 
-## Unreleased — patch 064 (thème et rendu Typst)
+### Incrément — patch 064 (thème et rendu Typst)
 
 - Ajoute la validation du thème TOML intégré et des paramètres bornés de page, typographie, couleurs, colonnes et dispositions.
 - Rend `ApprovedDigestDocument` en source Typst déterministe ; le texte et les preuves restent des données littérales, sans exécuter de template ni appeler le compileur.
 - Ajoute `nemo build --format typst --output ...` et `--theme-file`; refuse les fichiers de sortie existants et les thèmes symboliques, trop grands ou invalides.
 - Préserve toujours le contenu canonique des commandes clés, même si une variante compacte ou détaillée est présente.
 
-## Unreleased — patch 065 (compilation PDF et templates Typst)
+### Incrément — patch 065 (compilation PDF et templates Typst)
 
 - Compile les exports PDF via le binaire Typst, dans un répertoire de staging avec racine de fichiers restreinte et délai maximal.
 - Publie chaque PDF depuis un fichier temporaire après vérification de son en-tête et de son marqueur final ; refuse tout écrasement.
@@ -61,20 +82,20 @@
 - Refuse les imports de packages Typst et les assets symboliques, code Typst/WASM ou dépassant les limites ; conserve `--format typst` et `--theme-file`.
 - Ajoute les tests de thème, d'isolation, d'échec/délai, de publication atomique et une compilation réelle avec Typst 0.15.1.
 
-## Unreleased — patch 066 (manifeste d'export PDF)
+### Incrément — patch 066 (manifeste d'export PDF)
 
 - Génère le sidecar JSON `<pdf>.manifest.json`, sans écraser un manifeste ou PDF déjà présent.
 - Trace le digest et sa révision, la sélection et le profil, le thème/template, la version Typst et les empreintes SHA-256 du PDF, des assets et du thème/template.
 - Enrichit les preuves avec le nom d'origine des ressources du cours, tout en conservant leurs identifiants dans le document et le manifeste.
 - Expose le chemin du manifeste dans la sortie CLI et JSON et ajoute des tests de contenu, d'empreintes et de refus d'écrasement.
 
-## Unreleased — patch 067 (passthrough Git)
+### Incrément — patch 067 (passthrough Git)
 
 - Ajoute `nemo history -- <git-args...>`, exécuté depuis la racine du vault sans shell.
 - Préserve les arguments, stdout/stderr et le code de sortie de Git ; refuse `--json` pour ne pas altérer les flux natifs.
 - Ajoute des tests du séparateur `--`, des arguments contenant des espaces, du répertoire d'exécution et du code retour.
 
-## Unreleased — patch 068 (commandes d'historique Git)
+### Incrément — patch 068 (commandes d'historique Git)
 
 - Ajoute `nemo history status|log|diff|checkpoint|sync|restore`, avec sortie JSON dédiée et aperçu humain.
 - Le checkpoint n'ajoute que les chemins texte autorisés, refuse un index déjà modifié, et demande confirmation avant commit ; les bases, secrets et binaires sont exclus.
@@ -82,25 +103,25 @@
 - La restauration copie un artefact texte autorisé vers une nouvelle destination hors du vault sans écrasement.
 - Ajoute des tests d'intégration avec dépôts Git locaux pour les checkpoints filtrés, la restauration sûre, la synchronisation et le passthrough.
 
-## Unreleased — patch 069 (parcours E2E CLI et guide de validation)
+### Incrément — patch 069 (parcours E2E CLI et guide de validation)
 
 - Ajoute un test d'intégration qui lance le vrai binaire Nemo et traverse init, contexte année/cours/séance, import, recherche FTS5, revue d'une question, quiz déterministe, backup, vérification et restauration.
 - Vérifie que le dry-run ne crée pas la destination, que l'import laisse l'original intact et que les données restaurées restent consultables.
 - Documente la couverture automatisée, les limites sans dépendances externes et les scénarios réels réservés à l'acceptation utilisateur.
 
-## Unreleased — patch 070 (trousseau de secrets et repli environnement)
+### Incrément — patch 070 (trousseau de secrets et repli environnement)
 
 - Résout les identifiants des fournisseurs d'abord via le trousseau système (Secret Service sous Linux), puis depuis la variable d'environnement configurée.
 - Ajoute `nemo config providers set-credential` avec saisie masquée et confirmation, et `remove-credential` sans exposer de valeur secrète.
 - N'écrit aucun secret dans les arguments CLI ou les fichiers TOML ; ajoute des tests de priorité/repli indépendants d'un trousseau système.
 
-## Unreleased — patch 071 (contrôle d'espace disque estimé)
+### Incrément — patch 071 (contrôle d'espace disque estimé)
 
 - Affiche l'espace disponible dans `nemo doctor` et vérifie l'espace avant les écritures atomiques de taille connue dans le vault.
 - Prévalide la taille des imports, sauvegardes et restaurations avant de commencer la copie ; les sauvegardes/restaurations ajoutent une marge estimée de 5 % et 4 Kio par fichier.
 - Rapporte explicitement l'espace disponible et la taille estimée requise ; l'estimation ne garantit pas les écritures à croissance indéterminée ni les changements concurrents du volume.
 
-## Unreleased — patch 072 (sorties pretty et ouverture explicite)
+### Incrément — patch 072 (sorties pretty et ouverture explicite)
 
 - Rend les sorties génériques et plusieurs vues dédiées plus lisibles (doctor, sauvegardes, périphériques audio, quiz, revues et questions), avec tableaux, libellés, emphases et statuts colorés ; `--json` reste inchangé et les couleurs respectent `NO_COLOR`.
 - Ajoute `nemo open <fichier>` et `--open` aux exports PDF/Typst et aux exports de transcription ; aucune ouverture n'est automatique.
@@ -108,7 +129,7 @@
 - Étend le parcours E2E pour vérifier les sorties tabulaires humaines de `quiz sessions` et `backup list`.
 - L'harmonisation de toutes les sorties spécialisées et la validation visuelle sur le terminal cible restent à poursuivre.
 
-## Unreleased — patch 073 (rapports de TP et import depuis le réseau local)
+### Incrément — patch 073 (rapports de TP et import depuis le réseau local)
 
 - Distingue la provenance `lab_report` des supports/énoncés `exercise` et la conserve dans les ressources ainsi que dans les chunks préparés pour le digest.
 - Ajoute une migration SQLite qui étend la contrainte des provenances sans perdre les matériaux, liens ou références existants.
@@ -116,22 +137,21 @@
 - Garde l'import existant après transfert : nom d'origine, détection par signature et liaison au cours/séance de la commande ; le transfert accepte aussi les enregistrements audio.
 - Si l'import Nemo échoue après le transfert, conserve le fichier temporaire et indique son chemin pour permettre une nouvelle tentative ; la page se ferme lorsque le navigateur l'autorise et propose un bouton de fermeture sinon.
 
-## Unreleased — patch 074 (guide CLI et onboarding setup)
+### Incrément — patch 074 (guide CLI et onboarding setup)
 
 - Complète le parcours de démarrage du README et indexe toutes les commandes et sous-commandes CLI ; corrige les états de fonctionnalités qui n'étaient plus à jour.
 - `setup` propose désormais, en mode interactif et de façon facultative, la saisie masquée d'un secret fournisseur et son stockage direct dans le trousseau ; la commande `set-credential` reste disponible pour les usages non interactifs et les modifications ultérieures.
 - Ajoute un test E2E qui crée/réouvre un vault, configure un fournisseur local et vérifie le défaut, la configuration et le diagnostic SQLite.
 
-## Unreleased — Phase 6, patch 054
+### Incrément — Phase 6, patch 054
 
 - Sérialise les soumissions concurrentes et les lectures d'état du quiz web pour empêcher les doubles réponses et les vues incohérentes.
 - Authentifie avant la lecture du corps, borne les payloads JSON à 8 Kio et refuse les champs/options inconnus, les doublons et les cardinalités invalides.
 - Déplace les cas d'usage synchrones SQLite hors des handlers async avec `spawn_blocking`.
 - Ajoute des tests HTTP d'intégration couvrant sécurité, TTL, erreurs, routes, correction et persistance, concurrence, les trois types de questions, le passage d'une question et le bind loopback.
 
-# Changelog
 
-## Unreleased — Phase 5, patch 052
+### Incrément — Phase 5, patch 052
 
 - Branche le moteur déterministe et la persistance SQLite sur les cas d'usage `NemoApp` et les commandes `nemo quiz` / `nemo stats`.
 - Ajoute le démarrage, la reprise, la consultation et l'abandon explicite des sessions ; les réponses sont corrigées localement et persistées avec la version exacte.
@@ -139,7 +159,7 @@
 - Ajoute l'export Anki TSV des versions actives approuvées, avec tags, échappement des champs et refus d'écraser un fichier existant.
 - Ajoute un test applicatif traversant cours, notion, source, revue d'une question, quiz, correction, persistance, statistiques et export.
 
-## Unreleased — Phase 5, patch 042
+### Incrément — Phase 5, patch 042
 - Ajoute le crate indépendant `nemo-quiz` pour la sélection déterministe et la correction QCM, sans dépendance IA ni infrastructure.
 - Construit un pool limité au cours, aux questions actives, à leur version active approuvée exacte, aux thèmes demandés et à l'intervalle anti-répétition.
 - Priorise les thèmes faibles, les erreurs antérieures et les questions anciennes ; ajoute une pénalité gloutonne pour diversifier la couverture des thèmes, sans classement par difficulté.
@@ -149,7 +169,7 @@
 - Ajoute des tests de stabilité, périmètre, approbation, priorité, diversité, répétition, intégrité de proposition et correction.
 - La persistance SQLite des plans, sessions, réponses et agrégats est livrée au patch 045 ; son intégration applicative et CLI déterministe est livrée au patch 052.
 
-## Unreleased — Phase 5, patch 041
+### Incrément — Phase 5, patch 041
 
 - Branche les versions de questions sur le moteur générique de revue : `nemo iter start questions --course <course-ref>`.
 - Présente la dernière version brouillon de chaque question avec son énoncé, ses options, la clé de réponse, l'explication, les thèmes et les preuves.
@@ -158,7 +178,7 @@
 - Une approbation active le pointeur vers la version immuable ; un rejet conserve l'historique et ne désactive pas une version précédemment approuvée.
 - Ajoute les tests d'intégrité SQLite, les tests d'application et la couverture du parsing CLI.
 
-## Livré — Phase 5, patch 037
+### Incrément — Phase 5, patch 037
 
 - Ajout des contrats métier des questions (`single_choice`, `multi_select`, `true_false`), options, preuves documentaires/audio, états de question et versions immuables.
 - Validation stricte des bonnes réponses, des identifiants d'options, des preuves, des thèmes et des payloads désérialisés.
@@ -166,7 +186,7 @@
 - Ajout de la migration 0007 : index de consultation, contenu/options versionnés protégés contre les modifications, transitions d'état contrôlées et pointeur actif réservé à une version approuvée.
 - Le CLI CRUD est livré au patch 039 ; l'adaptateur `nemo iter` des questions est livré au patch 041. Le moteur pur de sélection/correction déterministes arrive au patch 042 ; la persistance des sessions, tentatives et statistiques est livrée au patch 045, puis le parcours applicatif/CLI au patch 052.
 
-## Livré — patch 033 (moteur générique de revue interactive)
+### Incrément — patch 033 (moteur générique de revue interactive)
 
 - Ajouter `ReviewIteration`, ses états/choix/payloads génériques, la persistance SQLite optimiste et un index unique qui autorise une seule itération ouverte ou suspendue par vault.
 - Ajouter la CLI `nemo iter` : démarrer, afficher, choisir, répondre, corriger, appliquer un choix groupé, revoir le récapitulatif, suspendre, reprendre, confirmer et annuler.
@@ -177,7 +197,7 @@
 - Corriger le test store de patch 032 en déclarant `uuid` comme dépendance de développement et supprimer l'import applicatif inutilisé.
 - Ajouter tests domaine, SQLite, application et parsing CLI ; documenter le contrat dans `docs/review-iterations.md`.
 
-## Livré — patch 028 (taxonomie manuelle des topics)
+### Incrément — patch 028 (taxonomie manuelle des topics)
 
 - Ajouter les entités domaine `Topic` et `TopicRelation`, leurs identifiants stables, les états de revue et les validations de nom, slug, alias, relation et confiance.
 - Ajouter le port `TopicRepository` et la persistance SQLite des topics, hiérarchie, alias, relations orientées et associations aux séances, ressources et questions en réutilisant les tables de fondation existantes.
@@ -186,7 +206,7 @@
 - Préserver la provenance manuelle lors de la consolidation d'associations, et interdire les liens entre cours différents.
 - Ajouter des tests domaine, SQLite, application et parsing CLI couvrant les invariants, les collisions, les associations, les relations, la fusion, les cycles et les cours archivés.
 
-## Livré — patch 027 (diff entre runs digest)
+### Incrément — patch 027 (diff entre runs digest)
 
 - Ajouter `nemo runs diff <run-ref>` pour comparer un run validé au précédent run réussi de la même séance.
 - Rapprocher les éléments par ID exact et classer les ajouts, suppressions, modifications et éléments inchangés, sans heuristique de similarité.
@@ -194,7 +214,7 @@
 - Garder la comparaison en lecture seule et exposer un rapport complet compatible `--json`.
 - Ajouter un test d'intégration sur deux runs successifs et un test de parsing CLI.
 
-## Livré — patch 024 (OCR complémentaire des PDF mixtes)
+### Incrément — patch 024 (OCR complémentaire des PDF mixtes)
 
 - Détecter les pages contenant des images avec `pdfimages -list` quand l'OCR explicite est activé.
 - Extraire et OCRiser les images incorporées individuellement ; conserver séparément les blocs natifs et OCR.
@@ -203,7 +223,7 @@
 - Enrichir l'artefact PDF v2, les statistiques par page et la sortie CLI ; `doctor` vérifie également `pdfimages` et `pdftoppm`. Borner à 512 le nombre d'images et à 512 Mio leur volume total extrait.
 - Ajouter des tests de parsing des images, de sélection des pages OCR, de fusion native/OCR et de dédoublonnage prudent.
 
-## Unreleased — patch 010-B (validation automatisée réussie sur Fedora 44)
+### Incrément — patch 010-B (validation automatisée réussie sur Fedora 44)
 
 - Ajouter une session CPAL contrôlable (pause, reprise, arrêt) et convertir les formats d'entrée pris en charge (dont I24/U24) en PCM16.
 - Transférer les échantillons via une file SPSC bornée ; le callback ne réalise aucune opération disque ni synchronisation bloquante.
@@ -213,9 +233,9 @@
 - Validation automatisée sur Fedora 44 : compilation workspace, Clippy strict, rustdoc et 86 tests réussis. La capture avec microphone physique reste à valider manuellement.
 - Le staging applicatif, les jobs/runs, le manifeste, les commandes `record`/`recover` et l'import restent à faire dans 010-C.
 
-## [0.1.0] — 2026-11-06
+### Fondations initiales — 2026-11-06
 
-### Added
+#### Added
 
 - Workspace Rust initial à six crates.
 - Fondations domaine : UUIDv7, années académiques, cours, séances, ressources et états de jobs.
@@ -224,24 +244,24 @@
 - Cas d'usage Phase 0 et commandes CLI initiales.
 - Tests de base, scripts de qualité, documentation et CI.
 
-### Not yet implemented
+#### Non implémenté à cette date
 
 - Ingestion, transcription, OCR, génération digest IA, revue, quiz, web local, export et backup/restore.
 
-## Unreleased — patch 003
+### Incrément — patch 003
 
 - Ajout de l'indexation FTS5 locale des ressources importées et de `nemo find`.
 - Ajout de la migration SQLite v2, des triggers de synchronisation et de `nemo index rebuild`.
 - Recherche accent-insensible et validation de la syntaxe de recherche utilisateur.
 
-## Unreleased — patch 003.1
+### Incrément — patch 003.1
 
 - Persist human-readable search result titles independently from indexed body text.
 - Add SQLite migration v3 to backfill titles for existing material search documents.
 - Allow the verification script to skip formatting checks while formatting is deferred.
 
 
-## Unreleased — patch 006
+### Incrément — patch 006
 
 - Add the `TranscriptionEngine` port and normalized transcript types to `nemo-core`.
 - Add `nemo-asr`, an external `whisper-cli` adapter with bounded process output, timeout, JSON validation and millisecond timestamps.
@@ -249,20 +269,20 @@
 - Add explicit whisper.cpp build and GGML model download scripts pinned to upstream v1.9.5.
 - Record model, normalized audio, raw JSON and canonical transcript fingerprints; retain source audio unchanged.
 
-## Unreleased — patch 007
+### Incrément — patch 007
 
 - Add optional initial context and a bounded, deduplicated technical lexicon to Whisper transcription options.
 - Parse UTF-8 lexicon files and validate language, thread, prompt and term limits before invoking Whisper.
 - Persist the exact effective prompt and lexicon in the canonical transcription artifact.
 
-## Unreleased — patch 008
+### Incrément — patch 008
 
 - Add a common execution-progress contract for long-running local adapters.
 - Report native Whisper and FFmpeg percentages, plus stage/activity heartbeats for FFprobe and version checks.
 - Render terminal progress and emit NDJSON progress events on `stderr` while preserving result output on `stdout`.
 - Persist measured percentages in processing jobs without writing heartbeat events to SQLite.
 
-## Unreleased — patch 009
+### Incrément — patch 009
 
 - Add `nemo transcript edit <JOB_REF> <RUN_REF>` with an external editor and a protected JSON edit format.
 - Create immutable, approved, UUIDv7-linked transcription revisions without modifying raw transcripts or previous revisions.
@@ -271,7 +291,7 @@
 - Add end-to-end coverage for revision persistence, reload, chaining, stale-draft rejection and raw-artifact immutability.
 
 
-## Unreleased — patch 010-C2
+### Incrément — patch 010-C2
 
 - Add interactive `nemo ingest record` with explicit session/source/device, pause/resume/stop controls and a hard refusal of unbounded JSON/non-interactive recording.
 - Add `nemo ingest recover` discovery for versioned partial/ready capture manifests, including orphaned paused captures, safe WAV checkpoint inspection and explicit import by capture ID.
@@ -280,7 +300,7 @@
 - Add application and CLI parsing tests for interrupted/paused capture recovery; require a pre-capture confirmation and scope interactive import to the selected session.
 
 
-## Livré — patch 032 (suggestions IA de topics et revue humaine)
+### Incrément — patch 032 (suggestions IA de topics et revue humaine)
 
 - Ajouter le contrat `TopicSuggestion` versionné, son identifiant et ses états `pending`, `accepted`, `rejected`, avec preuves, raison et confiance indicative.
 - Réutiliser le paquet déterministe préparé pour les digests ; limiter le modèle aux topics autorisés du cours et aux sources reliées à la séance.
@@ -292,7 +312,7 @@
 - Ajouter des tests domaine, validation LLM, SQLite et application couvrant preuves hors séance, IDs hors périmètre, doublons, revue, immutabilité du contexte et préservation de la provenance manuelle.
 
 
-## Patch 039 — CLI de la banque de questions
+### Incrément — Patch 039 — CLI de la banque de questions
 
 - Ajoute `nemo questions new/list/show/versions/revise/archive`.
 - Charge les payloads JSON de taille bornée sans suivre les liens symboliques ; calcule les bonnes réponses depuis les options.
@@ -301,7 +321,7 @@
 - Ajoute le schéma JSON d'entrée et les tests des contrats CLI/app/repository.
 - La revue des versions via `nemo iter` est réservée à l'incrément suivant ; aucune approbation directe n'est exposée ici.
 
-## Unreleased — patch 053 (première tranche phase 6)
+### Incrément — patch 053 (première tranche phase 6)
 
 - Ajouter `nemo-web`, un serveur Axum à la demande pour une session de quiz Nemo.
 - Ajouter une interface HTML/CSS/JavaScript responsive embarquée, sans CDN ni service distant.
@@ -311,7 +331,7 @@
 - Ajouter les tests de durée, d'authentification, d'expiration et de non-divulgation de la clé.
 
 
-## Unreleased — patch 055 (tests bout en bout du quiz web)
+### Incrément — patch 055 (tests bout en bout du quiz web)
 
 - Exercer le serveur Axum sur un vrai socket TCP, et non uniquement via le routeur Tower en mémoire.
 - Vérifier l'interface statique, les en-têtes de sécurité, le refus des routes hors périmètre et l'authentification de l'API.

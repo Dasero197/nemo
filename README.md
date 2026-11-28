@@ -2,8 +2,27 @@
 
 > **Assistant académique local-first** — transcription, extraction, digest IA, quiz et export PDF. Aucun service cloud n'est requis; des fournisseurs LLM distants sont optionnels.
 
+![Dernière release](https://img.shields.io/github/v/release/Dasero197/nemo?style=for-the-badge&logo=github)
+![GitHub Repo stars](https://img.shields.io/github/stars/Dasero197/nemo?style=for-the-badge&color=ffd700&logo=github)
+![GitHub forks](https://img.shields.io/github/forks/Dasero197/nemo?style=for-the-badge&color=orange&logo=github)
+![GitHub issues](https://img.shields.io/github/issues/Dasero197/nemo?style=for-the-badge&color=red&logo=github)
+![GitHub last commit](https://img.shields.io/github/last-commit/Dasero197/nemo?style=for-the-badge&color=success&logo=github)
+![Visites](https://komarev.com/ghpvc/?username=Dasero197-nemo&label=VISITES&color=blue&style=for-the-badge)
+
 [![CI](https://github.com/Dasero197/nemo/actions/workflows/ci.yml/badge.svg)](https://github.com/Dasero197/nemo/actions/workflows/ci.yml)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
+
+---
+
+## Un projet personnel, partagé avec la communauté
+
+J'ai créé Nemo pour répondre à un besoin personnel : je reprends mes études après avoir arrêté en 2019 et je voulais un outil pour organiser mes cours et mon travail, suivre clairement mon évolution et garder mes ressources au même endroit. Au départ, le projet n'était pas destiné à être public. En le développant, j'ai pensé qu'il pourrait aussi aider d'autres personnes ; j'ai donc choisi de le partager avec la communauté.
+
+Nemo reste un **projet personnel en développement**, et non un produit commercial ou un service hébergé. J'y ai consacré beaucoup de travail et j'en suis satisfait, mais le projet est encore jeune : il reste des améliorations à faire, des idées à explorer et des cas d'usage à mieux comprendre. Les retours, suggestions et contributions sont les bienvenus, sans garantie de calendrier ni de réalisation.
+
+> **Version actuelle :** le workspace Nemo est en version `0.1.0`. Avant la version `1.0`, les fonctionnalités et interfaces peuvent encore évoluer, y compris de manière incompatible. Les évolutions publiées sont suivies dans le [changelog](./CHANGELOG.md) ; les pistes de développement sont présentées dans la [vision du projet](./docs/project-vision.md).
+
+Pour en savoir plus sur l'origine de Nemo, son état actuel et les évolutions envisagées, consulte la [vision du projet](./docs/project-vision.md).
 
 ---
 
@@ -23,6 +42,7 @@ Nemo est un outil en ligne de commande (CLI) qui aide les étudiants et enseigna
 
 ## Table des matières
 
+- [Un projet personnel, partagé avec la communauté](#un-projet-personnel-partagé-avec-la-communauté)
 - [Prérequis](#prérequis)
 - [Installation rapide](#installation-rapide)
 - [Démarrage en 5 minutes](#démarrage-en-5-minutes)
@@ -210,6 +230,7 @@ nemo config providers list
 
 | Document | Description |
 |----------|-------------|
+| [docs/project-vision.md](./docs/project-vision.md) | Origine, statut et pistes d'évolution de Nemo |
 | [docs/README.md](./docs/README.md) | Index de toute la documentation |
 | [docs/getting-started.md](./docs/getting-started.md) | Guide de démarrage utilisateur |
 | [docs/developer-guide.md](./docs/developer-guide.md) | Guide d'onboarding développeur |

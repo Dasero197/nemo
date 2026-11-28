@@ -2,6 +2,7 @@
 
 ## Utiliser Nemo
 
+- [Origine, statut et vision du projet](./project-vision.md)
 - [Démarrage rapide](./getting-started.md)
 - [Référence des commandes CLI](./cli-reference.md)
 - [Questions et quiz](./questions-and-quizzes.md)
