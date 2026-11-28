@@ -84,7 +84,7 @@ pub(crate) struct IngestRecoverArgs {
 pub(crate) enum IngestCommand {
     /// Importe un fichier et calcule signature, SHA-256 et taille.
     Add(IngestAddArgs),
-    /// Enregistre le microphone dans une séance avec contrôles interactifs p/r/s.
+    /// Enregistre le microphone dans une séance avec des contrôles adaptés au terminal.
     Record(IngestRecordCommandArgs),
     /// Liste les captures récupérables ; l'import nécessite une sélection explicite.
     Recover(IngestRecoverArgs),

@@ -106,6 +106,27 @@ fn pretty_renderer_wraps_cells_and_keeps_status_semantics() -> Result<(), Box<dy
 }
 
 #[test]
+fn pretty_renderer_colors_table_headers_without_coloring_regular_rows()
+-> Result<(), Box<dyn std::error::Error>>
+{
+    let mut model = PresentationModel::new();
+    let mut table = PresentationTable::new(["Nom", "État"]).with_status_columns([1]);
+    table.add_row(["Ressource A", "active"]);
+    model.add_table(table);
+
+    let rendered = PrettyRenderer::new(true)
+        .render(&model)
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+
+    assert!(rendered.contains("\x1b[1;36m Nom"));
+    assert!(rendered.contains("\x1b[1;36m État"));
+    // La première cellule reste neutre ; la colonne de statut conserve sa couleur sémantique.
+    assert!(rendered.contains("| Ressource A |\x1b[32m active |\x1b[0m"));
+    assert!(!rendered.contains("\x1b[1;36m Ressource A"));
+    Ok(())
+}
+
+#[test]
 fn pretty_renderer_strips_ansi_sequences_from_paragraphs_and_cells()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut model = PresentationModel::new();

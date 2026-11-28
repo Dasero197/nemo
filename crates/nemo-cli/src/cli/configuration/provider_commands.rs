@@ -607,6 +607,31 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                 }),
             )?;
         }
+        ProviderConfigCommand::RemoveAllCredentials => {
+            let mut removed = 0_usize;
+            let mut failed_profiles = Vec::new();
+            for profile in &registry.providers {
+                match delete_provider_credential(&profile.id) {
+                    Ok(true) => removed += 1,
+                    Ok(false) => {}
+                    Err(_) => failed_profiles.push(profile.id.clone()),
+                }
+            }
+            if !failed_profiles.is_empty() {
+                bail!(
+                    "impossible de supprimer les identifiants du trousseau pour : {}",
+                    failed_profiles.join(", ")
+                );
+            }
+            emit(
+                json,
+                &serde_json::json!({
+                    "status": "credentials_removed",
+                    "profiles_checked": registry.providers.len(),
+                    "credentials_removed": removed,
+                }),
+            )?;
+        }
     }
     Ok(())
 }

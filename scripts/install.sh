@@ -113,13 +113,18 @@ INSTALL_TMP="$(mktemp "$INSTALL_DIR/.nemo.XXXXXX")"
 install -m 0755 "$BUILT_BINARY" "$INSTALL_TMP"
 mv -f -- "$INSTALL_TMP" "$INSTALLED_BINARY"
 
-if [[ "$OS" == "Linux" ]]; then
-  DATA_DIR="${XDG_DATA_HOME:-${HOME:?HOME doit être défini}/.local/share}/nemo"
-  mkdir -p -- "$DATA_DIR"
-  DEFAULTS_TMP="$(mktemp "$DATA_DIR/.defaults.XXXXXX")"
-  install -m 0644 "$DEFAULTS_FILE" "$DEFAULTS_TMP"
-  mv -f -- "$DEFAULTS_TMP" "$DATA_DIR/defaults.json"
-fi
+case "$OS" in
+  Linux)
+    DATA_DIR="${XDG_DATA_HOME:-${HOME:?HOME doit être défini}/.local/share}/nemo"
+    ;;
+  Darwin)
+    DATA_DIR="$HOME/Library/Application Support/org.Nemo.Nemo"
+    ;;
+esac
+mkdir -p -- "$DATA_DIR"
+DEFAULTS_TMP="$(mktemp "$DATA_DIR/.defaults.XXXXXX")"
+install -m 0644 "$DEFAULTS_FILE" "$DEFAULTS_TMP"
+mv -f -- "$DEFAULTS_TMP" "$DATA_DIR/defaults.json"
 
 append_path_block() {
   local target="$1"

@@ -613,7 +613,7 @@ Usage: nemo ingest [OPTIONS] <COMMAND>
 
 Commands:
   add      Importe un fichier et calcule signature, SHA-256 et taille
-  record   Enregistre le microphone dans une séance avec contrôles interactifs p/r/s
+  record   Enregistre le microphone dans une séance avec des contrôles adaptés au terminal
   recover  Liste les captures récupérables ; l'import nécessite une sélection explicite
   discard  Supprime une capture récupérable encore présente en staging
   help     Print this message or the help of the given subcommand(s)
@@ -656,7 +656,7 @@ Options:
 ## `nemo ingest record`
 
 ```text
-Enregistre le microphone dans une séance avec contrôles interactifs p/r/s
+Enregistre le microphone dans une séance avec des contrôles adaptés au terminal
 
 Usage: nemo ingest record [OPTIONS] [COMMAND]
 

@@ -1471,6 +1471,17 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
             }
         }
     ));
+
+    let remove_all_credentials =
+        Cli::try_parse_from(["nemo", "config", "providers", "remove-all-credentials"])?;
+    assert!(matches!(
+        remove_all_credentials.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::RemoveAllCredentials
+            }
+        }
+    ));
     assert!(
         Cli::try_parse_from([
             "nemo",

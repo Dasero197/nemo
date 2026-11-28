@@ -228,4 +228,6 @@ pub(crate) enum ProviderConfigCommand {
     CredentialStatus { id: String },
     /// Supprime l'identifiant d'un profil du trousseau système.
     RemoveCredential { id: String },
+    /// Supprime les identifiants de tous les profils configurés du trousseau système.
+    RemoveAllCredentials,
 }

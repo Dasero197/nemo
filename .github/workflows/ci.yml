@@ -26,10 +26,14 @@ jobs:
         run: |
           bash -n scripts/*.sh
           bash scripts/test-release-installers.sh
+          bash scripts/test-uninstall.sh
       - name: Parse Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
-        run: $null = [scriptblock]::Create((Get-Content scripts/install.ps1 -Raw))
+        run: |
+          $null = [scriptblock]::Create((Get-Content scripts/install.ps1 -Raw))
+          $null = [scriptblock]::Create((Get-Content scripts/uninstall.ps1 -Raw))
+          & scripts/test-uninstall.ps1
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libdbus-1-dev

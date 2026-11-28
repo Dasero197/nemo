@@ -125,6 +125,22 @@ curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install
 ```
 Sur Windows, relance la commande PowerShell de l'option A pour installer la dernière version.
 
+### Désinstallation complète (vaults préservés)
+
+Linux et macOS :
+
+```bash
+curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/uninstall.sh | bash
+```
+
+Windows PowerShell :
+
+```powershell
+irm https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/uninstall.ps1 | iex
+```
+
+Le désinstalleur retire le binaire, les préférences, les profils fournisseurs, les identifiants des profils fournisseurs configurés dans le trousseau système, les logs hors vault, les caches Nemo et les ajouts Nemo au `PATH`. Il préserve le vault par défaut ainsi que tout vault situé ailleurs. Les dépendances système partagées (FFmpeg, Poppler, Tesseract, Typst, Ollama, etc.) ne sont pas désinstallées. Les emplacements personnalisés définis par `NEMO_LOG_DIR`, `NEMO_WHISPER_CPP_SOURCE` ou `NEMO_WHISPER_CLI_BIN` en dehors des répertoires Nemo standard ne sont pas supprimés automatiquement. Si tu utilises des chemins XDG personnalisés sous Linux ou macOS, relance le désinstalleur avec les mêmes variables `XDG_CONFIG_HOME`, `XDG_DATA_HOME` et `XDG_CACHE_HOME` qu'à l'installation. Si le registre fournisseurs existe mais que le binaire Nemo est absent ou que le nettoyage du trousseau échoue, le désinstalleur s'arrête avant de supprimer les données afin de ne pas laisser silencieusement des identifiants orphelins. Sur Linux/macOS, `--dry-run` permet de prévisualiser les suppressions et `--yes` évite la confirmation interactive ; sous Windows, utilise `-DryRun` et `-Yes`.
+
 ---
 
 ## Démarrage en 5 minutes

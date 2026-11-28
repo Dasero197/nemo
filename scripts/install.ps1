@@ -6,6 +6,10 @@ $ErrorActionPreference = "Stop"
 $repository = "Dasero197/nemo"
 $asset = "nemo-windows-x86_64.zip"
 
+if (-not $env:APPDATA -or -not $env:LOCALAPPDATA -or -not $env:TEMP) {
+    throw "APPDATA, LOCALAPPDATA et TEMP doivent être définis pour installer Nemo."
+}
+
 if ($Version -ne "latest" -and $Version -notmatch '^v?[A-Za-z0-9][A-Za-z0-9._-]*$') {
     throw "Tag de version invalide : $Version"
 }
@@ -48,6 +52,12 @@ try {
 
     New-Item -ItemType Directory -Path $installDirectory -Force | Out-Null
     Copy-Item -LiteralPath $stagedBinary -Destination (Join-Path $installDirectory "nemo.exe") -Force
+
+    # Keep the installed defaults in the same ProjectDirs data directory used by
+    # Nemo at runtime (Roaming\Nemo\Nemo\data on Windows).
+    $dataDirectory = Join-Path $env:APPDATA "Nemo\Nemo\data"
+    New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
+    Copy-Item -LiteralPath $stagedDefaults -Destination (Join-Path $dataDirectory "defaults.json") -Force
 
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
     $pathEntries = @($userPath -split ';' | Where-Object { $_ })

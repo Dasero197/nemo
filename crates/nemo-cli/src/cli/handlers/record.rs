@@ -145,6 +145,10 @@ pub(crate) fn run_ingest_record(
             )
         })?;
 
+    // Détermine le mode de contrôle avant d'afficher le panneau : celui-ci doit
+    // annoncer uniquement les commandes réellement disponibles sur ce terminal.
+    let function_key_reader = if bounded { None } else { FunctionKeyReader::try_new()? };
+
     let mut started_model = PresentationModel::with_title("Capture NEMO prête")
         .with_badge(PresentationBadge::success("Capture active"));
     let mut started_details = KeyValueGroup::with_title("Enregistrement");
@@ -162,9 +166,7 @@ pub(crate) fn run_ingest_record(
             bounded_duration.map_or(0, |duration| duration.as_secs()),
         ));
     } else {
-        started_model.add_paragraph(
-            "Contrôles : F1 = pause/reprise · F2 = arrêter et importer · Échap/Ctrl+C = arrêter ; terminaux sans touches directes : p/r/s + Entrée.",
-        );
+        started_model.add_paragraph(capture_controls_hint(function_key_reader.is_some()));
     }
     if !json {
         emit_presentation(false, &started_model)?;
@@ -181,7 +183,7 @@ pub(crate) fn run_ingest_record(
         return emit_recorded_capture(app, json, &outcome);
     }
 
-    run_capture_control_loop(app, &mut capture)?;
+    run_capture_control_loop(app, &mut capture, function_key_reader)?;
 
     let outcome = run_with_cli_operation_events(
         "audio.capture.stop",
@@ -196,11 +198,20 @@ pub(crate) fn run_ingest_record(
 fn run_capture_control_loop(
     app: &NemoApp,
     capture: &mut nemo_app::ActiveAudioCapture,
+    function_key_reader: Option<FunctionKeyReader>,
 ) -> Result<()> {
-    if let Some(mut reader) = FunctionKeyReader::try_new()? {
+    if let Some(mut reader) = function_key_reader {
         return run_capture_function_key_loop(app, capture, &mut reader);
     }
     run_capture_line_loop(app, capture)
+}
+
+fn capture_controls_hint(function_keys_available: bool) -> &'static str {
+    if function_keys_available {
+        "Contrôles : F1 = pause/reprise · F2 = arrêter et importer · Échap/Ctrl+C = arrêter et importer."
+    } else {
+        "Contrôles texte : saisir « pause », « reprendre » ou « arrêter » puis Entrée. L'arrêt finalise et importe la capture."
+    }
 }
 
 fn run_capture_function_key_loop(
@@ -234,7 +245,7 @@ fn run_capture_function_key_loop(
             let status = if paused { "PAUSE" } else { "REC" };
             let action = if paused { "F1 reprendre" } else { "F1 pause" };
             let message = format!(
-                "{} {status} · {action} · F2 arrêter · Échap arrêter",
+                "{} {status} · {action} · F2 arrêter/importer · Échap arrêter/importer",
                 spinner[tick % spinner.len()],
             );
             tick = tick.wrapping_add(1);
@@ -259,29 +270,29 @@ fn run_capture_line_loop(
     let mut paused = false;
     loop {
         let state = if paused { "pause" } else { "capture" };
-        let prompt = format!("[{state}] Commande (p = pause, r = reprise, s = arrêt) > ");
+        let prompt = format!("[{state}] Commande (pause / reprendre / arrêter) > ");
         let line = prompt_line(&prompt)?;
         match line.trim().to_ascii_lowercase().as_str() {
-            "p" | "pause" if !paused => {
+            "pause" if !paused => {
                 toggle_capture_pause(app, capture, &mut paused)?;
             }
-            "p" | "pause" => emit_presentation(
+            "pause" => emit_presentation(
                 false,
                 &PresentationModel::with_title("La capture est déjà en pause"),
             )?,
-            "r" | "reprendre" if paused => {
+            "reprendre" if paused => {
                 toggle_capture_pause(app, capture, &mut paused)?;
             }
-            "r" | "reprendre" => emit_presentation(
+            "reprendre" => emit_presentation(
                 false,
                 &PresentationModel::with_title("La capture est déjà active"),
             )?,
-            "s" | "stop" | "arrêter" => break,
+            "stop" | "arrêter" => break,
             "" => continue,
             _ => {
                 let mut model = PresentationModel::with_title("Commande inconnue")
                     .with_badge(PresentationBadge::warning("Entrée invalide"));
-                model.add_paragraph("Utilise p, r ou s.");
+                model.add_paragraph("Utilise pause, reprendre ou arrêter.");
                 emit_presentation(false, &model)?;
             }
         }
@@ -435,4 +446,29 @@ fn emit_recorded_capture(
     completed.add_key_values(summary);
     emit_presentation(false, &completed)?;
     emit_ingest_next_actions(app, &outcome.ingest.material)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capture_controls_hint;
+
+    #[test]
+    fn capture_panel_only_lists_controls_supported_by_the_active_terminal_mode() {
+        let direct = capture_controls_hint(true);
+        assert!(direct.contains("F1"));
+        assert!(direct.contains("F2"));
+        assert!(direct.contains("Échap"));
+        assert!(!direct.contains("p = pause"));
+        assert!(!direct.contains("r = reprise"));
+
+        let line = capture_controls_hint(false);
+        assert!(line.contains("« pause »"));
+        assert!(line.contains("« reprendre »"));
+        assert!(line.contains("« arrêter »"));
+        assert!(line.contains("Entrée"));
+        assert!(!line.contains("p/r/s"));
+        assert!(!line.contains("F1"));
+        assert!(!line.contains("F2"));
+        assert!(!line.contains("Échap"));
+    }
 }

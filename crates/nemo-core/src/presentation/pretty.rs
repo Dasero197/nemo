@@ -140,10 +140,12 @@ impl PrettyRenderer {
             let visible_width = clean.chars().count();
             let padding = width.saturating_sub(visible_width);
             let padded = format!(" {clean}{} |", " ".repeat(padding));
-            let styled = if status_columns.contains(&column) {
+            let styled = if header && self.color {
+                // Les en-têtes restent uniformément visibles, même pour les colonnes
+                // dont les cellules de données utilisent un badge de statut.
+                format!("\x1b[1;36m{padded}\x1b[0m")
+            } else if status_columns.contains(&column) {
                 style_status_word(&padded, raw, self.color)
-            } else if header && self.color {
-                format!("\x1b[1m{padded}\x1b[0m")
             } else {
                 padded
             };

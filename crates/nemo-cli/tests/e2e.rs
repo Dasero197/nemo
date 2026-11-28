@@ -438,7 +438,12 @@ fn cli_setup_creates_and_reopens_a_vault_and_configures_a_local_provider() -> Re
     )?;
     assert_eq!(required_string(&initialized, "timezone")?, "UTC");
     assert!(!initialized["credential_stored_in_keyring"].as_bool().unwrap_or(true));
-    assert!(required_string(&initialized, "database")?.ends_with("/.nemo/state.sqlite3"));
+    let database_path = Path::new(required_string(&initialized, "database")?);
+    assert!(
+        database_path.ends_with(Path::new(".nemo").join("state.sqlite3")),
+        "database must be stored under the vault metadata directory: {}",
+        database_path.display()
+    );
 
     let reopened = run_nemo(&vault, &config_home, string_args(&["setup", "--skip-provider"]))?;
     assert_eq!(required_string(&reopened, "timezone")?, "UTC");
