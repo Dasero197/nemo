@@ -46,6 +46,7 @@ jobs:
           cp scripts/download-whisper-model.sh package/nemo/scripts/
           cp scripts/install-whisper.ps1 package/nemo/scripts/
           cp scripts/download-whisper-model.ps1 package/nemo/scripts/
+          cp scripts/install-github-release-binary.sh package/nemo/scripts/
           tar -czf "$ASSET" -C package nemo
         env:
           ASSET: ${{ matrix.asset }}
@@ -56,7 +57,7 @@ jobs:
           New-Item -ItemType Directory -Path package/nemo/config, package/nemo/scripts -Force | Out-Null
           Copy-Item target/release/nemo.exe package/nemo/nemo.exe
           Copy-Item config/defaults.json package/nemo/config/defaults.json
-          Copy-Item scripts/install-whisper.cpp.sh, scripts/download-whisper-model.sh, scripts/install-whisper.ps1, scripts/download-whisper-model.ps1 package/nemo/scripts/
+          Copy-Item scripts/install-whisper.cpp.sh, scripts/download-whisper-model.sh, scripts/install-whisper.ps1, scripts/download-whisper-model.ps1, scripts/install-github-release-binary.sh package/nemo/scripts/
           Compress-Archive -Path package/nemo -DestinationPath "${{ matrix.asset }}"
       - name: Upload package
         uses: actions/upload-artifact@v4

@@ -152,11 +152,10 @@ Le fait qu'un fichier soit un audio ne signifie pas que sa provenance est « enr
 
 ### 4.1 Premier démarrage
 
-1. `nemo init` crée ou sélectionne un espace de données (vault).
-2. Nemo propose le fuseau horaire et l'année académique courante. Le fuseau par défaut de l'environnement actuel peut être `Africa/Porto-Novo`, mais il doit rester configurable.
-3. `nemo doctor` inspecte le vault et les outils externes depuis le catalogue `nemo-deps` ; il reste en lecture seule et ne teste pas la connectivité des fournisseurs distants.
-4. `nemo deps list` affiche les méthodes de résolution disponibles ; `nemo deps install --needed` prépare les dépendances requises et leurs prérequis, tandis que `--all` ajoute les dépendances optionnelles.
-5. Les fournisseurs IA sont configurés séparément. Aucun secret n'est écrit en clair dans le fichier TOML du vault.
+1. Après installation, `nemo doctor` inspecte les outils externes depuis le catalogue `nemo-deps`, même sans vault ; il reste en lecture seule et ne teste pas la connectivité des fournisseurs distants.
+2. `nemo deps list` affiche les méthodes de résolution disponibles ; `nemo deps install --needed` prépare les dépendances requises et leurs prérequis, tandis que `--all` ajoute les dépendances optionnelles.
+3. `nemo setup` crée ou configure le vault et propose le fuseau horaire ; `nemo init --vault PATH` permet une initialisation explicite. Si un vault existe, `nemo doctor` ajoute ses contrôles de persistance.
+4. Les fournisseurs IA sont configurés séparément. Aucun secret n'est écrit en clair dans le fichier TOML du vault.
 5. L'utilisateur peut créer une année académique et ses premiers cours.
 
 ### 4.2 Créer un cours et une séance
@@ -880,9 +879,13 @@ Les notifications système, le suivi du temps et le calendrier synchronisé ne s
 
 ### Contrat effectivement livré
 
-`nemo doctor` combine deux responsabilités : `nemo-app` vérifie le vault et
-l'intégrité de la persistance ; la frontière CLI ajoute les contrôles des outils
-externes produits depuis `DEPENDENCY_CATALOG` dans `nemo-deps`.
+`nemo doctor` combine deux responsabilités sans imposer l'initialisation préalable
+d'un vault : la frontière CLI exécute toujours les contrôles des outils externes
+produits depuis `DEPENDENCY_CATALOG` dans `nemo-deps` ; `nemo-app` ajoute les
+contrôles du vault et de la persistance uniquement lorsqu'un vault existe et peut
+être ouvert. Un vault absent est un état `not_configured` non bloquant qui recommande
+`nemo setup` ou `nemo init`. Un vault existant mais invalide est signalé comme
+erreur, sans interrompre les contrôles système.
 
 Les contrôles applicatifs actuels couvrent :
 
@@ -904,7 +907,8 @@ Les contrôles externes ne sont pas une liste autonome de Doctor :
   dépendance optionnelle absente reste non bloquante.
 
 Le diagnostic est en lecture seule : il n'installe aucun paquet, ne compile pas
-whisper.cpp et ne télécharge pas le modèle. `nemo deps list` expose l'état et
+whisper.cpp, ne télécharge pas le modèle et ne crée jamais un vault. Les contrôles
+système restent disponibles avant le premier `nemo setup` ou `nemo init`. `nemo deps list` expose l'état et
 les possibilités de résolution ; `nemo deps install --needed` traite les
 entrées requises et leurs prérequis, tandis que `--all` inclut aussi les entrées
 optionnelles. Le plan est présenté avant confirmation.

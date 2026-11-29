@@ -43,7 +43,12 @@ Nemo a besoin de quelques outils externes selon les fonctionnalités utilisées.
 nemo doctor
 ```
 
-`nemo doctor` inspecte ton environnement et indique ce qui manque. Les dépendances clés :
+`nemo doctor` inspecte les dépendances système même si aucun vault n'a encore été
+initialisé. Dans ce cas, il indique simplement que les contrôles propres au vault
+sont reportés. Après création du vault, la même commande ajoute les contrôles de
+la base SQLite, des permissions et de l'espace disque.
+
+Les dépendances clés :
 
 | Dépendance | Usage | Installation |
 |-----------|-------|-------------|

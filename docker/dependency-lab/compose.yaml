@@ -1,0 +1,37 @@
+name: nemo-dependency-lab
+
+x-lab-defaults: &lab-defaults
+  init: true
+  stdin_open: true
+  tty: true
+  restart: "no"
+  environment:
+    TERM: xterm-256color
+
+services:
+  ubuntu:
+    <<: *lab-defaults
+    image: local/nemo-dependency-lab:ubuntu-24.04
+    build:
+      context: .
+      dockerfile: Dockerfile.ubuntu
+    hostname: nemo-test-ubuntu
+    command: ["bash", "-lc", "while :; do sleep 3600; done"]
+
+  fedora:
+    <<: *lab-defaults
+    image: local/nemo-dependency-lab:fedora-latest
+    build:
+      context: .
+      dockerfile: Dockerfile.fedora
+    hostname: nemo-test-fedora
+    command: ["bash", "-lc", "while :; do sleep 3600; done"]
+
+  arch:
+    <<: *lab-defaults
+    image: local/nemo-dependency-lab:arch-latest
+    build:
+      context: .
+      dockerfile: Dockerfile.arch
+    hostname: nemo-test-arch
+    command: ["bash", "-lc", "while :; do sleep 3600; done"]

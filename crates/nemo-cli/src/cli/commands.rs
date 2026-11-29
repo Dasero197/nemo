@@ -159,7 +159,7 @@ pub(crate) enum Command {
         /// Identifiant court/complet d'une ressource Nemo ou chemin existant.
         target: String,
     },
-    /// Diagnostique l'environnement et le vault.
+    /// Diagnostique l'environnement et, s'il existe, le vault.
     Doctor(DoctorArgs),
     /// Vérifie et installe explicitement les dépendances externes.
     Deps(DepsArgs),

@@ -87,12 +87,14 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
 MODEL_URL="https://huggingface.co/$MODEL_REPOSITORY/resolve/$MODEL_REVISION/$MODEL_FILENAME"
+printf 'Téléchargement du modèle Whisper %s. Cette opération peut prendre plusieurs minutes.\n' "$MODEL_FILENAME" >&2
 if command -v curl >/dev/null 2>&1; then
-    curl --fail --silent --show-error --location "$MODEL_URL" --output "$TEMP_MODEL"
+    # curl écrit sa barre de progression sur stderr ; stdout reste libre pour le renderer.
+    curl --fail --show-error --location --progress-bar "$MODEL_URL" --output "$TEMP_MODEL"
 elif command -v wget >/dev/null 2>&1; then
-    wget --https-only --output-document="$TEMP_MODEL" "$MODEL_URL"
+    wget --https-only --progress=bar:force:noscroll --output-document="$TEMP_MODEL" "$MODEL_URL"
 else
-    wget2 --https-only --output-document="$TEMP_MODEL" "$MODEL_URL"
+    wget2 --https-only --progress=bar:force:noscroll --output-document="$TEMP_MODEL" "$MODEL_URL"
 fi
 if [ ! -f "$TEMP_MODEL" ] || [ -L "$TEMP_MODEL" ] || [ ! -s "$TEMP_MODEL" ]; then
     printf 'Le téléchargement du modèle est absent, vide ou symbolique.\n' >&2

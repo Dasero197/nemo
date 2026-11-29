@@ -11,6 +11,34 @@ fail() {
   exit 1
 }
 
+check_linux_runtime_libraries() {
+  local binary="$1"
+  local output missing status=0
+
+  command -v ldd >/dev/null 2>&1 || {
+    printf 'ERREUR: ldd est nécessaire pour vérifier les bibliothèques runtime de Nemo sous Linux.\n' >&2
+    return 1
+  }
+
+  output="$(ldd "$binary" 2>&1)" || status=$?
+  missing="$(printf '%s\n' "$output" | awk '$2 == "=>" && $3 == "not" && $4 == "found" { print $1 }')"
+
+  if [[ -n "$missing" ]]; then
+    printf 'ERREUR: bibliothèques natives manquantes pour démarrer Nemo :\n' >&2
+    printf '%s\n' "$missing" | while IFS= read -r library; do
+      [[ -n "$library" ]] && printf '  - %s\n' "$library" >&2
+    done
+    printf 'Installe les paquets runtime correspondants, puis relance l’installation.\n' >&2
+    printf 'Commandes Ubuntu, Fedora et Arch : https://github.com/Dasero197/nemo#dépendances-natives-requises-sous-linux\n' >&2
+    return 1
+  fi
+
+  if ((status != 0)); then
+    printf 'ERREUR: impossible de vérifier les bibliothèques du binaire Nemo avec ldd :\n%s\n' "$output" >&2
+    return 1
+  fi
+}
+
 usage() {
   cat <<'EOF'
 Usage: scripts/install.sh [--version VERSION] [--no-path]
@@ -100,6 +128,11 @@ DEFAULTS_FILE="$TEMP_DIR/nemo/config/defaults.json"
 [[ -f "$BUILT_BINARY" && -f "$DEFAULTS_FILE" ]] \
   || fail "archive invalide : binaire ou config/defaults.json absent"
 
+if [[ "$OS" == Linux ]]; then
+  check_linux_runtime_libraries "$BUILT_BINARY" \
+    || fail "installation annulée : Nemo ne pourrait pas démarrer sur ce système"
+fi
+
 mkdir -p -- "$INSTALL_DIR"
 INSTALLED_BINARY="$INSTALL_DIR/nemo"
 if [[ -L "$INSTALLED_BINARY" ]]; then
@@ -128,12 +161,12 @@ mv -f -- "$DEFAULTS_TMP" "$DATA_DIR/defaults.json"
 
 SUPPORT_SOURCE="$TEMP_DIR/nemo/scripts"
 SUPPORT_DIR="$DATA_DIR/dependency-scripts"
-for support_script in install-whisper.cpp.sh download-whisper-model.sh install-whisper.ps1 download-whisper-model.ps1; do
+for support_script in install-whisper.cpp.sh download-whisper-model.sh install-whisper.ps1 download-whisper-model.ps1 install-github-release-binary.sh; do
   [[ -f "$SUPPORT_SOURCE/$support_script" && ! -L "$SUPPORT_SOURCE/$support_script" ]] \
     || fail "archive invalide : script de dépendance absent ($support_script)"
 done
 mkdir -p -- "$SUPPORT_DIR"
-for support_script in install-whisper.cpp.sh download-whisper-model.sh install-whisper.ps1 download-whisper-model.ps1; do
+for support_script in install-whisper.cpp.sh download-whisper-model.sh install-whisper.ps1 download-whisper-model.ps1 install-github-release-binary.sh; do
   install -m 0644 "$SUPPORT_SOURCE/$support_script" "$SUPPORT_DIR/$support_script"
 done
 

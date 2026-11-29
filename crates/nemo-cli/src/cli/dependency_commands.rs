@@ -2,9 +2,9 @@ use super::*;
 use anyhow::{Context, bail};
 use nemo_deps::{
     Architecture, BuildSource, CatalogError, DEPENDENCY_CATALOG, DependencyId, DependencySpec,
-    Importance, InstallSource, ModelDownloadSource, PackageManager, PackageSource, Platform,
-    ResolutionCapability, ResolutionContext, VerificationProbe, candidates_for, find_dependency,
-    find_executable, resolve_plan,
+    GithubReleaseSource, Importance, InstallSource, ModelDownloadSource, PackageManager,
+    PackageSource, Platform, ResolutionCapability, ResolutionContext, VerificationProbe,
+    candidates_for, find_dependency, find_executable, resolve_plan,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -25,6 +25,12 @@ enum Selection {
 struct PlannedPackage {
     spec: &'static DependencySpec,
     package: PackageSource,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PlannedGithubRelease {
+    spec: &'static DependencySpec,
+    source: GithubReleaseSource,
 }
 
 pub(super) fn run(
@@ -361,50 +367,42 @@ fn selected_install_hint(id: DependencyId, context: ResolutionContext) -> Option
     })
 }
 
-fn dependency_is_relevant_on_platform(target: DependencyId, platform: Platform) -> bool {
-    DEPENDENCY_CATALOG
-        .iter()
-        .filter(|spec| spec.importance != Importance::Conditional)
-        .any(|spec| dependency_reaches_on_platform(spec.id, target, platform, &mut HashSet::new()))
-}
-
-fn dependency_reaches_on_platform(
-    current: DependencyId,
-    target: DependencyId,
-    platform: Platform,
-    visited: &mut HashSet<DependencyId>,
-) -> bool {
-    if current == target {
+fn dependency_is_relevant(target: DependencyId, context: ResolutionContext) -> bool {
+    if find_dependency(target).is_some_and(|spec| spec.importance != Importance::Conditional) {
         return true;
     }
-    if !visited.insert(current) {
-        return false;
+    DEPENDENCY_CATALOG.iter().filter(|spec| spec.importance != Importance::Conditional).any(
+        |root| {
+            resolve_plan(root.id, context)
+                .is_ok_and(|plan| plan.iter().any(|step| step.dependency.id == target))
+        },
+    )
+}
+
+fn candidate_supported_in_context(
+    candidate: &nemo_deps::ResolutionCandidate,
+    context: ResolutionContext,
+) -> bool {
+    match candidate.source {
+        InstallSource::Package(source) => {
+            source.platform == context.platform && Some(source.manager) == context.package_manager
+        }
+        source => source.supported_on(context.platform),
     }
-    let reachable = find_dependency(current).is_some_and(|spec| {
-        spec.candidates
-            .iter()
-            .filter(|candidate| candidate.source.supported_on(platform))
-            .flat_map(|candidate| candidate.prerequisites)
-            .any(|prerequisite| {
-                dependency_reaches_on_platform(*prerequisite, target, platform, visited)
-            })
-    });
-    visited.remove(&current);
-    reachable
 }
 
 fn list_dependencies(json: bool) -> Result<()> {
     let platform = Platform::current();
-    let target_supported =
-        platform.zip(Some(Architecture::current())).is_some_and(|(platform, architecture)| {
-            ResolutionContext { platform, architecture, package_manager: None }
-                .is_supported_release_target()
-        });
+    let context = platform.map(|platform| ResolutionContext {
+        platform,
+        architecture: Architecture::current(),
+        package_manager: detect_package_manager(platform),
+    });
+    let target_supported = context.is_some_and(|context| context.is_supported_release_target());
     let rows = DEPENDENCY_CATALOG
         .iter()
         .map(|spec| {
-            let relevant = platform
-                .is_none_or(|platform| dependency_is_relevant_on_platform(spec.id, platform));
+            let relevant = context.is_none_or(|context| dependency_is_relevant(spec.id, context));
             let detected = relevant && dependency_available(spec.id);
             let executable = platform
                 .and_then(|platform| spec.verification.primary_executable_on(platform))
@@ -420,8 +418,8 @@ fn list_dependencies(json: bool) -> Result<()> {
                 .iter()
                 .filter(|candidate| {
                     relevant
-                        && platform.is_none_or(|platform| {
-                            candidate.source.supported_on(platform)
+                        && context.is_none_or(|context| {
+                            candidate_supported_in_context(candidate, context)
                         })
                 })
                 .map(|candidate| match candidate.source {
@@ -431,9 +429,10 @@ fn list_dependencies(json: bool) -> Result<()> {
                     InstallSource::Build(source) => {
                         format!("compilation {}@{}", source.repository, source.pinned_tag)
                     }
-                    InstallSource::GithubRelease(source) => {
-                        format!("GitHub {}@{}", source.repository, source.pinned_tag)
-                    }
+                    InstallSource::GithubRelease(source) => format!(
+                        "GitHub {}@{} ({})",
+                        source.repository, source.pinned_tag, source.asset_name
+                    ),
                     InstallSource::ModelDownload(source) => format!(
                         "téléchargement {}@{} / {} (SHA-256 vérifié)",
                         source.repository, source.revision, source.filename
@@ -511,6 +510,7 @@ fn install_dependencies(
     let model_path_exists = path_entry_exists(&model_path)?;
     let model_available = model_file_matches_source(&model_path, &model_source)?;
     let mut package_plan = Vec::new();
+    let mut github_release_plan = Vec::new();
     let mut manual = Vec::new();
     let mut install_whisper_cli = false;
     let mut install_model = false;
@@ -561,6 +561,16 @@ fn install_dependencies(
                     source.repository,
                     source.pinned_tag
                 )),
+                InstallSource::GithubRelease(source)
+                    if step.candidate.capability == ResolutionCapability::NemoInstallable =>
+                {
+                    if !github_release_plan
+                        .iter()
+                        .any(|planned: &PlannedGithubRelease| planned.spec.id == dependency.id)
+                    {
+                        github_release_plan.push(PlannedGithubRelease { spec: dependency, source });
+                    }
+                }
                 InstallSource::GithubRelease(source) => manual.push(format!(
                     "{} : installer {}@{} manuellement",
                     dependency.id.display_name(),
@@ -661,6 +671,15 @@ fn install_dependencies(
             )
         })
         .collect::<Vec<_>>();
+    actions.extend(github_release_plan.iter().map(|planned| {
+        format!(
+            "installer {} depuis {}@{} ({})",
+            planned.spec.id.display_name(),
+            planned.source.repository,
+            planned.source.pinned_tag,
+            planned.source.asset_name
+        )
+    }));
     if install_whisper_cli {
         actions.push(format!("compiler {}@{}", whisper_build.repository, whisper_build.pinned_tag));
     }
@@ -732,6 +751,9 @@ fn install_dependencies(
                 "les paquets Winget ont été installés. Ouvre un nouveau terminal pour actualiser PATH, puis relance `nemo deps install {selection_flag}`."
             );
         }
+    }
+    for planned in &github_release_plan {
+        install_github_release_binary(planned.source)?;
     }
     if install_whisper_cli {
         for id in &whisper_prerequisites {
@@ -1018,6 +1040,52 @@ fn visual_studio_cpp_available() -> bool {
         .is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
 }
 
+fn install_github_release_binary(source: GithubReleaseSource) -> Result<()> {
+    let platform = Platform::current().context("plateforme inconnue pour l'installation GitHub")?;
+    if platform != source.platform || platform != Platform::Linux {
+        bail!(
+            "l'installation automatisée de cette archive GitHub n'est pas implémentée pour {platform:?}"
+        );
+    }
+    let script =
+        support_script("install-github-release-binary.sh", "install-github-release-binary.sh")?;
+    let status = ProcessCommand::new("sh")
+        .arg(&script)
+        .args([
+            source.repository,
+            source.pinned_tag,
+            source.asset_name,
+            source.archive_binary_path,
+            source.binary_name,
+        ])
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .context("exécution de l'installation depuis une release GitHub")?;
+    if !status.success() {
+        bail!("installation de {} depuis GitHub échouée ({status})", source.binary_name);
+    }
+
+    let user_binary = user_local_bin_directory()?.join(source.binary_name);
+    if !program_available_os(OsStr::new(source.binary_name), &["--version"])
+        && !program_available_os(user_binary.as_os_str(), &["--version"])
+    {
+        bail!(
+            "{} a été installé dans {} mais n'a pas passé sa vérification --version",
+            source.binary_name,
+            user_binary.display()
+        );
+    }
+    Ok(())
+}
+
+fn user_local_bin_directory() -> Result<PathBuf> {
+    Ok(PathBuf::from(std::env::var_os("HOME").context("HOME n'est pas défini")?)
+        .join(".local")
+        .join("bin"))
+}
+
 fn run_package_install(manager: PackageManager, packages: &[PlannedPackage]) -> Result<()> {
     let ids = packages.iter().map(|planned| planned.package.package_id).collect::<Vec<_>>();
     let status = match manager {
@@ -1047,19 +1115,7 @@ fn run_package_install(manager: PackageManager, packages: &[PlannedPackage]) -> 
         }
         PackageManager::Winget => {
             for id in ids {
-                let status = run_process(
-                    manager.program_name(),
-                    &[
-                        "install",
-                        "--id",
-                        id,
-                        "--exact",
-                        "--source",
-                        "winget",
-                        "--accept-source-agreements",
-                        "--accept-package-agreements",
-                    ],
-                )?;
+                let status = run_process(manager.program_name(), &winget_install_arguments(id))?;
                 if !status.success() {
                     bail!("Winget a échoué pour le paquet {id} ({status})");
                 }
@@ -1071,6 +1127,20 @@ fn run_package_install(manager: PackageManager, packages: &[PlannedPackage]) -> 
         bail!("le gestionnaire de paquets {manager:?} a échoué ({status})");
     }
     Ok(())
+}
+
+fn winget_install_arguments(package_id: &str) -> [&str; 9] {
+    [
+        "install",
+        "--id",
+        package_id,
+        "--exact",
+        "--source",
+        "winget",
+        "--accept-source-agreements",
+        "--accept-package-agreements",
+        "--no-upgrade",
+    ]
 }
 
 fn run_privileged(program: &str, args: &[&str]) -> Result<std::process::ExitStatus> {
@@ -1329,6 +1399,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn winget_install_does_not_attempt_to_upgrade_existing_packages() {
+        let arguments = winget_install_arguments("Kitware.CMake");
+        assert_eq!(arguments[0], "install");
+        assert_eq!(arguments[2], "Kitware.CMake");
+        assert!(arguments.contains(&"--no-upgrade"));
+    }
+
+    #[test]
     fn executable_lookup_uses_catalogue_verification_metadata() {
         assert_eq!(find_executable("git").map(|spec| spec.id), Some(DependencyId::Git));
         assert_eq!(find_executable("pdfimages").map(|spec| spec.id), Some(DependencyId::Poppler));
@@ -1341,17 +1419,39 @@ mod tests {
     }
 
     #[test]
-    fn conditional_dependencies_are_relevant_only_on_catalogue_platform_paths() {
-        assert!(dependency_is_relevant_on_platform(DependencyId::Homebrew, Platform::Macos));
-        assert!(!dependency_is_relevant_on_platform(DependencyId::Homebrew, Platform::Windows));
-        assert!(dependency_is_relevant_on_platform(DependencyId::Winget, Platform::Windows));
-        assert!(!dependency_is_relevant_on_platform(DependencyId::Winget, Platform::Macos));
-        assert!(dependency_is_relevant_on_platform(DependencyId::Git, Platform::Linux));
-        assert!(dependency_is_relevant_on_platform(DependencyId::Git, Platform::Macos));
-        assert!(dependency_is_relevant_on_platform(DependencyId::Git, Platform::Windows));
-        assert!(dependency_is_relevant_on_platform(DependencyId::Make, Platform::Linux));
-        assert!(dependency_is_relevant_on_platform(DependencyId::Make, Platform::Macos));
-        assert!(!dependency_is_relevant_on_platform(DependencyId::Make, Platform::Windows));
+    fn conditional_dependencies_follow_the_selected_resolution_plan() {
+        let context = |platform, architecture, package_manager| ResolutionContext {
+            platform,
+            architecture,
+            package_manager,
+        };
+        let apt = context(Platform::Linux, Architecture::X86_64, Some(PackageManager::Apt));
+        let dnf = context(Platform::Linux, Architecture::X86_64, Some(PackageManager::Dnf));
+        let arch = context(Platform::Linux, Architecture::X86_64, Some(PackageManager::Pacman));
+        let macos = context(Platform::Macos, Architecture::Aarch64, Some(PackageManager::Homebrew));
+        let windows =
+            context(Platform::Windows, Architecture::X86_64, Some(PackageManager::Winget));
+
+        assert!(dependency_is_relevant(DependencyId::Homebrew, macos));
+        assert!(!dependency_is_relevant(DependencyId::Homebrew, windows));
+        assert!(dependency_is_relevant(DependencyId::Winget, windows));
+        assert!(!dependency_is_relevant(DependencyId::Winget, macos));
+        assert!(dependency_is_relevant(DependencyId::Git, apt));
+        assert!(dependency_is_relevant(DependencyId::Git, macos));
+        assert!(dependency_is_relevant(DependencyId::Git, windows));
+        assert!(dependency_is_relevant(DependencyId::Make, apt));
+        assert!(dependency_is_relevant(DependencyId::Make, macos));
+        assert!(!dependency_is_relevant(DependencyId::Make, windows));
+
+        // Typst est installé depuis l'archive officielle sur APT/DNF : tar et
+        // xz sont donc conditionnels sur ces distributions, mais pas sur Arch,
+        // où le candidat Pacman installe directement Typst.
+        assert!(dependency_is_relevant(DependencyId::Tar, apt));
+        assert!(dependency_is_relevant(DependencyId::Xz, apt));
+        assert!(dependency_is_relevant(DependencyId::Tar, dnf));
+        assert!(dependency_is_relevant(DependencyId::Xz, dnf));
+        assert!(!dependency_is_relevant(DependencyId::Tar, arch));
+        assert!(!dependency_is_relevant(DependencyId::Xz, arch));
     }
 
     #[test]

@@ -25,9 +25,10 @@ jobs:
         shell: bash
         run: |
           bash -n scripts/*.sh
-          sh -n scripts/install-whisper.cpp.sh scripts/download-whisper-model.sh
+          sh -n scripts/install-whisper.cpp.sh scripts/download-whisper-model.sh scripts/install-github-release-binary.sh
           bash scripts/test-release-installers.sh
           bash scripts/test-uninstall.sh
+          bash scripts/test-dependency-lab.sh
       - name: Parse Windows installer and test uninstaller
         if: runner.os == 'Windows'
         shell: pwsh

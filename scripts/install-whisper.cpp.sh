@@ -129,4 +129,4 @@ trap - EXIT HUP INT TERM
 printf '\nwhisper-cli installé : %s\n' "$INSTALL_BIN"
 "$INSTALL_BIN" --version
 printf '\nSources : %s\n' "$SOURCE_DIR"
-printf 'Aucun modèle n\x27a été téléchargé. Utilise nemo deps install --needed pour télécharger le modèle.\n'
+printf 'Compilation terminée ; le modèle Whisper est téléchargé séparément par Nemo lorsque le plan d’installation le demande.\n'

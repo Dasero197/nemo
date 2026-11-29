@@ -21,8 +21,82 @@ plateformes et les prérequis de chaque candidat de résolution. `nemo doctor`,
 | Export PDF | Typst | Optionnel ; compilation des supports |
 | LLM local | Ollama et `llama-cli` (llama.cpp) | Optionnels ; les runtimes se configurent séparément |
 | Construction de whisper.cpp | Git, CMake, compilateur C++, Make selon la plateforme | Conditionnels : nécessaires seulement si Nemo doit compiler whisper.cpp |
-| Téléchargement du modèle | `curl`/`wget`/`wget2` sur Unix ou PowerShell sur Windows | Conditionnel au téléchargement du modèle |
+| Téléchargement du modèle | `curl`/`wget`/`wget2` sur Unix ou PowerShell sur Windows | Conditionnel au téléchargement du modèle ; progression visible pendant le transfert |
 | Gestionnaire de paquets | APT, DNF, Pacman, Homebrew ou WinGet selon la cible | Conditionnel à la source de paquet retenue |
+
+## Installation de Typst selon la distribution
+
+Typst est une dépendance optionnelle utilisée pour compiler les exports PDF.
+La résolution est spécifique à la distribution afin d'éviter de demander un
+paquet `typst` qui n'est pas présent dans les dépôts APT Ubuntu ni dans les
+sources DNF Fedora utilisées par les cibles de test :
+
+| Plateforme | Méthode utilisée par `nemo deps install --all` |
+|---|---|
+| Ubuntu / Debian x86_64 avec APT | Archive officielle Linux x86_64 musl de Typst `v0.15.1` |
+| Fedora / RHEL x86_64 avec DNF | Archive officielle Linux x86_64 musl de Typst `v0.15.1` |
+| Arch Linux x86_64 | Paquet `typst` via Pacman |
+| macOS Intel / Apple Silicon | Paquet `typst` via Homebrew |
+| Windows x86_64 | Paquet `Typst.Typst` via WinGet |
+
+Pour l'archive Linux, Nemo utilise le catalogue `nemo-deps` pour installer ou
+vérifier `curl`, `tar` et `xz`, télécharge l'asset épinglé depuis la release
+`typst/typst`, vérifie la présence du binaire attendu dans l'archive, puis
+installe `typst` dans `~/.local/bin` sans écraser un fichier existant. Si ce
+répertoire vient d'être ajouté au profil du shell, ouvre un nouveau terminal
+ou actualise `PATH` avant d'appeler directement `typst`.
+
+## Bibliothèques natives nécessaires au démarrage sous Linux
+
+Les bibliothèques qui doivent être chargées par le linker ELF avant l'entrée dans
+`main` ne peuvent pas être réparées par `nemo doctor` ou `nemo deps` : le processus
+Nemo ne démarre pas tant qu'elles sont absentes. Elles sont donc des prérequis du
+binaire et doivent être vérifiées avant son lancement, séparément des outils
+externes gérés par `DEPENDENCY_CATALOG`. Le script `scripts/install.sh` exécute
+`ldd` sur le binaire téléchargé avant de l'installer et refuse de poursuivre si
+une bibliothèque partagée manque ; `nemo doctor` ne peut pas remplacer ce contrôle
+car il ne peut pas démarrer dans ce cas.
+
+Les releases Linux actuelles ont au minimum ces deux dépendances natives :
+
+| Bibliothèque | Origine dans Nemo | Ubuntu 24.04 | Fedora | Arch Linux |
+|---|---|---|---|---|
+| `libasound.so.2` | Backend ALSA de CPAL (`nemo-media`) | `libasound2t64` | `alsa-lib` | `alsa-lib` |
+| `libdbus-1.so.3` | Backend Secret Service de `keyring` | `libdbus-1-3` | `dbus-libs` | `dbus` |
+
+Elles sont fréquemment présentes sur les installations de bureau, mais ne sont
+pas garanties sur les installations serveur/minimales ni dans les conteneurs.
+Le paquet D-Bus fournit ici la bibliothèque cliente partagée ; le démon D-Bus et
+un fournisseur Secret Service (par exemple GNOME Keyring) sont nécessaires
+uniquement pour accéder effectivement au trousseau de session.
+
+Commandes de réparation pour les systèmes minimaux :
+
+```bash
+# Ubuntu 24.04
+sudo apt update && sudo apt install -y libasound2t64 libdbus-1-3
+
+# Ubuntu 22.04 et versions antérieures (sans paquet ALSA t64)
+sudo apt update && sudo apt install -y libasound2 libdbus-1-3
+
+# Fedora
+sudo dnf install -y alsa-lib dbus-libs
+
+# Arch Linux
+sudo pacman -Syu --needed alsa-lib dbus
+```
+
+Pour afficher l'ensemble des bibliothèques ELF manquantes sur une installation :
+
+```bash
+ldd "$HOME/.local/bin/nemo" | grep 'not found' || true
+```
+
+Cette liste concerne les dépendances de chargement connues de la release ; elle
+ne remplace pas une vérification `ldd` après évolution du graphe de dépendances
+Rust ou du packaging natif. Les conteneurs du laboratoire incluent ces deux
+bibliothèques pour permettre de tester le CLI et `nemo-deps` sans être bloqués
+avant le démarrage.
 
 Les qualificatifs `Required`, `Optional` et `Conditional` décrivent le contrat
 technique, pas une obligation d'installer tous ces outils sur chaque machine.
@@ -48,9 +122,13 @@ nemo deps install --all
 ```
 
 `nemo doctor` est une commande de diagnostic en lecture seule. Elle vérifie
-l'application et le vault (droits d'écriture, espace disque, intégrité SQLite,
-clés étrangères, FTS5 et migrations), puis ajoute les contrôles d'outils issus
-de `nemo-deps`. Le mode `--full` ajoute uniquement une entrée informative (`full_mode`) qui
+les dépendances système issues de `nemo-deps`, même avant l'initialisation du
+premier vault. Lorsqu'un vault est configuré et ouvrable, elle ajoute les contrôles
+applicatifs (droits d'écriture, espace disque, intégrité SQLite, clés étrangères,
+FTS5 et migrations). Si aucun vault n'existe, elle affiche un statut informatif
+et recommande `nemo setup` ou `nemo init` sans interrompre le diagnostic système.
+Un vault existant mais invalide reste une erreur : le rapport conserve néanmoins
+les contrôles système. Le mode `--full` ajoute uniquement une entrée informative (`full_mode`) qui
 confirme qu'aucun benchmark ou traitement lourd n'est lancé implicitement. Il
 ne lance pas de vérification spécialisée supplémentaire par rapport à `nemo doctor`.
 

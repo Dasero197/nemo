@@ -16,6 +16,7 @@ Sans tâche, exécute la suite CI locale. Plusieurs tâches peuvent être combin
 Tâches:
   bootstrap        Vérifie les outils Rust et les prérequis locaux
   contracts        Vérifie les contrats CLI et observabilité
+  lab              Teste le bundle local et l’orchestration du laboratoire Docker (Docker simulé)
   format           Vérifie rustfmt
   check            cargo check --workspace --all-targets --all-features
   clippy           Exécute Clippy strict
@@ -42,7 +43,7 @@ if (($# == 1)); then
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --list)
-      printf '%s\n' bootstrap contracts format check clippy test docs licenses crate-names diff rust quality ci all
+      printf '%s\n' bootstrap contracts lab format check clippy test docs licenses crate-names diff rust quality ci all
       exit 0
       ;;
   esac
@@ -59,7 +60,7 @@ add_task() {
 
 add_group() {
   case "$1" in
-    bootstrap|contracts|format|check|clippy|test|docs|licenses|crate-names|diff)
+    bootstrap|contracts|lab|format|check|clippy|test|docs|licenses|crate-names|diff)
       add_task "$1"
       ;;
     rust)
@@ -71,6 +72,7 @@ add_group() {
       ;;
     quality)
       add_task contracts
+      add_task lab
       add_task format
       add_task check
       add_task clippy
@@ -136,6 +138,10 @@ for task in "${TASKS[@]}"; do
       ./scripts/check-cli-renderer.sh
       section "Contrat d'observabilité applicative"
       ./scripts/check-observability.sh
+      ;;
+    lab)
+      section "Laboratoire Docker multi-distribution"
+      bash ./scripts/test-dependency-lab.sh
       ;;
     format)
       if [[ "${NEMO_SKIP_FORMAT:-0}" == "1" ]]; then

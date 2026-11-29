@@ -126,4 +126,4 @@ try {
 Write-Output "whisper-cli installé : $installedBinary"
 & $installedBinary --version
 if ($LASTEXITCODE -ne 0) { throw "whisper-cli installé mais sa vérification a échoué." }
-Write-Output "Aucun modèle n'a été téléchargé. Utilise nemo deps install --needed pour télécharger le modèle."
+Write-Output "Compilation terminée ; le modèle Whisper est téléchargé séparément par Nemo lorsque le plan d’installation le demande."

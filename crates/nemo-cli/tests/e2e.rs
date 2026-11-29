@@ -560,3 +560,204 @@ fn cli_keeps_technical_logs_in_rotating_files_without_console_output() -> Result
     assert!(explicit_info_log_contents.contains("démarrage de l'opération"));
     Ok(())
 }
+
+#[test]
+fn doctor_reports_system_dependencies_before_vault_initialization() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let data_home = workspace.path().join("data");
+
+    // Le chemin par défaut n'existe pas : c'est le parcours réel d'une première
+    // exécution après installation, avant `nemo setup` ou `nemo init`.
+    let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
+        .args(["--json", "doctor", "--full"])
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_DATA_HOME", &data_home)
+        .env("XDG_CACHE_HOME", workspace.path().join("cache"))
+        .env("HOME", workspace.path())
+        .env("USERPROFILE", workspace.path())
+        .env("APPDATA", &config_home)
+        .env("LOCALAPPDATA", &data_home)
+        .env("NEMO_LOG_DIR", workspace.path().join("logs"))
+        .env_remove("RUST_LOG")
+        .output()?;
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    let report = envelope.get("data").context("doctor report data absent")?;
+    let checks = report["checks"].as_array().context("doctor checks array absent")?;
+
+    assert_eq!(
+        report["full"].as_bool(),
+        Some(true),
+        "--full must remain effective without a vault"
+    );
+    assert!(
+        checks
+            .iter()
+            .any(|check| { check["name"] == "vault" && check["status"] == "not_configured" }),
+        "doctor must explain that the vault is not initialized: {report}"
+    );
+    assert!(
+        checks.iter().any(|check| check["name"] == "ffmpeg"),
+        "system dependency checks must run without a vault: {report}"
+    );
+    assert!(
+        checks.iter().any(|check| check["name"] == "full_mode"),
+        "--full informational check must be present without a vault: {report}"
+    );
+    assert!(
+        !checks.iter().any(|check| check["name"] == "sqlite_integrity"),
+        "vault-specific checks must be skipped when no vault exists: {report}"
+    );
+    assert!(!data_home.exists(), "doctor must not create a data directory or vault");
+
+    // Un dossier de destination déjà créé mais sans configuration Nemo n'est
+    // pas un vault invalide : il n'a simplement pas encore été initialisé.
+    let empty_vault = workspace.path().join("empty-vault-directory");
+    fs::create_dir_all(&empty_vault)?;
+    let empty_output = Command::new(env!("CARGO_BIN_EXE_nemo"))
+        .args(["--vault"])
+        .arg(&empty_vault)
+        .args(["--json", "doctor"])
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_DATA_HOME", &data_home)
+        .env("XDG_CACHE_HOME", workspace.path().join("cache"))
+        .env("HOME", workspace.path())
+        .env("USERPROFILE", workspace.path())
+        .env("APPDATA", &config_home)
+        .env("LOCALAPPDATA", &data_home)
+        .env("NEMO_LOG_DIR", workspace.path().join("empty-vault-logs"))
+        .env_remove("RUST_LOG")
+        .output()?;
+    assert!(empty_output.status.success(), "{}", String::from_utf8_lossy(&empty_output.stderr));
+    let empty_envelope: Value = serde_json::from_slice(&empty_output.stdout)?;
+    let empty_report = empty_envelope.get("data").context("empty vault report absent")?;
+    assert!(empty_report["checks"].as_array().is_some_and(|checks| {
+        checks.iter().any(|check| check["name"] == "vault" && check["status"] == "not_configured")
+    }));
+    assert!(!empty_vault.join("nemo-vault.toml").exists());
+    assert!(!empty_vault.join(".nemo").exists());
+    Ok(())
+}
+
+#[test]
+fn doctor_reports_incomplete_vault_directories_as_errors() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("incomplete-vault");
+    let config_home = workspace.path().join("config");
+    fs::create_dir_all(vault.join(".nemo"))?;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
+        .args(["--vault"])
+        .arg(&vault)
+        .args(["--json", "doctor"])
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_DATA_HOME", config_home.join("data"))
+        .env("XDG_CACHE_HOME", workspace.path().join("cache"))
+        .env("HOME", workspace.path())
+        .env("USERPROFILE", workspace.path())
+        .env("APPDATA", &config_home)
+        .env("LOCALAPPDATA", config_home.join("data"))
+        .env("NEMO_LOG_DIR", workspace.path().join("logs"))
+        .env_remove("RUST_LOG")
+        .output()?;
+
+    assert!(!output.status.success(), "an incomplete vault must remain an error");
+    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    let report = envelope.get("data").context("doctor report data absent")?;
+    let checks = report["checks"].as_array().context("doctor checks array absent")?;
+    assert!(checks.iter().any(|check| {
+        check["name"] == "vault"
+            && check["status"] == "error"
+            && check["detail"].as_str().is_some_and(|detail| detail.contains("vault incomplet"))
+    }));
+    assert!(
+        checks.iter().any(|check| check["name"] == "ffmpeg"),
+        "system dependency checks must continue after an incomplete vault: {report}"
+    );
+    Ok(())
+}
+
+#[test]
+fn doctor_keeps_system_checks_when_vault_path_is_not_a_directory() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault_file = workspace.path().join("not-a-vault-directory");
+    let config_home = workspace.path().join("config");
+    fs::write(&vault_file, "not a directory")?;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
+        .args(["--vault"])
+        .arg(&vault_file)
+        .args(["--json", "doctor"])
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_DATA_HOME", config_home.join("data"))
+        .env("XDG_CACHE_HOME", workspace.path().join("cache"))
+        .env("HOME", workspace.path())
+        .env("USERPROFILE", workspace.path())
+        .env("APPDATA", &config_home)
+        .env("LOCALAPPDATA", config_home.join("data"))
+        .env("NEMO_LOG_DIR", workspace.path().join("logs"))
+        .env_remove("RUST_LOG")
+        .output()?;
+
+    assert!(!output.status.success(), "a file cannot be used as a vault directory");
+    let envelope: Value = serde_json::from_slice(&output.stdout)?;
+    let report = envelope.get("data").context("doctor report data absent")?;
+    let checks = report["checks"].as_array().context("doctor checks array absent")?;
+    assert!(checks.iter().any(|check| {
+        check["name"] == "vault"
+            && check["status"] == "error"
+            && check["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("n'est pas un dossier"))
+    }));
+    assert!(
+        checks.iter().any(|check| check["name"] == "ffmpeg"),
+        "system dependency checks must continue when the vault path is invalid: {report}"
+    );
+    Ok(())
+}
+
+#[test]
+fn doctor_keeps_system_checks_when_an_existing_vault_is_invalid() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("broken-vault");
+    let config_home = workspace.path().join("config");
+    fs::create_dir_all(&vault)?;
+    fs::write(vault.join("nemo-vault.toml"), "schema_version = [invalid")?;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
+        .args(["--vault"])
+        .arg(&vault)
+        .args(["--json", "doctor"])
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_DATA_HOME", config_home.join("data"))
+        .env("XDG_CACHE_HOME", workspace.path().join("cache"))
+        .env("HOME", workspace.path())
+        .env("USERPROFILE", workspace.path())
+        .env("APPDATA", &config_home)
+        .env("LOCALAPPDATA", config_home.join("data"))
+        .env("NEMO_LOG_DIR", workspace.path().join("logs"))
+        .env_remove("RUST_LOG")
+        .output()?;
+
+    assert!(!output.status.success(), "an existing invalid vault must remain an error");
+    let envelope: Value = serde_json::from_slice(&output.stdout).with_context(|| {
+        format!(
+            "doctor must still emit its JSON report: {}",
+            String::from_utf8_lossy(&output.stdout)
+        )
+    })?;
+    let report = envelope.get("data").context("doctor report data absent")?;
+    let checks = report["checks"].as_array().context("doctor checks array absent")?;
+
+    assert!(
+        checks.iter().any(|check| check["name"] == "vault" && check["status"] == "error"),
+        "doctor must report the invalid vault: {report}"
+    );
+    assert!(
+        checks.iter().any(|check| check["name"] == "ffmpeg"),
+        "system dependency checks must continue after a vault error: {report}"
+    );
+    Ok(())
+}

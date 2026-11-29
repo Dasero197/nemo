@@ -24,9 +24,12 @@
 
 ## Tester et publier
 
+- [Laboratoire Docker — build local sur Ubuntu, Fedora et Arch](./dependency-lab-local-build.md)
 - [Validation de bout en bout](./e2e-validation.md)
 - [Checklist de publication open source](./open-source-release-checklist.md)
+- [Notes de publication 0.2.1](./releases/v0.2.1.md)
 - [Notes de publication 0.2.0](./releases/v0.2.0.md)
+
 
 Pour les contributions, la sécurité et la licence, voir aussi
 [CONTRIBUTING.md](../CONTRIBUTING.md), [SECURITY.md](../SECURITY.md) et

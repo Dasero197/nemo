@@ -137,7 +137,7 @@ Commands:
   history     Consulte et gère l'historique Git du vault
   config      Configuration utilisateur et configuration du vault
   open        Ouvre une ressource Nemo par identifiant ou un chemin historique
-  doctor      Diagnostique l'environnement et le vault
+  doctor      Diagnostique l'environnement et, s'il existe, le vault
   deps        Vérifie et installe explicitement les dépendances externes
   today       Vue locale de la journée
   help        Print this message or the help of the given subcommand(s)
@@ -3713,7 +3713,7 @@ Options:
 ## `nemo doctor`
 
 ```text
-Diagnostique l'environnement et le vault
+Diagnostique l'environnement et, s'il existe, le vault
 
 Usage: nemo doctor [OPTIONS]
 
@@ -3728,12 +3728,19 @@ Options:
   -h, --help            Print help
 ```
 
-`nemo doctor` assemble les contrôles internes du vault avec ceux du catalogue
-`nemo-deps`. Un outil absent est présenté selon son importance et la résolution
-possible pour la plateforme : un outil optionnel n'est pas une erreur bloquante,
-et les prérequis de build ne sont affichés que lorsqu'ils sont nécessaires.
-Pour installer les éléments manquants, utilise `nemo deps install --needed`
-ou `--all` après avoir consulté le plan.
+`nemo doctor` exécute toujours les contrôles système du catalogue `nemo-deps`,
+même avant l'initialisation d'un vault. Si aucun vault n'existe, un statut
+informatif indique que les contrôles propres au vault sont reportés et suggère
+`nemo setup` ou `nemo init`. Lorsqu'un vault existe et peut être ouvert, les
+contrôles internes (écriture, espace disque et SQLite) sont également exécutés.
+Un vault existant mais invalide reste une erreur, mais n'empêche pas les contrôles
+système de s'exécuter. En JSON, l'absence de vault est représentée par le statut
+`not_configured` et ne provoque pas à elle seule un code de sortie en échec.
+Un outil absent est présenté selon son importance et la résolution possible pour
+la plateforme : un outil optionnel n'est pas une erreur
+bloquante, et les prérequis de build ne sont affichés que lorsqu'ils sont
+nécessaires. Pour installer les éléments manquants, utilise
+`nemo deps install --needed` ou `--all` après avoir consulté le plan.
 
 ## `nemo today`
 

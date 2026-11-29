@@ -1,0 +1,37 @@
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Bootstrap tools and mandatory Nemo ELF runtime libraries; feature dependencies stay absent.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        sudo \
+        ca-certificates \
+        curl \
+        tar \
+        file \
+        procps \
+        iproute2 \
+        iputils-ping \
+        gzip \
+        xz-utils \
+        unzip \
+        gawk \
+        sed \
+        grep \
+        passwd \
+        libasound2t64 \
+        libdbus-1-3 \
+    && useradd --create-home --shell /bin/bash --user-group --groups sudo nemo-test \
+    && printf 'nemo-test:nemo-test\n' | chpasswd \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY install-local-bundle.sh /usr/local/bin/nemo-lab-install-local
+RUN chmod 0755 /usr/local/bin/nemo-lab-install-local
+
+USER nemo-test
+WORKDIR /home/nemo-test
+ENV HOME=/home/nemo-test
+ENV PATH=/home/nemo-test/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+CMD ["bash", "-lc", "while :; do sleep 3600; done"]

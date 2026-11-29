@@ -1,0 +1,36 @@
+FROM fedora:latest
+
+# Bootstrap tools and mandatory Nemo ELF runtime libraries; feature dependencies stay absent.
+RUN dnf -y install \
+        sudo \
+        shadow-utils \
+        ca-certificates \
+        curl \
+        tar \
+        file \
+        procps-ng \
+        iproute \
+        iputils \
+        gzip \
+        xz \
+        unzip \
+        gawk \
+        sed \
+        grep \
+        alsa-lib \
+        dbus-libs \
+    && useradd --create-home --shell /bin/bash --user-group --groups wheel nemo-test \
+    && printf 'nemo-test:nemo-test\n' | chpasswd \
+    && printf '%%wheel ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/90-nemo-test-wheel \
+    && chmod 0440 /etc/sudoers.d/90-nemo-test-wheel \
+    && visudo -cf /etc/sudoers
+
+COPY install-local-bundle.sh /usr/local/bin/nemo-lab-install-local
+RUN chmod 0755 /usr/local/bin/nemo-lab-install-local
+
+USER nemo-test
+WORKDIR /home/nemo-test
+ENV HOME=/home/nemo-test
+ENV PATH=/home/nemo-test/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+CMD ["bash", "-lc", "while :; do sleep 3600; done"]

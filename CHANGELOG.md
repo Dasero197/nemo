@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.2.1] — 2026-11-29
+
+Version corrective centrée sur le diagnostic avant initialisation du vault, la
+fiabilisation de l'installation de Typst et Whisper sur les différentes
+distributions Linux et Windows, ainsi que l'outillage de validation
+multi-distribution. Le workspace passe de `0.2.0` à `0.2.1` ; aucun changement
+de schéma de vault n'est introduit.
+
+### Corrigé
+
+- Permet à `nemo doctor` de diagnostiquer les dépendances système avant
+  l'initialisation du premier vault. Un vault absent est signalé comme
+  `not_configured` sans bloquer le diagnostic ; un vault existant mais invalide
+  reste une erreur, tout en conservant les contrôles système dans le rapport.
+- Ajoute des tests de parcours pour le premier lancement sans vault, un dossier
+  de destination vide et un vault existant dont la configuration est invalide.
+- Corrige l'ordre des arguments du test E2E `nemo --json doctor --full` : les
+  options propres à `doctor` sont placées après la sous-commande.
+- Évite de demander le paquet `typst` via APT ou DNF sur Ubuntu et Fedora.
+  `nemo deps install --all` installe désormais l'archive Linux officielle
+  x86_64 épinglée de Typst, après résolution des prérequis `curl`, `tar` et
+  `xz`. Arch conserve Pacman, macOS Homebrew et Windows WinGet.
+- Fait suivre à `nemo deps list` le plan réellement sélectionné pour le
+  gestionnaire détecté. Les prérequis de l'archive Typst (`tar` et `xz`) ne
+  sont ainsi pas signalés comme nécessaires sur Arch lorsque Pacman installe
+  directement le paquet Typst.
+- Ajoute une progression explicite au téléchargement du binaire Typst et du
+  modèle Whisper sous Linux/macOS et Windows. Le message de fin de compilation
+  whisper.cpp ne laisse plus croire que le modèle ne sera pas téléchargé par
+  la commande en cours.
+- Ajoute `--no-upgrade` à l'installation WinGet pour éviter une tentative de
+  mise à niveau lorsqu'une version du paquet est déjà installée ; les erreurs
+  WinGet non liées à ce cas restent signalées.
+
+### Ajouté
+
+- Ajoute le laboratoire Docker multi-distribution (`docker/dependency-lab`)
+  pour Ubuntu 24.04, Fedora et Arch Linux, avec utilisateurs non-root `sudo` et
+  scripts de gestion (`scripts/dependency-lab.sh`,
+  `scripts/dependency-lab-build-local.sh`, `scripts/test-dependency-lab.sh`).
+- Ajoute `scripts/install-github-release-binary.sh` et complète les tests des
+  installateurs et des parcours E2E.
+
+### Publication
+
+Le corps de notes de publication à copier dans GitHub Releases est préparé
+ici : [docs/releases/v0.2.1.md](./docs/releases/v0.2.1.md).
+
 ## [0.2.0] — 2026-11-29
 
 Version mineure centrée sur la gestion déclarative des dépendances externes et

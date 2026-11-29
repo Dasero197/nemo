@@ -281,6 +281,7 @@ pub(crate) fn run_setup_with_config_directory(
         for check in &doctor.checks {
             let marker = match check.status {
                 nemo_app::CheckStatus::Ok => "OK",
+                nemo_app::CheckStatus::NotConfigured => "INFO",
                 nemo_app::CheckStatus::OptionalMissing => "OPTIONNEL",
                 nemo_app::CheckStatus::Warning => "ATTENTION",
                 nemo_app::CheckStatus::Error => "ERREUR",

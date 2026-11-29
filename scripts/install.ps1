@@ -62,7 +62,7 @@ try {
     Copy-Item -LiteralPath $stagedDefaults -Destination (Join-Path $dataDirectory "defaults.json") -Force
     $supportDirectory = Join-Path $dataDirectory "dependency-scripts"
     New-Item -ItemType Directory -Path $supportDirectory -Force | Out-Null
-    foreach ($scriptName in @("install-whisper.cpp.sh", "download-whisper-model.sh", "install-whisper.ps1", "download-whisper-model.ps1")) {
+    foreach ($scriptName in @("install-whisper.cpp.sh", "download-whisper-model.sh", "install-whisper.ps1", "download-whisper-model.ps1", "install-github-release-binary.sh")) {
         $stagedScript = Join-Path $stagedScripts $scriptName
         if (-not (Test-Path -LiteralPath $stagedScript -PathType Leaf)) {
             throw "Archive invalide : script de dépendance absent ($scriptName)"

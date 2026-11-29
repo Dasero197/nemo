@@ -153,6 +153,8 @@ pub const MAX_FORCED_DIGEST_JOB_ATTEMPTS: u32 = 15;
 #[serde(rename_all = "snake_case")]
 pub enum CheckStatus {
     Ok,
+    /// Le contrôle dépend d'une ressource qui n'a pas encore été configurée.
+    NotConfigured,
     OptionalMissing,
     Warning,
     Error,

@@ -50,6 +50,7 @@ pub(crate) fn emit_doctor_report(json: bool, report: &nemo_app::DoctorReport) ->
     for check in &report.checks {
         let marker = match check.status {
             nemo_app::CheckStatus::Ok => "OK",
+            nemo_app::CheckStatus::NotConfigured => "INFO",
             nemo_app::CheckStatus::OptionalMissing => "OPTIONNEL",
             nemo_app::CheckStatus::Warning => "ATTENTION",
             nemo_app::CheckStatus::Error => "ERREUR",

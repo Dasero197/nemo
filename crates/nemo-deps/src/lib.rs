@@ -57,6 +57,8 @@ pub enum DependencyId {
     Make,
     CPlusPlus,
     Curl,
+    Tar,
+    Xz,
     Homebrew,
     Winget,
     Ffmpeg,
@@ -72,12 +74,14 @@ pub enum DependencyId {
 
 impl DependencyId {
     /// Ensemble exhaustif des identifiants du catalogue.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::Git,
         Self::Cmake,
         Self::Make,
         Self::CPlusPlus,
         Self::Curl,
+        Self::Tar,
+        Self::Xz,
         Self::Homebrew,
         Self::Winget,
         Self::Ffmpeg,
@@ -99,6 +103,8 @@ impl DependencyId {
             Self::Make => "make",
             Self::CPlusPlus => "c_plus_plus",
             Self::Curl => "curl",
+            Self::Tar => "tar",
+            Self::Xz => "xz",
             Self::Homebrew => "homebrew",
             Self::Winget => "winget",
             Self::Ffmpeg => "ffmpeg",
@@ -127,6 +133,8 @@ impl DependencyId {
             Self::Make => "outil de build natif (Make/MSBuild)",
             Self::CPlusPlus => "compilateur C++",
             Self::Curl => "outil de téléchargement HTTP",
+            Self::Tar => "tar",
+            Self::Xz => "XZ",
             Self::Homebrew => "Homebrew",
             Self::Winget => "WinGet",
             Self::Ffmpeg => "FFmpeg",
@@ -396,6 +404,14 @@ pub struct PackageSource {
 pub struct GithubReleaseSource {
     pub repository: &'static str,
     pub pinned_tag: &'static str,
+    /// Plateforme sur laquelle l'archive publiée peut être installée.
+    pub platform: Platform,
+    /// Nom exact de l'asset attaché à la release.
+    pub asset_name: &'static str,
+    /// Chemin du binaire à extraire de l'archive.
+    pub archive_binary_path: &'static str,
+    /// Nom du binaire installé dans le répertoire utilisateur.
+    pub binary_name: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -442,7 +458,13 @@ impl InstallSource {
                     | (Platform::Macos, Platform::Macos)
                     | (Platform::Windows, Platform::Windows)
             ),
-            Self::GithubRelease(_) | Self::ModelDownload(_) | Self::UserProvided { .. } => true,
+            Self::GithubRelease(source) => matches!(
+                (source.platform, platform),
+                (Platform::Linux, Platform::Linux)
+                    | (Platform::Macos, Platform::Macos)
+                    | (Platform::Windows, Platform::Windows)
+            ),
+            Self::ModelDownload(_) | Self::UserProvided { .. } => true,
         }
     }
 
@@ -650,6 +672,44 @@ pub const DEPENDENCY_CATALOG: &[DependencySpec] = &[
         verification_args: &["--version"],
     },
     DependencySpec {
+        id: DependencyId::Tar,
+        feature: Feature::BuildTools,
+        importance: Importance::Conditional,
+        verification: VerificationProbe::Executable { name: "tar" },
+        candidates: &[
+            package_candidate(Platform::Linux, PackageManager::Apt, "tar"),
+            package_candidate(Platform::Linux, PackageManager::Dnf, "tar"),
+            package_candidate(Platform::Linux, PackageManager::Pacman, "tar"),
+            ResolutionCandidate {
+                source: InstallSource::UserProvided {
+                    reason: "installe tar depuis les dépôts de ta distribution",
+                },
+                capability: ResolutionCapability::Guided,
+                prerequisites: &[],
+            },
+        ],
+        verification_args: &["--version"],
+    },
+    DependencySpec {
+        id: DependencyId::Xz,
+        feature: Feature::BuildTools,
+        importance: Importance::Conditional,
+        verification: VerificationProbe::Executable { name: "xz" },
+        candidates: &[
+            package_candidate(Platform::Linux, PackageManager::Apt, "xz-utils"),
+            package_candidate(Platform::Linux, PackageManager::Dnf, "xz"),
+            package_candidate(Platform::Linux, PackageManager::Pacman, "xz"),
+            ResolutionCandidate {
+                source: InstallSource::UserProvided {
+                    reason: "installe xz-utils (ou l'équivalent fourni par ta distribution)",
+                },
+                capability: ResolutionCapability::Guided,
+                prerequisites: &[],
+            },
+        ],
+        verification_args: &["--version"],
+    },
+    DependencySpec {
         id: DependencyId::Homebrew,
         feature: Feature::BuildTools,
         importance: Importance::Conditional,
@@ -842,23 +902,28 @@ pub const DEPENDENCY_CATALOG: &[DependencySpec] = &[
         importance: Importance::Optional,
         verification: VerificationProbe::Executable { name: "typst" },
         candidates: &[
-            package_candidate(Platform::Linux, PackageManager::Apt, "typst"),
-            package_candidate(Platform::Linux, PackageManager::Dnf, "typst"),
+            // Arch fournit Typst dans ses dépôts officiels : préférer Pacman.
             package_candidate(Platform::Linux, PackageManager::Pacman, "typst"),
+            // Ubuntu et Fedora ne proposent pas systématiquement le paquet `typst`.
+            // Utiliser l'archive Linux officielle, épinglée et autonome (musl).
+            ResolutionCandidate {
+                source: InstallSource::GithubRelease(GithubReleaseSource {
+                    repository: "typst/typst",
+                    pinned_tag: "v0.15.1",
+                    platform: Platform::Linux,
+                    asset_name: "typst-x86_64-unknown-linux-musl.tar.xz",
+                    archive_binary_path: "typst-x86_64-unknown-linux-musl/typst",
+                    binary_name: "typst",
+                }),
+                capability: ResolutionCapability::NemoInstallable,
+                prerequisites: &[DependencyId::Curl, DependencyId::Tar, DependencyId::Xz],
+            },
             package_candidate(Platform::Macos, PackageManager::Homebrew, "typst"),
             package_candidate(Platform::Windows, PackageManager::Winget, "Typst.Typst"),
             ResolutionCandidate {
                 source: InstallSource::UserProvided {
                     reason: "consulte https://typst.app pour une version adaptée au système",
                 },
-                capability: ResolutionCapability::Guided,
-                prerequisites: &[],
-            },
-            ResolutionCandidate {
-                source: InstallSource::GithubRelease(GithubReleaseSource {
-                    repository: "typst/typst",
-                    pinned_tag: "v0.15.1",
-                }),
                 capability: ResolutionCapability::Guided,
                 prerequisites: &[],
             },
@@ -1272,6 +1337,23 @@ mod tests {
     }
 
     #[test]
+    fn github_release_source_is_restricted_to_its_declared_platform() {
+        let Some(source) = find_dependency(DependencyId::Typst).and_then(|spec| {
+            spec.candidates.iter().find_map(|candidate| match candidate.source {
+                InstallSource::GithubRelease(source) => Some(source),
+                _ => None,
+            })
+        }) else {
+            panic!("la source GitHub Release de Typst doit être déclarée");
+        };
+
+        let install_source = InstallSource::GithubRelease(source);
+        assert!(install_source.supported_on(Platform::Linux));
+        assert!(!install_source.supported_on(Platform::Macos));
+        assert!(!install_source.supported_on(Platform::Windows));
+    }
+
+    #[test]
     fn resolution_orders_prerequisites_before_whisper_and_model() {
         let context = ResolutionContext {
             platform: Platform::Linux,
@@ -1436,6 +1518,81 @@ mod tests {
                 ..
             })
         )));
+    }
+
+    #[test]
+    fn typst_resolution_uses_supported_installers_per_platform() {
+        let linux_context = |manager| ResolutionContext {
+            platform: Platform::Linux,
+            architecture: Architecture::X86_64,
+            package_manager: Some(manager),
+        };
+
+        for manager in [PackageManager::Apt, PackageManager::Dnf] {
+            let plan = resolve_plan(DependencyId::Typst, linux_context(manager))
+                .unwrap_or_else(|error| panic!("plan Typst {manager:?} non résolu : {error}"));
+            let Some(step) = plan.last() else {
+                panic!("le plan Typst doit contenir sa dépendance racine en dernière étape");
+            };
+            let InstallSource::GithubRelease(source) = step.candidate.source else {
+                panic!("Ubuntu/Fedora doivent utiliser l'archive officielle Typst");
+            };
+            assert_eq!(source.repository, "typst/typst");
+            assert_eq!(source.pinned_tag, "v0.15.1");
+            assert_eq!(source.asset_name, "typst-x86_64-unknown-linux-musl.tar.xz");
+            assert_eq!(
+                step.candidate.prerequisites,
+                &[DependencyId::Curl, DependencyId::Tar, DependencyId::Xz]
+            );
+            assert_eq!(step.candidate.capability, ResolutionCapability::NemoInstallable);
+        }
+
+        let arch = resolve_plan(DependencyId::Typst, linux_context(PackageManager::Pacman))
+            .unwrap_or_else(|error| panic!("plan Typst Arch non résolu : {error}"));
+        assert!(matches!(
+            arch.last().map(|step| step.candidate.source),
+            Some(InstallSource::Package(PackageSource {
+                manager: PackageManager::Pacman,
+                package_id: "typst",
+                ..
+            }))
+        ));
+
+        let macos = resolve_plan(
+            DependencyId::Typst,
+            ResolutionContext {
+                platform: Platform::Macos,
+                architecture: Architecture::Aarch64,
+                package_manager: Some(PackageManager::Homebrew),
+            },
+        )
+        .unwrap_or_else(|error| panic!("plan Typst macOS non résolu : {error}"));
+        assert!(matches!(
+            macos.last().map(|step| step.candidate.source),
+            Some(InstallSource::Package(PackageSource {
+                manager: PackageManager::Homebrew,
+                package_id: "typst",
+                ..
+            }))
+        ));
+
+        let windows = resolve_plan(
+            DependencyId::Typst,
+            ResolutionContext {
+                platform: Platform::Windows,
+                architecture: Architecture::X86_64,
+                package_manager: Some(PackageManager::Winget),
+            },
+        )
+        .unwrap_or_else(|error| panic!("plan Typst Windows non résolu : {error}"));
+        assert!(matches!(
+            windows.last().map(|step| step.candidate.source),
+            Some(InstallSource::Package(PackageSource {
+                manager: PackageManager::Winget,
+                package_id: "Typst.Typst",
+                ..
+            }))
+        ));
     }
 
     #[test]

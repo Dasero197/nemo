@@ -20,7 +20,7 @@ J'ai créé Nemo pour répondre à un besoin personnel : je reprends mes études
 
 Nemo reste un **projet personnel en développement**, et non un produit commercial ou un service hébergé. J'y ai consacré beaucoup de travail et j'en suis satisfait, mais le projet est encore jeune : il reste des améliorations à faire, des idées à explorer et des cas d'usage à mieux comprendre. Les retours, suggestions et contributions sont les bienvenus, sans garantie de calendrier ni de réalisation.
 
-> **Version actuelle :** le workspace Nemo est en version `0.2.0`. Avant la version `1.0`, les fonctionnalités et interfaces peuvent encore évoluer, y compris de manière incompatible. Les évolutions publiées sont suivies dans le [changelog](./CHANGELOG.md) ; les pistes de développement sont présentées dans la [vision du projet](./docs/project-vision.md).
+> **Version actuelle :** le workspace Nemo est en version `0.2.1`. Avant la version `1.0`, les fonctionnalités et interfaces peuvent encore évoluer, y compris de manière incompatible. Les évolutions publiées sont suivies dans le [changelog](./CHANGELOG.md) ; les pistes de développement sont présentées dans la [vision du projet](./docs/project-vision.md).
 
 Pour en savoir plus sur l'origine de Nemo, son état actuel et les évolutions envisagées, consulte la [vision du projet](./docs/project-vision.md).
 
@@ -44,6 +44,7 @@ Nemo est un outil en ligne de commande (CLI) qui aide les étudiants et enseigna
 
 - [Un projet personnel, partagé avec la communauté](#un-projet-personnel-partagé-avec-la-communauté)
 - [Prérequis](#prérequis)
+- [Dépendances natives requises sous Linux](#dépendances-natives-requises-sous-linux)
 - [Installation rapide](#installation-rapide)
 - [Démarrage en 5 minutes](#démarrage-en-5-minutes)
 - [Fonctionnalités](#fonctionnalités)
@@ -65,7 +66,7 @@ Nemo est un outil en ligne de commande (CLI) qui aide les étudiants et enseigna
 | [Tesseract](https://github.com/tesseract-ocr/tesseract) | OCR complémentaire des PDF image | Optionnel |
 | [Typst](https://typst.app/) | Compilation des supports PDF | Optionnel |
 | Ollama / llama.cpp | Fournisseurs LLM locaux | Optionnels ; configuration séparée |
-| ALSA (Linux) | Capture audio sur Linux | Dépendance native système ; hors catalogue `nemo-deps` |
+| ALSA et D-Bus (Linux) | Bibliothèques natives nécessaires au chargement du binaire Linux ; audio CPAL et trousseau Secret Service | Requises au runtime ; contrôlées avant installation, distinctes des outils externes `nemo-deps` |
 | Clé API LLM | Fournisseur distant | Optionnelle |
 
 Après l'installation de Nemo, lance `nemo doctor` pour inspecter le vault et les
@@ -75,6 +76,68 @@ ou optionnels : `nemo deps install --needed` ou `nemo deps install --all`.
 L'installation affiche son plan et demande une confirmation ; en mode non
 interactif, utilise explicitement `--yes`. Consulte le [guide des dépendances](./docs/dependencies.md)
 pour les limites par plateforme et les prérequis de compilation.
+
+### Dépendances natives requises sous Linux
+
+Les archives Linux de Nemo sont des binaires liés dynamiquement. Deux bibliothèques
+runtime doivent donc être disponibles pour que le chargeur Linux puisse démarrer
+Nemo :
+
+- `libasound.so.2` : backend ALSA de CPAL, utilisé par les fonctions de capture audio ;
+- `libdbus-1.so.3` : bibliothèque cliente D-Bus liée au backend Secret Service du trousseau système (`keyring`).
+
+Ces bibliothèques sont fréquemment déjà installées sur une édition de bureau
+Ubuntu/Fedora/Arch, car elles font partie des piles audio et desktop courantes.
+Elles ne sont toutefois pas garanties sur une installation serveur/minimale ou
+dans un conteneur. L'installateur Linux vérifie les dépendances ELF du binaire
+avant de le copier dans `~/.local/bin` et indique les bibliothèques absentes.
+
+La bibliothèque cliente D-Bus ne signifie pas que le démon D-Bus ou un
+trousseau Secret Service est déjà actif : elle permet au binaire de se charger ;
+l'accès effectif au trousseau nécessite ensuite une session et un fournisseur
+Secret Service disponibles.
+
+Installe les paquets runtime correspondant à ta distribution :
+
+**Ubuntu 24.04 LTS :**
+
+```bash
+sudo apt update
+sudo apt install -y libasound2t64 libdbus-1-3
+```
+
+Sur Ubuntu 22.04 et les versions antérieures qui ne proposent pas le paquet
+`t64`, utilise `libasound2` à la place de `libasound2t64` :
+
+```bash
+sudo apt install -y libasound2 libdbus-1-3
+```
+
+**Fedora :**
+
+```bash
+sudo dnf install -y alsa-lib dbus-libs
+```
+
+**Arch Linux :**
+
+```bash
+sudo pacman -Syu --needed alsa-lib dbus
+```
+
+Les paquets `-dev` / `-devel` ne sont pas nécessaires pour utiliser une release
+précompilée ; ils servent à compiler les dépendances natives depuis les sources.
+
+Pour diagnostiquer d'autres bibliothèques partagées absentes, exécute :
+
+```bash
+ldd "$HOME/.local/bin/nemo" | grep 'not found' || true
+```
+
+Si une bibliothèque est indiquée `not found`, installe le paquet runtime qui la
+fournit puis relance `nemo --version`. Les bibliothèques natives nécessaires au
+chargement du binaire doivent être installées avant de pouvoir lancer
+`nemo doctor` ou `nemo deps`.
 
 ---
 
@@ -93,7 +156,7 @@ Le script détecte l'OS et l'architecture, installe ou met à jour Nemo dans `~/
 
 ```bash
 # Installer une version spécifique
-curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --version v0.2.0
+curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --version v0.2.1
 
 # Sans modifier le PATH automatiquement
 curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --no-path
@@ -157,7 +220,7 @@ Le désinstalleur retire le binaire, les préférences, les profils fournisseurs
 Consulte le guide complet : **[guide de démarrage](./docs/getting-started.md)**
 
 ```bash
-# 1. Vérifier l'installation et les dépendances
+# 1. Vérifier l'installation et les dépendances (aucun vault nécessaire)
 nemo doctor
 nemo deps list
 
@@ -166,6 +229,10 @@ nemo deps install --needed
 # Ajouter aussi les outils optionnels (OCR, export Typst, runtimes locaux)
 nemo deps install --all
 ```
+
+`nemo doctor` peut être exécuté avant `nemo setup` ou `nemo init` : il contrôle
+les dépendances système et signale le vault comme `not_configured` tant qu'il
+n'a pas été initialisé.
 
 Le catalogue, les prérequis par plateforme et les limites des installateurs sont
 expliqués dans [Gestion des dépendances](./docs/dependencies.md).
@@ -276,6 +343,9 @@ nemo config providers list
 | [docs/README.md](./docs/README.md) | Index de toute la documentation |
 | [docs/getting-started.md](./docs/getting-started.md) | Guide de démarrage utilisateur |
 | [docs/dependencies.md](./docs/dependencies.md) | Catalogue, installation et diagnostic des dépendances externes |
+| [docker/dependency-lab/README.md](./docker/dependency-lab/README.md) | Laboratoire Docker multi-distribution et tests du build local |
+| [docs/dependency-lab-local-build.md](./docs/dependency-lab-local-build.md) | Compiler une fois et tester le build local sur Ubuntu, Fedora et Arch |
+| [docs/releases/v0.2.1.md](./docs/releases/v0.2.1.md) | Notes de publication de la version 0.2.1 |
 | [docs/releases/v0.2.0.md](./docs/releases/v0.2.0.md) | Notes de publication de la version 0.2.0 |
 | [docs/developer-guide.md](./docs/developer-guide.md) | Guide d'onboarding développeur |
 | [docs/cli-reference.md](./docs/cli-reference.md) | Référence exhaustive de toutes les commandes |

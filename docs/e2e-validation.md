@@ -31,6 +31,12 @@ avec les gestionnaires et toolchains réels. Pour chaque cible officielle :
   x64 de Visual Studio Build Tools et la reprise après ouverture d'un nouveau
   terminal lorsque le `PATH` vient d'être modifié.
 
+Sur une installation neuve sans vault, vérifier également que `nemo doctor`
+retourne les contrôles système et un statut `not_configured` pour le vault, sans
+initialiser le vault ni sa base. Répéter avec un vault valide et avec un répertoire
+existant mais invalide : dans ce dernier cas, le rapport doit signaler l'erreur
+du vault tout en conservant les contrôles système.
+
 Sur les plateformes concernées, vérifier `nemo deps list`, `nemo doctor`,
 `nemo deps install --needed` et `nemo deps install --all` ; confirmer que les
 prérequis conditionnels ne sont proposés que lorsqu'ils sont nécessaires, que

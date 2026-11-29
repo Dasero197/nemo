@@ -14,10 +14,44 @@ for support_script in \
   scripts/install-whisper.cpp.sh \
   scripts/download-whisper-model.sh \
   scripts/install-whisper.ps1 \
-  scripts/download-whisper-model.ps1; do
+  scripts/download-whisper-model.ps1 \
+  scripts/install-github-release-binary.sh; do
   grep -Fq "$support_script" "$ROOT_DIR/.github/workflows/release.yml" \
     || fail "script de dépendance absent du packaging release : $support_script"
 done
+
+# Exercise the Linux shared-library preflight with a deterministic ldd stub.
+RUNTIME_CHECK_FUNCTION="$TEMP_DIR/runtime-check-function.sh"
+sed -n '/^check_linux_runtime_libraries() {$/,/^}$/p' "$ROOT_DIR/scripts/install.sh" > "$RUNTIME_CHECK_FUNCTION"
+[[ -s "$RUNTIME_CHECK_FUNCTION" ]] || fail "check_linux_runtime_libraries introuvable dans scripts/install.sh"
+RUNTIME_FAKE_BIN="$TEMP_DIR/runtime-fake-bin"
+mkdir -p "$RUNTIME_FAKE_BIN"
+cat > "$RUNTIME_FAKE_BIN/ldd" <<'LDD_OK'
+#!/bin/sh
+printf '%s\n' 'libc.so.6 => /lib/libc.so.6 (0x0000)' 'libasound.so.2 => /lib/libasound.so.2 (0x0000)'
+LDD_OK
+chmod +x "$RUNTIME_FAKE_BIN/ldd"
+(
+  export PATH="$RUNTIME_FAKE_BIN:$PATH"
+  # shellcheck source=/dev/null
+  source "$RUNTIME_CHECK_FUNCTION"
+  check_linux_runtime_libraries "$TEMP_DIR/nemo"
+)
+cat > "$RUNTIME_FAKE_BIN/ldd" <<'LDD_MISSING'
+#!/bin/sh
+printf '%s\n' 'libasound.so.2 => not found' 'libdbus-1.so.3 => not found'
+LDD_MISSING
+chmod +x "$RUNTIME_FAKE_BIN/ldd"
+if (
+  export PATH="$RUNTIME_FAKE_BIN:$PATH"
+  # shellcheck source=/dev/null
+  source "$RUNTIME_CHECK_FUNCTION"
+  check_linux_runtime_libraries "$TEMP_DIR/nemo" 2>"$TEMP_DIR/runtime-error.txt"
+); then
+  fail "le précontrôle runtime a accepté des bibliothèques manquantes"
+fi
+grep -Fq 'libasound.so.2' "$TEMP_DIR/runtime-error.txt" || fail "le précontrôle n'a pas indiqué libasound.so.2"
+grep -Fq 'libdbus-1.so.3' "$TEMP_DIR/runtime-error.txt" || fail "le précontrôle n'a pas indiqué libdbus-1.so.3"
 
 # Exercise the actual append_path_block function from the streamed installer.
 FUNCTION_FILE="$TEMP_DIR/append-path-function.sh"
@@ -103,16 +137,23 @@ cat > "$FAKE_BIN/curl" <<'CURL_STUB'
 #!/bin/sh
 set -eu
 output=''
+progress=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --output)
       output="$2"
       shift 2
       ;;
+    --progress-bar)
+      progress=1
+      shift
+      ;;
     *) shift ;;
   esac
 done
 [ -n "$output" ] || { printf 'missing --output\n' >&2; exit 2; }
+[ "$progress" -eq 1 ] || { printf 'missing --progress-bar\n' >&2; exit 3; }
+printf 'progress-enabled\n' > "$NEMO_TEST_PROGRESS_MARKER"
 cp "$NEMO_TEST_MODEL_FIXTURE" "$output"
 CURL_STUB
 chmod +x "$FAKE_BIN/curl"
@@ -122,6 +163,7 @@ MODEL_DESTINATION="$TEMP_DIR/custom-models/whisper-small.bin"
   export XDG_CACHE_HOME="$TEMP_DIR/model-cache"
   export PATH="$FAKE_BIN:$PATH"
   export NEMO_TEST_MODEL_FIXTURE="$MODEL_FIXTURE"
+  export NEMO_TEST_PROGRESS_MARKER="$TEMP_DIR/model-progress.txt"
   export NEMO_WHISPER_MODEL_FILENAME='whisper-small.bin'
   export NEMO_WHISPER_MODEL_REPOSITORY='test-owner/test-models'
   export NEMO_WHISPER_MODEL_REVISION='0123456789abcdef0123456789abcdef01234567'
@@ -129,6 +171,7 @@ MODEL_DESTINATION="$TEMP_DIR/custom-models/whisper-small.bin"
   export NEMO_WHISPER_MODEL_PATH="$MODEL_DESTINATION"
   sh "$ROOT_DIR/scripts/download-whisper-model.sh" small >/dev/null
   [ -f "$MODEL_DESTINATION" ] || fail "le modèle n'a pas été installé dans le chemin personnalisé"
+  grep -Fq 'progress-enabled' "$NEMO_TEST_PROGRESS_MARKER" || fail "le téléchargeur n'a pas demandé la progression curl"
   if sh "$ROOT_DIR/scripts/download-whisper-model.sh" small >/dev/null 2>&1; then
     fail "le téléchargeur a écrasé un modèle existant"
   fi
@@ -138,6 +181,67 @@ MODEL_DESTINATION="$TEMP_DIR/custom-models/whisper-small.bin"
     fail "le téléchargeur a accepté un modèle avec un SHA-256 incorrect"
   fi
   [ ! -e "$NEMO_WHISPER_MODEL_PATH" ] || fail "un modèle au SHA-256 incorrect a été publié"
+)
+
+
+# Exercise the pinned GitHub release binary installer with a local archive and
+# a curl stub. This validates exact-member extraction, executable mode, and
+# no-overwrite behavior without network access.
+RELEASE_FIXTURE_ROOT="$TEMP_DIR/release-fixture"
+RELEASE_FIXTURE_MEMBER="typst-x86_64-unknown-linux-musl/typst"
+mkdir -p "$(dirname "$RELEASE_FIXTURE_ROOT/$RELEASE_FIXTURE_MEMBER")"
+cat > "$RELEASE_FIXTURE_ROOT/$RELEASE_FIXTURE_MEMBER" <<'TYPST_STUB'
+#!/bin/sh
+[ "${1:-}" = "--version" ] || exit 2
+printf 'typst 0.15.1 (fixture)\n'
+TYPST_STUB
+chmod 0755 "$RELEASE_FIXTURE_ROOT/$RELEASE_FIXTURE_MEMBER"
+RELEASE_FIXTURE_ARCHIVE="$TEMP_DIR/typst-fixture.tar.xz"
+tar -cJf "$RELEASE_FIXTURE_ARCHIVE" -C "$RELEASE_FIXTURE_ROOT" "typst-x86_64-unknown-linux-musl/typst"
+RELEASE_FAKE_BIN="$TEMP_DIR/release-fake-bin"
+mkdir -p "$RELEASE_FAKE_BIN"
+cat > "$RELEASE_FAKE_BIN/curl" <<'RELEASE_CURL_STUB'
+#!/bin/sh
+set -eu
+output=''
+progress=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output) output="$2"; shift 2 ;;
+    --progress-bar) progress=1; shift ;;
+    *) shift ;;
+  esac
+done
+[ -n "$output" ] || exit 2
+[ "$progress" -eq 1 ] || exit 3
+printf 'progress-enabled\n' > "$NEMO_TEST_RELEASE_PROGRESS_MARKER"
+cp "$NEMO_TEST_RELEASE_FIXTURE" "$output"
+RELEASE_CURL_STUB
+chmod +x "$RELEASE_FAKE_BIN/curl"
+RELEASE_HOME="$TEMP_DIR/release-home"
+mkdir -p "$RELEASE_HOME"
+(
+  export HOME="$RELEASE_HOME"
+  export PATH="$RELEASE_FAKE_BIN:$PATH"
+  export NEMO_TEST_RELEASE_FIXTURE="$RELEASE_FIXTURE_ARCHIVE"
+  export NEMO_TEST_RELEASE_PROGRESS_MARKER="$TEMP_DIR/release-progress.txt"
+  sh "$ROOT_DIR/scripts/install-github-release-binary.sh" \
+    typst/typst v0.15.1 typst-x86_64-unknown-linux-musl.tar.xz \
+    typst-x86_64-unknown-linux-musl/typst typst >/dev/null
+  "$HOME/.local/bin/typst" --version | grep -Fq 'typst 0.15.1'
+  grep -Fq 'progress-enabled' "$NEMO_TEST_RELEASE_PROGRESS_MARKER" \
+    || fail "l'installateur Typst n'a pas demandé la progression curl"
+  if sh "$ROOT_DIR/scripts/install-github-release-binary.sh" \
+    typst/typst v0.15.1 typst-x86_64-unknown-linux-musl.tar.xz \
+    typst-x86_64-unknown-linux-musl/typst typst >/dev/null 2>&1; then
+    fail "l'installateur Typst a écrasé un binaire déjà présent"
+  fi
+  "$HOME/.local/bin/typst" --version | grep -Fq 'typst 0.15.1'
+  if sh "$ROOT_DIR/scripts/install-github-release-binary.sh" \
+    typst/typst v0.15.1 typst-x86_64-unknown-linux-musl.tar.xz \
+    ../typst typst >/dev/null 2>&1; then
+    fail "l'installateur Typst a accepté un chemin de membre avec traversal"
+  fi
 )
 
 printf 'Installateurs et archive de revue : vérifications réussies.\n'

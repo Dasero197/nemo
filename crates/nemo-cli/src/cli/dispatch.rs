@@ -5,6 +5,7 @@ mod academic;
 mod ai_operations;
 mod audio;
 mod digest;
+mod doctor;
 mod operations;
 mod pdf;
 mod questions;
@@ -37,8 +38,22 @@ pub(super) fn run() -> Result<ExitCode> {
     };
     super::output::initialize(super::output::RendererOptions { quiet: cli.quiet });
     nemo_config::initialize().context("chargement des valeurs par défaut de Nemo")?;
-    let vault_path = resolve_vault_path(cli.vault.clone())?;
-    super::logging::initialize(&cli, vault_path.as_deref())?;
+    // `doctor` doit rester utilisable avant l'initialisation du premier vault.
+    // Une erreur de résolution du chemin ne doit donc pas empêcher les contrôles
+    // système issus de `nemo-deps` ; elle sera ajoutée au rapport de diagnostic.
+    let (vault_path, vault_resolution_error) = match resolve_vault_path(cli.vault.clone()) {
+        Ok(path) => (path, None),
+        Err(error) if matches!(&cli.command, Command::Doctor(_)) => {
+            (None, Some(format!("{error:#}")))
+        }
+        Err(error) => return Err(error),
+    };
+    // Doctor doit pouvoir s'exécuter même si le chemin du vault est invalide ou
+    // inaccessible. Ses journaux restent dans le répertoire utilisateur, sans
+    // dépendre du vault ni y créer de fichiers.
+    let log_vault_path =
+        if matches!(&cli.command, Command::Doctor(_)) { None } else { vault_path.as_deref() };
+    super::logging::initialize(&cli, log_vault_path)?;
 
     // Snapshot only the options used by domain dispatchers before moving `cli.command`.
     let dispatch_options =
@@ -132,21 +147,7 @@ pub(super) fn run() -> Result<ExitCode> {
             )?;
         }
         Command::Doctor(args) => {
-            let vault_path = vault_path.clone().context(
-                "impossible de déterminer le répertoire utilisateur ; passe --vault PATH",
-            )?;
-            let app = NemoApp::open(&vault_path).with_context(|| {
-                format!(
-                    "ouverture du vault {}; exécute `nemo init` si nécessaire",
-                    vault_path.display()
-                )
-            })?;
-            let mut report = app.doctor_use_case(&DoctorInput { full: args.full }).data;
-            report.checks.extend(dependency_commands::doctor_checks()?);
-            emit_doctor_report(cli.json, &report)?;
-            if report.has_errors() {
-                anyhow::bail!("doctor a détecté au moins une erreur bloquante");
-            }
+            doctor::run(args, cli.json, vault_path.as_deref(), vault_resolution_error.as_deref())?;
         }
         Command::Deps(args) => {
             return super::dependency_commands::run(
