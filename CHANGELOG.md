@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.2.2] — 2026-11-29
+
+Version corrective assurant l'isolation des répertoires de configuration et de
+données via `XDG_CONFIG_HOME` / `XDG_DATA_HOME` sous Windows et ajoutant
+l'utilitaire de bump de version. Le workspace passe de `0.2.1` à `0.2.2`.
+
+### Corrigé
+
+- Respecte `XDG_CONFIG_HOME` et `XDG_DATA_HOME` (lorsqu'elles sont définies et
+  non vides) dans `user_config_directory` et `default_vault_path` afin d'éviter
+  les collisions dans `AppData` entre tests E2E parallèles sous Windows.
+- Affiche `stdout` en plus de `stderr` lors d'un échec du test
+  `doctor_reports_system_dependencies_before_vault_initialization`.
+
+### Ajouté
+
+- Ajoute `scripts/bump-version.sh` pour mettre à jour automatiquement la
+  version dans le workspace Cargo, `Cargo.lock`, les documentations et les
+  scripts de test.
+
+### Publication
+
+Le corps de notes de publication à copier dans GitHub Releases est préparé
+ici : [docs/releases/v0.2.2.md](./docs/releases/v0.2.2.md).
+
 ## [0.2.1] — 2026-11-29
 
 Version corrective centrée sur le diagnostic avant initialisation du vault, la

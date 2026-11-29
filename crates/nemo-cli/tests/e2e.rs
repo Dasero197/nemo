@@ -581,7 +581,12 @@ fn doctor_reports_system_dependencies_before_vault_initialization() -> Result<()
         .env("NEMO_LOG_DIR", workspace.path().join("logs"))
         .env_remove("RUST_LOG")
         .output()?;
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     let envelope: Value = serde_json::from_slice(&output.stdout)?;
     let report = envelope.get("data").context("doctor report data absent")?;
     let checks = report["checks"].as_array().context("doctor checks array absent")?;
