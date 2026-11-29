@@ -1,5 +1,5 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
 MODEL="${1:-}"
 case "$MODEL" in
@@ -11,25 +11,14 @@ case "$MODEL" in
         ;;
 esac
 
-VERSION="${NEMO_WHISPER_CPP_VERSION:-v1.9.5}"
-CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/nemo"
-SOURCE_DIR="${NEMO_WHISPER_CPP_SOURCE:-$CACHE_ROOT/src/whisper.cpp-$VERSION}"
+CACHE_HOME="${XDG_CACHE_HOME:-${HOME:?HOME doit être défini}/.cache}"
+CACHE_ROOT="$CACHE_HOME/nemo"
 MODEL_DIR="${NEMO_WHISPER_MODEL_DIR:-$CACHE_ROOT/models/whisper}"
-DOWNLOADER="$SOURCE_DIR/models/download-ggml-model.sh"
-
-if [[ ! -d "$SOURCE_DIR/.git" || ! -f "$DOWNLOADER" ]]; then
-    printf 'Sources whisper.cpp absentes : %s\n' "$SOURCE_DIR" >&2
-    printf 'Exécute d\x27abord scripts/install-whisper.cpp.sh.\n' >&2
-    exit 1
-fi
-
-CHECKED_OUT_VERSION="$(git -C "$SOURCE_DIR" describe --tags --exact-match HEAD 2>/dev/null || true)"
-if [[ "$CHECKED_OUT_VERSION" != "$VERSION" ]]; then
-    printf 'Les sources locales ne correspondent pas au tag %s (tag actuel : %s).\n' \
-        "$VERSION" "${CHECKED_OUT_VERSION:-aucun}" >&2
-    printf 'Exécute scripts/install-whisper.cpp.sh avec la même version.\n' >&2
-    exit 1
-fi
+MODEL_FILENAME="${NEMO_WHISPER_MODEL_FILENAME:-ggml-$MODEL.bin}"
+MODEL_REPOSITORY="${NEMO_WHISPER_MODEL_REPOSITORY:-ggerganov/whisper.cpp}"
+MODEL_REVISION="${NEMO_WHISPER_MODEL_REVISION:-main}"
+MODEL_SHA256="${NEMO_WHISPER_MODEL_SHA256:-}"
+MODEL_PATH="${NEMO_WHISPER_MODEL_PATH:-$MODEL_DIR/$MODEL_FILENAME}"
 
 if ! command -v curl >/dev/null 2>&1 \
     && ! command -v wget >/dev/null 2>&1 \
@@ -37,18 +26,116 @@ if ! command -v curl >/dev/null 2>&1 \
     printf 'Téléchargement impossible : installe curl, wget ou wget2.\n' >&2
     exit 1
 fi
+case "$MODEL_FILENAME" in
+    ''|.|..|*[!A-Za-z0-9._-]*)
+        printf 'Nom de fichier du modèle invalide.\n' >&2
+        exit 2
+        ;;
+esac
+case "$MODEL_REVISION" in
+    ''|*[!A-Za-z0-9._-]*)
+        printf 'Révision du modèle invalide.\n' >&2
+        exit 2
+        ;;
+esac
+case "$MODEL_REPOSITORY" in
+    */*)
+        REPOSITORY_OWNER=${MODEL_REPOSITORY%%/*}
+        REPOSITORY_NAME=${MODEL_REPOSITORY#*/}
+        case "$REPOSITORY_OWNER" in
+            ''|*[!A-Za-z0-9_.-]*) printf 'Dépôt du modèle invalide.\n' >&2; exit 2 ;;
+        esac
+        case "$REPOSITORY_NAME" in
+            ''|*[!A-Za-z0-9_.-]*) printf 'Dépôt du modèle invalide.\n' >&2; exit 2 ;;
+        esac
+        case "$REPOSITORY_NAME" in
+            */*) printf 'Dépôt du modèle invalide.\n' >&2; exit 2 ;;
+        esac
+        ;;
+    *) printf 'Dépôt du modèle invalide.\n' >&2; exit 2 ;;
+esac
+if [ -n "$MODEL_SHA256" ]; then
+    case "$MODEL_SHA256" in
+        *[!A-Fa-f0-9]*) printf 'SHA-256 du modèle invalide.\n' >&2; exit 2 ;;
+    esac
+    if [ "${#MODEL_SHA256}" -ne 64 ]; then
+        printf 'SHA-256 du modèle invalide.\n' >&2
+        exit 2
+    fi
+fi
 
+MODEL_NAME="$(basename "$MODEL_PATH")"
+MODEL_DIR="$(dirname "$MODEL_PATH")"
+if [ -z "$MODEL_NAME" ] || [ "$MODEL_NAME" = "." ] || [ "$MODEL_NAME" = ".." ]; then
+    printf 'Le chemin cible du modèle doit désigner un fichier.\n' >&2
+    exit 2
+fi
 mkdir -p "$MODEL_DIR"
-sh "$DOWNLOADER" "$MODEL" "$MODEL_DIR"
-MODEL_PATH="$MODEL_DIR/ggml-$MODEL.bin"
-if [[ ! -f "$MODEL_PATH" || -L "$MODEL_PATH" || ! -s "$MODEL_PATH" ]]; then
-    printf 'Le modèle attendu est absent, vide ou est un lien symbolique : %s\n' "$MODEL_PATH" >&2
+if [ -d "$MODEL_PATH" ]; then
+    printf 'Le chemin cible désigne un répertoire, pas un fichier : %s\n' "$MODEL_PATH" >&2
+    exit 2
+fi
+if [ -e "$MODEL_PATH" ] || [ -L "$MODEL_PATH" ]; then
+    printf 'Le modèle existe déjà et ne sera pas écrasé : %s\n' "$MODEL_PATH" >&2
+    exit 1
+fi
+TEMP_MODEL="$(mktemp "$MODEL_DIR/.ggml-$MODEL.XXXXXX")"
+cleanup() {
+    rm -f "$TEMP_MODEL"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+MODEL_URL="https://huggingface.co/$MODEL_REPOSITORY/resolve/$MODEL_REVISION/$MODEL_FILENAME"
+if command -v curl >/dev/null 2>&1; then
+    curl --fail --silent --show-error --location "$MODEL_URL" --output "$TEMP_MODEL"
+elif command -v wget >/dev/null 2>&1; then
+    wget --https-only --output-document="$TEMP_MODEL" "$MODEL_URL"
+else
+    wget2 --https-only --output-document="$TEMP_MODEL" "$MODEL_URL"
+fi
+if [ ! -f "$TEMP_MODEL" ] || [ -L "$TEMP_MODEL" ] || [ ! -s "$TEMP_MODEL" ]; then
+    printf 'Le téléchargement du modèle est absent, vide ou symbolique.\n' >&2
+    exit 1
+fi
+MODEL_BYTES="$(wc -c < "$TEMP_MODEL" | tr -d '[:space:]')"
+case "$MODEL_BYTES" in
+    ''|*[!0-9]*) printf 'Taille du modèle invalide.\n' >&2; exit 1 ;;
+esac
+if [ "$MODEL_BYTES" -lt 1048576 ]; then
+    printf 'Le fichier reçu est trop petit pour être un modèle Whisper : %s octets.\n' "$MODEL_BYTES" >&2
+    exit 1
+fi
+if [ -n "$MODEL_SHA256" ]; then
+    if command -v sha256sum >/dev/null 2>&1; then
+        ACTUAL_SHA256="$(sha256sum "$TEMP_MODEL" | awk '{print tolower($1)}')"
+    elif command -v shasum >/dev/null 2>&1; then
+        ACTUAL_SHA256="$(shasum -a 256 "$TEMP_MODEL" | awk '{print tolower($1)}')"
+    else
+        printf 'Vérification SHA-256 impossible : installe sha256sum ou shasum.\n' >&2
+        exit 1
+    fi
+    EXPECTED_SHA256="$(printf '%s' "$MODEL_SHA256" | tr '[:upper:]' '[:lower:]')"
+    if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+        printf 'SHA-256 incorrect pour le modèle reçu.\nAttendu : %s\nReçu : %s\n' "$EXPECTED_SHA256" "$ACTUAL_SHA256" >&2
+        exit 1
+    fi
+fi
+
+# Le temporaire et la cible partagent le même système de fichiers ; ln est atomique
+# et échoue si une autre instance a créé la cible entre-temps.
+if ! ln "$TEMP_MODEL" "$MODEL_PATH"; then
+    printf 'Le modèle existe déjà ou ne peut pas être publié : %s\n' "$MODEL_PATH" >&2
     exit 1
 fi
 
 printf '\nModèle disponible : %s\n' "$MODEL_PATH"
-if command -v sha256sum >/dev/null 2>&1; then
+if [ -n "$MODEL_SHA256" ]; then
+    printf 'SHA-256 vérifié : %s\n' "$ACTUAL_SHA256"
+elif command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$MODEL_PATH"
+elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$MODEL_PATH"
 fi
 printf '\nUtilisation :\n  nemo transcribe <resource-ref> --model "%s" --language auto --threads 4\n' "$MODEL_PATH"
 printf 'Ou définis NEMO_WHISPER_MODEL="%s".\n' "$MODEL_PATH"

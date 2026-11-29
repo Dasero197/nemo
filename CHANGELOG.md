@@ -1,5 +1,61 @@
 # Changelog
 
+## [0.2.0] — 2026-11-29
+
+Version mineure centrée sur la gestion déclarative des dépendances externes et
+la consolidation du diagnostic système. Le workspace passe de `0.1.0` à
+`0.2.0` ; aucun changement de schéma de vault n'est introduit par cet incrément.
+
+### Ajouté
+
+- Ajoute `nemo-deps`, un crate indépendant qui centralise les dépendances
+  externes, leur fonctionnalité, leur importance (`Required`, `Optional`,
+  `Conditional`), les stratégies de vérification, les plateformes, les sources
+  d'installation et le graphe de prérequis.
+- Ajoute `nemo deps list`, `nemo deps install --needed` et
+  `nemo deps install --all`, avec aperçu du plan, confirmation explicite et
+  distinction entre installation automatisée et instruction manuelle.
+- Déclare les cibles officielles et les gestionnaires de paquets : APT/DNF/
+  Pacman à partir de `ID`/`ID_LIKE` sur Linux, Homebrew sur macOS et WinGet sur
+  Windows.
+- Ajoute des stratégies de vérification spécialisées pour Poppler, les
+  toolchains natives, les outils de téléchargement, whisper-cli et le modèle
+  Whisper.
+
+### Modifié
+
+- Branche `nemo doctor` sur le catalogue `nemo-deps`. Les dépendances requises
+  et optionnelles deviennent les racines du diagnostic ; les prérequis
+  conditionnels sont dérivés des candidats de résolution pertinents pour la
+  plateforme courante.
+- Centralise les informations de vérification des exécutables, leurs
+  arguments et les chemins spécifiques à Whisper afin d'éviter les listes
+  indépendantes dans Doctor.
+- Adapte les prérequis de compilation de whisper.cpp à chaque système : GNU
+  Make sur Linux/macOS et Visual Studio Build Tools C++ x64 sur Windows.
+- Vérifie l'intégrité SHA-256 du modèle Whisper small dans le diagnostic et
+  préserve les fichiers existants non conformes au lieu de les écraser.
+- Clarifie la portée actuelle de `nemo doctor --full` : l'option ajoute une
+  entrée informative, sans lancer de benchmark ni de contrôle réseau implicite.
+- Met à jour les guides utilisateur, la référence CLI, l'architecture, le guide
+  développeur, la checklist de release et les notes destinées à GitHub.
+
+### Compatibilité
+
+- Les archives officielles ciblent Linux x86_64, macOS x86_64/AArch64 et
+  Windows x86_64. Les autres systèmes peuvent utiliser les exécutables déjà
+  présents ; l'installation automatisée n'est pas garantie hors catalogue.
+- Les dépendances système restent externes au binaire Nemo. La désinstallation
+  de Nemo ne supprime pas les paquets partagés installés par un gestionnaire.
+- Aucun changement de schéma de vault n'est requis pour cette fonctionnalité.
+
+### Publication
+
+Le corps de notes de publication à copier dans GitHub Releases est préparé
+ici : [docs/releases/v0.2.0.md](./docs/releases/v0.2.0.md).
+
+---
+
 ## [0.1.0] — 2026-11-28
 
 Première version publique de Nemo. Cette version rassemble les fonctionnalités développées depuis les fondations initiales du projet.

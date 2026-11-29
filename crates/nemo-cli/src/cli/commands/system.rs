@@ -47,9 +47,30 @@ pub(crate) struct InitArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct DoctorArgs {
-    /// Ajoute les diagnostics non bloquants des outils spécialisés.
+    /// Ajoute une entrée informative sans lancer de benchmark ni de traitement lourd.
     #[arg(long)]
     pub(crate) full: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct DepsArgs {
+    #[command(subcommand)]
+    pub(crate) command: DepsCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum DepsCommand {
+    /// Liste les dépendances, leur statut et les méthodes de résolution connues.
+    List,
+    /// Installe les dépendances manquantes après affichage du plan.
+    Install {
+        /// Installe les dépendances requises par les fonctionnalités disponibles.
+        #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+        needed: bool,
+        /// Installe aussi les dépendances optionnelles.
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 #[derive(Debug, Args)]

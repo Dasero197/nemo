@@ -72,6 +72,7 @@ use serde::Serialize;
 
 pub(crate) mod commands;
 mod configuration;
+mod dependency_commands;
 #[path = "../discovery.rs"]
 mod discovery;
 mod dispatch;

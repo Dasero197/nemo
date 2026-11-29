@@ -10,6 +10,15 @@ fail() {
   exit 1
 }
 
+for support_script in \
+  scripts/install-whisper.cpp.sh \
+  scripts/download-whisper-model.sh \
+  scripts/install-whisper.ps1 \
+  scripts/download-whisper-model.ps1; do
+  grep -Fq "$support_script" "$ROOT_DIR/.github/workflows/release.yml" \
+    || fail "script de dépendance absent du packaging release : $support_script"
+done
+
 # Exercise the actual append_path_block function from the streamed installer.
 FUNCTION_FILE="$TEMP_DIR/append-path-function.sh"
 sed -n '/^append_path_block() {$/,/^}$/p' "$ROOT_DIR/scripts/install.sh" > "$FUNCTION_FILE"
@@ -77,5 +86,58 @@ for expected in scripts/install.ps1 scripts/Nemo.psm1 scripts/Nemo.psd1; do
   grep -Fxq "$expected" "$ARCHIVE_CONTENTS" \
     || fail "fichier PowerShell absent de l'archive : $expected"
 done
+
+
+# Exercise the actual POSIX model downloader with a local curl stub: validate
+# the checksum path, custom destination and refusal to publish corrupt bytes.
+MODEL_FIXTURE="$TEMP_DIR/model-fixture.bin"
+FAKE_BIN="$TEMP_DIR/fake-bin"
+mkdir -p "$FAKE_BIN"
+dd if=/dev/zero of="$MODEL_FIXTURE" bs=1024 count=1024 2>/dev/null
+if command -v sha256sum >/dev/null 2>&1; then
+  MODEL_SHA256="$(sha256sum "$MODEL_FIXTURE" | awk '{print tolower($1)}')"
+else
+  MODEL_SHA256="$(shasum -a 256 "$MODEL_FIXTURE" | awk '{print tolower($1)}')"
+fi
+cat > "$FAKE_BIN/curl" <<'CURL_STUB'
+#!/bin/sh
+set -eu
+output=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output)
+      output="$2"
+      shift 2
+      ;;
+    *) shift ;;
+  esac
+done
+[ -n "$output" ] || { printf 'missing --output\n' >&2; exit 2; }
+cp "$NEMO_TEST_MODEL_FIXTURE" "$output"
+CURL_STUB
+chmod +x "$FAKE_BIN/curl"
+MODEL_DESTINATION="$TEMP_DIR/custom-models/whisper-small.bin"
+(
+  export HOME="$TEMP_DIR/model-home"
+  export XDG_CACHE_HOME="$TEMP_DIR/model-cache"
+  export PATH="$FAKE_BIN:$PATH"
+  export NEMO_TEST_MODEL_FIXTURE="$MODEL_FIXTURE"
+  export NEMO_WHISPER_MODEL_FILENAME='whisper-small.bin'
+  export NEMO_WHISPER_MODEL_REPOSITORY='test-owner/test-models'
+  export NEMO_WHISPER_MODEL_REVISION='0123456789abcdef0123456789abcdef01234567'
+  export NEMO_WHISPER_MODEL_SHA256="$MODEL_SHA256"
+  export NEMO_WHISPER_MODEL_PATH="$MODEL_DESTINATION"
+  sh "$ROOT_DIR/scripts/download-whisper-model.sh" small >/dev/null
+  [ -f "$MODEL_DESTINATION" ] || fail "le modèle n'a pas été installé dans le chemin personnalisé"
+  if sh "$ROOT_DIR/scripts/download-whisper-model.sh" small >/dev/null 2>&1; then
+    fail "le téléchargeur a écrasé un modèle existant"
+  fi
+  export NEMO_WHISPER_MODEL_PATH="$TEMP_DIR/corrupt-model.bin"
+  export NEMO_WHISPER_MODEL_SHA256='0000000000000000000000000000000000000000000000000000000000000000'
+  if sh "$ROOT_DIR/scripts/download-whisper-model.sh" small >/dev/null 2>&1; then
+    fail "le téléchargeur a accepté un modèle avec un SHA-256 incorrect"
+  fi
+  [ ! -e "$NEMO_WHISPER_MODEL_PATH" ] || fail "un modèle au SHA-256 incorrect a été publié"
+)
 
 printf 'Installateurs et archive de revue : vérifications réussies.\n'

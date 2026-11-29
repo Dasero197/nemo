@@ -202,7 +202,8 @@ pub(crate) fn run_setup_with_config_directory(
         configured_profile = Some(profile);
     }
 
-    let doctor = app.doctor_use_case(&DoctorInput { full: false }).data;
+    let mut doctor = app.doctor_use_case(&DoctorInput { full: false }).data;
+    doctor.checks.extend(crate::cli::dependency_commands::doctor_checks()?);
     if doctor.has_errors() {
         bail!(
             "la configuration du vault a été créée, mais `doctor` a détecté une erreur bloquante ; exécute `nemo doctor` pour le détail"

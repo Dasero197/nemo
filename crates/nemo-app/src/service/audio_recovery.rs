@@ -1,6 +1,9 @@
 // Internal helpers for the service layer.
 use super::*;
 
+#[cfg(any(all(unix, not(target_os = "linux")), windows))]
+use std::process::Command;
+
 pub(super) fn find_matching_audio_capture_run<'a>(
     manifest: &AudioCaptureManifest,
     details: &'a ProcessingJobDetails,

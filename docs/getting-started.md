@@ -47,21 +47,33 @@ nemo doctor
 
 | Dépendance | Usage | Installation |
 |-----------|-------|-------------|
-| FFmpeg | Transcription audio | `apt install ffmpeg` / `brew install ffmpeg` |
-| whisper.cpp | Moteur ASR | `scripts/install-whisper.cpp.sh` |
-| Poppler | Extraction PDF | `apt install poppler-utils` / `brew install poppler` |
-| Tesseract | OCR (optionnel) | `apt install tesseract-ocr` / `brew install tesseract` |
-| Typst | Export PDF (optionnel) | [typst.app](https://typst.app) |
+| FFmpeg | Inspection, lecture et normalisation audio | `nemo deps install --needed` |
+| whisper.cpp + modèle small | Moteur ASR | `nemo deps install --needed` |
+| Poppler | Extraction PDF | `nemo deps install --needed` |
+| Tesseract | OCR (optionnel) | `nemo deps install --all` |
+| Typst | Export PDF (optionnel) | `nemo deps install --all` |
 
-### Installer whisper.cpp et télécharger un modèle
+Le catalogue intégré distingue les dépendances nécessaires à une fonction,
+les options facultatives et les outils conditionnels nécessaires à une
+installation donnée. `nemo doctor` est en lecture seule : il n'installe rien et
+ne télécharge pas le modèle Whisper.
 
 ```bash
-# Cloner et compiler whisper.cpp (ou utiliser le script fourni)
-./scripts/install-whisper.cpp.sh
+# Installer les dépendances Required et leurs prérequis résolus
+nemo deps install --needed
 
-# Télécharger un modèle Whisper (small = bon compromis vitesse/qualité)
-./scripts/download-whisper-model.sh small
+# Inclure en plus les dépendances Optional (OCR, Typst, runtimes locaux)
+nemo deps install --all
 ```
+
+Nemo utilise APT/DNF/Pacman selon `ID` / `ID_LIKE` sur Linux, Homebrew sur macOS
+et WinGet sur Windows lorsque les paquets sont disponibles. La commande affiche
+d'abord les actions et les sources retenues. Elle peut proposer des étapes
+manuelles au lieu d'exécuter une installation non déclarée ; les outils C++ de
+Visual Studio sur Windows, par exemple, doivent être préparés par l'utilisateur.
+En mode non interactif ou JSON, confirme explicitement avec `--yes`. Pour
+inspecter le catalogue, les états et les méthodes de résolution, utilise
+`nemo deps list`. Les détails par système sont dans le [guide des dépendances](./dependencies.md).
 
 ---
 

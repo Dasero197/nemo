@@ -154,8 +154,9 @@ Le fait qu'un fichier soit un audio ne signifie pas que sa provenance est « enr
 
 1. `nemo init` crée ou sélectionne un espace de données (vault).
 2. Nemo propose le fuseau horaire et l'année académique courante. Le fuseau par défaut de l'environnement actuel peut être `Africa/Porto-Novo`, mais il doit rester configurable.
-3. `nemo doctor` inspecte la machine, les dossiers, la base, les exécutables externes, les modèles installés et la connectivité disponible.
-4. Les fournisseurs IA sont configurés séparément. Aucun secret n'est écrit en clair dans le fichier TOML du vault.
+3. `nemo doctor` inspecte le vault et les outils externes depuis le catalogue `nemo-deps` ; il reste en lecture seule et ne teste pas la connectivité des fournisseurs distants.
+4. `nemo deps list` affiche les méthodes de résolution disponibles ; `nemo deps install --needed` prépare les dépendances requises et leurs prérequis, tandis que `--all` ajoute les dépendances optionnelles.
+5. Les fournisseurs IA sont configurés séparément. Aucun secret n'est écrit en clair dans le fichier TOML du vault.
 5. L'utilisateur peut créer une année académique et ses premiers cours.
 
 ### 4.2 Créer un cours et une séance
@@ -521,7 +522,7 @@ Cette section distingue les briques proposées des dépendances à installer imm
 |---|---|---|---|
 | `cpal` | Capture audio native Rust | RETENU pour `ingest record` | Callback temps réel très court ; écrire via file/worker, jamais écrire sur disque dans le callback. [R1] |
 | `hound` | Écriture/lecture WAV | Candidat MVP | Simple et suffisant pour fichier temporaire PCM ; FLAC pourra venir ensuite. |
-| `FFmpeg` / `ffprobe` | Décodage M4A/AAC, resampling, inspection, conversion | RETENU comme outil système optionnel mais fortement recommandé | Fiable pour formats variés ; `doctor` doit vérifier sa présence. Les filtres `aresample` et `loudnorm` sont documentés. [R2] |
+| `FFmpeg` / `ffprobe` | Décodage M4A/AAC, resampling, inspection, conversion | RETENU et requis pour les fonctions audio qui les utilisent (`Required` dans `nemo-deps`) | Fiable pour formats variés ; `nemo doctor` vérifie leur présence et `nemo deps install --needed` résout les sources et prérequis disponibles. Les filtres `aresample` et `loudnorm` sont documentés. [R2] |
 | `Symphonia` | Décodage audio pure Rust | Alternative/option | Support ISO-MP4 et AAC-LC avec features adaptées, mais vérifier les combinaisons de codecs utilisées par les M4A réels. [R3] |
 | `lofty` | Métadonnées audio | Optionnel | Lecture des tags MP4/iTunes possible ; `ffprobe` peut suffire au début. [R4] |
 
@@ -714,7 +715,7 @@ Les exports sont dérivés des objets approuvés. Le Markdown est plus facile à
 | Terminal avancé | `ratatui` + `crossterm` | Enregistrement interactif si nécessaire ; optionnel au début |
 | Secrets | `keyring` / Secret Service Linux | Les tokens API restent dans le coffre système lorsqu'il existe ; fallback env var. [R23] |
 | Git | CLI `git` système | Éviter une couche libgit2 tant que les commandes système suffisent |
-| PDF | Typst exécutable | `doctor` vérifie version et installation |
+| PDF | Typst exécutable | Dépendance `Optional` du catalogue ; `nemo doctor` vérifie sa disponibilité et `nemo deps install --all` propose son installation lorsqu'une source est prise en charge |
 
 ## 9. Organisation des fichiers et Git
 
@@ -877,24 +878,51 @@ Les notifications système, le suivi du temps et le calendrier synchronisé ne s
 
 ## 13. Commande `doctor` et diagnostic du poste
 
-`nemo doctor` doit distinguer `OK`, `OPTIONNEL MANQUANT`, `ERREUR` et `AVERTISSEMENT`.
+### Contrat effectivement livré
 
-Contrôles :
+`nemo doctor` combine deux responsabilités : `nemo-app` vérifie le vault et
+l'intégrité de la persistance ; la frontière CLI ajoute les contrôles des outils
+externes produits depuis `DEPENDENCY_CATALOG` dans `nemo-deps`.
 
-- version de Nemo, Rust/build info si pertinent ;
-- chemin du vault, permissions, espace libre ;
-- ouverture DB, migrations, clé étrangère, journal WAL ;
-- FTS5 disponible et test de recherche ;
-- Git installé, dépôt propre/dirty, remote configuré ;
-- FFmpeg/ffprobe, Poppler, Tesseract/OCRmyPDF, Typst ;
-- modèle Whisper présent, hash correct, taille et moteur compatible ;
-- runtime LLM local joignable, modèle installé, réponse structurée conforme au schéma ;
-- provider distant configuré sans afficher son secret ;
-- support audio CPAL et liste des périphériques ;
-- QR code et adresse réseau détectables si fonction LAN activée ;
-- taille du dernier backup et dernier test de restauration.
+Les contrôles applicatifs actuels couvrent :
 
-`doctor --full` peut effectuer des opérations tests courtes et un benchmark sur un petit fichier échantillon, mais ne doit jamais lancer un gros traitement sans confirmation.
+- version de Nemo et chemin du vault ;
+- possibilité d'écrire dans le répertoire de données du vault ;
+- espace libre sur le volume du vault ;
+- intégrité SQLite, violations de clés étrangères, disponibilité FTS5 et version
+  des migrations.
+
+Les contrôles externes ne sont pas une liste autonome de Doctor :
+
+- les entrées `Required` et `Optional` du catalogue sont les racines de la détection ;
+- les entrées `Conditional` (gestionnaires, téléchargeurs et outils de build) sont
+  examinées lorsqu'elles sont atteignables depuis les prérequis du candidat de
+  résolution pertinent pour la plateforme courante ;
+- les stratégies déclarées contrôlent les exécutables, les groupes d'exécutables,
+  les toolchains, les chemins Whisper et le SHA-256 du modèle ;
+- une dépendance obligatoire absente est signalée comme avertissement ; une
+  dépendance optionnelle absente reste non bloquante.
+
+Le diagnostic est en lecture seule : il n'installe aucun paquet, ne compile pas
+whisper.cpp et ne télécharge pas le modèle. `nemo deps list` expose l'état et
+les possibilités de résolution ; `nemo deps install --needed` traite les
+entrées requises et leurs prérequis, tandis que `--all` inclut aussi les entrées
+optionnelles. Le plan est présenté avant confirmation.
+
+L'option `--full` ajoute actuellement uniquement une entrée informative qui
+confirme qu'aucun benchmark ni traitement lourd n'est déclenché implicitement.
+Elle ne lance pas de contrôle spécialisé supplémentaire, de connexion réseau,
+de vérification de fournisseur IA ni de benchmark.
+
+### Contrôles non inclus dans le diagnostic actuel
+
+Les idées suivantes ne doivent pas être présentées comme des contrôles déjà
+fournis par `nemo doctor` : état Git/remotes du vault, connectivité des
+fournisseurs LLM, téléchargement ou réponse réelle d'un modèle local, liste des
+périphériques audio, disponibilité réseau/QR, vérification du dernier backup
+ou test de restauration. Elles nécessitent un contrat séparé, des choix de
+confidentialité et/ou une action explicite de l'utilisateur avant d'être
+ajoutées.
 
 ## 14. Tests et critères d'acceptation
 

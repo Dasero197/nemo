@@ -36,10 +36,11 @@ Un patch doit avoir un objectif métier précis, être aussi petit que possible 
 - expliquer le comportement attendu et le lien au contrat ;
 - ajouter/adapter les tests ;
 - ajouter une migration si le schéma évolue ;
-- mettre à jour docs, schémas (notamment le contrat des defaults) et matrice de conformité ;
+- mettre à jour docs, schémas (notamment le contrat des defaults), matrice de conformité et notes de publication lorsque le comportement utilisateur évolue ;
 - indiquer les choix non résolus et mesures nécessaires ;
 - ne jamais intégrer des données de cours réelles ni des secrets dans les fixtures.
-- Toute nouvelle dépendance doit utiliser une licence autorisée ou une exception justifiée dans `deny.toml`; vérifier avec `cargo deny check licenses`.
+- Toute nouvelle dépendance Rust doit utiliser une licence autorisée ou une exception justifiée dans `deny.toml`; vérifier avec `cargo deny check licenses`.
+- Toute dépendance système doit être déclarée dans `nemo-deps` (importance, vérification, plateformes, sources et prérequis). `nemo doctor` doit la découvrir depuis le catalogue ; ne crée pas de liste spécifique à Doctor ou à une commande. Mets à jour `docs/dependencies.md` et teste les cibles concernées.
 
 ## Commits
 

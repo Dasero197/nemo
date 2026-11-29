@@ -40,6 +40,7 @@ esac
 mkdir -p \
   "$CONFIG_DIR/pdf/themes/custom" \
   "$DATA_DIR/logs" \
+  "$DATA_DIR/dependency-scripts" \
   "$DATA_DIR/vault" \
   "$CACHE_DIR/src/whisper.cpp-test" \
   "$WHISPER_CACHE_DIR/src/whisper.cpp-legacy-test" \

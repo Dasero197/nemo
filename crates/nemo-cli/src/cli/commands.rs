@@ -161,6 +161,8 @@ pub(crate) enum Command {
     },
     /// Diagnostique l'environnement et le vault.
     Doctor(DoctorArgs),
+    /// Vérifie et installe explicitement les dépendances externes.
+    Deps(DepsArgs),
     /// Vue locale de la journée.
     Today,
 }

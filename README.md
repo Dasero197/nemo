@@ -20,7 +20,7 @@ J'ai créé Nemo pour répondre à un besoin personnel : je reprends mes études
 
 Nemo reste un **projet personnel en développement**, et non un produit commercial ou un service hébergé. J'y ai consacré beaucoup de travail et j'en suis satisfait, mais le projet est encore jeune : il reste des améliorations à faire, des idées à explorer et des cas d'usage à mieux comprendre. Les retours, suggestions et contributions sont les bienvenus, sans garantie de calendrier ni de réalisation.
 
-> **Version actuelle :** le workspace Nemo est en version `0.1.0`. Avant la version `1.0`, les fonctionnalités et interfaces peuvent encore évoluer, y compris de manière incompatible. Les évolutions publiées sont suivies dans le [changelog](./CHANGELOG.md) ; les pistes de développement sont présentées dans la [vision du projet](./docs/project-vision.md).
+> **Version actuelle :** le workspace Nemo est en version `0.2.0`. Avant la version `1.0`, les fonctionnalités et interfaces peuvent encore évoluer, y compris de manière incompatible. Les évolutions publiées sont suivies dans le [changelog](./CHANGELOG.md) ; les pistes de développement sont présentées dans la [vision du projet](./docs/project-vision.md).
 
 Pour en savoir plus sur l'origine de Nemo, son état actuel et les évolutions envisagées, consulte la [vision du projet](./docs/project-vision.md).
 
@@ -31,7 +31,7 @@ Pour en savoir plus sur l'origine de Nemo, son état actuel et les évolutions e
 Nemo est un outil en ligne de commande (CLI) qui aide les étudiants et enseignants à exploiter leurs ressources pédagogiques (PDF, audio, vidéo), avec un stockage local et sans service cloud obligatoire. Un fournisseur LLM distant reste optionnel :
 
 - 📁 **Organise** vos années, cours et séances
-- 🎙️ **Transcrit** les enregistrements audio/vidéo via [whisper.cpp](https://github.com/ggerganov/whisper.cpp)
+- 🎙️ **Transcrit** les enregistrements audio/vidéo via [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
 - 📄 **Extrait** le texte des PDF (natif + OCR)
 - 🧠 **Génère des digests** (résumés structurés) via un LLM au choix (Claude, Gemini, OpenAI, Ollama…)
 - ❓ **Crée des quiz** déterministes et les sert en web local
@@ -56,16 +56,25 @@ Nemo est un outil en ligne de commande (CLI) qui aide les étudiants et enseigna
 
 ## Prérequis
 
-| Composant | Obligatoire | Notes |
-|-----------|------------|-------|
-| Système | Linux, macOS, Windows | Builds x86_64 et Apple Silicon publiés dans les Releases |
-| [FFmpeg](https://ffmpeg.org/) | Oui (ASR) | `apt install ffmpeg` / `brew install ffmpeg` |
-| [whisper.cpp](https://github.com/ggerganov/whisper.cpp) | Oui (ASR) | Voir `scripts/install-whisper.cpp.sh` ou les instructions upstream pour Windows |
-| [Poppler](https://poppler.freedesktop.org/) | Oui (PDF) | `apt install poppler-utils` / `brew install poppler`; Windows doit fournir les outils Poppler requis (dont `pdftotext` et `pdftoppm`) dans `PATH` |
-| ALSA (Linux) | Pour l'audio | `libasound2-dev` à la compilation; la bibliothèque runtime est requise pour la capture audio |
-| [Tesseract](https://github.com/tesseract-ocr/tesseract) | Optionnel (OCR) | Pour les PDF image |
-| [Typst](https://typst.app/) | Optionnel (export PDF) | Pour la génération de supports pédagogiques |
-| Clé API LLM | Optionnel | Claude, Gemini, OpenAI, ou runtime local Ollama/llama.cpp |
+| Composant | Rôle | Importance |
+|-----------|------|------------|
+| Système | Linux x86_64, macOS x86_64/Apple Silicon, Windows x86_64 pour les releases officielles | Cibles publiées |
+| [FFmpeg](https://ffmpeg.org/) et FFprobe | Inspection, lecture, normalisation et traitements audio | Requis pour les fonctions audio concernées |
+| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) et modèle `small` | Transcription ASR locale | Requis pour la transcription |
+| [Poppler](https://poppler.freedesktop.org/) | Extraction PDF (`pdftotext`, `pdfimages`, `pdftoppm`) | Requis pour l'extraction PDF |
+| [Tesseract](https://github.com/tesseract-ocr/tesseract) | OCR complémentaire des PDF image | Optionnel |
+| [Typst](https://typst.app/) | Compilation des supports PDF | Optionnel |
+| Ollama / llama.cpp | Fournisseurs LLM locaux | Optionnels ; configuration séparée |
+| ALSA (Linux) | Capture audio sur Linux | Dépendance native système ; hors catalogue `nemo-deps` |
+| Clé API LLM | Fournisseur distant | Optionnelle |
+
+Après l'installation de Nemo, lance `nemo doctor` pour inspecter le vault et les
+outils externes. Le catalogue intégré permet ensuite d'afficher les sources
+connues (`nemo deps list`) et de préparer l'installation des composants requis
+ou optionnels : `nemo deps install --needed` ou `nemo deps install --all`.
+L'installation affiche son plan et demande une confirmation ; en mode non
+interactif, utilise explicitement `--yes`. Consulte le [guide des dépendances](./docs/dependencies.md)
+pour les limites par plateforme et les prérequis de compilation.
 
 ---
 
@@ -84,7 +93,7 @@ Le script détecte l'OS et l'architecture, installe ou met à jour Nemo dans `~/
 
 ```bash
 # Installer une version spécifique
-curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --version v0.1.0
+curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --version v0.2.0
 
 # Sans modifier le PATH automatiquement
 curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --no-path
@@ -150,6 +159,18 @@ Consulte le guide complet : **[guide de démarrage](./docs/getting-started.md)**
 ```bash
 # 1. Vérifier l'installation et les dépendances
 nemo doctor
+nemo deps list
+
+# Installer les dépendances principales après confirmation du plan
+nemo deps install --needed
+# Ajouter aussi les outils optionnels (OCR, export Typst, runtimes locaux)
+nemo deps install --all
+```
+
+Le catalogue, les prérequis par plateforme et les limites des installateurs sont
+expliqués dans [Gestion des dépendances](./docs/dependencies.md).
+
+```bash
 
 # 2. Configurer Nemo pas à pas (vault, fuseau horaire, provider IA)
 nemo setup
@@ -185,6 +206,11 @@ nemo quiz start
 ---
 
 ## Fonctionnalités
+
+### Installation et diagnostic des dépendances
+- **Catalogue déclaratif** : dépendances requises, optionnelles et prérequis conditionnels décrits dans `nemo-deps`.
+- **Diagnostic cohérent** : `nemo doctor` utilise le catalogue pour choisir quoi vérifier selon la plateforme, les chemins et les outils réellement nécessaires.
+- **Installation guidée** : `nemo deps list` et `nemo deps install --needed|--all`, avec aperçu, confirmation et recommandations manuelles lorsque l'installation automatisée n'est pas déclarée.
 
 ### Gestion du contenu pédagogique
 - **Années / Cours / Séances** : organisation hiérarchique, contexte persistant
@@ -249,6 +275,8 @@ nemo config providers list
 | [docs/project-vision.md](./docs/project-vision.md) | Origine, statut et pistes d'évolution de Nemo |
 | [docs/README.md](./docs/README.md) | Index de toute la documentation |
 | [docs/getting-started.md](./docs/getting-started.md) | Guide de démarrage utilisateur |
+| [docs/dependencies.md](./docs/dependencies.md) | Catalogue, installation et diagnostic des dépendances externes |
+| [docs/releases/v0.2.0.md](./docs/releases/v0.2.0.md) | Notes de publication de la version 0.2.0 |
 | [docs/developer-guide.md](./docs/developer-guide.md) | Guide d'onboarding développeur |
 | [docs/cli-reference.md](./docs/cli-reference.md) | Référence exhaustive de toutes les commandes |
 | [docs/llm-providers.md](./docs/llm-providers.md) | Configuration des fournisseurs LLM |

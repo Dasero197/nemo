@@ -1506,17 +1506,6 @@ fn audio_commands_reject_non_audio_materials() -> Result<(), Box<dyn std::error:
 }
 
 #[test]
-fn doctor_uses_supported_version_flags() {
-    assert_eq!(super::version_arguments("ffmpeg"), &["-version"]);
-    assert_eq!(super::version_arguments("ffprobe"), &["-version"]);
-    assert_eq!(super::version_arguments("pdftotext"), &["-v"]);
-    assert_eq!(super::version_arguments("pdfimages"), &["-v"]);
-    assert_eq!(super::version_arguments("pdftoppm"), &["-v"]);
-    assert_eq!(super::version_arguments("whisper-cli"), &["--version"]);
-    assert_eq!(super::version_arguments("tesseract"), &["--version"]);
-}
-
-#[test]
 fn french_course_names_produce_readable_ascii_slugs() {
     assert_eq!(super::slugify("Réseaux & systèmes distribués"), "reseaux-systemes-distribues");
     assert_eq!(super::slugify("Économie, droit & management"), "economie-droit-management");

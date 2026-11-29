@@ -22,6 +22,7 @@ try {
     $vaultDirectory = Join-Path $dataDirectory "vault"
 
     New-Item -ItemType Directory -Path $installDirectory, $configDirectory, (Join-Path $dataDirectory "logs"), $vaultDirectory, $cacheDirectory -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $dataDirectory "dependency-scripts") -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $configDirectory "providers.toml") -Value "providers = []"
     Set-Content -LiteralPath (Join-Path $configDirectory "defaults.toml") -Value "timezone = 'UTC'"
     Set-Content -LiteralPath (Join-Path $dataDirectory "defaults.json") -Value "{}"
@@ -45,6 +46,9 @@ try {
     Assert-True (Test-Path -LiteralPath (Join-Path $vaultDirectory "keep.txt")) "Le garde-fou a touché au vault"
     Remove-Item -LiteralPath $providerRegistry -Force
 
+    Set-Content -LiteralPath (Join-Path $installDirectory "nemo.exe") -Value "nemo binary"
+    Set-Content -LiteralPath (Join-Path $installDirectory "whisper-cli.exe") -Value "whisper binary"
+
     $pathEntries = @($oldUserPath -split ';' | Where-Object { $_ })
     if ($pathEntries -notcontains $installDirectory) {
         [Environment]::SetEnvironmentVariable("Path", (@($pathEntries) + $installDirectory) -join ';', "User")
@@ -59,8 +63,10 @@ try {
     Assert-True (-not (Test-Path -LiteralPath $configDirectory)) "Le dossier de configuration subsiste"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $dataDirectory "defaults.json"))) "defaults.json subsiste"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $dataDirectory "logs"))) "Les logs subsistent"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $dataDirectory "dependency-scripts"))) "Les scripts utilitaires subsistent"
     Assert-True (-not (Test-Path -LiteralPath $cacheDirectory)) "Le cache subsiste"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA "Nemo\Nemo"))) "Le dossier parent du cache subsiste"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $installDirectory "whisper-cli.exe"))) "whisper-cli subsiste"
     Assert-True (-not (Test-Path -LiteralPath $installDirectory)) "Le dossier d'installation subsiste"
     Assert-True (Test-Path -LiteralPath (Join-Path $vaultDirectory "keep.txt")) "Le vault a été supprimé"
 

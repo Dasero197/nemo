@@ -3,7 +3,8 @@
 use super::*;
 
 impl NemoApp {
-    /// Diagnostics disponibles dans le socle Phase 0.
+    /// Diagnostics internes du vault et de l'application.
+    /// Les dépendances système sont ajoutées par l'orchestrateur CLI depuis `nemo-deps`.
     pub fn doctor(&self, full: bool) -> DoctorReport {
         let mut checks = vec![
             DoctorCheck {
@@ -56,19 +57,6 @@ impl NemoApp {
             Ok(version) => checks
                 .push(ok_check("sqlite_migrations", format!("migration courante : {version}"))),
             Err(error) => checks.push(error_check("sqlite_migrations", error.to_string())),
-        }
-        for executable in [
-            "git",
-            "ffmpeg",
-            "ffprobe",
-            "whisper-cli",
-            "pdftotext",
-            "pdfimages",
-            "pdftoppm",
-            "tesseract",
-            "typst",
-        ] {
-            checks.push(check_executable(executable));
         }
         if full {
             checks.push(ok_check(

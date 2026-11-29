@@ -20,14 +20,23 @@ Bienvenue ! Ce guide t'aide à configurer ton environnement et à contribuer eff
 
 ## 1. Prérequis de développement
 
-| Outil | Version minimale | Installation |
-|-------|-----------------|-------------|
-| Rust | stable (voir `rust-toolchain.toml`) | [rustup.rs](https://rustup.rs) |
-| cargo | inclus avec Rust | — |
-| FFmpeg | 4.x+ | `apt install ffmpeg` / `brew install ffmpeg` |
-| Poppler | 0.86+ | `apt install poppler-utils` / `brew install poppler` |
-| ALSA (Linux uniquement) | En-têtes de développement | `sudo apt install libasound2-dev` pour compiler la capture audio |
-| Git | 2.x+ | inclus sur la plupart des systèmes |
+| Outil | Rôle | Installation / remarque |
+|-------|------|-------------------------|
+| Rust | Toolchain du workspace | Stable (voir `rust-toolchain.toml`), via [rustup.rs](https://rustup.rs) |
+| cargo | Build, tests et packaging | Inclus avec Rust |
+| ALSA (Linux) | En-têtes requis pour compiler la capture audio CPAL | Paquet de développement de la distribution (par ex. `libasound2-dev` sur Debian/Ubuntu ou `alsa-lib-devel` sur Fedora) |
+| FFmpeg / FFprobe | Runtime audio | Après compilation, `cargo run --bin nemo -- deps install --needed` ou `nemo deps install --needed` |
+| Poppler | Extraction PDF | Même commande `nemo deps install --needed` |
+| whisper.cpp et modèle small | Tests réels ASR | Même commande ; le catalogue décrit les prérequis conditionnels de compilation et de téléchargement |
+| Tesseract / Typst / runtimes LLM locaux | Fonctionnalités optionnelles | `nemo deps install --all` |
+| Git, CMake, Make et compilateur C++ | Construction de whisper.cpp | Prérequis conditionnels décrits par `nemo-deps` ; Windows utilise les composants C++ x64 de Visual Studio Build Tools, pas GNU Make |
+
+Les dépendances externes de runtime sont décrites dans [`dependencies.md`](./dependencies.md).
+Une fois le binaire compilé, utilise `nemo doctor` (ou `cargo run --bin nemo -- doctor`)
+pour inspecter l'environnement, puis `nemo deps install --needed` pour préparer
+les outils requis. Les tests d'installation réelle doivent être réalisés sur
+les plateformes cibles ; les en-têtes ALSA restent un prérequis de compilation
+spécifique à Linux.
 
 **Outils Rust recommandés :**
 
@@ -75,6 +84,7 @@ nemo/
 │   ├── nemo-store/       # Adaptateur SQLite et repositories par domaine
 │   ├── nemo-vault/       # Gestion sûre du système de fichiers du vault
 │   ├── nemo-config/      # Configuration, defaults et validation
+│   ├── nemo-deps/        # Catalogue déclaratif et résolution des dépendances externes
 │   ├── nemo-app/         # Orchestration des cas d'usage
 │   ├── nemo-cli/         # Interface CLI (Clap, dispatch, handlers, output)
 │   ├── nemo-media/       # Inspection et normalisation des médias
@@ -92,6 +102,10 @@ nemo/
 ├── scripts/              # Scripts utilitaires
 └── .github/workflows/    # CI GitHub Actions
 ```
+
+Nemo utilise `nemo-deps` pour décrire les outils externes ; leur installation
+et leur diagnostic ne doivent pas être recopiés dans des listes propres à chaque
+commande.
 
 ### Règles d'architecture fondamentales
 
@@ -159,14 +173,20 @@ un contrôle ciblé ou un lot complet :
 # Tout vérifier localement, prérequis compris
 ./scripts/verify.sh all
 
-# Tous les contrôles locaux avant une release GitHub
-./scripts/verify.sh all
+# Préflight complet avant une release GitHub (formate, teste et construit)
+./scripts/prepare-release.sh
+
+# Exiger aussi un dépôt propre à la fin du préflight
+./scripts/prepare-release.sh --require-clean
 
 # Noms réservés, uniquement si les crates doivent être publiées sur crates.io
 ./scripts/verify.sh crate-names
 ```
 
-> Si l'une de ces commandes échoue, la CI échouera aussi. Corrige tout localement avant de pousser.
+> Si l'une de ces commandes échoue, corrige le problème localement avant de pousser.
+> `prepare-release.sh` exécute également les tests des installateurs/désinstallateurs,
+> le build `--release --locked` et un essai de packaging local. Les runners macOS
+> et Windows restent à valider sur GitHub Actions.
 > Pour installer l'outil de contrôle des licences : `cargo install cargo-deny --locked --version 0.22.0`.
 
 ---
@@ -236,6 +256,43 @@ ci: add Windows cross-compilation target
 8. Mets à jour `docs/cli-reference.md` et les guides concernés.
 
 ---
+
+### Ajouter ou modifier une dépendance externe
+
+Le catalogue canonique se trouve dans `crates/nemo-deps/src/lib.rs` (`DEPENDENCY_CATALOG`).
+Une modification de dépendance doit mettre à jour, selon le cas :
+
+1. `DependencyId` et son tableau exhaustif `DependencyId::ALL` ;
+2. `DependencySpec` : fonctionnalité, importance, stratégie de vérification et arguments ;
+3. les candidats par plateforme, leur capacité et leurs prérequis ;
+4. les tests de catalogue, de plateforme, d'unicité et de cohérence du graphe ;
+5. `docs/dependencies.md` et les guides utilisateur lorsque le comportement visible change.
+
+Les niveaux `Required` et `Optional` définissent les dépendances racines de
+Doctor. `Conditional` décrit un prérequis (outil de build, téléchargeur ou
+gestionnaire) qui n'est contrôlé que s'il est atteignable depuis un candidat de
+résolution pertinent sur la plateforme courante. Ne crée pas de liste parallèle
+dans `nemo-cli`, `nemo-app` ou un guide utilisateur.
+
+Les stratégies `VerificationProbe` sont interprétées à la frontière CLI dans
+`crates/nemo-cli/src/cli/dependency_commands.rs`. Toute nouvelle variante doit
+être prise en charge dans les chemins de diagnostic et d'installation ; les
+matches exhaustifs doivent faire échouer la compilation tant que le traitement
+n'est pas complet. Un contrôle de Doctor doit être en lecture seule, borné,
+adapté à la plateforme et ne jamais télécharger ou installer une ressource.
+
+Vérifications minimales après une modification du catalogue :
+
+```bash
+cargo test -p nemo-deps
+cargo test -p nemo-cli
+cargo clippy -p nemo-deps --all-targets -- -D warnings
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+Ces tests automatisés ne remplacent pas les parcours d'acceptation sur des
+machines natives propres, avec les gestionnaires et outils réellement pris en
+charge.
 
 ## 11. Schémas et defaults
 

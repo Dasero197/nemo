@@ -14,6 +14,7 @@ $configDirectory = Join-Path $env:APPDATA "Nemo\Nemo\config"
 $dataDirectory = Join-Path $env:APPDATA "Nemo\Nemo\data"
 $cacheDirectory = Join-Path $env:LOCALAPPDATA "Nemo\Nemo\cache"
 $nemoBinary = Join-Path $installDirectory "nemo.exe"
+$whisperBinary = Join-Path $installDirectory "whisper-cli.exe"
 
 # Refuse reparse points in managed roots or their known parents. This prevents
 # the uninstaller from traversing a user-created junction into unrelated data.
@@ -40,9 +41,11 @@ foreach ($guardPath in $guardPaths) {
 function Write-Plan {
     Write-Output "Désinstallation Nemo (Windows)"
     Write-Output "  SUPPRIMER fichier : $nemoBinary"
+    Write-Output "  SUPPRIMER fichier : $whisperBinary"
     Write-Output "  SUPPRIMER dossier : $configDirectory"
     Write-Output "  SUPPRIMER fichier : $(Join-Path $dataDirectory 'defaults.json')"
     Write-Output "  SUPPRIMER dossier : $(Join-Path $dataDirectory 'logs')"
+    Write-Output "  SUPPRIMER dossier : $(Join-Path $dataDirectory 'dependency-scripts')"
     Write-Output "  SUPPRIMER dossier : $cacheDirectory"
     Write-Output "  RETIRER du PATH utilisateur : $installDirectory"
     Write-Output "  NETTOYER les identifiants Nemo des profils fournisseurs dans le trousseau système"
@@ -141,9 +144,11 @@ if (Test-Path -LiteralPath $providerRegistry -PathType Leaf) {
 }
 
 Remove-ManagedFile $nemoBinary
+Remove-ManagedFile $whisperBinary
 Remove-ManagedTree $configDirectory
 Remove-ManagedFile (Join-Path $dataDirectory "defaults.json")
 Remove-ManagedTree (Join-Path $dataDirectory "logs")
+Remove-ManagedTree (Join-Path $dataDirectory "dependency-scripts")
 Remove-ManagedTree $cacheDirectory
 
 # The default vault is dataDirectory\vault. Never recurse into dataDirectory itself.

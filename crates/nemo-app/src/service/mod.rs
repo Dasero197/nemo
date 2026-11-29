@@ -3,7 +3,6 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::Command,
     str::FromStr,
     sync::Arc,
 };
@@ -107,9 +106,7 @@ use audio_recovery::{
     capture_process_is_running_nemo, find_matching_audio_capture_run, inspect_recovery_pcm16_wav,
     safe_regular_file_exists, validate_pcm_capture_wav,
 };
-#[cfg(test)]
-use diagnostic_helpers::version_arguments;
-use diagnostic_helpers::{check_executable, error_check, ok_check};
+use diagnostic_helpers::{error_check, ok_check};
 #[cfg(test)]
 use digest_calibration::digest_calibration_path;
 use digest_calibration::{

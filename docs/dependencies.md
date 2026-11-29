@@ -1,31 +1,193 @@
-# Dépendances et licences
+# Dépendances externes et licences
 
-Les versions Rust demandées sont centralisées dans `[workspace.dependencies]`
-du `Cargo.toml` racine ; les versions effectivement résolues sont enregistrées
-dans `Cargo.lock`. Les builds publiés utilisent `--locked`.
+Nemo distingue ses crates Rust des outils système qu'il exécute. Les outils
+externes ne sont pas embarqués dans les archives de release : ils restent
+installés et mis à jour par le système ou par leur mécanisme propre.
 
-## Dépendances principales
+Depuis la version 0.2.0, le crate Rust `nemo-deps` est la source de vérité pour
+le catalogue des dépendances externes. Il déclare leur fonctionnalité, leur
+importance, leur méthode de vérification, leurs sources d'installation, leurs
+plateformes et les prérequis de chaque candidat de résolution. `nemo doctor`,
+`nemo deps list` et `nemo deps install` consomment ce même catalogue.
 
-| Dépendance | Usage | Détail |
+## Vue fonctionnelle du catalogue
+
+| Fonctionnalité | Dépendances cataloguées | Importance |
 |---|---|---|
-| `rusqlite` | Persistance locale | SQLite est compilé avec `bundled` ; Nemo utilise aussi l'API Backup. |
-| `cpal` | Découverte et capture audio | Linux requiert les en-têtes ALSA à la compilation et ALSA à l'exécution. |
-| `keyring` | Secrets des fournisseurs IA | Trousseau système selon la plateforme ; ne chiffre ni le vault ni les sauvegardes. |
-| `fs2` | Vérification de capacité disque | Les estimations ne remplacent pas la gestion des erreurs d'écriture. |
-| `rpassword` | Saisie masquée | Le secret n'est pas affiché dans le terminal. |
-| `nemo-media` | Inspection et conversion audio | Appelle `ffprobe` et `ffmpeg` comme exécutables externes. |
-| `nemo-asr` | Transcription locale | Appelle `whisper-cli` ; le runtime whisper.cpp n'est pas lié dans le binaire Nemo. |
-| Poppler | Extraction PDF | Outils externes requis pour les commandes d'extraction. |
-| Tesseract | OCR | Outil externe optionnel pour les PDF image. |
-| Typst | Export PDF | Exécutable externe requis pour compiler un PDF. |
-| Modèles Whisper | Transcription | Poids téléchargés séparément ; leurs droits ne découlent pas de la licence du runtime. |
+| Audio | FFmpeg et FFprobe | Requises pour les fonctions audio qui les utilisent |
+| Extraction PDF | Poppler : `pdftotext`, `pdfimages`, `pdftoppm` | Requis pour l'extraction PDF |
+| Reconnaissance vocale | `whisper-cli` et modèle Whisper `small` | Requis pour la transcription ASR |
+| OCR | Tesseract | Optionnel ; OCR complémentaire des PDF image |
+| Export PDF | Typst | Optionnel ; compilation des supports |
+| LLM local | Ollama et `llama-cli` (llama.cpp) | Optionnels ; les runtimes se configurent séparément |
+| Construction de whisper.cpp | Git, CMake, compilateur C++, Make selon la plateforme | Conditionnels : nécessaires seulement si Nemo doit compiler whisper.cpp |
+| Téléchargement du modèle | `curl`/`wget`/`wget2` sur Unix ou PowerShell sur Windows | Conditionnel au téléchargement du modèle |
+| Gestionnaire de paquets | APT, DNF, Pacman, Homebrew ou WinGet selon la cible | Conditionnel à la source de paquet retenue |
 
-Les versions à jour des crates sont celles de `Cargo.lock`, pas une copie
-manuelle dans cette page. Les outils externes et les modèles ont leurs propres
-versions, licences, conditions d'utilisation et instructions d'installation.
-Nemo ne les inclut pas dans les archives de release.
+Les qualificatifs `Required`, `Optional` et `Conditional` décrivent le contrat
+technique, pas une obligation d'installer tous ces outils sur chaque machine.
+Les dépendances requises sont liées à une fonctionnalité donnée : Nemo reste
+utilisable sans Tesseract si l'OCR n'est pas utilisé, par exemple. Les éléments
+conditionnels ne sont pas des prérequis globaux et ne doivent pas être signalés
+comme manquants lorsqu'aucune installation ne les nécessite.
 
-## Contrôle des licences
+## Commandes utilisateur
+
+```bash
+# Vérifier l'état du vault et les outils externes
+nemo doctor
+
+# Voir les dépendances, leur état et les stratégies disponibles sur cette cible
+nemo deps list
+
+# Installer les dépendances Required manquantes et leurs prérequis
+nemo deps install --needed
+
+# Inclure également les dépendances Optional du catalogue
+nemo deps install --all
+```
+
+`nemo doctor` est une commande de diagnostic en lecture seule. Elle vérifie
+l'application et le vault (droits d'écriture, espace disque, intégrité SQLite,
+clés étrangères, FTS5 et migrations), puis ajoute les contrôles d'outils issus
+de `nemo-deps`. Le mode `--full` ajoute uniquement une entrée informative (`full_mode`) qui
+confirme qu'aucun benchmark ou traitement lourd n'est lancé implicitement. Il
+ne lance pas de vérification spécialisée supplémentaire par rapport à `nemo doctor`.
+
+Le diagnostic prend comme racines toutes les entrées `Required` et `Optional`
+du catalogue. Pour une dépendance absente, il résout le candidat disponible
+sur la plateforme et le gestionnaire détectés, puis suit uniquement les
+prérequis déclarés par ce candidat. Les entrées `Conditional` ne sont donc
+présentées que lorsqu'elles sont nécessaires à un plan effectif. Par exemple,
+Git, CMake et les outils de compilation ne sont signalés que si Nemo doit
+construire whisper.cpp ; Homebrew ou WinGet ne sont nécessaires que lorsqu'une
+installation s'appuie sur eux.
+
+Une dépendance requise absente déclenche un avertissement associé à sa
+fonctionnalité ; une dépendance optionnelle absente est signalée comme telle.
+Un contrôle de `doctor` ne modifie jamais l'environnement et ne télécharge pas
+le modèle Whisper.
+
+`nemo deps install --needed` sélectionne les entrées `Required`, puis résout
+leurs prérequis. `--all` inclut également les entrées `Optional`. Nemo affiche
+les actions, les sources et les limites d'installation avant de demander une
+confirmation. `--yes` confirme le plan ; lorsque stdin n'est pas un terminal,
+que `--no-interactive` est actif ou que `--json` est demandé, la confirmation
+explicite `--yes` est nécessaire. Une installation non prise en charge par une
+source automatique est rapportée comme action manuelle plutôt que remplacée
+par une commande système supposée.
+
+## Cibles et gestionnaires de paquets
+
+Les cibles officielles des archives Nemo sont :
+
+| Plateforme | Architecture publiée | Gestionnaire utilisé par le catalogue |
+|---|---|---|
+| Linux | x86_64 | APT, DNF ou Pacman selon `/etc/os-release` |
+| macOS | x86_64 (Intel) et AArch64 (Apple Silicon) | Homebrew lorsqu'il est installé |
+| Windows | x86_64 | WinGet lorsqu'il est installé |
+
+Sous Linux, la sélection du gestionnaire repose sur `ID` et `ID_LIKE` dans
+`/etc/os-release`, et non sur la seule présence d'un exécutable :
+
+- familles Debian/Ubuntu (par exemple Debian, Ubuntu, Linux Mint, Pop!_OS,
+  elementary OS, Zorin, Kali, Raspbian et Deepin) : APT (`apt-get`) ;
+- familles Fedora/RHEL (Fedora, RHEL, CentOS, Rocky, AlmaLinux, Oracle Linux,
+  Amazon Linux) : DNF ;
+- familles Arch (Arch, Manjaro, EndeavourOS, Artix) : Pacman.
+
+Sur macOS, Homebrew est détecté via `brew`. Sur Windows, WinGet est détecté via
+`winget`. Si le système, l'architecture, le gestionnaire ou le paquet n'est pas
+couvert par une source déclarée, Nemo conserve la détection des exécutables
+déjà présents et fournit une instruction de résolution manuelle ; il ne choisit
+pas arbitrairement un gestionnaire.
+
+APT, DNF et Pacman sont invoqués directement si Nemo tourne avec les droits
+administrateur, sinon via `sudo`. Homebrew et WinGet s'exécutent dans le contexte
+de l'utilisateur. Une installation système peut donc demander un mot de passe
+ou une élévation de privilèges.
+
+Après installation de paquets avec WinGet, le processus courant peut ne pas
+voir le nouveau `PATH`. Ouvre un nouveau terminal, puis relance la même
+commande `nemo deps install --needed` ou `--all` pour reprendre l'étape qui
+n'était pas encore disponible.
+
+## Vérifications déclarées
+
+Chaque `DependencySpec` de `DEPENDENCY_CATALOG` déclare notamment :
+
+- `feature` : la fonctionnalité Nemo concernée ;
+- `importance` : `Required`, `Optional` ou `Conditional` ;
+- `verification` : la stratégie de détection adaptée (exécutable unique,
+  ensemble d'exécutables, outil natif, compilateur, téléchargeur HTTP, binaire
+  Whisper ou fichier modèle) ;
+- `verification_args` : les arguments utilisés pour tester les exécutables
+  concernés ;
+- `candidates` : les sources et plateformes possibles, avec la capacité
+  d'installation et les prérequis de chaque candidat.
+
+Les vérifications spécialisées ne se réduisent pas toutes à `--version` :
+Poppler exige les trois exécutables déclarés ; un compilateur est recherché
+selon l'OS ; macOS tient compte des outils Xcode ; Windows vérifie les outils
+C++ de Visual Studio ; Whisper respecte `NEMO_WHISPER_CLI_BIN`, le binaire
+voisin de Nemo et les emplacements utilisateur déclarés. Le modèle est validé
+par empreinte SHA-256.
+
+Ajouter une entrée `Required` ou `Optional` au catalogue la rend
+automatiquement éligible au diagnostic `doctor`. Les outils conditionnels sont
+dérivés du graphe de prérequis du candidat sélectionné. Une nouvelle variante
+de `VerificationProbe` doit être prise en charge par les consommateurs : les
+matches exhaustifs du CLI rendent cette évolution explicite à la compilation.
+Il n'existe donc pas de liste indépendante de dépendances à mettre à jour dans
+`doctor`.
+
+## Compilation et installation de whisper.cpp
+
+Nemo n'intègre pas whisper.cpp dans son binaire. Le catalogue référence le
+projet `ggml-org/whisper.cpp` et le tag `v1.9.5`; le script empaqueté clone ou
+réutilise le dépôt contrôlé, vérifie le remote et le tag, récupère les
+sous-modules puis compile la cible `whisper-cli`.
+
+| Plateforme | Prérequis de build déclarés | Remarques |
+|---|---|---|
+| Linux | Git, CMake, Make et compilateur C++ | Le candidat de paquet C++ varie selon APT, DNF ou Pacman |
+| macOS | Git, CMake, Make et compilateur C++ | Les Xcode Command Line Tools fournissent la toolchain native ; Homebrew peut installer les paquets déclarés |
+| Windows | Git, CMake et compilateur C++ | Visual Studio Build Tools avec les composants C++ x64 ; Make n'est pas un prérequis Windows |
+
+Le téléchargement du modèle utilise `curl`, `wget` ou `wget2` sur Linux/macOS
+et `Invoke-WebRequest` fourni par PowerShell sur Windows. Le catalogue peut
+installer `curl` via un gestionnaire pris en charge ; les autres cas peuvent
+nécessiter une action manuelle.
+
+## Modèle Whisper et intégrité
+
+Le modèle `small` est téléchargé depuis le dépôt `ggerganov/whisper.cpp` à une
+révision Git immuable, avec le nom `ggml-small.bin` et une empreinte SHA-256
+fixée dans le catalogue. Le chemin effectif suit la configuration
+`transcription.model` et la surcharge `NEMO_WHISPER_MODEL`.
+
+Le téléchargement est réalisé dans un fichier temporaire, vérifié, puis publié
+atomiquement. Un fichier déjà présent n'est jamais écrasé. `nemo doctor`
+recalcule son SHA-256 ; un fichier invalide est signalé comme non conforme.
+`nemo deps install` préserve ce fichier et demande à l'utilisateur de le
+déplacer ou de le supprimer explicitement avant un nouvel essai. Le modèle
+occupe plusieurs centaines de mégaoctets : il n'est jamais téléchargé par
+`nemo doctor` ou `nemo deps list`.
+
+## Désinstallation
+
+Les installateurs Nemo placent les scripts de support dans le répertoire de
+données Nemo (`dependency-scripts`). Le désinstalleur retire ces scripts et le
+cache Whisper géré par Nemo, mais ne désinstalle aucun paquet installé par APT,
+DNF, Pacman, Homebrew ou WinGet. Ces outils peuvent être partagés par d'autres
+applications et restent sous la responsabilité du gestionnaire système.
+
+## Dépendances Rust et licences
+
+Les versions des crates Rust sont centralisées dans `[workspace.dependencies]`
+du `Cargo.toml` racine lorsque la dépendance est partagée ; les versions
+résolues sont enregistrées dans `Cargo.lock`. Les builds publiés utilisent
+`--locked`.
 
 Le projet Nemo est distribué sous **AGPL-3.0-only**. `deny.toml` contrôle les
 identifiants de licence déclarés par le graphe Cargo, y compris les dépendances
@@ -36,6 +198,7 @@ cargo deny check licenses
 ```
 
 Ce contrôle ne remplace pas l'examen des licences des outils externes, des
-modèles, des données de test ou des autres ressources distribuées. Toute
-nouvelle licence Cargo doit être examinée avant d'ajouter une autorisation ou
-une exception limitée à un crate.
+modèles, des données de test ou des autres ressources. Les licences et
+conditions d'utilisation de FFmpeg, Poppler, Tesseract, Typst, whisper.cpp,
+Ollama, llama.cpp et du modèle Whisper restent propres à chacun de ces projets.
+Nemo ne les redistribue pas dans les archives binaires.

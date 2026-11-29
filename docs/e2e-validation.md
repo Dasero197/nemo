@@ -18,6 +18,28 @@ formatage, Clippy, la documentation Rust et le contrôle des licences tournent
 dans son job qualité sur Linux. Cela ne remplace pas les essais manuels avec
 les périphériques et outils externes de chaque système.
 
+## Acceptation manuelle de la gestion des dépendances (0.2.0)
+
+Les tests automatisés ne remplacent pas une validation sur des machines propres
+avec les gestionnaires et toolchains réels. Pour chaque cible officielle :
+
+- Linux x86_64 : tester au minimum une distribution Debian/Ubuntu (APT), Fedora
+  (DNF) et Arch/Manjaro (Pacman), y compris la détection `ID` / `ID_LIKE` ;
+- macOS x86_64 et Apple Silicon : tester Homebrew présent, absent et un chemin
+  d'installation qui utilise la toolchain Xcode ;
+- Windows x86_64 : tester WinGet présent/absent, la présence des composants C++
+  x64 de Visual Studio Build Tools et la reprise après ouverture d'un nouveau
+  terminal lorsque le `PATH` vient d'être modifié.
+
+Sur les plateformes concernées, vérifier `nemo deps list`, `nemo doctor`,
+`nemo deps install --needed` et `nemo deps install --all` ; confirmer que les
+prérequis conditionnels ne sont proposés que lorsqu'ils sont nécessaires, que
+les dépendances optionnelles restent non bloquantes, que la relance après
+installation est idempotente et qu'une source manuelle n'est pas exécutée comme
+une installation automatique. Tester également le modèle Whisper valide, le
+fichier modèle invalide déjà présent (qui doit être préservé) et le chemin
+personnalisé via configuration / `NEMO_WHISPER_MODEL`.
+
 ## Acceptation manuelle avec des ressources réelles
 
 Les contrôles suivants ne sont pas simulés par le test CLI et restent à réaliser sur la machine cible :

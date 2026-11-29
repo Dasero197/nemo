@@ -79,6 +79,7 @@ MANAGED_FILES=(
 )
 MANAGED_TREES=(
   "$DATA_DIR/logs"
+  "$DATA_DIR/dependency-scripts"
   "$CACHE_DIR"
 )
 if [[ "$WHISPER_CACHE_DIR" != "$CACHE_DIR" ]]; then

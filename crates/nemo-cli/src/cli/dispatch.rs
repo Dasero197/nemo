@@ -141,11 +141,20 @@ pub(super) fn run() -> Result<ExitCode> {
                     vault_path.display()
                 )
             })?;
-            let report = app.doctor_use_case(&DoctorInput { full: args.full }).data;
+            let mut report = app.doctor_use_case(&DoctorInput { full: args.full }).data;
+            report.checks.extend(dependency_commands::doctor_checks()?);
             emit_doctor_report(cli.json, &report)?;
             if report.has_errors() {
                 anyhow::bail!("doctor a détecté au moins une erreur bloquante");
             }
+        }
+        Command::Deps(args) => {
+            return super::dependency_commands::run(
+                args.command,
+                cli.json,
+                cli.no_interactive,
+                cli.yes,
+            );
         }
         Command::Questions { command: QuestionsCommand::New(args) } if args.example => {
             if args.input.is_some() || args.course.is_some() {

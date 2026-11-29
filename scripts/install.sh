@@ -126,6 +126,17 @@ DEFAULTS_TMP="$(mktemp "$DATA_DIR/.defaults.XXXXXX")"
 install -m 0644 "$DEFAULTS_FILE" "$DEFAULTS_TMP"
 mv -f -- "$DEFAULTS_TMP" "$DATA_DIR/defaults.json"
 
+SUPPORT_SOURCE="$TEMP_DIR/nemo/scripts"
+SUPPORT_DIR="$DATA_DIR/dependency-scripts"
+for support_script in install-whisper.cpp.sh download-whisper-model.sh install-whisper.ps1 download-whisper-model.ps1; do
+  [[ -f "$SUPPORT_SOURCE/$support_script" && ! -L "$SUPPORT_SOURCE/$support_script" ]] \
+    || fail "archive invalide : script de dépendance absent ($support_script)"
+done
+mkdir -p -- "$SUPPORT_DIR"
+for support_script in install-whisper.cpp.sh download-whisper-model.sh install-whisper.ps1 download-whisper-model.ps1; do
+  install -m 0644 "$SUPPORT_SOURCE/$support_script" "$SUPPORT_DIR/$support_script"
+done
+
 append_path_block() {
   local target="$1"
   local marker="# Added by Nemo installer:"

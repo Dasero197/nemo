@@ -4,7 +4,8 @@
 
 ```text
 nemo-cli ───────▶ nemo-app ───────▶ nemo-core ───────▶ nemo-domain
-    │                 │                   ▲                  ▲
+    │  │              │                   ▲                  ▲
+    │  └──▶ nemo-deps │                   │                  │
     └──────┐          ├──▶ nemo-store ─────┘                  │
            ▼          ├──▶ nemo-vault ────────────────────────┤
       nemo-config ◀───┼──▶ nemo-media ─────┘                  │
@@ -14,6 +15,7 @@ nemo-cli ───────▶ nemo-app ───────▶ nemo-core �
 ```
 
 - `nemo-config` : parsing, validation et cache process-wide des defaults embarqués/installés ; aucune dépendance vers le domaine.
+- `nemo-deps` : catalogue déclaratif des dépendances externes, vérifications, plateformes, sources d'installation et graphe des prérequis ; crate pur consommé par la CLI.
 - `nemo-domain` : entités, identifiants et invariants. Il ne connaît ni SQLite, ni le système de fichiers, ni le terminal.
 - `nemo-core` : ports de persistance et contrats qui utilisent les types du domaine.
 - `nemo-store` : adaptateur SQLite qui implémente les ports de `nemo-core`.
@@ -54,6 +56,14 @@ Un message destiné aux deux canaux doit être émis séparément comme événem
 et comme événement de présentation/progression ; aucun pont automatique ne mélange les flux.
 
 Les interfaces CLI utilisent `nemo-app` pour les opérations académiques, les lectures enrichies et les ressources audio. Le contexte actif est distinct des defaults configurés : `nemo context set` modifie uniquement le contexte courant, tandis que `nemo config defaults` modifie les préférences persistées. `nemo discover` est généré depuis les définitions Clap réelles du binaire et ne maintient pas une liste manuelle de commande.
+
+### Catalogue et diagnostic des dépendances externes
+
+`nemo-deps` ne dépend que de ses contrats de sérialisation et d'erreur. Il déclare chaque dépendance externe avec sa fonctionnalité, son importance (`Required`, `Optional` ou `Conditional`), sa stratégie de vérification, ses arguments et ses candidats d'installation. Chaque candidat porte sa plateforme, sa capacité et ses prérequis ; le résolveur construit un plan ordonné et détecte les cycles.
+
+`nemo-app::doctor` reste responsable des contrôles du vault et de la persistance (SQLite, intégrité, espace et permissions). À la frontière CLI, `nemo doctor` enrichit ce rapport avec les contrôles construits depuis `DEPENDENCY_CATALOG`. Les entrées `Required` et `Optional` forment les racines ; les entrées `Conditional` sont dérivées des prérequis du candidat retenu par la résolution courante. Cette composition maintient `nemo-app` indépendant des gestionnaires de paquets et évite un second catalogue dans le code de Doctor.
+
+`nemo deps list` expose les informations du même catalogue. `nemo deps install` utilise les candidats résolus, affiche le plan avant confirmation et n'exécute pas une source `Guided`/`UserOnly` comme s'il s'agissait d'une installation automatique. Les détections spécifiques (compilateur, outils natifs, plusieurs exécutables Poppler, chemin Whisper et empreinte du modèle) sont implémentées exhaustivement à la frontière CLI selon les variantes de `VerificationProbe`.
 
 ## Contrats applicatifs
 

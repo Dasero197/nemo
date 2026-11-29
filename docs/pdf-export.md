@@ -8,9 +8,12 @@ partir du digest approuvé et la personnalisation des thèmes et templates.
 `nemo build list-elements [séance]` affiche le catalogue des éléments approuvés.
 `nemo build [séance] --format typst --output support.typ` écrit une source
 Typst ; `nemo build [séance] --format pdf --output support.pdf` compile un PDF.
-La compilation PDF nécessite l'exécutable `typst` dans `PATH`. Nemo ne remplace
-pas une destination existante et accompagne chaque PDF d'un manifeste JSON
-`support.pdf.manifest.json`.
+La compilation PDF nécessite l'exécutable `typst` dans `PATH`. Typst est une
+dépendance `Optional` du catalogue : `nemo doctor` vérifie sa disponibilité et
+`nemo deps install --all` propose une installation lorsqu'une source est prise
+en charge pour la plateforme courante. Une installation manuelle reste
+possible. Nemo ne remplace pas une destination existante et accompagne chaque
+PDF d'un manifeste JSON `support.pdf.manifest.json`.
 
 Le document est construit par `nemo-export` depuis les éléments approuvés et
 les métadonnées fournies par `nemo-app`. Le crate d'export n'accède ni à SQLite

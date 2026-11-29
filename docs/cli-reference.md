@@ -48,6 +48,53 @@
 - `nemo topics compare [--course <référence>]` signale les formulations proches dans la taxonomie.
 - Ces commandes ne suppriment ni ne fusionnent automatiquement les ressources.
 
+## Dépendances externes
+
+Le catalogue `nemo-deps` est la source de vérité pour les contrôles et les
+stratégies d'installation. `nemo doctor` vérifie les dépendances `Required` et
+`Optional`, puis les prérequis `Conditional` réellement nécessaires au plan de
+résolution sur la plateforme courante. Il reste en lecture seule.
+
+- `nemo deps list` affiche les dépendances, leur statut et les stratégies
+  connues pour la plateforme courante.
+- `nemo deps install --needed` propose les entrées `Required` absentes et leurs
+  prérequis conditionnels.
+- `nemo deps install --all` inclut aussi les entrées `Optional`.
+- Nemo présente les actions, les sources et les étapes manuelles avant de
+  demander confirmation. `--yes` confirme explicitement le plan ; cette option
+  est nécessaire lorsque le mode interactif n'est pas disponible ou est
+  désactivé.
+- `nemo doctor` et `nemo deps list` n'installent rien et ne téléchargent pas le
+  modèle Whisper. L'installation du modèle est réservée à `nemo deps install`.
+
+### `nemo deps`
+
+```text
+Gestion des dépendances externes
+
+Usage: nemo deps <COMMAND>
+
+Commands:
+  list     Liste les dépendances et les méthodes de résolution connues
+  install  Installe les dépendances manquantes après affichage du plan
+```
+
+### `nemo deps install`
+
+```text
+Usage: nemo deps install [OPTIONS]
+
+Options:
+      --needed  Installe les dépendances requises par les fonctionnalités disponibles
+      --all     Installe aussi les dépendances optionnelles
+      --yes     Confirme le plan sans demander de saisie interactive
+```
+
+Les options globales `--json`, `--no-interactive`, `--vault`, `--quiet`,
+`--info` et `--debug` restent disponibles selon les règles habituelles de la
+CLI. En mode `--json` ou `--no-interactive`, passe `--yes` pour autoriser
+l'exécution du plan.
+
 Les blocs suivants reproduisent l’aide Clap complète de toutes les commandes et sous-commandes, y compris leurs arguments positionnels, options, valeurs de `ValueEnum`, defaults et règles de conflit/requis. Les defaults d'application sont validés avant l'analyse des arguments puis lus depuis l'instance partagée en mémoire. Les options globales peuvent apparaître à nouveau dans l’aide des sous-commandes.
 
 `nemo config defaults show|list|set|reset` gère les préférences utilisateur persistées dans `defaults.toml`. `list` décrit les clés prises en charge, leurs types et contraintes. Ce mécanisme est distinct du fichier livré `config/defaults.json` : les valeurs applicatives ne sont pas modifiées par `set` ou `reset`. Les arguments explicites d'une commande priment sur les préférences utilisateur, elles-mêmes prioritaires sur les defaults livrés.
@@ -91,6 +138,7 @@ Commands:
   config      Configuration utilisateur et configuration du vault
   open        Ouvre une ressource Nemo par identifiant ou un chemin historique
   doctor      Diagnostique l'environnement et le vault
+  deps        Vérifie et installe explicitement les dépendances externes
   today       Vue locale de la journée
   help        Print this message or the help of the given subcommand(s)
 
@@ -3670,7 +3718,7 @@ Diagnostique l'environnement et le vault
 Usage: nemo doctor [OPTIONS]
 
 Options:
-      --full            Ajoute les diagnostics non bloquants des outils spécialisés
+      --full            Ajoute une entrée informative sans lancer de benchmark ni de traitement lourd
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json            Produit une sortie JSON destinée aux scripts
       --quiet           Masque les progressions et notifications non essentielles via le renderer
@@ -3679,6 +3727,13 @@ Options:
       --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help            Print help
 ```
+
+`nemo doctor` assemble les contrôles internes du vault avec ceux du catalogue
+`nemo-deps`. Un outil absent est présenté selon son importance et la résolution
+possible pour la plateforme : un outil optionnel n'est pas une erreur bloquante,
+et les prérequis de build ne sont affichés que lorsqu'ils sont nécessaires.
+Pour installer les éléments manquants, utilise `nemo deps install --needed`
+ou `--all` après avoir consulté le plan.
 
 ## `nemo today`
 

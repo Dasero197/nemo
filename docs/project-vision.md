@@ -27,7 +27,7 @@ Ce ne sont pas des fonctionnalités déjà disponibles. Elles ne sont ni planifi
 
 La version du workspace est déclarée dans le `Cargo.toml` à la racine du dépôt. Les changements en cours sont consignés dans le [CHANGELOG](../CHANGELOG.md) et les versions publiées sont disponibles dans les [GitHub Releases](https://github.com/Dasero197/nemo/releases).
 
-Le workspace et la première version publiée de Nemo sont actuellement en version `0.1.0`, avant une éventuelle version `1.0`. À ce stade, des évolutions incompatibles peuvent survenir ; le changelog et les notes de publication servent à signaler les changements importants. Une entrée `Unreleased` décrit le travail en cours et ne signifie pas qu'une nouvelle version a été publiée.
+Le workspace est préparé en version `0.2.0`, après la première version publique `0.1.0` et avant une éventuelle version `1.0`. La publication de `0.2.0` intervient après la validation des plateformes et la création du tag correspondant. À ce stade, des évolutions incompatibles peuvent survenir ; le changelog et les notes de publication servent à signaler les changements importants. Une entrée `Unreleased` décrit le travail en cours et ne signifie pas qu'une nouvelle version a été publiée.
 
 ## Participer
 
