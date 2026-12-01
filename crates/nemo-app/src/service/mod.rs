@@ -15,8 +15,9 @@ use nemo_core::{
     ApplicationResult, AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult,
     AudioCaptureSession, AudioEngine, AudioInputDevice, AudioInspection, AudioNormalizationOptions,
     AudioNormalizationResult, AudioToolchainVersion, CoreError, CurrentContext, ExecutionProgress,
-    MaterialRegistration, NemoRepository, ProgressCallback, SelectedReference, TranscriptionEngine,
-    TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
+    MaterialRegistration, NemoRepository, ProgressCallback, SelectedReference,
+    TranscriptionDiagnostic, TranscriptionEngine, TranscriptionOptions, TranscriptionOutput,
+    TranscriptionSegment,
 };
 use nemo_core::{SearchHit, SearchRepository};
 use nemo_domain::{
@@ -134,7 +135,8 @@ use resource_helpers::{
     truncate_failure_message,
 };
 use transcription_revision::{
-    apply_transcription_segment_edits, load_latest_transcription_revision,
+    acquire_transcription_revision_lock, apply_transcription_segment_edits,
+    ensure_transcription_edit_draft_is_current, load_latest_transcription_revision,
     validate_stored_transcription_revision,
 };
 
@@ -318,6 +320,12 @@ struct AudioCaptureManifest {
     sample_rate_hz: u32,
     channels: u16,
     input_sample_format: String,
+    /// Preambule de bruit conservé dans le fichier ; None si absent.
+    #[serde(default)]
+    noise_sample_duration_ms: Option<u64>,
+    /// Vrai uniquement après enregistrement complet du préambule demandé.
+    #[serde(default)]
+    noise_sample_completed: bool,
     partial_path: String,
     ready_path: String,
     manifest_path: String,
@@ -448,9 +456,10 @@ pub struct TranscriptionOutcome {
     pub transcription: TranscriptionOutput,
 }
 
-/// Données proposées à l'éditeur. Les horodatages sont affichés pour le contexte,
-/// mais doivent rester strictement identiques lors de l'enregistrement.
+/// Segment éditable. L'utilisateur peut corriger les horodatages, supprimer un bloc
+/// (texte vide), fusionner plusieurs blocs ou en diviser un en plusieurs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TranscriptionSegmentEdit {
     pub start_ms: u64,
     pub end_ms: u64,
@@ -470,6 +479,12 @@ pub struct TranscriptionEditDraft {
     pub transcript_sha256: String,
     pub parent_revision_id: Option<String>,
     pub detected_language: Option<String>,
+    /// Durée de l'audio source ; absente uniquement pour les anciens artefacts.
+    #[serde(default)]
+    pub audio_duration_ms: Option<u64>,
+    /// Anomalies conservées depuis le JSON moteur pour permettre une récupération manuelle.
+    #[serde(default)]
+    pub diagnostics: Vec<TranscriptionDiagnostic>,
     pub segments: Vec<TranscriptionSegmentEdit>,
 }
 
@@ -487,6 +502,7 @@ pub struct TranscriptionRevisionOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StoredTranscriptionRevision {
     schema_version: u32,
     artifact_kind: String,
@@ -902,7 +918,9 @@ struct TranscriptContextChunk {
 
 const MAX_DIGEST_TEXT_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_DIGEST_TRANSCRIPT_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_DIGEST_REVISION_BYTES: u64 = 32 * 1024 * 1024;
+// Les sorties Whisper et les révisions sont bornées à la même taille absolue.
+const MAX_TRANSCRIPTION_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_TRANSCRIPTION_REVISION_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DIGEST_LEXICON_TERMS: usize = 128;
 const MAX_DIGEST_PIPELINE_COPY_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_DIGEST_PIPELINE_COPY_ENTRIES: usize = 100_000;
@@ -1011,125 +1029,47 @@ fn read_regular_file_limited(path: &Path, maximum_bytes: u64) -> nemo_core::Core
             path.display()
         ))
     })?;
+    let metadata_handle = file.try_clone().map_err(|error| {
+        CoreError::Persistence(format!(
+            "duplication du descripteur de {} : {error}",
+            path.display()
+        ))
+    })?;
     let mut bytes = Vec::with_capacity(capacity);
     file.take(maximum_bytes.saturating_add(1)).read_to_end(&mut bytes).map_err(|error| {
         CoreError::Persistence(format!("lecture de {} : {error}", path.display()))
     })?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > maximum_bytes {
+    let actual_size = u64::try_from(bytes.len()).map_err(|error| {
+        CoreError::Persistence(format!(
+            "taille lue de {} non représentable : {error}",
+            path.display()
+        ))
+    })?;
+    let metadata_after_read = metadata_handle.metadata().map_err(|error| {
+        CoreError::Persistence(format!(
+            "réinspection de {} après lecture : {error}",
+            path.display()
+        ))
+    })?;
+    let path_metadata_after_read = fs::symlink_metadata(path).map_err(|error| {
+        CoreError::Persistence(format!(
+            "réinspection du chemin {} après lecture : {error}",
+            path.display()
+        ))
+    })?;
+    if actual_size > maximum_bytes
+        || metadata_after_read.len() != actual_size
+        || !path_metadata_after_read.is_file()
+        || path_metadata_after_read.file_type().is_symlink()
+        || path_metadata_after_read.len() != actual_size
+    {
         return Err(CoreError::Persistence(format!(
-            "{} a dépassé la limite de {} octets pendant sa lecture",
+            "{} a changé ou dépassé la limite de {} octets pendant sa lecture",
             path.display(),
             maximum_bytes
         )));
     }
     Ok(bytes)
-}
-
-#[cfg(test)]
-mod transcription_revision_tests {
-    use super::{
-        TranscriptionEditDraft, TranscriptionSegmentEdit, apply_transcription_segment_edits,
-    };
-
-    fn draft() -> TranscriptionEditDraft {
-        TranscriptionEditDraft {
-            job_reference: "job-ref".to_owned(),
-            run_reference: "run-ref".to_owned(),
-            run_id: "run-id".to_owned(),
-            material_id: "material-id".to_owned(),
-            transcript_path: "materials/transcript.json".to_owned(),
-            transcript_sha256: "a".repeat(64),
-            parent_revision_id: None,
-            detected_language: Some("fr".to_owned()),
-            segments: vec![
-                TranscriptionSegmentEdit {
-                    start_ms: 100,
-                    end_ms: 900,
-                    text: "Bonjour".to_owned(),
-                    speaker_label: Some("A".to_owned()),
-                    confidence: Some(0.9),
-                },
-                TranscriptionSegmentEdit {
-                    start_ms: 900,
-                    end_ms: 1700,
-                    text: "le monde".to_owned(),
-                    speaker_label: None,
-                    confidence: None,
-                },
-            ],
-        }
-    }
-
-    #[test]
-    fn edits_change_only_text_and_preserve_segment_timing_and_order() {
-        let draft = draft();
-        let edits = vec![
-            TranscriptionSegmentEdit {
-                start_ms: 100,
-                end_ms: 900,
-                text: "Bonsoir".to_owned(),
-                speaker_label: Some("A".to_owned()),
-                confidence: Some(0.9),
-            },
-            TranscriptionSegmentEdit {
-                start_ms: 900,
-                end_ms: 1700,
-                text: "tout le monde".to_owned(),
-                speaker_label: None,
-                confidence: None,
-            },
-        ];
-        let output = match apply_transcription_segment_edits(&draft, &edits) {
-            Ok(output) => output,
-            Err(error) => panic!("édition valide: {error}"),
-        };
-        assert_eq!(output.detected_language.as_deref(), Some("fr"));
-        assert_eq!(output.segments[0].start_ms, 100);
-        assert_eq!(output.segments[0].end_ms, 900);
-        assert_eq!(output.segments[0].text, "Bonsoir");
-        assert_eq!(output.segments[0].speaker_label.as_deref(), Some("A"));
-        assert_eq!(output.segments[0].confidence, Some(0.9));
-        assert_eq!(output.segments[1].start_ms, 900);
-        assert_eq!(output.segments[1].end_ms, 1700);
-        assert_eq!(output.segments[1].text, "tout le monde");
-    }
-
-    #[test]
-    fn rejects_timestamp_changes() {
-        let draft = draft();
-        let edits = vec![
-            TranscriptionSegmentEdit {
-                start_ms: 101,
-                end_ms: 900,
-                text: "Bonjour".to_owned(),
-                speaker_label: Some("A".to_owned()),
-                confidence: Some(0.9),
-            },
-            draft.segments[1].clone(),
-        ];
-        let error = match apply_transcription_segment_edits(&draft, &edits) {
-            Err(error) => error,
-            Ok(_) => panic!("temps protégés"),
-        };
-        assert!(error.to_string().contains("horodatages"));
-    }
-
-    #[test]
-    fn rejects_segment_count_changes_and_empty_text() {
-        let draft = draft();
-        assert!(apply_transcription_segment_edits(&draft, &draft.segments[..1]).is_err());
-        let edits = vec![
-            TranscriptionSegmentEdit {
-                start_ms: 100,
-                end_ms: 900,
-                text: "  ".to_owned(),
-                speaker_label: Some("A".to_owned()),
-                confidence: Some(0.9),
-            },
-            draft.segments[1].clone(),
-        ];
-        assert!(apply_transcription_segment_edits(&draft, &edits).is_err());
-    }
 }
 
 #[cfg(test)]

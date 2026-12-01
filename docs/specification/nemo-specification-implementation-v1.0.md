@@ -190,14 +190,18 @@ Le fait qu'un fichier soit un audio ne signifie pas que sa provenance est « enr
 
 ### 4.5 Transcrire un audio importé ou enregistré
 
-1. `nemo transcribe <session|resource>` inspecte le fichier et sa durée.
-2. Le pipeline lit l'original, convertit vers le format d'entrée du moteur, puis exécute le modèle choisi.
-3. L'utilisateur choisit `auto` ou la langue (français par défaut possible, mais pas imposé aux fichiers multilingues).
-4. Nemo produit une transcription segmentée avec horodatages, configuration, version du moteur et empreinte de l'audio source.
-5. La transcription brute est conservée comme artefact immuable. Une transcription corrigée manuellement est enregistrée dans une révision distincte.
-6. Les noms propres, acronymes et mots techniques peuvent être fournis comme lexique/prompt initial ; le lexique ne doit jamais conduire à inventer un mot absent de l'audio.
-7. Le traitement peut être exécuté en premier plan avec progression ou inscrit dans une file SQLite et repris par `nemo jobs`. Un daemon permanent n'est pas requis en v1.
-8. Les options de qualité, de débruitage et de VAD doivent être visibles et reproductibles ; un retry ne crée pas une deuxième ressource source.
+1. `nemo transcribe <session|resource>` résout la ressource audio et son cours propriétaire, indépendamment du contexte actif, puis vérifie l'empreinte de l'original.
+2. L'original audio reste immuable. Les profils `minimal`, `speech` et `lecture-room` créent chacun une dérivation indépendante depuis cet original ; une dérivation normalisée n'est jamais retraitée en chaîne.
+3. Un préambule facultatif de bruit (5, 10, 15 ou 20 secondes) peut être déclaré à l'import ou capturé avant le cours. Il reste dans l'original et dans la dérivation ; FFmpeg l'analyse pour apprendre le profil de bruit, sans le couper ni décaler les timestamps.
+4. La langue effective est unique pour chaque run Whisper : défaut global Nemo, puis profil du cours, puis option explicite de l'exécution. Pour une séance bilingue, l'utilisateur choisit la langue prioritaire ; le modèle multilingue peut reconnaître des mots d'une autre langue, mais Nemo ne transmet pas une liste de langues au CLI Whisper.
+5. Le prompt initial et le lexique du cours sont complétés par les options de l'exécution, sauf remplacement explicite. Ils orientent la reconnaissance sans autoriser l'invention d'un terme absent de l'audio.
+6. Le run conserve la configuration effective, la version moteur, les empreintes du modèle et du WAV normalisé, le manifeste et la sortie JSON brute. Les runs et sources ne sont jamais écrasés.
+7. Les anomalies locales d'un segment (offsets absents/invalides, durée nulle ou négative, désordre, texte absent/non textuel ou contenant des caractères de contrôle) sont isolées dans les diagnostics avec le texte original lorsqu'il est disponible. Les répétitions suspectes sont signalées, jamais supprimées automatiquement. Le parseur borne l'adoption à 250 000 segments et signale les segments supplémentaires.
+8. `nemo transcript recover <job>` crée un run de récupération à partir du JSON brut vérifiable d'un job échoué/interrompu sans relancer Whisper. Une sortie JSON globale illisible ou tronquée reste une erreur nécessitant une inspection manuelle ; le fichier brut est conservé.
+9. `nemo transcript edit <resource>` permet de modifier texte, timestamps, intervenant et confiance, ainsi que d'ajouter, supprimer, fusionner, diviser et réordonner des segments. Une liste vide peut être approuvée. Les débuts doivent être chronologiques, les intervalles strictement positifs et les fins dans la durée audio connue ; les chevauchements restent permis.
+10. La validation canonique est commune aux sorties ASR, aux brouillons édités et aux révisions relues : texte non vide pour chaque segment retenu, pas de caractères de contrôle non blancs dans le texte, aucun caractère de contrôle dans le libellé d'intervenant, confiance finie dans `[0, 1]`, identifiants et métadonnées de révision cohérents. Une correction crée une révision immuable chaînée à la précédente ; le JSON brut et les révisions antérieures restent intacts.
+11. Les lectures de JSON Whisper, de transcript et de révision sont bornées à 64 Mio ; le document temporaire retourné par l'éditeur est également borné et les champs de segment inconnus sont refusés. La préparation du contexte Digest conserve une limite spécifique de 32 Mio pour le transcript source. Les révisions d'un run sont verrouillées pendant leur création afin d'éviter deux branches partageant le même parent. Avant toute révision humaine, la recherche peut exposer la sortie ASR avec son état de revue ; dès qu'une révision approuvée existe, son contenu remplace celui du brut dans l'entrée FTS du run.
+12. Les traitements restent locaux, affichent la progression et réutilisent les artefacts validés lorsqu'une reprise est possible. Une erreur de validation isolée ne doit pas déclencher une nouvelle inférence Whisper.
 
 ### 4.6 Extraire le texte et faire l'OCR
 

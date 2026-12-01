@@ -81,6 +81,71 @@ pub(super) fn dispatch(
                     })?
                     .data,
                 )?,
+                CourseCommand::TranscriptionProfileSet {
+                    reference,
+                    language,
+                    clear_language,
+                    prompt,
+                    clear_prompt,
+                    lexicon,
+                    clear_lexicon,
+                } => {
+                    if language.is_none()
+                        && !clear_language
+                        && prompt.is_none()
+                        && !clear_prompt
+                        && lexicon.is_none()
+                        && !clear_lexicon
+                    {
+                        bail!(
+                            "spécifie au moins un champ à modifier ; utilise `course transcription-profile-reset` pour effacer tout le profil"
+                        );
+                    }
+                    let current = app
+                        .resolve_course_for_context_use_case(&ResolveCourseForContextInput {
+                            course_reference: reference,
+                        })?
+                        .data;
+                    let course_reference = current.id.to_string();
+                    let mut profile = current.transcription_profile;
+                    if let Some(language) = language {
+                        profile.language = Some(language);
+                    } else if clear_language {
+                        profile.language = None;
+                    }
+                    if let Some(prompt) = prompt {
+                        profile.initial_prompt = Some(prompt);
+                    } else if clear_prompt {
+                        profile.initial_prompt = None;
+                    }
+                    if let Some(path) = lexicon.as_deref() {
+                        profile.lexicon_terms = read_lexicon_file(path)?;
+                    } else if clear_lexicon {
+                        profile.lexicon_terms.clear();
+                    }
+                    let course = app
+                        .set_course_transcription_profile_use_case(
+                            &SetCourseTranscriptionProfileInput { course_reference, profile },
+                        )?
+                        .data;
+                    emit(cli.json, &course)?;
+                }
+                CourseCommand::TranscriptionProfileReset { reference } => {
+                    let current = app
+                        .resolve_course_for_context_use_case(&ResolveCourseForContextInput {
+                            course_reference: reference,
+                        })?
+                        .data;
+                    let course = app
+                        .set_course_transcription_profile_use_case(
+                            &SetCourseTranscriptionProfileInput {
+                                course_reference: current.id.to_string(),
+                                profile: nemo_domain::CourseTranscriptionProfile::default(),
+                            },
+                        )?
+                        .data;
+                    emit(cli.json, &course)?;
+                }
                 CourseCommand::Archive { reference } => emit(
                     cli.json,
                     &app.archive_course_use_case(&ArchiveCourseInput {

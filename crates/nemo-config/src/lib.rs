@@ -341,8 +341,10 @@ impl DefaultsFile {
         {
             return Err(invalid("une limite CLI par défaut est hors de sa plage autorisée"));
         }
-        if !matches!(self.cli.audio_enhancement.as_str(), "passthrough" | "speech" | "broadcast")
-            || !matches!(self.cli.pdf_build_format.as_str(), "pdf" | "typst")
+        if !matches!(
+            self.cli.audio_enhancement.as_str(),
+            "minimal" | "passthrough" | "speech" | "lecture_room" | "broadcast"
+        ) || !matches!(self.cli.pdf_build_format.as_str(), "pdf" | "typst")
             || !matches!(
                 self.cli.pdf_build_profile.as_str(),
                 "essential" | "understanding" | "practice" | "exam" | "complete"
@@ -364,7 +366,7 @@ impl DefaultsFile {
             || !(1..=8).contains(&self.audio.normalization.channels)
             || !matches!(
                 self.audio.normalization.enhancement.as_str(),
-                "passthrough" | "speech" | "broadcast"
+                "minimal" | "passthrough" | "speech" | "lecture_room" | "broadcast"
             )
         {
             return Err(invalid("audio.normalization contient une valeur hors limites"));

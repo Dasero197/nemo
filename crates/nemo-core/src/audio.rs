@@ -32,18 +32,26 @@ pub struct AudioNormalizationOptions {
     pub channels: u16,
     #[serde(default)]
     pub enhancement: AudioEnhancementPreset,
+    /// Durée du préambule de bruit ambiant utilisé pour apprendre le profil, sans le retirer de l’audio.
+    /// Valeurs prises en charge : 5, 10, 15 ou 20 secondes.
+    #[serde(default)]
+    pub noise_sample_duration_ms: Option<u64>,
 }
 
 /// Amélioration déterministe optionnelle appliquée avant Whisper.
-/// `Passthrough` reste le repli de désérialisation pour les anciennes options
+/// `Minimal` reste le repli de désérialisation pour les anciennes options
 /// persistées qui ne contenaient pas encore le champ `enhancement`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioEnhancementPreset {
+    /// Conversion technique sans amélioration acoustique.
     #[default]
-    Passthrough,
+    #[serde(rename = "minimal", alias = "passthrough")]
+    Minimal,
     Speech,
-    Broadcast,
+    /// Réduction plus poussée du bruit, adaptée à une salle de cours difficile.
+    #[serde(rename = "lecture_room", alias = "broadcast")]
+    LectureRoom,
 }
 
 impl AudioNormalizationOptions {
@@ -65,6 +73,14 @@ impl AudioNormalizationOptions {
                 "le nombre de canaux audio doit être compris entre 1 et 8".to_owned(),
             ));
         }
+        if let Some(duration_ms) = self.noise_sample_duration_ms {
+            if !matches!(duration_ms, 5_000 | 10_000 | 15_000 | 20_000) {
+                return Err(crate::CoreError::Conflict(
+                    "la durée du préambule de bruit doit être de 5, 10, 15 ou 20 secondes"
+                        .to_owned(),
+                ));
+            }
+        }
         Ok(self)
     }
 }
@@ -73,12 +89,17 @@ impl Default for AudioNormalizationOptions {
     fn default() -> Self {
         let defaults = &nemo_config::defaults().audio.normalization;
         let enhancement = match defaults.enhancement.as_str() {
-            "passthrough" => AudioEnhancementPreset::Passthrough,
+            "minimal" | "passthrough" => AudioEnhancementPreset::Minimal,
             "speech" => AudioEnhancementPreset::Speech,
-            "broadcast" => AudioEnhancementPreset::Broadcast,
+            "lecture_room" | "broadcast" => AudioEnhancementPreset::LectureRoom,
             _ => unreachable!("les defaults audio sont validés avant leur exposition"),
         };
-        Self { sample_rate_hz: defaults.sample_rate_hz, channels: defaults.channels, enhancement }
+        Self {
+            sample_rate_hz: defaults.sample_rate_hz,
+            channels: defaults.channels,
+            enhancement,
+            noise_sample_duration_ms: None,
+        }
     }
 }
 
@@ -236,6 +257,30 @@ mod tests {
     }
 
     #[test]
+    fn noise_sample_duration_accepts_only_supported_preambles() {
+        for duration_ms in [5_000, 10_000, 15_000, 20_000] {
+            assert!(
+                AudioNormalizationOptions {
+                    noise_sample_duration_ms: Some(duration_ms),
+                    ..AudioNormalizationOptions::default()
+                }
+                .validate()
+                .is_ok()
+            );
+        }
+        for duration_ms in [0, 1_000, 4_999, 25_000] {
+            assert!(
+                AudioNormalizationOptions {
+                    noise_sample_duration_ms: Some(duration_ms),
+                    ..AudioNormalizationOptions::default()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn enhancement_presets_default_and_serialize() -> Result<(), Box<dyn std::error::Error>> {
         let options = AudioNormalizationOptions::default();
         assert_eq!(options.enhancement, super::AudioEnhancementPreset::Speech);
@@ -243,7 +288,7 @@ mod tests {
         assert!(serialized.contains("\"enhancement\":\"speech\""));
         let legacy = r#"{"sample_rate_hz":16000,"channels":1}"#;
         let deserialized: AudioNormalizationOptions = serde_json::from_str(legacy)?;
-        assert_eq!(deserialized.enhancement, super::AudioEnhancementPreset::Passthrough);
+        assert_eq!(deserialized.enhancement, super::AudioEnhancementPreset::Minimal);
         Ok(())
     }
 
@@ -253,7 +298,8 @@ mod tests {
             AudioNormalizationOptions {
                 sample_rate_hz: 7_999,
                 channels: 1,
-                enhancement: super::AudioEnhancementPreset::Passthrough
+                enhancement: super::AudioEnhancementPreset::Minimal,
+                noise_sample_duration_ms: None,
             }
             .validate()
             .is_err()
@@ -262,7 +308,8 @@ mod tests {
             AudioNormalizationOptions {
                 sample_rate_hz: 192_001,
                 channels: 1,
-                enhancement: super::AudioEnhancementPreset::Passthrough
+                enhancement: super::AudioEnhancementPreset::Minimal,
+                noise_sample_duration_ms: None,
             }
             .validate()
             .is_err()
@@ -271,7 +318,8 @@ mod tests {
             AudioNormalizationOptions {
                 sample_rate_hz: 16_000,
                 channels: 0,
-                enhancement: super::AudioEnhancementPreset::Passthrough
+                enhancement: super::AudioEnhancementPreset::Minimal,
+                noise_sample_duration_ms: None,
             }
             .validate()
             .is_err()
@@ -280,7 +328,8 @@ mod tests {
             AudioNormalizationOptions {
                 sample_rate_hz: 16_000,
                 channels: 9,
-                enhancement: super::AudioEnhancementPreset::Passthrough
+                enhancement: super::AudioEnhancementPreset::Minimal,
+                noise_sample_duration_ms: None,
             }
             .validate()
             .is_err()

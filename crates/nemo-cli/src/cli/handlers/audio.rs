@@ -117,7 +117,28 @@ pub(crate) fn transcript_presentation_model(
         .add("Job / run", format!("{} / {}", draft.job_reference, draft.run_reference))
         .add("Langue", draft.detected_language.as_deref().unwrap_or("inconnue"))
         .add("Segments", draft.segments.len().to_string());
+    metadata.add("Anomalies à examiner", draft.diagnostics.len().to_string());
     model.add_key_values(metadata);
+    if !draft.diagnostics.is_empty() {
+        model.add_heading("Anomalies conservées pour récupération");
+        model.add_list(PresentationList::bullet(draft.diagnostics.iter().map(|diagnostic| {
+            let location = if diagnostic.source_segment_index == 0 {
+                "sortie globale".to_owned()
+            } else if let Some(end) = diagnostic.source_segment_end_index {
+                format!("segments {} à {end}", diagnostic.source_segment_index)
+            } else {
+                format!("segment source {}", diagnostic.source_segment_index)
+            };
+            let excerpt = diagnostic
+                .text
+                .as_deref()
+                .map(clean_transcript_field)
+                .filter(|value| !value.is_empty())
+                .map(|value| format!(" · « {} »", truncate_transcript_preview(&value, 120)))
+                .unwrap_or_default();
+            format!("{location} · {}{excerpt}", diagnostic.message)
+        })));
+    }
     if draft.segments.is_empty() {
         model.add_paragraph("Aucun segment vocal détecté.");
     } else {
@@ -292,8 +313,18 @@ fn transcription_summary_presentation_model(
     outcome: &TranscriptionOutcome,
 ) -> Result<PresentationModel> {
     let language = outcome.transcription.detected_language.as_deref().unwrap_or("inconnue");
-    let mut model = presentation_from_data("Transcription terminée", outcome)?
-        .with_badge(PresentationBadge::success("Traitement terminé"));
+    let recovered = outcome.run.engine.eq_ignore_ascii_case("nemo-asr-recovery");
+    let mut model = if recovered {
+        presentation_from_data("Transcription récupérée", outcome)?.with_badge(
+            PresentationBadge::warning("Récupération sans nouvelle inférence · révision requise"),
+        )
+    } else if outcome.transcription.diagnostics.is_empty() {
+        presentation_from_data("Transcription terminée", outcome)?
+            .with_badge(PresentationBadge::success("Traitement terminé"))
+    } else {
+        presentation_from_data("Transcription terminée avec avertissements", outcome)?
+            .with_badge(PresentationBadge::warning("Révision recommandée"))
+    };
     let mut details = KeyValueGroup::with_title("Résultat");
     details
         .add("Ressource", outcome.material_id.short_ref())
@@ -301,6 +332,7 @@ fn transcription_summary_presentation_model(
         .add("Run", format!("{} · {}", outcome.run.id.short_ref(), outcome.run.state))
         .add("Langue détectée", language)
         .add("Segments", outcome.transcription.segments.len().to_string())
+        .add("Anomalies ASR", outcome.transcription.diagnostics.len().to_string())
         .add("Intervenants", transcription_speaker_count(&outcome.transcription).to_string())
         .add("Durée audio", format_duration_ms(outcome.audio_duration_ms))
         .add("Transcript", outcome.transcript_path.clone())
@@ -309,6 +341,21 @@ fn transcription_summary_presentation_model(
         details.add("Confiance ASR", confidence);
     }
     model.add_key_values(details);
+    if !outcome.transcription.diagnostics.is_empty() {
+        model.add_heading("Anomalies à examiner");
+        model.add_list(PresentationList::bullet(outcome.transcription.diagnostics.iter().map(
+            |diagnostic| {
+                let location = if diagnostic.source_segment_index == 0 {
+                    "sortie globale".to_owned()
+                } else if let Some(end) = diagnostic.source_segment_end_index {
+                    format!("segments {} à {end}", diagnostic.source_segment_index)
+                } else {
+                    format!("segment {}", diagnostic.source_segment_index)
+                };
+                format!("{location} · {}", diagnostic.message)
+            },
+        )));
+    }
     add_transcription_preview(&mut model, &outcome.transcription);
     model.add_heading("Validation humaine");
     model.add_paragraph("La transcription est produite mais n'est pas encore approuvée.");
@@ -463,6 +510,7 @@ mod presentation_tests {
     fn sample_transcription() -> TranscriptionOutput {
         TranscriptionOutput {
             detected_language: Some("fr".to_owned()),
+            diagnostics: Vec::new(),
             segments: (0..6)
                 .map(|index| TranscriptionSegment {
                     start_ms: index * 1_000,
@@ -623,6 +671,8 @@ mod presentation_tests {
             transcript_sha256: "sha256-a".to_owned(),
             parent_revision_id: None,
             detected_language: Some("fr".to_owned()),
+            audio_duration_ms: Some(3_000),
+            diagnostics: Vec::new(),
             segments: vec![TranscriptionSegmentEdit {
                 start_ms: 1_000,
                 end_ms: 2_000,

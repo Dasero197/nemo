@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use chrono::NaiveDate;
 use nemo_domain::{
-    JobState, QuestionPayload, QuestionState, TopicRelationKind, TopicSuggestionState,
+    CourseTranscriptionProfile, JobState, QuestionPayload, QuestionState, TopicRelationKind,
+    TopicSuggestionState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +82,17 @@ pub struct ShowCourseDetailsInput {
     pub course_reference: String,
 }
 
+/// Entrée de résolution d'un cours explicite ou du contexte académique courant.
+///
+/// Sans référence, le cours sélectionné est prioritaire. À défaut, une seule
+/// matière active dans l'année courante/active peut être inférée ; plusieurs
+/// correspondances produisent une erreur d'ambiguïté sans mutation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveCourseForContextInput {
+    pub course_reference: Option<String>,
+}
+
 /// Entrée de résolution d'un cours sans calcul des statistiques de séances.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,6 +106,14 @@ pub struct ShowCourseInput {
 pub struct RenameCourseInput {
     pub course_reference: String,
     pub name: String,
+}
+
+/// Entrée de remplacement du profil ASR persistant d'un cours.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetCourseTranscriptionProfileInput {
+    pub course_reference: String,
+    pub profile: CourseTranscriptionProfile,
 }
 
 /// Entrée d'archivage d'un cours.
@@ -654,6 +674,9 @@ pub struct IngestAddInput {
     pub source_kind: String,
     pub course_reference: Option<String>,
     pub session_reference: Option<String>,
+    /// Préambule de bruit ambiant au début d'un fichier audio importé, conservé dans l'audio.
+    #[serde(default)]
+    pub noise_sample_duration_ms: Option<u64>,
 }
 
 /// Entrée de recherche dans les ressources indexées.
@@ -831,6 +854,16 @@ pub struct TranscribeAudioInput {
     pub material_reference: String,
     pub model_path: PathBuf,
     pub options: nemo_core::TranscriptionOptions,
+    /// Run FFmpeg préparé et validé avant l'inférence, si la CLI a proposé un aperçu.
+    #[serde(default)]
+    pub normalization_run_reference: Option<String>,
+}
+
+/// Entrée de récupération locale d'un JSON Whisper brut depuis un job échoué.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoverTranscriptionInput {
+    pub job_reference: String,
 }
 
 /// Entrée de suppression explicite d'une capture audio en staging.
@@ -977,8 +1010,9 @@ mod tests {
         ListSessionsInput, ListTopicSuggestionsInput, ListTopicsInput, ListYearsInput,
         LoadDigestExportCatalogInput, LoadDigestReviewInput, LoadTranscriptionEditDraftInput,
         MergeTopicsInput, NormalizeAudioInput, PrepareDigestContextInput, QuizStatisticsInput,
-        RebuildSearchIndexInput, RecoverAudioCaptureInput, RelateTopicsInput, RemoveMaterialInput,
-        RenameTopicInput, ReopenReviewIterationInput, ResolveSessionForContextInput,
+        RebuildSearchIndexInput, RecoverAudioCaptureInput, RecoverTranscriptionInput,
+        RelateTopicsInput, RemoveMaterialInput, RenameTopicInput, ReopenReviewIterationInput,
+        ResolveCourseForContextInput, ResolveSessionForContextInput,
         ResolveTranscriptionForMaterialInput, RespondReviewItemInput, RestoreBackupInput,
         ResumeDigestRunInput, RetryAiOperationInput, RetryProcessingJobInput,
         ReviewDigestItemInput, ReviseQuestionInput, RunDigestInput, SaveTranscriptionRevisionInput,
@@ -1095,6 +1129,12 @@ mod tests {
             .is_err()
         );
         assert!(
+            serde_json::from_str::<RecoverTranscriptionInput>(
+                r#"{"job_reference":"job-1","extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
             serde_json::from_str::<ListResumableDigestRunsInput>(r#"{"limit":10,"extra":true}"#)
                 .is_err()
         );
@@ -1172,6 +1212,16 @@ mod tests {
             )
             .is_err()
         );
+        assert!(
+            serde_json::from_str::<ResolveCourseForContextInput>(r#"{"course_reference":null}"#)
+                .is_ok()
+        );
+        assert!(
+            serde_json::from_str::<ResolveCourseForContextInput>(
+                r#"{"course_reference":null,"extra":true}"#
+            )
+            .is_err()
+        );
         assert!(serde_json::from_str::<RunDigestInput>(r#"{"session_reference":"s1","packet_reference":null,"detail_level":"detailed","extra":true}"#).is_err());
         assert!(
             serde_json::from_str::<ResumeDigestRunInput>(
@@ -1201,6 +1251,7 @@ mod tests {
             source_kind: "professor_material".to_owned(),
             course_reference: Some("course-1".to_owned()),
             session_reference: None,
+            noise_sample_duration_ms: None,
         };
         let encoded = serde_json::to_vec(&ingest)?;
         let decoded: IngestAddInput = serde_json::from_slice(&encoded)?;

@@ -56,6 +56,35 @@ impl NemoApp {
         device_id: Option<&str>,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<(AudioCaptureStarted, ActiveAudioCapture), AppError> {
+        self.begin_audio_capture_with_noise_sample_and_progress(
+            session_reference,
+            source_kind,
+            device_id,
+            None,
+            progress,
+        )
+    }
+
+    /// Démarre une capture avec un préambule de bruit facultatif.
+    /// Le préambule reste dans le WAV et n'est marqué comme exploitable qu'après
+    /// confirmation explicite de la fin du compte à rebours par l'adaptateur CLI.
+    pub fn begin_audio_capture_with_noise_sample_and_progress(
+        &self,
+        session_reference: &str,
+        source_kind: &str,
+        device_id: Option<&str>,
+        noise_sample_duration_ms: Option<u64>,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<(AudioCaptureStarted, ActiveAudioCapture), AppError> {
+        if let Some(duration_ms) = noise_sample_duration_ms {
+            if !matches!(duration_ms, 5_000 | 10_000 | 15_000 | 20_000) {
+                return Err(CoreError::Conflict(
+                    "la durée du préambule de bruit doit être de 5, 10, 15 ou 20 secondes"
+                        .to_owned(),
+                )
+                .into());
+            }
+        }
         let source_kind = SourceKind::from_str(source_kind.trim())?;
         let session = self.resolve_session(session_reference)?;
         if session.status == SessionStatus::Archived {
@@ -153,6 +182,8 @@ impl NemoApp {
             sample_rate_hz: configuration.sample_rate_hz,
             channels: configuration.channels,
             input_sample_format: configuration.sample_format.clone(),
+            noise_sample_duration_ms,
+            noise_sample_completed: false,
             partial_path: partial_relative.to_string_lossy().replace('\\', "/"),
             ready_path: ready_relative.to_string_lossy().replace('\\', "/"),
             manifest_path: manifest_path.clone(),
@@ -219,6 +250,38 @@ impl NemoApp {
             manifest_path,
         };
         Ok((started, ActiveAudioCapture { session: Some(capture_session), manifest }))
+    }
+
+    /// Marque le préambule de bruit comme complet après son enregistrement intégral.
+    pub fn complete_audio_capture_noise_sample(
+        &self,
+        capture: &mut ActiveAudioCapture,
+    ) -> Result<(), AppError> {
+        let expected_ms = capture.manifest.noise_sample_duration_ms.ok_or_else(|| {
+            CoreError::Conflict(
+                "aucun préambule de bruit n'a été demandé pour cette capture".to_owned(),
+            )
+        })?;
+        if capture.manifest.noise_sample_completed {
+            return Ok(());
+        }
+        let session = capture
+            .session
+            .as_ref()
+            .ok_or_else(|| CoreError::Conflict("la capture est déjà terminée".to_owned()))?;
+        let frames = session.frames_written();
+        let captured_ms =
+            frames.saturating_mul(1_000) / u64::from(capture.manifest.sample_rate_hz.max(1));
+        if captured_ms < expected_ms {
+            return Err(CoreError::Conflict(format!(
+                "le préambule de bruit n'est pas complet : {captured_ms} ms enregistrées sur {expected_ms} ms"
+            )).into());
+        }
+        capture.manifest.noise_sample_completed = true;
+        capture.manifest.frames_written = frames;
+        capture.manifest.updated_at = Utc::now().to_rfc3339();
+        self.write_audio_capture_manifest(&capture.manifest)?;
+        Ok(())
     }
 
     /// Met en pause le flux et synchronise les informations de capture connues.
@@ -387,11 +450,17 @@ impl NemoApp {
             RunValidationState::Valid,
         )?;
 
-        let ingest = match self.ingest_add(
+        let noise_sample_duration_ms = capture
+            .manifest
+            .noise_sample_completed
+            .then_some(capture.manifest.noise_sample_duration_ms)
+            .flatten();
+        let ingest = match self.ingest_add_with_noise_sample(
             &expected_ready,
             &capture.manifest.source_kind,
             None,
             Some(&capture.manifest.session_id),
+            noise_sample_duration_ms,
         ) {
             Ok(ingest) => ingest,
             Err(error) => {
@@ -1035,11 +1104,14 @@ impl NemoApp {
         manifest.updated_at = Utc::now().to_rfc3339();
         self.write_audio_capture_manifest(&manifest)?;
 
-        let ingest = match self.ingest_add(
+        let noise_sample_duration_ms =
+            manifest.noise_sample_completed.then_some(manifest.noise_sample_duration_ms).flatten();
+        let ingest = match self.ingest_add_with_noise_sample(
             &ready_path,
             &manifest.source_kind,
             None,
             Some(&manifest.session_id),
+            noise_sample_duration_ms,
         ) {
             Ok(ingest) => ingest,
             Err(error) => {

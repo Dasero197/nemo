@@ -187,6 +187,24 @@ Les révisions humaines sont immuables : chaque correction crée une nouvelle r�
 
 ---
 
+### Corriger et récupérer une transcription
+
+Après une transcription, `nemo transcript edit <ressource>` ouvre un brouillon
+JSON dans `VISUAL` ou `EDITOR` (ou dans le chemin donné avec `--editor`). Tu peux
+corriger les textes et les horodatages, renseigner l'intervenant et la confiance,
+ajouter ou retirer des blocs, fusionner plusieurs segments ou en diviser un.
+Une phrase vide ou l'omission d'un bloc signifie sa suppression. Nemo vérifie
+l'ordre chronologique, les durées, la durée connue de l'audio, les caractères de
+contrôle et les valeurs de confiance avant de créer une nouvelle révision.
+
+Si un run Whisper a échoué après avoir conservé son JSON brut, tu peux essayer
+`nemo transcript recover <JOB_REF>`. Cette commande analyse le fichier déjà
+produit et ne relance pas l'inférence. Les blocs localement invalides sont
+placés dans `diagnostics` avec leur texte d'origine ; vérifie l'audio avant de
+réintégrer un bloc et ne lui invente pas d'horodatage. L'original Whisper et
+chaque révision humaine restent conservés. Le guide [Révisions de transcription](./transcription-revisions.md)
+détaille le format, les règles et les limites.
+
 ## 7. Générer un digest IA
 
 > **Prérequis :** un fournisseur LLM configuré. Voir [Fournisseurs IA](./llm-providers.md).

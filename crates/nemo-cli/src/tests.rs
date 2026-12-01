@@ -57,6 +57,34 @@ fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::E
     assert!(matches!(ai_show.command, super::Command::Ai { .. }));
     let ai_retry = Cli::try_parse_from(["nemo", "ai", "retry", "operation-1"])?;
     assert!(matches!(ai_retry.command, super::Command::Ai { .. }));
+
+    // Le cours courant peut fournir la cible des opérations sur le profil ASR.
+    let profile_set_from_context = Cli::try_parse_from([
+        "nemo",
+        "course",
+        "transcription-profile-set",
+        "--language",
+        "fr",
+        "--prompt",
+        "Contexte du cours courant",
+        "--lexicon",
+        "lexicon.txt",
+    ])?;
+    assert!(matches!(profile_set_from_context.command, super::Command::Course { .. }));
+    let profile_reset_from_context =
+        Cli::try_parse_from(["nemo", "course", "transcription-profile-reset"])?;
+    assert!(matches!(profile_reset_from_context.command, super::Command::Course { .. }));
+
+    // Une référence explicite reste disponible pour cibler un autre cours.
+    let profile_set_explicit = Cli::try_parse_from([
+        "nemo",
+        "course",
+        "transcription-profile-set",
+        "course-1",
+        "--language",
+        "en",
+    ])?;
+    assert!(matches!(profile_set_explicit.command, super::Command::Course { .. }));
     Ok(())
 }
 
@@ -2768,6 +2796,18 @@ fn transcript_show_parses_format_and_output_options() -> Result<(), Box<dyn std:
 }
 
 #[test]
+fn transcript_recover_parses_failed_job_reference() -> Result<(), Box<dyn std::error::Error>> {
+    let parsed = Cli::try_parse_from(["nemo", "transcript", "recover", "01a2114cf979a0cc"])?;
+    let super::Command::Transcript { command: super::TranscriptCommand::Recover(args) } =
+        parsed.command
+    else {
+        return Err("commande transcript recover attendue".into());
+    };
+    assert_eq!(args.job_reference, "01a2114cf979a0cc");
+    Ok(())
+}
+
+#[test]
 fn transcript_export_formats_preserve_timestamps_and_clean_segment_lines() {
     let draft = nemo_app::TranscriptionEditDraft {
         job_reference: "job-ref".to_owned(),
@@ -2778,6 +2818,8 @@ fn transcript_export_formats_preserve_timestamps_and_clean_segment_lines() {
         transcript_sha256: "a".repeat(64),
         parent_revision_id: None,
         detected_language: Some("fr".to_owned()),
+        audio_duration_ms: Some(3_000),
+        diagnostics: Vec::new(),
         segments: vec![nemo_app::TranscriptionSegmentEdit {
             start_ms: 1_250,
             end_ms: 2_480,

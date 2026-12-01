@@ -1132,7 +1132,6 @@ impl NemoApp {
                 // Le JSON ASR brut n'est jamais utilisé comme source de digest.
                 continue;
             };
-            validate_stored_transcription_revision(&revision)?;
             if revision.material_id != material.id.to_string() {
                 return Err(CoreError::Persistence(
                     "la révision de transcription référence une autre ressource".to_owned(),
@@ -1163,21 +1162,29 @@ impl NemoApp {
                 ))
                 .into());
             }
-            let fingerprint = Vault::fingerprint_file(&transcript_path)?;
-            if fingerprint.sha256 != revision.source_transcript_sha256 {
-                return Err(CoreError::Conflict(
-                    "le transcript brut a changé depuis l'approbation de sa révision".to_owned(),
-                )
-                .into());
-            }
             let raw_bytes =
                 read_regular_file_limited(&transcript_path, MAX_DIGEST_TRANSCRIPT_BYTES)?;
-            let raw_fingerprint_after_read = Vault::fingerprint_file(&transcript_path)?;
-            if raw_fingerprint_after_read.sha256 != fingerprint.sha256
-                || raw_fingerprint_after_read.size_bytes != fingerprint.size_bytes
+            let raw_sha256 = format!("{:x}", Sha256::digest(&raw_bytes));
+            let metadata_after_read = fs::symlink_metadata(&transcript_path).map_err(|error| {
+                CoreError::Persistence(format!(
+                    "réinspection du transcript pendant le digest impossible : {error}"
+                ))
+            })?;
+            let raw_size_bytes = u64::try_from(raw_bytes.len()).map_err(|error| {
+                CoreError::Persistence(format!("taille du transcript non représentable : {error}"))
+            })?;
+            if !metadata_after_read.is_file()
+                || metadata_after_read.file_type().is_symlink()
+                || metadata_after_read.len() != raw_size_bytes
             {
                 return Err(CoreError::Conflict(
                     "le transcript brut a changé pendant la préparation du digest".to_owned(),
+                )
+                .into());
+            }
+            if raw_sha256 != revision.source_transcript_sha256 {
+                return Err(CoreError::Conflict(
+                    "le transcript brut a changé depuis l'approbation de sa révision".to_owned(),
                 )
                 .into());
             }
@@ -1199,6 +1206,9 @@ impl NemoApp {
                 )
                 .into());
             }
+            let audio_duration_ms =
+                artifact.get("audio_duration_ms").and_then(serde_json::Value::as_u64);
+            validate_stored_transcription_revision(&revision, audio_duration_ms)?;
             let mut terms = Vec::new();
             if let Some(values) = artifact
                 .get("options")

@@ -8,12 +8,13 @@ mod processing;
 mod review;
 
 pub use entities::{
-    AcademicYear, Course, CourseStatus, JobState, Material, MediaKind, QuestionEvidence,
-    QuestionOption, QuestionPayload, QuestionState, QuestionType, QuestionVersion,
-    QuestionVersionReviewAction, QuestionVersionReviewActionKind, QuestionVersionState,
-    QuizQuestion, Session, SessionStatus, SourceKind, Topic, TopicRelation, TopicRelationKind,
-    TopicRelationOrigin, TopicReviewState, TopicSuggestion, TopicSuggestionEvidence,
-    TopicSuggestionReviewAction, TopicSuggestionReviewActionKind, TopicSuggestionState,
+    AcademicYear, Course, CourseStatus, CourseTranscriptionProfile, JobState, Material, MediaKind,
+    QuestionEvidence, QuestionOption, QuestionPayload, QuestionState, QuestionType,
+    QuestionVersion, QuestionVersionReviewAction, QuestionVersionReviewActionKind,
+    QuestionVersionState, QuizQuestion, Session, SessionStatus, SourceKind, Topic, TopicRelation,
+    TopicRelationKind, TopicRelationOrigin, TopicReviewState, TopicSuggestion,
+    TopicSuggestionEvidence, TopicSuggestionReviewAction, TopicSuggestionReviewActionKind,
+    TopicSuggestionState,
 };
 pub use error::DomainError;
 pub use ids::{

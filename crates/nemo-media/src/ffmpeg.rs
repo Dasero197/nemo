@@ -22,16 +22,29 @@ use uuid::Uuid;
 const MAX_STDERR_BYTES: usize = 4 * 1024;
 const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 
-fn enhancement_filter_chain(preset: AudioEnhancementPreset) -> Option<&'static str> {
-    match preset {
-        AudioEnhancementPreset::Passthrough => None,
-        AudioEnhancementPreset::Speech => Some(
-            "highpass=f=80:p=2,lowpass=f=12000:p=2,afftdn=nf=-25:tn=1,loudnorm=I=-16:LRA=11:TP=-1.5",
+fn enhancement_filter_chain(
+    preset: AudioEnhancementPreset,
+    noise_sample_duration_ms: Option<u64>,
+) -> Option<String> {
+    let (base, noise_reduction) = match preset {
+        AudioEnhancementPreset::Minimal => return None,
+        AudioEnhancementPreset::Speech => (
+            "highpass=f=80:p=2,lowpass=f=12000:p=2,{denoiser},acompressor=threshold=0.125:ratio=2:attack=20:release=250,loudnorm=I=-16:LRA=11:TP=-1.5",
+            "afftdn=nr=12:nf=-50:tn=1",
         ),
-        AudioEnhancementPreset::Broadcast => Some(
-            "highpass=f=60:p=2,lowpass=f=15000:p=2,afftdn=nf=-20:tn=1,dynaudnorm=p=0.95:s=5:g=15,loudnorm=I=-16:LRA=11:TP=-1.5",
+        AudioEnhancementPreset::LectureRoom => (
+            "highpass=f=70:p=2,lowpass=f=14000:p=2,{denoiser},dynaudnorm=p=0.90:s=5:g=15,acompressor=threshold=0.10:ratio=2.5:attack=20:release=300,loudnorm=I=-16:LRA=11:TP=-1.5",
+            "afftdn=nr=18:nf=-50:tn=1:gs=5",
         ),
-    }
+    };
+    let chain = base.replace("{denoiser}", noise_reduction);
+    let Some(duration_ms) = noise_sample_duration_ms else {
+        return Some(chain);
+    };
+    let seconds = format!("{:.3}", duration_ms as f64 / 1_000.0);
+    // `asendcmd` pilote l'afftdn du même flux : le préambule reste intégralement
+    // dans la sortie, sert à mesurer le bruit, puis le profil sert à traiter la suite.
+    Some(format!("asendcmd=0.0 afftdn sn start,asendcmd={seconds} afftdn sn stop,{chain}"))
 }
 
 /// Adaptateur audio local fondé sur les binaires système FFmpeg et FFprobe.
@@ -155,7 +168,9 @@ impl FfmpegAudioEngine {
             .arg("s16")
             .arg("-map_metadata")
             .arg("-1");
-        if let Some(filter_chain) = enhancement_filter_chain(options.enhancement) {
+        if let Some(filter_chain) =
+            enhancement_filter_chain(options.enhancement, options.noise_sample_duration_ms)
+        {
             command.arg("-af").arg(filter_chain);
         }
         command.arg("-f").arg("wav").arg(temporary_output);
@@ -237,6 +252,16 @@ impl AudioEngine for FfmpegAudioEngine {
         progress(ExecutionProgress::activity("Inspection du fichier source avec FFprobe"));
         let options = options.validate()?;
         let input_info = self.inspect_with_probe_progress(input, Some(&mut *progress))?;
+        if options
+            .noise_sample_duration_ms
+            .is_some_and(|duration_ms| duration_ms >= input_info.duration_ms)
+        {
+            return Err(external_error(
+                "ffmpeg",
+                "validate_noise_sample",
+                "le préambule de bruit doit être plus court que l'enregistrement audio",
+            ));
+        }
         let parent = output_parent(output)?;
         match fs::symlink_metadata(output) {
             Ok(_) => {
@@ -934,16 +959,64 @@ mod tests {
 
     #[test]
     fn enhancement_presets_have_distinct_safe_filter_chains() {
-        assert_eq!(super::enhancement_filter_chain(AudioEnhancementPreset::Passthrough), None);
+        assert_eq!(super::enhancement_filter_chain(AudioEnhancementPreset::Minimal, None), None);
         assert!(
-            super::enhancement_filter_chain(AudioEnhancementPreset::Speech)
+            super::enhancement_filter_chain(AudioEnhancementPreset::Speech, None)
                 .is_some_and(|filters| filters.contains("afftdn") && filters.contains("loudnorm"))
         );
         assert!(
-            super::enhancement_filter_chain(AudioEnhancementPreset::Broadcast).is_some_and(
+            super::enhancement_filter_chain(AudioEnhancementPreset::LectureRoom, None).is_some_and(
                 |filters| filters.contains("dynaudnorm") && filters.contains("loudnorm")
             )
         );
+    }
+
+    #[test]
+    fn noise_sample_is_learned_without_trimming_the_audio_stream()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Les durées correspondent aux seules valeurs autorisées par le contrat
+        // AudioNormalizationOptions. Vérifier les deux profils garantit que la
+        // mesure du bruit n'est pas oubliée par le profil Lecture Room.
+        for preset in [AudioEnhancementPreset::Speech, AudioEnhancementPreset::LectureRoom] {
+            for duration_ms in [5_000_u64, 10_000, 15_000, 20_000] {
+                let filters = super::enhancement_filter_chain(preset, Some(duration_ms))
+                    .ok_or_else(|| {
+                        std::io::Error::other(
+                            "un profil avec amélioration doit produire une chaîne de filtres",
+                        )
+                    })?;
+                let expected_stop =
+                    format!("asendcmd={:.3} afftdn sn stop", duration_ms as f64 / 1_000.0);
+
+                assert!(filters.contains("asendcmd=0.0 afftdn sn start"));
+                assert!(filters.contains(expected_stop.as_str()));
+                assert!(filters.contains("afftdn"));
+                // Aucun filtre atrim/aselect ne doit retirer le préambule du WAV final.
+                assert!(!filters.contains("atrim"));
+                assert!(!filters.contains("aselect"));
+            }
+        }
+
+        // Minimal ne doit pas apprendre ni appliquer un filtre de bruit, même
+        // si des métadonnées de préambule sont présentes sur la ressource.
+        assert_eq!(
+            super::enhancement_filter_chain(AudioEnhancementPreset::Minimal, Some(10_000)),
+            None
+        );
+
+        // Sans échantillon, les profils restent utilisables avec leur chaîne
+        // statique et ne doivent pas tenter d'apprendre un profil inexistant.
+        for preset in [AudioEnhancementPreset::Speech, AudioEnhancementPreset::LectureRoom] {
+            let filters = super::enhancement_filter_chain(preset, None).ok_or_else(|| {
+                std::io::Error::other(
+                    "un profil avec amélioration doit produire une chaîne de filtres",
+                )
+            })?;
+            assert!(!filters.contains("asendcmd"));
+            assert!(filters.contains("afftdn"));
+        }
+
+        Ok(())
     }
 
     #[test]

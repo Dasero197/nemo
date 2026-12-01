@@ -51,7 +51,7 @@ FAKE_PACKAGE="$TEMP_DIR/fake-package"
 mkdir -p "$FAKE_PACKAGE/nemo/config" "$FAKE_PACKAGE/nemo/scripts"
 cat > "$FAKE_PACKAGE/nemo/nemo" <<'NEMO'
 #!/usr/bin/env bash
-printf 'Nemo 0.2.2 (test bundle)\n'
+printf 'Nemo 0.3.0 (test bundle)\n'
 NEMO
 chmod 0755 "$FAKE_PACKAGE/nemo/nemo"
 printf '{}\n' > "$FAKE_PACKAGE/nemo/config/defaults.json"
@@ -78,7 +78,7 @@ assert_file "$FAKE_HOME/.local/bin/nemo"
 assert_file "$FAKE_HOME/.local/share/nemo/defaults.json"
 assert_file "$FAKE_HOME/.local/share/nemo/local-build-info.txt"
 [[ -x "$FAKE_HOME/.local/bin/nemo" ]] || fail 'le binaire local installé n’est pas exécutable'
-assert_contains "$TEMP_DIR/install-output.txt" 'Nemo 0.2.2'
+assert_contains "$TEMP_DIR/install-output.txt" 'Nemo 0.3.0'
 
 # Un tar contenant un chemin de traversal doit être refusé avant extraction.
 EVIL_BUNDLE="$TEMP_DIR/evil.tar.gz"
@@ -141,7 +141,7 @@ case "${1:-}" in
       mkdir -p "$(dirname -- "$destination")"
       cat > "$destination" <<'NEMO'
 #!/usr/bin/env bash
-printf 'Nemo 0.2.2 (mock local build)\n'
+printf 'Nemo 0.3.0 (mock local build)\n'
 NEMO
       chmod 0755 "$destination"
     fi

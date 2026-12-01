@@ -53,6 +53,9 @@ Les contrôles suivants ne sont pas simulés par le test CLI et restent à réal
 - import `ingest add --upload` depuis un téléphone et un autre ordinateur, avec un document et un enregistrement audio ;
 - capture avec un microphone réel et récupération après interruption ;
 - transcription avec le modèle Whisper choisi, ainsi que l'extraction/OCR sur des PDF représentatifs ;
+- correction d'une transcription : retimer un segment, corriger son texte, en fusionner deux, en diviser un, supprimer un bloc et approuver une liste vide ; vérifier que les timestamps restent dans la durée du fichier, que les anciennes révisions et le JSON brut ne changent pas et que FTS reflète la dernière révision approuvée ;
+- récupération d'un job Whisper échoué dont le JSON brut contient un segment à durée nulle : vérifier que `nemo transcript recover` ne relance pas Whisper, conserve le texte du segment dans les diagnostics, puis permet de le replacer manuellement après écoute ;
+- ouvrir deux éditeurs sur le même run : la première sauvegarde doit réussir et le second brouillon devenu obsolète doit être refusé sans créer de branche concurrente ;
 - génération Digest avec un fournisseur configuré et revue des preuves ;
 - rendu visuel PDF avec Typst, thèmes/templates personnalisés et documents de plusieurs pages ;
 - quiz web depuis un téléphone sur le réseau local ;

@@ -3,6 +3,16 @@
 use super::*;
 
 impl NemoApp {
+    /// Indique si un fichier local est reconnu comme une source audio importable.
+    ///
+    /// Cette pré-inspection permet à la CLI de ne proposer les options de préambule
+    /// de bruit que pour les fichiers audio, sans dépendre directement de nemo-vault.
+    #[tracing::instrument(skip_all, fields(operation = "ingest.inspect_source"))]
+    pub fn is_audio_import_source(&self, source_path: impl AsRef<Path>) -> Result<bool, AppError> {
+        let inspection = Vault::inspect_file(source_path)?;
+        Ok(inspection.kind == FileKind::Audio)
+    }
+
     /// Cas d'usage typé d'import d'une ressource dans le vault.
     #[tracing::instrument(skip_all, fields(operation = "ingest.add"))]
     pub fn ingest_add_use_case(
@@ -11,11 +21,12 @@ impl NemoApp {
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ApplicationResult<IngestOutcome>, AppError> {
         progress(ExecutionProgress::activity("Validation de la ressource à importer"));
-        let outcome = self.ingest_add(
+        let outcome = self.ingest_add_with_noise_sample(
             &input.source_path,
             &input.source_kind,
             input.course_reference.as_deref(),
             input.session_reference.as_deref(),
+            input.noise_sample_duration_ms,
         )?;
         progress(ExecutionProgress::activity("Ressource importée dans le vault"));
         Ok(ApplicationResult::ok(outcome))
@@ -29,6 +40,25 @@ impl NemoApp {
         source_kind: &str,
         course_reference: Option<&str>,
         session_reference: Option<&str>,
+    ) -> Result<IngestOutcome, AppError> {
+        self.ingest_add_with_noise_sample(
+            source_path,
+            source_kind,
+            course_reference,
+            session_reference,
+            None,
+        )
+    }
+
+    /// Variante d'import qui mémorise le préambule de bruit facultatif d'un audio.
+    /// Le fichier original reste complet : la durée sert uniquement à guider FFmpeg.
+    pub fn ingest_add_with_noise_sample(
+        &self,
+        source_path: impl AsRef<Path>,
+        source_kind: &str,
+        course_reference: Option<&str>,
+        session_reference: Option<&str>,
+        noise_sample_duration_ms: Option<u64>,
     ) -> Result<IngestOutcome, AppError> {
         let source_path = source_path.as_ref();
         let source_kind = SourceKind::from_str(source_kind.trim())?;
@@ -86,6 +116,30 @@ impl NemoApp {
         }
 
         let inspection = Vault::inspect_file(source_path)?;
+        let media_kind = match inspection.kind {
+            FileKind::Audio => MediaKind::Audio,
+            FileKind::Pdf => MediaKind::Pdf,
+            FileKind::Image => MediaKind::Image,
+            FileKind::Document => MediaKind::Document,
+            FileKind::Text => MediaKind::Text,
+            FileKind::Other => MediaKind::Other,
+        };
+        if let Some(duration_ms) = noise_sample_duration_ms {
+            if media_kind != MediaKind::Audio {
+                return Err(CoreError::Conflict(
+                    "un préambule de bruit ne peut être associé qu'à une ressource audio"
+                        .to_owned(),
+                )
+                .into());
+            }
+            if !matches!(duration_ms, 5_000 | 10_000 | 15_000 | 20_000) {
+                return Err(CoreError::Conflict(
+                    "la durée du préambule de bruit doit être de 5, 10, 15 ou 20 secondes"
+                        .to_owned(),
+                )
+                .into());
+            }
+        }
         let fingerprint = Vault::fingerprint_file(source_path)?;
         let matching_material =
             self.repository.find_material_by_hash(course.id, &fingerprint.sha256)?;
@@ -108,14 +162,6 @@ impl NemoApp {
             }
         }
 
-        let media_kind = match inspection.kind {
-            FileKind::Audio => MediaKind::Audio,
-            FileKind::Pdf => MediaKind::Pdf,
-            FileKind::Image => MediaKind::Image,
-            FileKind::Document => MediaKind::Document,
-            FileKind::Text => MediaKind::Text,
-            FileKind::Other => MediaKind::Other,
-        };
         let year = self.repository.get_year(course.academic_year_id)?.ok_or_else(|| {
             CoreError::NotFound {
                 entity: "année académique",
@@ -137,6 +183,11 @@ impl NemoApp {
             "detected_mime_type": inspection.mime_type,
             "detected_signature": inspection.signature,
             "imported_from": "local_file",
+            "noise_sample_duration_ms": if media_kind == MediaKind::Audio {
+                noise_sample_duration_ms
+            } else {
+                None
+            },
         });
         let mut material = Material::new_with_id(
             material_id,

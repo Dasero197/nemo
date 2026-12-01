@@ -9,7 +9,7 @@ pub(super) fn dispatch(
     match command {
         Command::Ingest { command: IngestCommand::Add(args) } => {
             {
-                let result = run_ingest_add(app, &args, cli.json)?;
+                let result = run_ingest_add(app, &args, cli.json, cli.no_interactive)?;
                 if let Some(reference) = args.session.as_deref().or(args.course.as_deref()) {
                     app.use_reference_use_case(&UseReferenceInput {
                         reference: reference.to_owned(),
@@ -155,7 +155,7 @@ pub(super) fn dispatch(
         Command::Doc { command } => {
             match command {
                 DocCommand::Add(args) => {
-                    let result = run_ingest_add(app, &args, cli.json)?;
+                    let result = run_ingest_add(app, &args, cli.json, cli.no_interactive)?;
                     if let Some(reference) = args.session.as_deref().or(args.course.as_deref()) {
                         app.use_reference_use_case(&UseReferenceInput {
                             reference: reference.to_owned(),

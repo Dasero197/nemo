@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashSet;
 
 /// Année académique configurable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +80,95 @@ impl FromStr for CourseStatus {
     }
 }
 
+/// Profil durable de transcription propre à un cours.
+///
+/// Whisper.cpp accepte un seul code de langue par exécution. Le profil conserve
+/// donc une langue prioritaire unique ; `None` signifie que le cours hérite de
+/// la configuration globale de Nemo.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CourseTranscriptionProfile {
+    /// Langue prioritaire du cours (`auto` ou code ISO court), facultative.
+    pub language: Option<String>,
+    /// Contexte permanent transmis au prompt initial de Whisper.
+    pub initial_prompt: Option<String>,
+    /// Termes propres à la matière, ajoutés au lexique d'une exécution.
+    pub lexicon_terms: Vec<String>,
+}
+
+impl CourseTranscriptionProfile {
+    /// Valide et normalise le profil avant sa persistance.
+    pub fn validate(mut self) -> Result<Self, DomainError> {
+        self.language = self
+            .language
+            .take()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty());
+        if let Some(language) = self.language.as_deref() {
+            if language != "auto"
+                && (!(2..=3).contains(&language.len())
+                    || !language.bytes().all(|byte| byte.is_ascii_alphabetic()))
+            {
+                return Err(DomainError::invalid_field(
+                    "course.transcription_profile.language",
+                    "`auto` ou un code de langue de deux ou trois lettres est attendu",
+                ));
+            }
+        }
+
+        self.initial_prompt = self
+            .initial_prompt
+            .take()
+            .map(|value| value.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|value| !value.is_empty());
+        if let Some(prompt) = self.initial_prompt.as_deref() {
+            if prompt.chars().count() > 400 {
+                return Err(DomainError::invalid_field(
+                    "course.transcription_profile.initial_prompt",
+                    "le prompt dépasse 400 caractères",
+                ));
+            }
+            if prompt.chars().any(|character| character.is_control() && !character.is_whitespace())
+            {
+                return Err(DomainError::invalid_field(
+                    "course.transcription_profile.initial_prompt",
+                    "le prompt contient un caractère de contrôle interdit",
+                ));
+            }
+        }
+
+        let mut unique = Vec::new();
+        let mut seen = HashSet::new();
+        for value in self.lexicon_terms {
+            if value.chars().any(|character| character.is_control() && !character.is_whitespace()) {
+                return Err(DomainError::invalid_field(
+                    "course.transcription_profile.lexicon_terms",
+                    "un terme contient un caractère de contrôle interdit",
+                ));
+            }
+            let term = value.split_whitespace().collect::<Vec<_>>().join(" ");
+            if term.is_empty() || !seen.insert(term.to_lowercase()) {
+                continue;
+            }
+            if term.chars().count() > 64 {
+                return Err(DomainError::invalid_field(
+                    "course.transcription_profile.lexicon_terms",
+                    "un terme dépasse 64 caractères",
+                ));
+            }
+            unique.push(term);
+        }
+        if unique.len() > 32 {
+            return Err(DomainError::invalid_field(
+                "course.transcription_profile.lexicon_terms",
+                "le lexique dépasse 32 termes distincts",
+            ));
+        }
+        self.lexicon_terms = unique;
+        Ok(self)
+    }
+}
+
 /// Matière durable appartenant à une année académique.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Course {
@@ -89,6 +179,9 @@ pub struct Course {
     pub status: CourseStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Paramètres ASR persistants propres à cette matière.
+    #[serde(default)]
+    pub transcription_profile: CourseTranscriptionProfile,
 }
 impl Course {
     /// Crée un cours actif.
@@ -106,6 +199,7 @@ impl Course {
             status: CourseStatus::Active,
             created_at: now,
             updated_at: now,
+            transcription_profile: CourseTranscriptionProfile::default(),
         })
     }
 
@@ -117,6 +211,16 @@ impl Course {
     ) -> Result<(), DomainError> {
         self.name = non_empty("course.name", name.into(), 200)?;
         self.slug = non_empty("course.slug", slug.into(), 120)?;
+        self.updated_at = Utc::now();
+        Ok(())
+    }
+
+    /// Remplace le profil ASR du cours après validation.
+    pub fn set_transcription_profile(
+        &mut self,
+        profile: CourseTranscriptionProfile,
+    ) -> Result<(), DomainError> {
+        self.transcription_profile = profile.validate()?;
         self.updated_at = Utc::now();
         Ok(())
     }

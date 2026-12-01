@@ -16,8 +16,8 @@ use std::{
 };
 
 use nemo_core::{
-    CoreError, CoreResult, ExecutionProgress, ProgressCallback, TranscriptionEngine,
-    TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
+    CoreError, CoreResult, ExecutionProgress, ProgressCallback, TranscriptionDiagnostic,
+    TranscriptionEngine, TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
 };
 use serde_json::Value;
 
@@ -195,6 +195,12 @@ impl WhisperCliEngine {
                             "La sortie Whisper contenait un substitut Unicode isolé ou une séquence UTF-8 invalide ; le caractère concerné a été remplacé par U+FFFD. Le JSON brut original est conservé.",
                         ));
                     }
+                    if !output.diagnostics.is_empty() {
+                        callback(ExecutionProgress::warning(format!(
+                            "Whisper a produit {} anomalie(s) récupérable(s) : les segments exploitables sont conservés et les autres restent disponibles pour révision.",
+                            output.diagnostics.len(),
+                        )));
+                    }
                     callback(ExecutionProgress::activity("Transcription Whisper validée"));
                 }
                 Ok(output)
@@ -318,9 +324,17 @@ fn validate_output_path(output_json: &Path) -> CoreResult<()> {
 }
 
 /// Parse le JSON officiel `--output-json` ; les offsets numériques upstream sont déjà en millisecondes.
+///
+/// Cette entrée publique sert également à récupérer une sortie brute conservée après un échec
+/// de validation. Les segments localement incohérents sont mis en quarantaine dans les
+/// diagnostics ; les segments valides restent disponibles sans relancer Whisper.
+pub fn parse_whisper_json_for_recovery(bytes: &[u8]) -> CoreResult<TranscriptionOutput> {
+    parse_whisper_json_with_diagnostics(bytes).map(|(output, _)| output)
+}
+
 #[cfg(test)]
 fn parse_whisper_json(bytes: &[u8]) -> CoreResult<TranscriptionOutput> {
-    parse_whisper_json_with_diagnostics(bytes).map(|(output, _)| output)
+    parse_whisper_json_for_recovery(bytes)
 }
 
 /// Répare uniquement les séquences Unicode qui ne peuvent pas représenter un scalaire valide.
@@ -417,64 +431,315 @@ fn parse_whisper_json_with_diagnostics(bytes: &[u8]) -> CoreResult<(Transcriptio
     let document: Value = serde_json::from_slice(&sanitized_bytes).map_err(|error| {
         external_error("parse_output", format!("JSON Whisper invalide : {error}"))
     })?;
-    let language = document
+    let mut diagnostics = Vec::new();
+    let raw_language = document
         .get("result")
         .and_then(|result| result.get("language"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_ascii_lowercase);
+    let language = match raw_language {
+        Some(language)
+            if (2..=3).contains(&language.len())
+                && language.bytes().all(|byte| byte.is_ascii_alphabetic()) =>
+        {
+            Some(language)
+        }
+        Some(language) => {
+            diagnostics.push(whisper_diagnostic(
+                "invalid_detected_language",
+                0,
+                None,
+                None,
+                Some(language),
+                concat!(
+                    "le code de langue retourné par Whisper est invalide ; ",
+                    "la langue reste indéterminée"
+                ),
+            ));
+            None
+        }
+        None => None,
+    };
     let raw_segments = document
         .get("transcription")
         .and_then(Value::as_array)
         .ok_or_else(|| external_error("parse_output", "tableau `transcription` absent"))?;
-    let mut segments = Vec::with_capacity(raw_segments.len());
-    for (index, raw_segment) in raw_segments.iter().enumerate() {
-        let offsets = raw_segment.get("offsets").ok_or_else(|| {
-            external_error("parse_output", format!("offsets absents au segment {}", index + 1))
-        })?;
-        let start_units = parse_non_negative_integer(offsets.get("from")).ok_or_else(|| {
-            external_error(
-                "parse_output",
-                format!("offset de début invalide au segment {}", index + 1),
-            )
-        })?;
-        let end_units = parse_non_negative_integer(offsets.get("to")).ok_or_else(|| {
-            external_error(
-                "parse_output",
-                format!("offset de fin invalide au segment {}", index + 1),
-            )
-        })?;
-        // whisper.cpp récupère des timestamps internes en centisecondes,
-        // puis écrit explicitement `t0 * 10` dans le JSON : les nombres
-        // `offsets.from/to` du fichier sont donc déjà des millisecondes.
-        let start_ms = start_units;
-        let end_ms = end_units;
-        let text = raw_segment
-            .get("text")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                external_error("parse_output", format!("texte absent au segment {}", index + 1))
-            })?
-            .trim()
-            .to_owned();
-        if text.is_empty() {
+
+    const MAX_PARSED_SEGMENTS: usize = 250_000;
+    let parse_segment_count = raw_segments.len().min(MAX_PARSED_SEGMENTS);
+    let mut segments = Vec::with_capacity(parse_segment_count);
+    let mut source_segment_indices = Vec::with_capacity(parse_segment_count);
+    let mut previous_start = None;
+
+    for (index, raw_segment) in raw_segments.iter().take(parse_segment_count).enumerate() {
+        let source_segment_index = index + 1;
+        let raw_text_value = raw_segment.get("text");
+        let raw_text = raw_text_value.and_then(Value::as_str);
+        let text = raw_text.map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned);
+        let offsets = raw_segment.get("offsets");
+        let start_ms = offsets.and_then(|value| parse_non_negative_integer(value.get("from")));
+        let end_ms = offsets.and_then(|value| parse_non_negative_integer(value.get("to")));
+
+        let Some(text_value) = text else {
+            let (code, message, diagnostic_text) = match raw_text {
+                Some(value) => (
+                    "empty_segment_text",
+                    "texte vide après suppression des espaces ; segment ignoré",
+                    Some(value.to_owned()),
+                ),
+                None if raw_text_value.is_some() => (
+                    "invalid_segment_text_type",
+                    "le champ texte n'est pas une chaîne ; segment isolé",
+                    None,
+                ),
+                None => ("missing_segment_text", "texte absent ; segment isolé", None),
+            };
+            diagnostics.push(whisper_diagnostic(
+                code,
+                source_segment_index,
+                start_ms,
+                end_ms,
+                diagnostic_text,
+                message,
+            ));
+            continue;
+        };
+
+        if text_value.chars().any(|character| character.is_control() && !character.is_whitespace())
+        {
+            diagnostics.push(whisper_diagnostic(
+                "invalid_segment_text",
+                source_segment_index,
+                start_ms,
+                end_ms,
+                Some(text_value),
+                "texte contenant un caractère de contrôle interdit ; segment isolé \
+                 et texte conservé pour révision",
+            ));
             continue;
         }
+        let (Some(start_ms), Some(end_ms)) = (start_ms, end_ms) else {
+            diagnostics.push(whisper_diagnostic(
+                "invalid_segment_offsets",
+                source_segment_index,
+                start_ms,
+                end_ms,
+                Some(text_value),
+                "horodatage absent ou invalide ; texte conservé pour révision",
+            ));
+            continue;
+        };
+        if start_ms >= end_ms {
+            diagnostics.push(whisper_diagnostic(
+                "invalid_segment_duration",
+                source_segment_index,
+                Some(start_ms),
+                Some(end_ms),
+                Some(text_value),
+                concat!(
+                    "la fin du segment doit être postérieure à son début ; ",
+                    "texte conservé pour révision"
+                ),
+            ));
+            continue;
+        }
+        if previous_start.is_some_and(|previous| start_ms < previous) {
+            diagnostics.push(whisper_diagnostic(
+                "out_of_order_segment",
+                source_segment_index,
+                Some(start_ms),
+                Some(end_ms),
+                Some(text_value),
+                "segment hors de l'ordre chronologique ; texte conservé pour révision",
+            ));
+            continue;
+        }
+
+        previous_start = Some(start_ms);
+        source_segment_indices.push(source_segment_index);
         segments.push(TranscriptionSegment {
             start_ms,
             end_ms,
-            text,
+            text: text_value,
             speaker_label: None,
             confidence: None,
         });
     }
 
-    let output = TranscriptionOutput { detected_language: language, segments };
+    if raw_segments.len() > parse_segment_count {
+        let omitted_count = raw_segments.len() - parse_segment_count;
+        let mut diagnostic = whisper_diagnostic(
+            "segment_limit_exceeded",
+            parse_segment_count + 1,
+            None,
+            None,
+            None,
+            &format!(
+                concat!(
+                    "{} segment(s) supplémentaires non chargés : ",
+                    "limite de sécurité de {} segments atteinte ; ",
+                    "le JSON brut reste conservé"
+                ),
+                omitted_count, MAX_PARSED_SEGMENTS
+            ),
+        );
+        diagnostic.source_segment_end_index = Some(raw_segments.len());
+        diagnostics.push(diagnostic);
+    }
+
+    if repaired_unicode {
+        diagnostics.push(whisper_diagnostic(
+            "unicode_repaired",
+            0,
+            None,
+            None,
+            None,
+            "des séquences Unicode invalides ont été remplacées par U+FFFD ; le JSON brut est conservé",
+        ));
+    }
+    detect_repeated_segment_sequences(&segments, &source_segment_indices, &mut diagnostics);
+
+    let output = TranscriptionOutput { detected_language: language, segments, diagnostics };
+    // Les anomalies locales sont mises en quarantaine ; les blocs valides restent exploitables.
     output.validate().map_err(|error| {
         external_error("validate_output", format!("résultat ASR incohérent : {error}"))
     })?;
     Ok((output, repaired_unicode))
+}
+
+fn whisper_diagnostic(
+    code: &str,
+    source_segment_index: usize,
+    start_ms: Option<u64>,
+    end_ms: Option<u64>,
+    text: Option<String>,
+    message: &str,
+) -> TranscriptionDiagnostic {
+    const MAX_DIAGNOSTIC_TEXT_CHARS: usize = 2_000;
+    let text = text.map(|value| {
+        if value.chars().count() <= MAX_DIAGNOSTIC_TEXT_CHARS {
+            value
+        } else {
+            value.chars().take(MAX_DIAGNOSTIC_TEXT_CHARS).collect()
+        }
+    });
+    TranscriptionDiagnostic {
+        code: code.to_owned(),
+        source_segment_index,
+        source_segment_end_index: None,
+        start_ms,
+        end_ms,
+        text,
+        message: message.to_owned(),
+    }
+}
+
+fn detect_repeated_segment_sequences(
+    segments: &[TranscriptionSegment],
+    source_segment_indices: &[usize],
+    diagnostics: &mut Vec<TranscriptionDiagnostic>,
+) {
+    let mut index = 0_usize;
+    while index < segments.len() {
+        let normalized = normalize_repeated_text(&segments[index].text);
+        if normalized.is_empty() {
+            index += 1;
+            continue;
+        }
+        let mut end = index + 1;
+        while end < segments.len()
+            && source_segment_indices
+                .get(end)
+                .copied()
+                .zip(source_segment_indices.get(end - 1).copied())
+                .is_some_and(|(current, previous)| current == previous.saturating_add(1))
+            && normalize_repeated_text(&segments[end].text) == normalized
+        {
+            end += 1;
+        }
+        if end - index >= 5 {
+            let mut diagnostic = whisper_diagnostic(
+                "repeated_segment_sequence",
+                source_segment_indices.get(index).copied().unwrap_or(index + 1),
+                Some(segments[index].start_ms),
+                Some(segments[end - 1].end_ms),
+                Some(segments[index].text.clone()),
+                concat!(
+                    "la même phrase apparaît dans au moins cinq segments consécutifs ; ",
+                    "vérifier une éventuelle boucle de décodage"
+                ),
+            );
+            diagnostic.source_segment_end_index =
+                source_segment_indices.get(end - 1).copied().or(Some(end));
+            diagnostics.push(diagnostic);
+        }
+        index = end;
+    }
+
+    // Détecte aussi les répétitions internes très visibles dans un même segment,
+    // sans supprimer ni réécrire le texte source.
+    for (index, segment) in segments.iter().enumerate() {
+        if let Some(phrase) = repeated_phrase(&segment.text) {
+            diagnostics.push(whisper_diagnostic(
+                "repeated_phrase_in_segment",
+                source_segment_indices.get(index).copied().unwrap_or(index + 1),
+                Some(segment.start_ms),
+                Some(segment.end_ms),
+                Some(phrase),
+                concat!(
+                    "une courte séquence de mots est répétée de nombreuses fois dans le même ",
+                    "segment ; vérifier le décodage"
+                ),
+            ));
+        }
+    }
+}
+
+fn normalize_repeated_text(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+        .trim_matches(|character: char| !character.is_alphanumeric())
+        .to_owned()
+}
+
+fn repeated_phrase(value: &str) -> Option<String> {
+    let words = value.split_whitespace().collect::<Vec<_>>();
+    for phrase_len in 2..=5.min(words.len() / 5) {
+        for start in 0..=words.len().saturating_sub(phrase_len * 5) {
+            let phrase = words[start..start + phrase_len]
+                .iter()
+                .map(|word| word.trim_matches(|character: char| !character.is_alphanumeric()))
+                .collect::<Vec<_>>();
+            if phrase.iter().any(|word| word.is_empty()) {
+                continue;
+            }
+            let mut repeats = 1_usize;
+            let mut cursor = start + phrase_len;
+            while cursor + phrase_len <= words.len() {
+                let matches = words[cursor..cursor + phrase_len].iter().zip(&phrase).all(
+                    |(actual, expected)| {
+                        actual
+                            .trim_matches(|character: char| !character.is_alphanumeric())
+                            .eq_ignore_ascii_case(expected)
+                    },
+                );
+                if !matches {
+                    break;
+                }
+                repeats += 1;
+                cursor += phrase_len;
+            }
+            if repeats >= 5 {
+                return Some(phrase.join(" "));
+            }
+        }
+    }
+    None
 }
 
 fn parse_non_negative_integer(value: Option<&Value>) -> Option<u64> {
@@ -955,14 +1220,185 @@ mod tests {
     }
 
     #[test]
-    fn rejects_missing_offsets_and_invalid_segment_ranges() {
-        assert!(parse_whisper_json(br#"{"transcription":[{"text":"x"}]}"#).is_err());
-        assert!(
-            parse_whisper_json(
-                br#"{"transcription":[{"offsets":{"from":200,"to":100},"text":"x"}]}"#
-            )
-            .is_err()
-        );
+    fn quarantines_invalid_segments_and_keeps_valid_neighbors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let output = parse_whisper_json(
+            r#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"début"},{"offsets":{"from":2000,"to":2000},"text":"segment sans durée"},{"offsets":{"from":3000,"to":4000},"text":"fin"}]}"#.as_bytes(),
+        )?;
+        assert_eq!(output.segments.len(), 2);
+        assert_eq!(output.segments[0].text, "début");
+        assert_eq!(output.segments[1].text, "fin");
+        assert_eq!(output.diagnostics.len(), 1);
+        assert_eq!(output.diagnostics[0].code, "invalid_segment_duration");
+        assert_eq!(output.diagnostics[0].text.as_deref(), Some("segment sans durée"));
+        Ok(())
+    }
+
+    #[test]
+    fn diagnoses_empty_and_non_text_segments_without_discarding_neighbors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let input = r#"{
+            "transcription": [
+                {"offsets":{"from":0,"to":1000},"text":"début"},
+                {"offsets":{"from":1000,"to":1500},"text":"  "},
+                {"offsets":{"from":1500,"to":2000},"text":42},
+                {"offsets":{"from":2000,"to":3000},"text":"fin"}
+            ]
+        }"#;
+        let output = parse_whisper_json(input.as_bytes())?;
+
+        assert_eq!(output.segments.len(), 2);
+        assert_eq!(output.segments[0].text, "début");
+        assert_eq!(output.segments[1].text, "fin");
+        assert!(output.diagnostics.iter().any(|item| item.code == "empty_segment_text"));
+        assert!(output.diagnostics.iter().any(|item| item.code == "invalid_segment_text_type"));
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_detected_language_does_not_discard_valid_segments()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let input = r#"{
+            "result":{"language":"français"},
+            "transcription":[{"offsets":{"from":0,"to":1000},"text":"Bonjour"}]
+        }"#;
+        let output = parse_whisper_json(input.as_bytes())?;
+
+        assert_eq!(output.detected_language, None);
+        assert_eq!(output.segments.len(), 1);
+        assert!(output.diagnostics.iter().any(|item| item.code == "invalid_detected_language"));
+        Ok(())
+    }
+
+    #[test]
+    fn quarantines_control_characters_without_losing_neighboring_segments()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let input = r#"{
+            "transcription": [
+                {"offsets":{"from":0,"to":1000},"text":"début"},
+                {"offsets":{"from":1000,"to":2000},"text":"texte\u0007corrompu"},
+                {"offsets":{"from":2000,"to":3000},"text":"fin"}
+            ]
+        }"#;
+        let output = parse_whisper_json(input.as_bytes())?;
+
+        assert_eq!(output.segments.len(), 2);
+        assert_eq!(output.segments[0].text, "début");
+        assert_eq!(output.segments[1].text, "fin");
+        let diagnostic = output
+            .diagnostics
+            .iter()
+            .find(|item| item.code == "invalid_segment_text")
+            .ok_or("diagnostic du segment malformé absent")?;
+        assert_eq!(diagnostic.source_segment_index, 2);
+        assert_eq!(diagnostic.text.as_deref(), Some("texte\u{0007}corrompu"));
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_sequence_detection_does_not_bridge_a_quarantined_segment()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let before = (0..3)
+            .map(|index| {
+                format!(
+                    r#"{{"offsets":{{"from":{},"to":{}}},"text":"Phrase répétée"}}"#,
+                    index * 1_000,
+                    index * 1_000 + 800,
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let invalid = r#"{"offsets":{"from":3000,"to":3000},"text":"segment à isoler"}"#;
+        let after = (0..3)
+            .map(|index| {
+                format!(
+                    r#"{{"offsets":{{"from":{},"to":{}}},"text":"Phrase répétée"}}"#,
+                    4_000 + index * 1_000,
+                    4_800 + index * 1_000,
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let input = format!(r#"{{"transcription":[{before},{invalid},{after}]}}"#);
+        let output = parse_whisper_json(input.as_bytes())?;
+
+        assert_eq!(output.segments.len(), 6);
+        assert!(output.diagnostics.iter().any(|item| item.code == "invalid_segment_duration"));
+        assert!(!output.diagnostics.iter().any(|item| item.code == "repeated_segment_sequence"));
+        Ok(())
+    }
+
+    #[test]
+    fn bounds_segment_parsing_and_reports_the_unprocessed_tail()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let segments = (0..250_001_usize)
+            .map(|index| {
+                format!(
+                    r#"{{"offsets":{{"from":{},"to":{}}},"text":"segment {index}"}}"#,
+                    index * 2,
+                    index * 2 + 1,
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let input = format!(r#"{{"transcription":[{segments}]}}"#);
+        let output = parse_whisper_json(input.as_bytes())?;
+
+        assert_eq!(output.segments.len(), 250_000);
+        let diagnostic = output
+            .diagnostics
+            .iter()
+            .find(|item| item.code == "segment_limit_exceeded")
+            .ok_or("diagnostic de dépassement absent")?;
+        assert_eq!(diagnostic.source_segment_index, 250_001);
+        assert_eq!(diagnostic.source_segment_end_index, Some(250_001));
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_sequence_diagnostic_keeps_original_whisper_segment_indices()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let invalid = r#"{"offsets":{"from":500,"to":500},"text":"segment à isoler"}"#;
+        let repeated = (0..5)
+            .map(|index| {
+                format!(
+                    r#"{{"offsets":{{"from":{} ,"to":{}}},"text":"Phrase répétée"}}"#,
+                    1_000 + index * 1_000,
+                    1_800 + index * 1_000
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let json = format!(r#"{{"transcription":[{invalid},{repeated}]}}"#);
+        let output = parse_whisper_json(json.as_bytes())?;
+        let diagnostic = output
+            .diagnostics
+            .iter()
+            .find(|item| item.code == "repeated_segment_sequence")
+            .ok_or("diagnostic de répétition absent")?;
+        assert_eq!(diagnostic.source_segment_index, 2);
+        assert_eq!(diagnostic.source_segment_end_index, Some(6));
+        Ok(())
+    }
+
+    #[test]
+    fn warns_about_repeated_segments_without_deleting_them()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let repeated = (0..6)
+            .map(|index| {
+                format!(
+                    r#"{{"offsets":{{"from":{},"to":{}}},"text":"Même phrase"}}"#,
+                    index * 1_000,
+                    index * 1_000 + 900
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let json = format!(r#"{{"transcription":[{repeated}]}}"#);
+        let output = parse_whisper_json(json.as_bytes())?;
+        assert_eq!(output.segments.len(), 6);
+        assert!(output.diagnostics.iter().any(|item| item.code == "repeated_segment_sequence"));
+        Ok(())
     }
 
     #[test]
@@ -991,6 +1427,9 @@ mod tests {
             &output_json,
             TranscriptionOptions {
                 language: "auto".to_owned(),
+                language_override: None,
+                replace_initial_prompt: false,
+                replace_lexicon: false,
                 threads: 2,
                 initial_prompt: Some("Sécurité réseaux".to_owned()),
                 lexicon_terms: vec!["QoS".to_owned(), "VoIP".to_owned()],

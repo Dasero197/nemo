@@ -41,5 +41,6 @@ pub use presentation::{
 };
 pub use progress::{ExecutionProgress, ExecutionProgressKind, ProgressCallback};
 pub use transcription::{
-    TranscriptionEngine, TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
+    TranscriptionDiagnostic, TranscriptionEngine, TranscriptionOptions, TranscriptionOutput,
+    TranscriptionSegment,
 };

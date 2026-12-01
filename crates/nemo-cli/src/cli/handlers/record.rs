@@ -12,6 +12,7 @@ pub(crate) fn run_ingest_record(
                 || record.args.source.is_some()
                 || record.args.device.is_some()
                 || record.args.duration_seconds.is_some()
+                || record.args.noise_sample_seconds.is_some()
             {
                 bail!("`ingest record devices` ne prend pas les options de capture");
             }
@@ -32,6 +33,12 @@ pub(crate) fn run_ingest_record(
         is_terminal,
     )?;
     let bounded = bounded_duration.is_some();
+    let noise_sample_duration_ms = resolve_record_noise_sample(
+        args.noise_sample_seconds,
+        json,
+        no_interactive,
+        bounded_duration,
+    )?;
 
     let source_kind = match args.source.as_deref() {
         Some(source) => validate_ingest_source(source)?,
@@ -137,13 +144,27 @@ pub(crate) fn run_ingest_record(
     let selected_device_id = args.device.as_deref().or(selected_device.id.as_deref());
     let (started, mut capture) =
         run_with_cli_operation_events("audio.capture.start", json, |progress| {
-            app.begin_audio_capture_with_progress(
+            app.begin_audio_capture_with_noise_sample_and_progress(
                 &session.id.to_string(),
                 &source_kind,
                 selected_device_id,
+                noise_sample_duration_ms,
                 progress,
             )
         })?;
+
+    if let Some(sample_duration_ms) = noise_sample_duration_ms {
+        if !json {
+            let mut model = PresentationModel::with_title("Mesure du bruit ambiant")
+                .with_badge(PresentationBadge::info("Préambule en cours"));
+            model.add_paragraph(format!(
+                "Reste silencieux pendant {} secondes. Le préambule sera conservé dans l'enregistrement et servira uniquement à calibrer la réduction du bruit.",
+                sample_duration_ms / 1_000
+            ));
+            emit_presentation(false, &model)?;
+        }
+        wait_for_noise_sample(app, &mut capture, sample_duration_ms, json)?;
+    }
 
     // Détermine le mode de contrôle avant d'afficher le panneau : celui-ci doit
     // annoncer uniquement les commandes réellement disponibles sur ce terminal.
@@ -189,6 +210,111 @@ pub(crate) fn run_ingest_record(
     app.use_reference_use_case(&UseReferenceInput { reference: session.id.to_string() })?;
 
     emit_recorded_capture(app, false, &outcome)
+}
+
+fn resolve_record_noise_sample(
+    explicit_seconds: Option<u64>,
+    json_output: bool,
+    no_interactive: bool,
+    bounded_duration: Option<Duration>,
+) -> Result<Option<u64>> {
+    let seconds = match explicit_seconds {
+        Some(seconds) => Some(seconds),
+        None if json_output
+            || no_interactive
+            || !io::stdin().is_terminal()
+            || !io::stdout().is_terminal() =>
+        {
+            None
+        }
+        None => {
+            if !prompt_yes_no(
+                "Enregistrer un préambule de bruit ambiant avant le début du cours ?",
+            )? {
+                None
+            } else {
+                let choices = ["5 secondes", "10 secondes", "15 secondes", "20 secondes"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                let selected = prompt_function_key_choice("Durée du préambule de bruit", &choices)?;
+                Some(
+                    [5_u64, 10, 15, 20]
+                        .get(selected)
+                        .copied()
+                        .context("durée de préambule sélectionnée indisponible")?,
+                )
+            }
+        }
+    };
+
+    seconds
+        .map(|seconds| validate_record_noise_sample_seconds(seconds, bounded_duration))
+        .transpose()
+}
+
+fn validate_record_noise_sample_seconds(
+    seconds: u64,
+    bounded_duration: Option<Duration>,
+) -> Result<u64> {
+    if !matches!(seconds, 5 | 10 | 15 | 20) {
+        bail!("la durée du préambule de bruit doit être 5, 10, 15 ou 20 secondes");
+    }
+    if bounded_duration.is_some_and(|duration| duration <= Duration::from_secs(seconds)) {
+        bail!("la durée de capture du cours doit être supérieure au préambule de bruit");
+    }
+    seconds.checked_mul(1_000).context("durée du préambule de bruit trop grande")
+}
+
+fn wait_for_noise_sample(
+    app: &NemoApp,
+    capture: &mut nemo_app::ActiveAudioCapture,
+    sample_duration_ms: u64,
+    json_output: bool,
+) -> Result<()> {
+    let started = Instant::now();
+    let expected = Duration::from_millis(sample_duration_ms);
+    let mut last_render = Instant::now();
+    while started.elapsed() < expected {
+        // Vérifie régulièrement que le writer est toujours vivant pendant le préambule.
+        let _frames_written = app.audio_capture_frames_written(capture)?;
+        if !json_output && last_render.elapsed() >= Duration::from_millis(250) {
+            let remaining = expected.saturating_sub(started.elapsed()).as_secs_f64().ceil() as u64;
+            super::output::render_transient_progress_stderr(
+                &format!("REC · mesure du bruit ambiant · encore {remaining} s"),
+                "Préambule audio",
+                nemo_core::BadgeTone::Info,
+                true,
+            )?;
+            last_render = Instant::now();
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    if !json_output {
+        super::output::finish_transient_stderr()?;
+    }
+    // Le writer peut avoir démarré légèrement après la création de la session.
+    // On attend une marge courte et on vérifie la quantité réellement écrite.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match app.complete_audio_capture_noise_sample(capture) {
+            Ok(()) => break,
+            Err(error) if Instant::now() < deadline => {
+                let _ = error;
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if !json_output {
+        let mut model = PresentationModel::with_title("Préambule audio terminé")
+            .with_badge(PresentationBadge::success("Bruit de référence capturé"));
+        model.add_paragraph(
+            "Le préambule reste dans le fichier audio. Il sera utilisé uniquement pour apprendre le profil de bruit pendant la normalisation.",
+        );
+        emit_presentation(false, &model)?;
+    }
+    Ok(())
 }
 
 fn run_capture_control_loop(
@@ -443,7 +569,37 @@ fn emit_recorded_capture(
 
 #[cfg(test)]
 mod tests {
-    use super::capture_controls_hint;
+    use super::{capture_controls_hint, validate_record_noise_sample_seconds};
+    use std::time::Duration;
+
+    #[test]
+    fn record_noise_sample_accepts_supported_durations_and_converts_to_milliseconds() {
+        for (seconds, expected_milliseconds) in
+            [(5, 5_000), (10, 10_000), (15, 15_000), (20, 20_000)]
+        {
+            assert_eq!(
+                validate_record_noise_sample_seconds(seconds, None).ok(),
+                Some(expected_milliseconds),
+            );
+        }
+    }
+
+    #[test]
+    fn record_noise_sample_rejects_unsupported_durations() {
+        for seconds in [0, 1, 4, 6, 14, 21, u64::MAX] {
+            assert!(validate_record_noise_sample_seconds(seconds, None).is_err());
+        }
+    }
+
+    #[test]
+    fn bounded_capture_must_extend_beyond_the_noise_sample() {
+        assert!(validate_record_noise_sample_seconds(5, Some(Duration::from_secs(5)),).is_err());
+        assert!(validate_record_noise_sample_seconds(10, Some(Duration::from_secs(9)),).is_err());
+        assert_eq!(
+            validate_record_noise_sample_seconds(5, Some(Duration::from_millis(5_500))).ok(),
+            Some(5_000),
+        );
+    }
 
     #[test]
     fn capture_panel_only_lists_controls_supported_by_the_active_terminal_mode() {

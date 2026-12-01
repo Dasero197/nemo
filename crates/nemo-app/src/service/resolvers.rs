@@ -55,7 +55,7 @@ impl NemoApp {
         match courses.len() {
             0 => Err(CoreError::NotFound {
                 entity: "cours courant",
-                reference: "sélectionne un cours avec `nemo context use <cours>` ou passe --course"
+                reference: "sélectionne un cours avec `nemo context use <cours>` ou indique une référence de cours explicite"
                     .to_owned(),
             }
             .into()),

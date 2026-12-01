@@ -3,6 +3,7 @@ use std::{collections::HashSet, path::Path};
 use serde::{Deserialize, Serialize};
 
 use crate::{CoreError, CoreResult, ExecutionProgress, ProgressCallback};
+use nemo_domain::CourseTranscriptionProfile;
 
 /// Options portables d'une transcription ASR.
 ///
@@ -11,8 +12,17 @@ use crate::{CoreError, CoreResult, ExecutionProgress, ProgressCallback};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TranscriptionOptions {
-    /// `auto` laisse Whisper détecter la langue ; sinon code ISO à deux ou trois lettres.
+    /// Langue globale de repli (`auto` laisse Whisper détecter la langue).
     pub language: String,
+    /// Langue explicitement demandée pour cette exécution ; elle prévaut sur le cours.
+    #[serde(default)]
+    pub language_override: Option<String>,
+    /// Remplace le prompt permanent du cours au lieu de le compléter.
+    #[serde(default)]
+    pub replace_initial_prompt: bool,
+    /// Remplace le lexique permanent du cours au lieu de le compléter.
+    #[serde(default)]
+    pub replace_lexicon: bool,
     /// Nombre de threads CPU demandés au moteur.
     pub threads: usize,
     /// Contexte libre facultatif transmis comme prompt initial au moteur.
@@ -29,13 +39,13 @@ impl TranscriptionOptions {
     /// Valide et normalise les options avant tout appel à un moteur externe.
     pub fn validate(self) -> CoreResult<Self> {
         let language = self.language.trim().to_ascii_lowercase();
-        let valid_language = language == "auto"
-            || ((2..=3).contains(&language.len())
-                && language.bytes().all(|byte| byte.is_ascii_alphabetic()));
-        if !valid_language {
-            return Err(CoreError::Conflict(
-                "la langue doit être `auto` ou un code ISO de deux ou trois lettres".to_owned(),
-            ));
+        validate_language(&language)?;
+        let language_override = self
+            .language_override
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty());
+        if let Some(language) = language_override.as_deref() {
+            validate_language(language)?;
         }
         if !(1..=64).contains(&self.threads) {
             return Err(CoreError::Conflict(
@@ -85,7 +95,15 @@ impl TranscriptionOptions {
             )));
         }
 
-        let options = Self { language, threads: self.threads, initial_prompt, lexicon_terms };
+        let options = Self {
+            language,
+            language_override,
+            replace_initial_prompt: self.replace_initial_prompt,
+            replace_lexicon: self.replace_lexicon,
+            threads: self.threads,
+            initial_prompt,
+            lexicon_terms,
+        };
         if options
             .effective_prompt()
             .is_some_and(|prompt| prompt.chars().count() > MAX_INITIAL_PROMPT_CHARS)
@@ -95,6 +113,30 @@ impl TranscriptionOptions {
             )));
         }
         Ok(options)
+    }
+
+    /// Résout les options d'une exécution avec le profil de son cours propriétaire.
+    ///
+    /// La priorité de langue est : option explicite de l'exécution, profil du cours,
+    /// puis langue globale déjà portée par `self`. Whisper.cpp reçoit toujours un
+    /// seul code de langue. Le prompt et le lexique du cours sont complétés par
+    /// défaut, ou remplacés individuellement lorsque l'option correspondante est activée.
+    pub fn resolve_for_course(mut self, profile: &CourseTranscriptionProfile) -> CoreResult<Self> {
+        let profile =
+            profile.clone().validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
+        self.language = self.language_override.take().or(profile.language).unwrap_or(self.language);
+
+        if !self.replace_initial_prompt {
+            self.initial_prompt = merge_prompt(profile.initial_prompt, self.initial_prompt.take());
+        }
+        if !self.replace_lexicon {
+            let mut terms = profile.lexicon_terms;
+            terms.extend(self.lexicon_terms);
+            self.lexicon_terms = terms;
+        }
+        self.replace_initial_prompt = false;
+        self.replace_lexicon = false;
+        self.validate()
     }
 
     /// Construit le prompt exact transmis au moteur, à partir du contexte libre
@@ -117,11 +159,37 @@ impl TranscriptionOptions {
     }
 }
 
+fn validate_language(language: &str) -> CoreResult<()> {
+    if language != "auto"
+        && (!(2..=3).contains(&language.len())
+            || !language.bytes().all(|byte| byte.is_ascii_alphabetic()))
+    {
+        return Err(CoreError::Conflict(
+            "la langue doit être `auto` ou un code ISO de deux ou trois lettres".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn merge_prompt(course: Option<String>, execution: Option<String>) -> Option<String> {
+    let course = course.filter(|value| !value.trim().is_empty());
+    let execution = execution.filter(|value| !value.trim().is_empty());
+    match (course, execution) {
+        (Some(course), Some(execution)) => Some(format!("{course}. {execution}")),
+        (Some(course), None) => Some(course),
+        (None, Some(execution)) => Some(execution),
+        (None, None) => None,
+    }
+}
+
 impl Default for TranscriptionOptions {
     fn default() -> Self {
         let defaults = &nemo_config::defaults().transcription;
         Self {
             language: defaults.language.clone(),
+            language_override: None,
+            replace_initial_prompt: false,
+            replace_lexicon: false,
             threads: defaults.threads,
             initial_prompt: None,
             lexicon_terms: Vec::new(),
@@ -139,15 +207,43 @@ pub struct TranscriptionSegment {
     pub confidence: Option<f32>,
 }
 
+/// Anomalie récupérable détectée dans la sortie d'un moteur ASR.
+///
+/// Les données sources restent dans le JSON brut du moteur. Cette vue bornée
+/// expose suffisamment de contexte pour permettre une révision humaine sans
+/// transformer une anomalie locale en échec de toute la transcription.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TranscriptionDiagnostic {
+    /// Code stable destiné aux outils et aux tests.
+    pub code: String,
+    /// Position du segment dans le tableau Whisper (base 1), ou 0 pour un diagnostic global.
+    pub source_segment_index: usize,
+    /// Dernier segment concerné pour les anomalies portant sur une séquence.
+    pub source_segment_end_index: Option<usize>,
+    /// Début brut lorsqu'il a pu être lu.
+    pub start_ms: Option<u64>,
+    /// Fin brute lorsqu'elle a pu être lue.
+    pub end_ms: Option<u64>,
+    /// Texte d'origine, lorsqu'il a pu être lu (tronqué à 2 000 caractères par le parseur).
+    pub text: Option<String>,
+    /// Explication lisible de l'anomalie.
+    pub message: String,
+}
+
 /// Résultat ASR indépendant du format de sortie de Whisper.cpp.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct TranscriptionOutput {
     pub detected_language: Option<String>,
     pub segments: Vec<TranscriptionSegment>,
+    /// Avertissements et segments mis en quarantaine ; le JSON brut reste la preuve complète.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<TranscriptionDiagnostic>,
 }
 
 impl TranscriptionOutput {
-    /// Vérifie les invariants minimaux avant adoption par l'application.
+    /// Vérifie les invariants canoniques avant adoption, édition et persistance.
     pub fn validate(&self) -> CoreResult<()> {
         if self.segments.len() > 250_000 {
             return Err(CoreError::Conflict(
@@ -180,6 +276,29 @@ impl TranscriptionOutput {
             if segment.text.trim().is_empty() {
                 return Err(CoreError::Conflict(format!(
                     "le texte du segment {} est vide",
+                    index + 1
+                )));
+            }
+            if segment
+                .text
+                .chars()
+                .any(|character| character.is_control() && !character.is_whitespace())
+            {
+                return Err(CoreError::Conflict(format!(
+                    "le texte du segment {} contient un caractère de contrôle interdit",
+                    index + 1
+                )));
+            }
+            if segment
+                .speaker_label
+                .as_deref()
+                .is_some_and(|label| label.chars().any(char::is_control))
+            {
+                return Err(CoreError::Conflict(format!(
+                    concat!(
+                        "le libellé d'intervenant du segment {} contient un ",
+                        "caractère de contrôle interdit"
+                    ),
                     index + 1
                 )));
             }
@@ -245,7 +364,8 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        TranscriptionEngine, TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
+        CourseTranscriptionProfile, TranscriptionEngine, TranscriptionOptions, TranscriptionOutput,
+        TranscriptionSegment,
     };
     use crate::{CoreResult, ExecutionProgress};
 
@@ -266,6 +386,7 @@ mod tests {
             Ok(TranscriptionOutput {
                 detected_language: Some("fr".to_owned()),
                 segments: Vec::new(),
+                diagnostics: Vec::new(),
             })
         }
     }
@@ -353,6 +474,66 @@ mod tests {
     }
 
     #[test]
+    fn course_profile_resolution_uses_one_language_and_specificity_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let profile = CourseTranscriptionProfile {
+            language: Some("en".to_owned()),
+            initial_prompt: Some("Cours de bases de données distribuées".to_owned()),
+            lexicon_terms: vec!["sharding".to_owned(), "réplication".to_owned()],
+        };
+        let inherited =
+            TranscriptionOptions { language: "fr".to_owned(), ..TranscriptionOptions::default() }
+                .resolve_for_course(&profile)?;
+        assert_eq!(inherited.language, "en");
+        assert_eq!(inherited.language_override, None);
+        assert_eq!(inherited.lexicon_terms, vec!["sharding", "réplication"]);
+        assert_eq!(
+            inherited.initial_prompt.as_deref(),
+            Some("Cours de bases de données distribuées")
+        );
+
+        let explicit = TranscriptionOptions {
+            language: "fr".to_owned(),
+            language_override: Some("pt".to_owned()),
+            initial_prompt: Some("Contexte de cette séance".to_owned()),
+            lexicon_terms: vec!["PostgreSQL".to_owned()],
+            ..TranscriptionOptions::default()
+        }
+        .resolve_for_course(&profile)?;
+        assert_eq!(explicit.language, "pt");
+        assert_eq!(
+            explicit.effective_prompt().as_deref(),
+            Some(
+                "Cours de bases de données distribuées. Contexte de cette séance. Noms propres et termes techniques : sharding, réplication, PostgreSQL"
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn course_profile_prompt_and_lexicon_can_be_replaced_explicitly()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let profile = CourseTranscriptionProfile {
+            language: Some("en".to_owned()),
+            initial_prompt: Some("Contexte du cours".to_owned()),
+            lexicon_terms: vec!["sharding".to_owned()],
+        };
+        let options = TranscriptionOptions {
+            language: "fr".to_owned(),
+            initial_prompt: Some("Contexte ponctuel".to_owned()),
+            lexicon_terms: vec!["PostgreSQL".to_owned()],
+            replace_initial_prompt: true,
+            replace_lexicon: true,
+            ..TranscriptionOptions::default()
+        }
+        .resolve_for_course(&profile)?;
+        assert_eq!(options.language, "en");
+        assert_eq!(options.initial_prompt.as_deref(), Some("Contexte ponctuel"));
+        assert_eq!(options.lexicon_terms, vec!["PostgreSQL"]);
+        Ok(())
+    }
+
+    #[test]
     fn old_serialized_options_deserialize_with_empty_context()
     -> Result<(), Box<dyn std::error::Error>> {
         let options: TranscriptionOptions =
@@ -392,9 +573,62 @@ mod tests {
     }
 
     #[test]
+    fn output_rejects_control_characters_in_segment_text_and_speaker_label() {
+        let text_with_control = TranscriptionOutput {
+            detected_language: Some("fr".to_owned()),
+            diagnostics: Vec::new(),
+            segments: vec![TranscriptionSegment {
+                start_ms: 0,
+                end_ms: 1_000,
+                text: "Bonjour\u{0007}".to_owned(),
+                speaker_label: None,
+                confidence: None,
+            }],
+        };
+        assert!(text_with_control.validate().is_err());
+
+        let label_with_control = TranscriptionOutput {
+            detected_language: Some("fr".to_owned()),
+            diagnostics: Vec::new(),
+            segments: vec![TranscriptionSegment {
+                start_ms: 0,
+                end_ms: 1_000,
+                text: "Bonjour".to_owned(),
+                speaker_label: Some("Professeur\u{0007}".to_owned()),
+                confidence: None,
+            }],
+        };
+        assert!(label_with_control.validate().is_err());
+
+        let label_with_newline = TranscriptionOutput {
+            detected_language: Some("fr".to_owned()),
+            diagnostics: Vec::new(),
+            segments: vec![TranscriptionSegment {
+                start_ms: 0,
+                end_ms: 1_000,
+                text: "Bonjour".to_owned(),
+                speaker_label: Some("Professeur\nassistant".to_owned()),
+                confidence: None,
+            }],
+        };
+        assert!(label_with_newline.validate().is_err());
+    }
+
+    #[test]
+    fn output_accepts_an_empty_transcription_after_manual_review() {
+        let output = TranscriptionOutput {
+            detected_language: Some("fr".to_owned()),
+            diagnostics: Vec::new(),
+            segments: Vec::new(),
+        };
+        assert!(output.validate().is_ok());
+    }
+
+    #[test]
     fn output_rejects_invalid_or_out_of_order_segments() {
         let output = TranscriptionOutput {
             detected_language: Some("fr".to_owned()),
+            diagnostics: Vec::new(),
             segments: vec![
                 TranscriptionSegment {
                     start_ms: 1_000,

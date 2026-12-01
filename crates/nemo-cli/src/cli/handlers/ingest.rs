@@ -15,6 +15,7 @@ pub(crate) fn run_ingest_add(
     app: &NemoApp,
     args: &IngestAddArgs,
     json_output: bool,
+    no_interactive: bool,
 ) -> Result<nemo_app::IngestOutcome> {
     let source = validate_ingest_source(&args.source)?;
     if args.upload {
@@ -60,11 +61,19 @@ pub(crate) fn run_ingest_add(
             }
         })?;
         let original_name = uploaded.original_name().to_owned();
+        let noise_sample_duration_ms = resolve_ingest_noise_sample(
+            app,
+            uploaded.path(),
+            args.noise_sample_seconds,
+            json_output,
+            no_interactive,
+        )?;
         let input = IngestAddInput {
             source_path: uploaded.path().to_path_buf(),
             source_kind: source,
             course_reference: args.course.clone(),
             session_reference: args.session.clone(),
+            noise_sample_duration_ms,
         };
         let imported = run_with_cli_operation_events("ingest.add", json_output, |progress| {
             app.ingest_add_use_case(&input, progress).map(|result| result.data)
@@ -82,15 +91,59 @@ pub(crate) fn run_ingest_add(
     }
 
     let path = args.path.as_deref().context("indique un chemin local ou utilise --upload")?;
+    let noise_sample_duration_ms = resolve_ingest_noise_sample(
+        app,
+        path,
+        args.noise_sample_seconds,
+        json_output,
+        no_interactive,
+    )?;
     let input = IngestAddInput {
         source_path: path.to_path_buf(),
         source_kind: source,
         course_reference: args.course.clone(),
         session_reference: args.session.clone(),
+        noise_sample_duration_ms,
     };
     run_with_cli_operation_events("ingest.add", json_output, |progress| {
         app.ingest_add_use_case(&input, progress).map(|result| result.data)
     })
+}
+
+fn resolve_ingest_noise_sample(
+    app: &NemoApp,
+    path: &std::path::Path,
+    explicit_seconds: Option<u64>,
+    json_output: bool,
+    no_interactive: bool,
+) -> Result<Option<u64>> {
+    if !app.is_audio_import_source(path)? {
+        if explicit_seconds.is_some() {
+            bail!("--noise-sample-seconds ne s'applique qu'aux fichiers audio");
+        }
+        return Ok(None);
+    }
+    if let Some(seconds) = explicit_seconds {
+        return Ok(Some(seconds.saturating_mul(1_000)));
+    }
+    if json_output || no_interactive || !crate::cli::output::is_interactive_terminal() {
+        return Ok(None);
+    }
+    if !prompt_yes_no(
+        "Le début de cet audio contient-il un échantillon de bruit ambiant sans parole ?",
+    )? {
+        return Ok(None);
+    }
+    let choices = ["5 secondes", "10 secondes", "15 secondes", "20 secondes"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let selected = prompt_function_key_choice("Durée du préambule de bruit", &choices)?;
+    let seconds = [5_u64, 10, 15, 20]
+        .get(selected)
+        .copied()
+        .context("durée de préambule sélectionnée indisponible")?;
+    Ok(Some(seconds * 1_000))
 }
 
 pub(crate) fn prompt_ingest_source() -> Result<String> {

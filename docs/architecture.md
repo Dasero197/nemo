@@ -65,6 +65,51 @@ Les interfaces CLI utilisent `nemo-app` pour les opérations académiques, les l
 
 `nemo deps list` expose les informations du même catalogue. `nemo deps install` utilise les candidats résolus, affiche le plan avant confirmation et n'exécute pas une source `Guided`/`UserOnly` comme s'il s'agissait d'une installation automatique. Les détections spécifiques (compilateur, outils natifs, plusieurs exécutables Poppler, chemin Whisper et empreinte du modèle) sont implémentées exhaustivement à la frontière CLI selon les variantes de `VerificationProbe`.
 
+## Pipeline audio et transcription résiliente
+
+Le profil ASR durable est porté par le cours. Lorsqu'une ressource audio est
+traitée, `nemo-app` résout toujours le cours propriétaire via `material.course_id`,
+indépendamment du contexte actif. La langue effective est unique : défaut Nemo,
+puis profil du cours, puis option de l'exécution. Le prompt initial et le lexique
+sont complétés par défaut et peuvent être remplacés individuellement.
+
+L'ingestion peut enregistrer dans les métadonnées la durée d'un préambule de bruit
+présent au début du fichier. Ce préambule reste intégralement dans l'original et
+la dérivation normalisée ; FFmpeg apprend son profil de bruit au début du flux puis
+traite l'audio complet, sans découpe temporelle. Les profils `minimal`, `speech`
+et `lecture_room` produisent chacun une dérivation indépendante depuis l'original.
+
+Le parseur ASR conserve les segments valides et place les anomalies locales
+(horodatage absent, durée nulle ou négative, ordre invalide, texte absent ou
+malformé, caractères de contrôle, langue détectée invalide) dans les diagnostics.
+Les textes de segments mis en quarantaine restent consultables et récupérables
+manuellement. Les séquences répétées ne sont que signalées ; elles ne sont jamais
+supprimées automatiquement. La sortie adoptée est bornée à 250 000 segments ;
+les segments supplémentaires sont signalés et le JSON brut reste immuable.
+
+`nemo transcript recover` peut créer un nouveau run de récupération à partir
+d'une sortie brute vérifiable, sans relancer Whisper. L'éditeur accepte la
+correction du texte, des horodatages, des intervenants et de la confiance, ainsi
+que l'ajout, la suppression, la fusion, la division et le réordonnancement des
+segments. Les validations canoniques sont centralisées dans `TranscriptionOutput` :
+intervalles strictement positifs, débuts chronologiques, texte non vide, absence
+de caractères de contrôle non blancs dans le texte et de tout caractère de
+contrôle dans le libellé d'intervenant, et confiance finie dans `[0, 1]`. Les
+chevauchements restent possibles. Lorsque la durée de l'audio est connue, aucun
+segment ne peut la dépasser. Une liste vide peut être approuvée.
+
+Chaque validation écrit une révision immuable, vérifie le brouillon courant,
+verrouille le run contre les éditeurs concurrents et remplace le document FTS
+par le contenu de la dernière révision approuvée. Avant une première révision,
+la sortie ASR peut rester indexée avec son état de revue ; après approbation,
+l'entrée FTS du run reflète la version humaine. Les lectures des JSON bruts,
+transcripts et révisions sont limitées à 64 Mio ; les documents renvoyés par
+l'éditeur sont également bornés et les champs de segment inconnus sont refusés.
+La préparation Digest conserve une limite plus stricte de 32 Mio pour le
+transcript source inclus dans son paquet de contexte.
+Le JSON brut et les anciennes révisions restent conservés. Ces chemins
+n'impliquent aucun service distant.
+
 ## Contrats applicatifs
 
 Les cas d'usage reçoivent des entrées typées et retournent des résultats
@@ -240,11 +285,23 @@ l'hôte.
 `nemo-app` compose les ports audio et ASR. `transcribe_audio` crée d'abord une dérivation WAV auditable (job/run de normalisation), puis un job/run ASR distinct. Il conserve le JSON brut et un transcript canonique versionné, les timestamps en millisecondes, la langue détectée, la version du moteur, l'identité et les empreintes du modèle et des sources. Les empreintes du modèle et du WAV sont revérifiées après l'exécution. Le transcript ne remplace ni ne modifie la ressource originale. Le texte des segments est indexé sous `transcript:<run-id>` dans FTS5 afin que `nemo find` puisse le retrouver ; le texte de très grande taille n'est pas copié intégralement dans l'index.
 
 Les options de transcription peuvent inclure un contexte initial et un lexique
-technique bornés ; les options effectives sont conservées avec l'artefact.
-FFmpeg et Whisper publient leur progression native, tandis que les étapes sans
-pourcentage mesurable émettent des événements d'activité. `nemo transcript
-edit` produit une révision approuvée, immuable et chaînée ; le transcript brut
-et les runs antérieurs sont préservés. Le build de whisper.cpp et le
+technique bornés ; un profil durable peut être associé à chaque cours et est
+résolu depuis le cours propriétaire de la ressource, indépendamment du contexte
+actif. La résolution suit la priorité global Nemo < cours < exécution. Un seul
+code de langue est transmis à `whisper-cli`.
+
+La normalisation FFmpeg propose les profils `minimal`, `speech` et
+`lecture_room`. Un préambule facultatif de bruit (5, 10, 15 ou 20 secondes) est
+mesuré au début du flux puis conservé dans le WAV ; aucun découpage temporel
+n'est appliqué. En terminal interactif, la CLI permet d'écouter l'original et
+la dérivation puis de refaire une passe depuis l'original avant l'inférence.
+
+Le parseur ASR met en quarantaine les segments individuellement incohérents et
+signale les répétitions suspectes sans les supprimer. Le JSON brut est conservé
+et les segments exploitables sont écrits dans le transcript. `nemo transcript
+edit` permet de corriger, supprimer, fusionner et diviser des blocs, puis crée
+une révision approuvée, immuable et chaînée. Les options effectives, profils et
+empreintes restent conservés avec les artefacts. Le build de whisper.cpp et le
 téléchargement des modèles restent des opérations explicites, hors de Cargo ;
 la version upstream est épinglée dans le script d'installation correspondant.
 

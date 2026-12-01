@@ -5,15 +5,21 @@ use nemo_core::{
     AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession, AudioEngine,
     AudioInputConfiguration, AudioInputDevice, AudioInspection, AudioNormalizationOptions,
     AudioNormalizationResult, AudioStreamInfo, AudioToolchainVersion, CoreError, CoreResult,
-    CurrentContext, SelectedReference, TranscriptionEngine, TranscriptionOptions,
-    TranscriptionOutput, TranscriptionSegment,
+    CurrentContext, SelectedReference, TranscriptionDiagnostic, TranscriptionEngine,
+    TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
 };
 use nemo_domain::{
     QuestionEvidence, QuestionOption, QuestionPayload, QuestionState, QuestionType,
     QuestionVersionState, TopicRelationKind,
 };
 use nemo_vault::Vault;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 #[derive(Debug)]
 struct FakeAudioEngine;
@@ -73,6 +79,46 @@ impl AudioEngine for FakeAudioEngine {
             codec_name: "pcm_s16le".to_owned(),
             sample_rate_hz: options.sample_rate_hz,
             channels: options.channels,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct FailingTranscriptionEngine {
+    invocation_count: Arc<AtomicUsize>,
+}
+
+impl TranscriptionEngine for FailingTranscriptionEngine {
+    fn version(&self) -> CoreResult<String> {
+        Ok("whisper-cli test 1.0".to_owned())
+    }
+
+    fn transcribe(
+        &self,
+        _input_audio: &Path,
+        _model_path: &Path,
+        output_json: &Path,
+        _options: TranscriptionOptions,
+    ) -> CoreResult<TranscriptionOutput> {
+        self.invocation_count.fetch_add(1, Ordering::SeqCst);
+        std::fs::write(
+            output_json,
+            concat!(
+                r#"{"result":{"language":"fr"},"transcription":["#,
+                r#"{"offsets":{"from":0,"to":1000},"text":"Début récupérable."},"#,
+                r#"{"offsets":{"from":1000,"to":1000},"text":"Passage à replacer."}]}"#,
+            )
+            .as_bytes(),
+        )
+        .map_err(|error| CoreError::External {
+            component: "fake-whisper",
+            operation: "write_output",
+            message: error.to_string(),
+        })?;
+        Err(CoreError::External {
+            component: "fake-whisper",
+            operation: "validate_output",
+            message: "échec simulé après conservation du JSON brut".to_owned(),
         })
     }
 }
@@ -296,16 +342,37 @@ impl TranscriptionEngine for FakeTranscriptionEngine {
         _options: TranscriptionOptions,
     ) -> CoreResult<TranscriptionOutput> {
         std::fs::write(
-                output_json,
-                br#"{"result":{"language":"fr"},"transcription":[{"timestamps":{"from":"00:00:00.250","to":"00:00:01.750"},"offsets":{"from":250,"to":1750},"text":" La transcription locale fonctionne."}]}"#,
+            output_json,
+            concat!(
+                r#"{"result":{"language":"fr"},"transcription":["#,
+                r#"{"timestamps":{"from":"00:00:00.250","to":"00:00:01.750"},"#,
+                r#""offsets":{"from":250,"to":1750},"text":" La transcription "#,
+                r#"locale fonctionne."},"#,
+                r#"{"timestamps":{"from":"00:00:01.750","to":"00:00:01.750"},"#,
+                r#""offsets":{"from":1750,"to":1750},"text":" passage à vérifier"}]}"#,
             )
-            .map_err(|error| CoreError::External {
-                component: "fake-whisper",
-                operation: "write_output",
-                message: error.to_string(),
-            })?;
+            .as_bytes(),
+        )
+        .map_err(|error| CoreError::External {
+            component: "fake-whisper",
+            operation: "write_output",
+            message: error.to_string(),
+        })?;
         Ok(TranscriptionOutput {
             detected_language: Some("fr".to_owned()),
+            diagnostics: vec![TranscriptionDiagnostic {
+                code: "invalid_segment_duration".to_owned(),
+                source_segment_index: 2,
+                source_segment_end_index: None,
+                start_ms: Some(1_750),
+                end_ms: Some(1_750),
+                text: Some("passage à vérifier".to_owned()),
+                message: concat!(
+                    "la durée du segment est nulle ; ",
+                    "texte conservé pour révision"
+                )
+                .to_owned(),
+            }],
             segments: vec![TranscriptionSegment {
                 start_ms: 250,
                 end_ms: 1_750,
@@ -805,6 +872,48 @@ fn topic_taxonomy_uses_course_context_and_preserves_aliases_relations_and_target
     assert_eq!(app.current_context()?, context_before);
     assert_eq!(app.list_topics(None)?.len(), 1);
     assert_eq!(app.list_topic_relations(&root.slug, None)?.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn resolve_course_for_context_prefers_explicit_then_current_then_unique_active_year()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.id.to_string())?;
+
+    let first = app.create_course("Bases de données distribuées", None)?;
+    let inferred = app
+        .resolve_course_for_context_use_case(&crate::ResolveCourseForContextInput {
+            course_reference: None,
+        })?
+        .data;
+    assert_eq!(inferred.id, first.id, "un cours unique de l'année active doit être inféré");
+
+    let second = app.create_course("Réseaux", None)?;
+    assert!(
+        app.resolve_course_for_context_use_case(&crate::ResolveCourseForContextInput {
+            course_reference: None
+        },)
+            .is_err(),
+        "plusieurs cours actifs sans cours courant doivent rester ambigus"
+    );
+
+    app.use_reference(&second.id.to_string())?;
+    let current = app
+        .resolve_course_for_context_use_case(&crate::ResolveCourseForContextInput {
+            course_reference: None,
+        })?
+        .data;
+    assert_eq!(current.id, second.id, "le cours du contexte courant est prioritaire");
+
+    let explicit = app
+        .resolve_course_for_context_use_case(&crate::ResolveCourseForContextInput {
+            course_reference: Some(first.id.short_ref()),
+        })?
+        .data;
+    assert_eq!(explicit.id, first.id, "une référence explicite prévaut sur le contexte courant");
     Ok(())
 }
 
@@ -1352,6 +1461,98 @@ fn audio_normalization_is_traced_and_keeps_the_original_immutable()
 }
 
 #[test]
+fn failed_whisper_json_is_recovered_without_running_the_engine_again()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let invocation_count = Arc::new(AtomicUsize::new(0));
+    let engine = FailingTranscriptionEngine { invocation_count: Arc::clone(&invocation_count) };
+    let app = NemoApp::from_vault_with_engines(vault, Arc::new(FakeAudioEngine), Arc::new(engine))?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Récupération ASR", None)?;
+    let source = dir.path().join("cours.m4a");
+    std::fs::write(&source, b"\0\0\0\x18ftypM4A immutable source")?;
+    let imported =
+        app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+    let model = dir.path().join("ggml-test.bin");
+    std::fs::write(&model, b"test model bytes")?;
+
+    assert!(
+        app.transcribe_audio(
+            &imported.material.id.short_ref(),
+            &model,
+            TranscriptionOptions::default(),
+        )
+        .is_err()
+    );
+    assert_eq!(invocation_count.load(Ordering::SeqCst), 1);
+
+    let failed_job = app
+        .list_processing_jobs(Some(nemo_domain::JobState::Failed), 20)?
+        .into_iter()
+        .find(|job| job.job_type == nemo_domain::ProcessingJobType::Transcription)
+        .ok_or_else(|| std::io::Error::other("job Whisper échoué introuvable"))?;
+    let failed_details = app.show_processing_job(&failed_job.id.short_ref())?;
+    assert_eq!(failed_details.job.state, nemo_domain::JobState::Failed);
+    let failed_run = failed_details
+        .runs
+        .iter()
+        .find(|run| run.engine == "whisper.cpp")
+        .ok_or_else(|| std::io::Error::other("run Whisper échoué introuvable"))?;
+    assert_eq!(failed_run.state, nemo_domain::ProcessingRunState::Failed);
+
+    let material_directory = Path::new(&imported.material.stored_path)
+        .parent()
+        .ok_or_else(|| std::io::Error::other("dossier du matériel introuvable"))?;
+    let raw_relative = material_directory
+        .join("derived/transcripts")
+        .join(format!("run-{}", failed_run.id.short_ref()))
+        .join("whisper-output.json");
+    let raw_absolute = app.vault().resolve_relative(&raw_relative)?;
+    let raw_before = std::fs::read(&raw_absolute)?;
+
+    let recovered = {
+        let mut progress = |_event| {};
+        app.recover_transcription_from_failed_job(&failed_job.id.short_ref(), &mut progress)?
+    };
+    assert_eq!(
+        invocation_count.load(Ordering::SeqCst),
+        1,
+        "la récupération ne doit pas rappeler Whisper"
+    );
+    assert_eq!(recovered.job.state, nemo_domain::JobState::Succeeded);
+    assert_eq!(recovered.run.state, nemo_domain::ProcessingRunState::Succeeded);
+    assert_eq!(recovered.run.engine, "nemo-asr-recovery");
+    assert_eq!(recovered.transcription.segments.len(), 1);
+    assert_eq!(recovered.transcription.segments[0].text, "Début récupérable.");
+    assert!(recovered.transcription.diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == "invalid_segment_duration"
+            && diagnostic.source_segment_index == 2
+            && diagnostic.text.as_deref() == Some("Passage à replacer.")
+    }));
+    assert_eq!(
+        std::fs::read(&raw_absolute)?,
+        raw_before,
+        "le JSON brut initial doit rester immuable"
+    );
+
+    let draft = app.load_transcription_edit_draft(
+        &recovered.job.id.short_ref(),
+        &recovered.run.id.short_ref(),
+    )?;
+    assert_eq!(draft.audio_duration_ms, Some(12_000));
+    assert_eq!(draft.segments.len(), 1);
+    assert_eq!(draft.diagnostics.len(), 1);
+    assert_eq!(draft.diagnostics[0].text.as_deref(), Some("Passage à replacer."));
+
+    let original_job_after = app.show_processing_job(&failed_job.id.short_ref())?;
+    assert_eq!(original_job_after.job.state, nemo_domain::JobState::Failed);
+    assert_eq!(original_job_after.runs[0].state, nemo_domain::ProcessingRunState::Failed);
+    Ok(())
+}
+
+#[test]
 fn transcription_is_traced_and_keeps_original_and_normalized_sources()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
@@ -1427,13 +1628,32 @@ fn transcription_is_traced_and_keeps_original_and_normalized_sources()
     let first_draft = app
         .load_transcription_edit_draft(&outcome.job.id.short_ref(), &outcome.run.id.short_ref())?;
     assert_eq!(first_draft.segments.len(), 1);
+    assert_eq!(first_draft.audio_duration_ms, Some(12_000));
+    assert_eq!(first_draft.diagnostics.len(), 1);
+    assert_eq!(first_draft.diagnostics[0].source_segment_index, 2);
+    assert_eq!(first_draft.diagnostics[0].text.as_deref(), Some("passage à vérifier"));
     let stale_draft = first_draft.clone();
     let mut first_edits = first_draft.segments.clone();
-    first_edits[0].text = "La transcription corrigée fonctionne.".to_owned();
+    first_edits[0].start_ms = 300;
+    first_edits[0].end_ms = 1_200;
+    first_edits[0].text = "La transcription corrigée".to_owned();
+    first_edits.push(TranscriptionSegmentEdit {
+        start_ms: 1_200,
+        end_ms: 2_000,
+        text: first_draft.diagnostics[0]
+            .text
+            .clone()
+            .ok_or("texte du segment mis en quarantaine absent")?,
+        speaker_label: Some("Professeur".to_owned()),
+        confidence: None,
+    });
     let first_revision = app.save_transcription_revision(&first_draft, first_edits)?;
     assert_eq!(first_revision.review_state, "approved");
     assert_eq!(first_revision.parent_revision_id, None);
-    assert_eq!(first_revision.segment_count, 1);
+    assert_eq!(
+        first_revision.segment_count, 2,
+        "le segment mis en quarantaine doit pouvoir être récupéré manuellement"
+    );
     let first_revision_path = app.vault().resolve_relative(&first_revision.revision_path)?;
     let first_revision_bytes = std::fs::read(&first_revision_path)?;
     let first_revision_json: serde_json::Value = serde_json::from_slice(&first_revision_bytes)?;
@@ -1441,8 +1661,13 @@ fn transcription_is_traced_and_keeps_original_and_normalized_sources()
     assert_eq!(first_revision_json["review_state"].as_str(), Some("approved"));
     assert_eq!(
         first_revision_json["segments"][0]["text"].as_str(),
-        Some("La transcription corrigée fonctionne.")
+        Some("La transcription corrigée")
     );
+    assert_eq!(first_revision_json["segments"][0]["start_ms"].as_u64(), Some(300));
+    assert_eq!(first_revision_json["segments"][0]["end_ms"].as_u64(), Some(1_200));
+    assert_eq!(first_revision_json["segments"][1]["text"].as_str(), Some("passage à vérifier"));
+    assert_eq!(first_revision_json["segments"][1]["start_ms"].as_u64(), Some(1_200));
+    assert_eq!(first_revision_json["segments"][1]["end_ms"].as_u64(), Some(2_000));
 
     let reloaded_draft = app
         .load_transcription_edit_draft(&outcome.job.id.short_ref(), &outcome.run.id.short_ref())?;
@@ -1450,17 +1675,44 @@ fn transcription_is_traced_and_keeps_original_and_normalized_sources()
         reloaded_draft.parent_revision_id.as_deref(),
         Some(first_revision.revision_id.as_str())
     );
-    assert_eq!(reloaded_draft.segments[0].text, "La transcription corrigée fonctionne.");
+    assert_eq!(reloaded_draft.segments.len(), 2);
+    assert_eq!(reloaded_draft.segments[0].text, "La transcription corrigée");
+    assert_eq!(reloaded_draft.segments[1].text, "passage à vérifier");
+    assert_eq!(
+        reloaded_draft.diagnostics.len(),
+        1,
+        "le diagnostic source doit rester consultable après récupération"
+    );
 
-    let mut second_edits = reloaded_draft.segments.clone();
-    second_edits[0].text = "Deuxième version corrigée.".to_owned();
+    // Une correction temporelle incohérente est rejetée sans créer de révision.
+    let mut invalid_edits = reloaded_draft.segments.clone();
+    invalid_edits[1].start_ms = 200;
+    invalid_edits[1].end_ms = 400;
+    assert!(app.save_transcription_revision(&reloaded_draft, invalid_edits).is_err());
+    assert_eq!(std::fs::read(&first_revision_path)?, first_revision_bytes);
+
+    // La seconde révision corrige le texte et supprime le bloc récupéré par omission.
+    let second_edits = vec![TranscriptionSegmentEdit {
+        start_ms: 320,
+        end_ms: 1_200,
+        text: "Deuxième version corrigée.".to_owned(),
+        speaker_label: None,
+        confidence: None,
+    }];
     let second_revision = app.save_transcription_revision(&reloaded_draft, second_edits)?;
     assert_eq!(
         second_revision.parent_revision_id.as_deref(),
         Some(first_revision.revision_id.as_str())
     );
     assert_eq!(second_revision.review_state, "approved");
+    assert_eq!(second_revision.segment_count, 1);
     assert_eq!(std::fs::read(&first_revision_path)?, first_revision_bytes);
+    let indexed_second_revision = app.find("deuxième version corrigée", 10)?;
+    assert!(
+        indexed_second_revision
+            .iter()
+            .any(|hit| { hit.target_type == "transcript" && hit.id == outcome.run.id.to_string() })
+    );
 
     let stale_result = app.save_transcription_revision(&stale_draft, stale_draft.segments.clone());
     assert!(stale_result.is_err(), "un brouillon basé sur une ancienne révision doit être refusé");
@@ -1470,20 +1722,30 @@ fn transcription_is_traced_and_keeps_original_and_normalized_sources()
         latest_draft.parent_revision_id.as_deref(),
         Some(second_revision.revision_id.as_str())
     );
+    assert_eq!(latest_draft.segments.len(), 1);
     assert_eq!(latest_draft.segments[0].text, "Deuxième version corrigée.");
+    assert_eq!(latest_draft.segments[0].start_ms, 320);
+    assert_eq!(latest_draft.diagnostics.len(), 1);
+
+    // Une liste vide est une décision utilisateur valide : tous les blocs sont retirés.
+    let empty_revision = app.save_transcription_revision(&latest_draft, Vec::new())?;
+    assert_eq!(empty_revision.segment_count, 0);
+    let empty_draft = app
+        .load_transcription_edit_draft(&outcome.job.id.short_ref(), &outcome.run.id.short_ref())?;
+    assert!(empty_draft.segments.is_empty());
+    assert_eq!(empty_draft.diagnostics.len(), 1);
+    let removed_search_hits = app.find("deuxième version corrigée", 10)?;
+    assert!(
+        !removed_search_hits
+            .iter()
+            .any(|hit| { hit.target_type == "transcript" && hit.id == outcome.run.id.to_string() })
+    );
 
     let raw_transcript_after = std::fs::read(&transcript_absolute)?;
     assert_eq!(
         raw_transcript_after, raw_transcript_before,
         "le transcript brut doit rester immuable"
     );
-    let corrected_search_hits = app.find("deuxième version corrigée", 10)?;
-    assert!(
-        corrected_search_hits
-            .iter()
-            .any(|hit| { hit.target_type == "transcript" && hit.id == outcome.run.id.to_string() })
-    );
-
     assert_eq!(std::fs::read(&source)?, original);
     assert_eq!(app.list_processing_jobs(None, 10)?.len(), 2);
     Ok(())

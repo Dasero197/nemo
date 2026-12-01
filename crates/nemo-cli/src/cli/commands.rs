@@ -120,7 +120,7 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: Option<IterCommand>,
     },
-    /// Consulte et corrige les transcriptions approuvées.
+    /// Consulte, récupère et corrige les transcriptions.
     Transcript {
         #[command(subcommand)]
         command: TranscriptCommand,

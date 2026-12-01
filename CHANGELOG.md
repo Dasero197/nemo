@@ -1,5 +1,77 @@
 # Changelog
 
+## [0.3.0] — 2026-12-01
+### Ajouté
+
+- Ajoute un profil de transcription persistant par cours : langue prioritaire,
+  prompt initial et lexique technique. La ressource résout le profil de son
+  cours propriétaire même lorsque ce cours n'est pas le contexte actif ; les
+  commandes de profil peuvent aussi utiliser le cours du contexte courant
+  lorsqu'aucune référence explicite n'est fournie.
+- Résout les paramètres ASR selon l'héritage global Nemo → cours → exécution.
+  Une seule langue prioritaire est transmise à `whisper.cpp` ; les prompts et
+  lexiques peuvent être complétés ou remplacés explicitement par exécution.
+- Permet de déclarer un préambule facultatif de bruit ambiant à l'import audio
+  et à l'enregistrement. Le préambule reste dans le fichier ; FFmpeg l'utilise
+  pour apprendre le profil de bruit sans retirer ni décaler la timeline.
+- Ajoute les profils audio `minimal`, `speech` et `lecture-room`, la
+  prévisualisation de l'original et de la dérivation normalisée, ainsi que la
+  possibilité de refaire une passe depuis l'original avant de lancer Whisper.
+- Ajoute la récupération d'un résultat Whisper existant avec
+  `nemo transcript recover JOB_REF`, sans relancer l'inférence lorsque le JSON
+  brut et le manifeste du run sont encore disponibles et vérifiables.
+- Ajoute les diagnostics de qualité ASR pour isoler les segments invalides et
+  signaler les répétitions suspectes sans supprimer automatiquement du texte.
+
+### Modifié
+
+- Étend l'éditeur de transcription : correction des textes et horodatages,
+  ajout, suppression, fusion, division et réordonnancement des segments, sous
+  réserve des invariants de validation.
+- Distingue les résultats récupérés, les brouillons à réviser et les révisions
+  approuvées. Les révisions sont immuables ; le JSON Whisper brut et les
+  versions précédentes restent conservés.
+- Renforce la validation canonique des segments et la cohérence de l'index de
+  recherche après approbation ou suppression de segments.
+
+### Compatibilité et migration
+
+- Introduit la migration SQLite `0011_course_transcription_profile`, qui ajoute
+  le profil de transcription aux cours existants avec un profil vide. Les cours
+  existants héritent ainsi des paramètres globaux sans configuration manuelle.
+- La migration est appliquée automatiquement à l'ouverture du vault. Une
+  sauvegarde du vault est recommandée avant la mise à niveau.
+- Les alias historiques `passthrough` et `broadcast` restent acceptés pour les
+  profils audio renommés `minimal` et `lecture-room`.
+
+### Corrigé
+
+- Aligne le contrat de révision des transcriptions sur l'éditeur : les textes,
+  horodatages, libellés d'intervenant et confiances peuvent être corrigés ; les
+  segments peuvent être ajoutés, supprimés, fusionnés, divisés et réordonnés.
+- Remplace les tests historiques qui interdisaient la suppression et la
+  correction des horodatages par des tests couvrant les opérations permises et
+  les invariants de validation.
+- Centralise les contrôles des segments dans `TranscriptionOutput::validate`
+  et applique les mêmes règles aux sorties ASR et aux révisions relues.
+- Isole les segments malformés dans les diagnostics sans perdre les segments
+  voisins ; diagnostique les textes absents, les langues invalides et les
+  caractères de contrôle ; borne les sorties adoptées à 250 000 segments.
+- Vérifie que les segments édités restent dans la durée de l'audio connue,
+  sérialise les écritures de révision concurrentes et refuse les brouillons
+  devenus obsolètes.
+- Borne les lectures des artefacts source, des révisions et du document renvoyé
+  par l'éditeur à 64 Mio ; vérifie l'intégrité des octets avant adoption.
+- Maintient l'index FTS synchronisé avec la dernière révision approuvée, y
+  compris après suppression de tous les segments ; conserve le JSON brut et
+  les révisions précédentes.
+
+### Documentation
+
+- Ajoute et harmonise les guides de pipeline audio, de profils de cours, de
+  récupération et de révision des transcriptions, ainsi que la référence CLI,
+  l'architecture, les scénarios E2E et la spécification.
+
 ## [0.2.2] — 2026-11-29
 
 Version corrective assurant l'isolation des répertoires de configuration et de

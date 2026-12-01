@@ -52,10 +52,19 @@ pub(crate) struct TranscriptShowArgs {
     pub(crate) open: bool,
 }
 
+#[derive(Debug, Args)]
+pub(crate) struct TranscriptRecoverArgs {
+    /// Référence courte ou complète du job de transcription échoué/interrompu.
+    pub(crate) job_reference: String,
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum TranscriptCommand {
+    /// Récupère le JSON Whisper brut d'un job échoué sans relancer l'inférence.
+    Recover(TranscriptRecoverArgs),
     /// Affiche ou exporte la dernière version approuvée (ou le brut si aucune révision n'existe).
     Show(TranscriptShowArgs),
-    /// Ouvre les textes des segments dans un éditeur et crée une révision approuvée.
+    /// Corrige le texte, les horodatages et les métadonnées ; permet ajout, suppression,
+    /// fusion, division et réordonnancement avant d'approuver une nouvelle révision.
     Edit(TranscriptEditArgs),
 }

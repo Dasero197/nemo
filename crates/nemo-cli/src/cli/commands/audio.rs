@@ -2,19 +2,31 @@ use clap::{Args, Subcommand, ValueEnum};
 use nemo_core::AudioEnhancementPreset;
 use std::path::PathBuf;
 
+fn parse_audio_noise_sample_seconds(value: &str) -> Result<u64, String> {
+    let seconds = value
+        .parse::<u64>()
+        .map_err(|_| "la durée du préambule doit être un nombre entier de secondes".to_owned())?;
+    if !matches!(seconds, 5 | 10 | 15 | 20) {
+        return Err("la durée du préambule doit être 5, 10, 15 ou 20 secondes".to_owned());
+    }
+    Ok(seconds)
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(crate) enum AudioEnhancementArg {
-    Passthrough,
+    #[value(name = "minimal", alias = "passthrough")]
+    Minimal,
     Speech,
-    Broadcast,
+    #[value(name = "lecture-room", alias = "lecture_room", alias = "broadcast")]
+    LectureRoom,
 }
 
 impl From<AudioEnhancementArg> for AudioEnhancementPreset {
     fn from(value: AudioEnhancementArg) -> Self {
         match value {
-            AudioEnhancementArg::Passthrough => Self::Passthrough,
+            AudioEnhancementArg::Minimal => Self::Minimal,
             AudioEnhancementArg::Speech => Self::Speech,
-            AudioEnhancementArg::Broadcast => Self::Broadcast,
+            AudioEnhancementArg::LectureRoom => Self::LectureRoom,
         }
     }
 }
@@ -60,6 +72,9 @@ pub(crate) enum AudioCommand {
         /// Ouvre la dérivation produite avec l'application système.
         #[arg(long)]
         open: bool,
+        /// Remplace la durée de préambule de bruit associée à la ressource (5, 10, 15 ou 20 secondes).
+        #[arg(long, value_name = "SECONDS", value_parser = parse_audio_noise_sample_seconds)]
+        noise_sample_seconds: Option<u64>,
     },
 }
 
@@ -70,16 +85,28 @@ pub(crate) struct TranscribeArgs {
     /// Fichier modèle GGML ; à défaut, default `transcription.model` ou NEMO_WHISPER_MODEL.
     #[arg(long)]
     pub(crate) model: Option<PathBuf>,
-    /// Langue parlée : auto, fr, en, pt, etc. ; sinon default puis auto.
-    #[arg(long)]
-    pub(crate) language: Option<String>,
     /// Nombre de threads CPU (1 à 64) ; sinon default puis 4.
     #[arg(long)]
     pub(crate) threads: Option<usize>,
-    /// Contexte initial facultatif transmis à Whisper (400 caractères max après composition).
+    /// Langue prioritaire de cette exécution ; remplace celle du cours.
+    #[arg(long)]
+    pub(crate) language: Option<String>,
+    /// Contexte additionnel transmis à Whisper (400 caractères max après composition).
     #[arg(long)]
     pub(crate) prompt: Option<String>,
     /// Fichier UTF-8 contenant un terme du lexique par ligne.
     #[arg(long)]
     pub(crate) lexicon: Option<PathBuf>,
+    /// Profil audio préparé avant l'ASR ; par défaut speech.
+    #[arg(long, value_enum, default_value = nemo_config::defaults().audio.normalization.enhancement.as_str())]
+    pub(crate) enhance: AudioEnhancementArg,
+    /// Remplace le préambule de bruit associé à la ressource (5, 10, 15 ou 20 secondes).
+    #[arg(long, value_name = "SECONDS", value_parser = parse_audio_noise_sample_seconds)]
+    pub(crate) noise_sample_seconds: Option<u64>,
+    /// Remplace le prompt permanent du cours au lieu de le compléter.
+    #[arg(long)]
+    pub(crate) replace_prompt: bool,
+    /// Remplace le lexique permanent du cours au lieu de le compléter.
+    #[arg(long)]
+    pub(crate) replace_lexicon: bool,
 }

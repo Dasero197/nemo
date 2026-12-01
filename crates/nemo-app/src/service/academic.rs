@@ -67,6 +67,16 @@ impl NemoApp {
         self.show_course(&input.course_reference).map(ApplicationResult::ok)
     }
 
+    /// Cas d'usage typé de résolution d'un cours explicite ou du contexte courant.
+    #[tracing::instrument(skip_all, fields(operation = "academic.resolve_course_for_context"))]
+    pub fn resolve_course_for_context_use_case(
+        &self,
+        input: &crate::ResolveCourseForContextInput,
+    ) -> Result<ApplicationResult<Course>, AppError> {
+        self.resolve_course_for_context(input.course_reference.as_deref())
+            .map(ApplicationResult::ok)
+    }
+
     /// Cas d'usage typé de consultation détaillée d'un cours.
     #[tracing::instrument(skip_all, fields(operation = "academic.show_course_details"))]
     pub fn show_course_details_use_case(
@@ -83,6 +93,19 @@ impl NemoApp {
         input: &crate::RenameCourseInput,
     ) -> Result<ApplicationResult<Course>, AppError> {
         self.rename_course(&input.course_reference, &input.name).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de configuration du profil de transcription d'un cours.
+    #[tracing::instrument(
+        skip_all,
+        fields(operation = "academic.set_course_transcription_profile")
+    )]
+    pub fn set_course_transcription_profile_use_case(
+        &self,
+        input: &crate::SetCourseTranscriptionProfileInput,
+    ) -> Result<ApplicationResult<Course>, AppError> {
+        self.set_course_transcription_profile(&input.course_reference, input.profile.clone())
+            .map(ApplicationResult::ok)
     }
 
     /// Cas d'usage typé d'archivage d'un cours.
@@ -214,6 +237,18 @@ impl NemoApp {
     pub fn rename_course(&self, reference: &str, name: &str) -> Result<Course, AppError> {
         let mut course = self.resolve_course(reference)?;
         course.rename(name, slugify(name))?;
+        self.repository.update_course(&course)?;
+        Ok(course)
+    }
+
+    /// Remplace le profil ASR persistant du cours ciblé.
+    pub fn set_course_transcription_profile(
+        &self,
+        reference: &str,
+        profile: nemo_domain::CourseTranscriptionProfile,
+    ) -> Result<Course, AppError> {
+        let mut course = self.resolve_course(reference)?;
+        course.set_transcription_profile(profile)?;
         self.repository.update_course(&course)?;
         Ok(course)
     }

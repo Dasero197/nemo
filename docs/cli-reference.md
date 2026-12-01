@@ -31,8 +31,12 @@
 - `nemo year rename <référence> <nouveau-label>` renomme une année sans changer ses dépendances.
 - `nemo year archive <référence>` désactive une année sans supprimer ses cours, séances ou documents.
 - `nemo course show <référence>` inclut `active_session_count` dans sa vue JSON.
+- `nemo course transcription-profile-set [<référence>] [--language <code>] [--prompt <texte>] [--lexicon <fichier>]` modifie uniquement les champs fournis du profil ASR ; `--clear-language`, `--clear-prompt` et `--clear-lexicon` effacent un champ sans toucher aux autres. Sans référence, Nemo utilise le cours courant ou, à défaut, le cours unique actif de l'année courante/active ; une sélection ambiguë est refusée. `nemo course transcription-profile-reset [<référence>]` applique la même résolution puis rétablit entièrement l'héritage global Nemo.
 - `nemo audio list [--session <référence>] [--course <référence>] [--year <référence>]` liste les ressources audio persistées.
 - `nemo audio show <audio-id> [--session <référence>] [--course <référence>] [--year <référence>]` affiche leurs métadonnées techniques et leur état inspectable.
+- `nemo ingest add <fichier> [--noise-sample-seconds 5|10|15|20]` et `nemo ingest record [--noise-sample-seconds 5|10|15|20]` associent facultativement un préambule de bruit conservé dans le fichier ; en interactif, Nemo demande si le préambule est présent.
+- `nemo audio normalize <ressource> --enhance minimal|speech|lecture-room [--noise-sample-seconds <secondes>] [--open]` produit une dérivation indépendante de l'original. Les alias `passthrough` et `broadcast` restent acceptés.
+- `nemo audio play <ressource> [--normalized]` ouvre l'original ou la dernière dérivation normalisée.
 
 ## Opérations IA communes
 
@@ -41,6 +45,13 @@
 - `nemo ai retry <operation-id>` rejoue les étapes locales sans nouvel appel fournisseur.
 - `nemo ai repair <operation-id> --file <correction.json>` applique une correction, puis revalide localement.
 - `nemo digest inspect|retry|repair` fournit les variantes compatibles avec le parcours Digest.
+
+## Transcriptions
+
+- `nemo transcribe <ressource> [--language <code>] [--prompt <texte>] [--lexicon <fichier>] [--replace-prompt] [--replace-lexicon] [--enhance minimal|speech|lecture-room]` utilise le profil du cours propriétaire puis les options explicites de l'exécution. En mode interactif, l'audio est préparé et présenté à l'écoute avant le lancement de Whisper.
+- `nemo transcript recover <job>` crée une récupération locale depuis le JSON brut d'un job Whisper échoué/interrompu, sans relancer l'inférence. Le job historique et le JSON brut restent intacts.
+- `nemo transcript show <ressource>` affiche la transcription la plus récente.
+- `nemo transcript edit <ressource>` ouvre un brouillon dans l'éditeur configuré ; texte, horodatages, intervenants et confiance sont modifiables, avec ajout, suppression, fusion, division et réordonnancement avant validation d'une nouvelle révision approuvée.
 
 ## Comparaison des ressources
 
@@ -128,7 +139,7 @@ Commands:
   quiz        Démarre, reprend, consulte et exporte les quiz
   stats       Affiche les statistiques locales
   iter        Revue humaine itérative
-  transcript  Consulte et corrige les transcriptions approuvées
+  transcript  Consulte, récupère et corrige les transcriptions
   build       Compile un document PDF ou consulte le catalogue de construction
   pdf         Gère les thèmes PDF Typst
   jobs        Consulte et pilote les traitements enregistrés
@@ -1046,7 +1057,9 @@ Arguments:
   <REFERENCE>  
 
 Options:
-      --enhance <ENHANCE>  Chaîne déterministe appliquée avant la conversion mono 16 kHz [default: speech] [possible values: passthrough, speech, broadcast]
+      --enhance <ENHANCE>  Profil audio [default: speech] [possible values: minimal, speech, lecture-room]
+      --noise-sample-seconds <SECONDS>  Préambule de bruit conservé dans le fichier (5, 10, 15 ou 20 secondes)
+      --open               Ouvre la dérivation produite avec l'application système
       --vault <VAULT>      Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json               Produit une sortie JSON destinée aux scripts
       --open               Ouvre la dérivation produite avec l'application système
@@ -1071,13 +1084,17 @@ Options:
       --model <MODEL>        Fichier modèle GGML ; à défaut, default `transcription.model` ou NEMO_WHISPER_MODEL
       --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json                 Produit une sortie JSON destinée aux scripts
-      --language <LANGUAGE>  Langue parlée : auto, fr, en, pt, etc. ; sinon default puis auto
+      --language <LANGUAGE>  Langue prioritaire unique de cette exécution ; sinon profil du cours puis défaut global
       --quiet           Masque les progressions et notifications non essentielles via le renderer
       --info            Enregistre les événements INFO dans les journaux
       --threads <THREADS>    Nombre de threads CPU (1 à 64) ; sinon default puis 4
       --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --prompt <PROMPT>      Contexte initial facultatif transmis à Whisper (400 caractères max après composition)
+      --prompt <PROMPT>      Contexte initial complémentaire au profil du cours
       --lexicon <LEXICON>    Fichier UTF-8 contenant un terme du lexique par ligne
+      --replace-prompt       Remplace le prompt du cours au lieu de le compléter
+      --replace-lexicon      Remplace le lexique du cours au lieu de le compléter
+      --enhance <ENHANCE>    Profil audio : minimal, speech ou lecture-room
+      --noise-sample-seconds <SECONDS>  Préambule de bruit (5, 10, 15 ou 20 secondes)
       --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help                 Print help
 ```
@@ -2454,17 +2471,38 @@ Options:
 ## `nemo transcript`
 
 ```text
-Consulte et corrige les transcriptions approuvées
+Consulte, récupère et corrige les transcriptions
 
 Usage: nemo transcript [OPTIONS] <COMMAND>
 
 Commands:
-  show  Affiche ou exporte la dernière version approuvée (ou le brut si aucune révision n'existe)
-  edit  Ouvre les textes des segments dans un éditeur et crée une révision approuvée
-  help  Print this message or the help of the given subcommand(s)
+  recover  Récupère le JSON Whisper brut d'un job échoué sans relancer l'inférence
+  show     Affiche ou exporte la dernière version approuvée (ou le brut si aucune révision n'existe)
+  edit     Corrige le texte, les timestamps, les intervenants et la confiance ; permet ajout, suppression, fusion, division et réordonnancement avant une révision approuvée
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
       --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
+      --json            Produit une sortie JSON destinée aux scripts
+      --quiet           Masque les progressions et notifications non essentielles via le renderer
+      --info            Enregistre les événements INFO dans les journaux
+      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
+      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
+  -h, --help            Print help
+```
+
+## `nemo transcript recover`
+
+```text
+Récupère le JSON Whisper brut d'un job échoué sans relancer l'inférence
+
+Usage: nemo transcript recover [OPTIONS] <JOB_REFERENCE>
+
+Arguments:
+  <JOB_REFERENCE>  Référence courte ou complète du job de transcription échoué/interrompu
+
+Options:
+      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur)
       --json            Produit une sortie JSON destinée aux scripts
       --quiet           Masque les progressions et notifications non essentielles via le renderer
       --info            Enregistre les événements INFO dans les journaux
@@ -2529,7 +2567,7 @@ Options:
 ## `nemo transcript edit`
 
 ```text
-Ouvre les textes des segments dans un éditeur et crée une révision approuvée
+Corrige le texte, les horodatages, les intervenants et la confiance ; permet ajout, suppression, fusion, division et réordonnancement avant une révision approuvée
 
 Usage: nemo transcript edit [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
 
@@ -2547,6 +2585,15 @@ Options:
       --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
   -h, --help             Print help
 ```
+
+Le document JSON accepte l'édition des textes, timestamps, libellés d'intervenant
+et confiances. Les blocs peuvent être ajoutés, supprimés, fusionnés, divisés et
+réordonnés. Un texte vide ou l'omission d'un bloc signifie sa suppression. Les
+intervalles doivent être positifs, les débuts chronologiques et les fins rester
+dans la durée audio connue ; les chevauchements sont permis. La sauvegarde crée
+une nouvelle révision immuable. Le document retourné par l'éditeur est limité à
+64 Mio et les champs de segment inconnus sont refusés. Voir
+[Révisions de transcription](./transcription-revisions.md) pour le contrat complet.
 
 ## `nemo build`
 

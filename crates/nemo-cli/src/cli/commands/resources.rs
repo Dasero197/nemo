@@ -22,6 +22,9 @@ pub(crate) struct IngestAddArgs {
     /// Séance cible ; permet de déduire le cours propriétaire.
     #[arg(long, value_name = "SESSION")]
     pub(crate) session: Option<String>,
+    /// Le début du fichier contient 5, 10, 15 ou 20 secondes de bruit ambiant sans parole.
+    #[arg(long, value_name = "SECONDS", value_parser = parse_noise_sample_seconds)]
+    pub(crate) noise_sample_seconds: Option<u64>,
 }
 
 #[derive(Debug, Args)]
@@ -44,6 +47,20 @@ pub(crate) struct IngestRecordArgs {
         value_parser = parse_capture_duration_seconds
     )]
     pub(crate) duration_seconds: Option<u64>,
+    /// Enregistre ce préambule de bruit avant le début du cours (5, 10, 15 ou 20 secondes).
+    /// L'audio est conservé en entier et le préambule sert uniquement à l'apprentissage du bruit.
+    #[arg(long, value_name = "SECONDS", value_parser = parse_noise_sample_seconds)]
+    pub(crate) noise_sample_seconds: Option<u64>,
+}
+
+fn parse_noise_sample_seconds(value: &str) -> std::result::Result<u64, String> {
+    let seconds = value.parse::<u64>().map_err(|_| {
+        "la durée de l'échantillon doit être un nombre entier de secondes".to_owned()
+    })?;
+    if !matches!(seconds, 5 | 10 | 15 | 20) {
+        return Err("la durée de l'échantillon doit être 5, 10, 15 ou 20 secondes".to_owned());
+    }
+    Ok(seconds)
 }
 
 fn parse_capture_duration_seconds(value: &str) -> std::result::Result<u64, String> {

@@ -133,14 +133,13 @@ impl NemoApp {
             return Ok(self.vault.resolve_relative(&material.stored_path)?);
         }
 
-        let jobs = self.repository.list_processing_jobs(None, 100)?;
+        let jobs = self.repository.list_processing_jobs_for_target(
+            ProcessingTarget::Material(material.id),
+            ProcessingJobType::Transcription,
+            100,
+        )?;
         let mut candidates: Vec<ProcessingRun> = Vec::new();
         for job in jobs {
-            if job.target != ProcessingTarget::Material(material.id)
-                || job.job_type != ProcessingJobType::Transcription
-            {
-                continue;
-            }
             for run in self.repository.list_processing_runs(job.id)? {
                 if run.state == ProcessingRunState::Succeeded
                     && run.engine.eq_ignore_ascii_case("ffmpeg")
@@ -231,7 +230,16 @@ impl NemoApp {
         }
 
         let versions: AudioToolchainVersion = self.audio_engine.versions_with_progress(progress)?;
-        let options = options.validate()?;
+        let options = if options.noise_sample_duration_ms.is_none() {
+            let inherited_sample = material
+                .metadata
+                .get("noise_sample_duration_ms")
+                .and_then(serde_json::Value::as_u64);
+            AudioNormalizationOptions { noise_sample_duration_ms: inherited_sample, ..options }
+        } else {
+            options
+        }
+        .validate()?;
         let material_directory = Path::new(&material.stored_path)
             .parent()
             .ok_or_else(|| CoreError::Conflict("chemin de ressource audio invalide".to_owned()))?;
@@ -250,6 +258,7 @@ impl NemoApp {
             "sample_rate_hz": options.sample_rate_hz,
             "channels": options.channels,
             "enhancement": options.enhancement,
+            "noise_sample_duration_ms": options.noise_sample_duration_ms,
             "source_sha256": material.sha256.clone(),
             "ffprobe_version": versions.ffprobe.clone(),
         });
@@ -408,6 +417,150 @@ impl NemoApp {
         })
     }
 
+    /// Recharge et vérifie intégralement un run FFmpeg appartenant à la ressource.
+    /// Les chemins, manifestes et empreintes sont revalidés avant toute réutilisation.
+    fn load_audio_normalization_outcome(
+        &self,
+        material: &Material,
+        run_reference: &str,
+    ) -> Result<AudioNormalizationOutcome, AppError> {
+        let requested = run_reference.trim();
+        if requested.is_empty() {
+            return Err(CoreError::Conflict("référence de normalisation vide".to_owned()).into());
+        }
+        let jobs = self.repository.list_processing_jobs_for_target(
+            ProcessingTarget::Material(material.id),
+            ProcessingJobType::Transcription,
+            100,
+        )?;
+        let mut matches = Vec::new();
+        for job in jobs {
+            for run in self.repository.list_processing_runs(job.id)? {
+                let run_matches = run.id.short_ref().eq_ignore_ascii_case(requested)
+                    || run.id.to_string().eq_ignore_ascii_case(requested);
+                if run_matches {
+                    matches.push((job.clone(), run));
+                }
+            }
+        }
+        if matches.len() != 1 {
+            return Err(CoreError::NotFound {
+                entity: "run de normalisation audio réussi",
+                reference: requested.to_owned(),
+            }
+            .into());
+        }
+        let Some((job, run)) = matches.pop() else {
+            return Err(CoreError::NotFound {
+                entity: "run de normalisation audio réussi",
+                reference: requested.to_owned(),
+            }
+            .into());
+        };
+        if run.state != ProcessingRunState::Succeeded || !run.engine.eq_ignore_ascii_case("ffmpeg")
+        {
+            return Err(CoreError::Conflict(
+                "le run demandé n'est pas une normalisation FFmpeg terminée avec succès".to_owned(),
+            )
+            .into());
+        }
+        let output_path = run.output_path.as_deref().ok_or_else(|| {
+            CoreError::Conflict("run de normalisation sans fichier de sortie".to_owned())
+        })?;
+        let output_absolute = self.vault.resolve_relative(Path::new(output_path))?;
+        let fingerprint = Vault::fingerprint_file(&output_absolute)?;
+        let manifest_relative = Path::new(output_path)
+            .parent()
+            .ok_or_else(|| CoreError::Conflict("chemin de normalisation invalide".to_owned()))?
+            .join("normalization.json");
+        let manifest_absolute = self.vault.resolve_relative(&manifest_relative)?;
+        let manifest_bytes = fs::read(&manifest_absolute).map_err(|error| {
+            CoreError::Persistence(format!(
+                "lecture du manifeste de normalisation impossible : {error}"
+            ))
+        })?;
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&manifest_bytes).map_err(|error| {
+                CoreError::Persistence(format!("manifeste de normalisation invalide : {error}"))
+            })?;
+        if manifest.get("artifact_kind").and_then(serde_json::Value::as_str)
+            != Some("normalized_audio")
+            || manifest.get("material_id").and_then(serde_json::Value::as_str)
+                != Some(material.id.to_string().as_str())
+            || manifest.get("run_id").and_then(serde_json::Value::as_str)
+                != Some(run.id.to_string().as_str())
+            || manifest.get("source_sha256").and_then(serde_json::Value::as_str)
+                != Some(material.sha256.as_str())
+        {
+            return Err(CoreError::Conflict(
+                "le manifeste de normalisation ne correspond pas à l'original, au matériel ou au run demandé".to_owned(),
+            ).into());
+        }
+        let output = manifest.get("output").ok_or_else(|| {
+            CoreError::Persistence(
+                "section output absente du manifeste de normalisation".to_owned(),
+            )
+        })?;
+        let manifest_output_path = output.get("path").and_then(serde_json::Value::as_str);
+        let expected_sha = output.get("sha256").and_then(serde_json::Value::as_str);
+        let expected_size = output.get("size_bytes").and_then(serde_json::Value::as_u64);
+        if manifest_output_path != Some(output_path)
+            || expected_sha != Some(fingerprint.sha256.as_str())
+            || expected_size != Some(fingerprint.size_bytes)
+        {
+            return Err(CoreError::Conflict(
+                "le WAV normalisé ne correspond plus aux empreintes du manifeste".to_owned(),
+            )
+            .into());
+        }
+        let audio = AudioNormalizationResult {
+            format_name: output
+                .get("format_name")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    CoreError::Persistence("format audio absent du manifeste".to_owned())
+                })?
+                .to_owned(),
+            duration_ms: output.get("duration_ms").and_then(serde_json::Value::as_u64).ok_or_else(
+                || CoreError::Persistence("durée audio absente du manifeste".to_owned()),
+            )?,
+            size_bytes: fingerprint.size_bytes,
+            codec_name: output
+                .get("codec_name")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    CoreError::Persistence("codec audio absent du manifeste".to_owned())
+                })?
+                .to_owned(),
+            sample_rate_hz: u32::try_from(
+                output.get("sample_rate_hz").and_then(serde_json::Value::as_u64).ok_or_else(
+                    || CoreError::Persistence("fréquence audio absente du manifeste".to_owned()),
+                )?,
+            )
+            .map_err(|error| {
+                CoreError::Persistence(format!("fréquence audio invalide : {error}"))
+            })?,
+            channels: u16::try_from(
+                output.get("channels").and_then(serde_json::Value::as_u64).ok_or_else(|| {
+                    CoreError::Persistence("nombre de canaux absent du manifeste".to_owned())
+                })?,
+            )
+            .map_err(|error| {
+                CoreError::Persistence(format!("nombre de canaux invalide : {error}"))
+            })?,
+        };
+        let output_path = output_path.to_owned();
+        Ok(AudioNormalizationOutcome {
+            material_id: material.id,
+            job,
+            run,
+            output_path,
+            output_sha256: fingerprint.sha256,
+            output_size_bytes: fingerprint.size_bytes,
+            audio,
+        })
+    }
+
     /// Cas d'usage typé de transcription ASR avec progression.
     #[tracing::instrument(skip_all, fields(operation = "audio.transcribe"))]
     pub fn transcribe_audio_use_case(
@@ -415,10 +568,11 @@ impl NemoApp {
         input: &crate::TranscribeAudioInput,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ApplicationResult<TranscriptionOutcome>, AppError> {
-        self.transcribe_audio_with_progress(
+        self.transcribe_audio_with_normalization_reference(
             &input.material_reference,
             &input.model_path,
             input.options.clone(),
+            input.normalization_run_reference.as_deref(),
             progress,
         )
         .map(ApplicationResult::ok)
@@ -446,9 +600,48 @@ impl NemoApp {
         options: TranscriptionOptions,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<TranscriptionOutcome, AppError> {
+        self.transcribe_audio_with_normalization_reference(
+            reference, model_path, options, None, progress,
+        )
+    }
+
+    /// Transcrit en réutilisant un run FFmpeg déjà validé, sans refaire la normalisation.
+    pub fn transcribe_audio_with_prepared_normalization(
+        &self,
+        reference: &str,
+        model_path: &Path,
+        options: TranscriptionOptions,
+        normalization_run_reference: &str,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<TranscriptionOutcome, AppError> {
+        self.transcribe_audio_with_normalization_reference(
+            reference,
+            model_path,
+            options,
+            Some(normalization_run_reference),
+            progress,
+        )
+    }
+
+    fn transcribe_audio_with_normalization_reference(
+        &self,
+        reference: &str,
+        model_path: &Path,
+        options: TranscriptionOptions,
+        normalization_run_reference: Option<&str>,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<TranscriptionOutcome, AppError> {
         progress(ExecutionProgress::activity("Préparation de la transcription"));
         let options = options.validate()?;
+        let requested_language_override = options.language_override.clone();
         let material = self.resolve_audio_material(reference)?;
+        // Résoudre depuis le cours propriétaire du matériel, jamais depuis le contexte actif.
+        let course =
+            self.repository.get_course(material.course_id)?.ok_or_else(|| CoreError::NotFound {
+                entity: "cours propriétaire de la ressource audio",
+                reference: material.course_id.to_string(),
+            })?;
+        let options = options.resolve_for_course(&course.transcription_profile)?;
         let model_metadata =
             std::fs::symlink_metadata(model_path).map_err(|error| CoreError::External {
                 component: "whisper.cpp",
@@ -477,7 +670,13 @@ impl NemoApp {
 
         // Cette opération crée et vérifie le WAV d'interopérabilité en conservant
         // l'original. Son job/run reste séparé du run ASR ci-dessous.
-        let normalized = self.normalize_audio_with_progress(reference, progress)?;
+        let normalized = match normalization_run_reference {
+            Some(run_reference) => {
+                progress(ExecutionProgress::activity("Réutilisation de la normalisation validée"));
+                self.load_audio_normalization_outcome(&material, run_reference)?
+            }
+            None => self.normalize_audio_with_progress(reference, progress)?,
+        };
         let normalized_audio_absolute = self.vault.resolve_relative(&normalized.output_path)?;
         let normalized_fingerprint = Vault::fingerprint_file(&normalized_audio_absolute)?;
         if normalized_fingerprint.sha256 != normalized.output_sha256
@@ -505,6 +704,8 @@ impl NemoApp {
             normalization_manifest.to_string_lossy().replace('\\', "/");
         let run_options = serde_json::json!({
             "language": options.language,
+            "requested_language_override": requested_language_override,
+            "course_transcription_profile": course.transcription_profile,
             "threads": options.threads,
             "initial_prompt": options.initial_prompt,
             "lexicon_terms": options.lexicon_terms,
@@ -604,13 +805,23 @@ impl NemoApp {
                     )
                     .into());
                 }
-                let raw_output_fingerprint = Vault::fingerprint_file(&raw_output_absolute)?;
-                if raw_output_fingerprint.size_bytes == 0 {
+                let raw_output_bytes = read_regular_file_limited(
+                    &raw_output_absolute,
+                    MAX_TRANSCRIPTION_ARTIFACT_BYTES,
+                )?;
+                if raw_output_bytes.is_empty() {
                     return Err(CoreError::Conflict(
                         "whisper-cli a produit un JSON brut vide".to_owned(),
                     )
                     .into());
                 }
+                let raw_output_sha256 = format!("{:x}", Sha256::digest(&raw_output_bytes));
+                let raw_output_size_bytes =
+                    u64::try_from(raw_output_bytes.len()).map_err(|error| {
+                        CoreError::Persistence(format!(
+                            "taille du JSON Whisper non représentable : {error}"
+                        ))
+                    })?;
                 self.update_processing_progress(&job_reference, ProcessingStage::Validate, 0.95)?;
 
                 let artifact = serde_json::json!({
@@ -633,18 +844,35 @@ impl NemoApp {
                     "model_size_bytes": model_fingerprint.size_bytes,
                     "options": options,
                     "raw_output_path": raw_output_path,
-                    "raw_output_sha256": raw_output_fingerprint.sha256,
-                    "raw_output_size_bytes": raw_output_fingerprint.size_bytes,
+                    "raw_output_sha256": raw_output_sha256,
+                    "raw_output_size_bytes": raw_output_size_bytes,
                     "audio_duration_ms": normalized.audio.duration_ms,
                     "detected_language": transcription.detected_language,
+                    "review_state": if transcription.diagnostics.is_empty() { "pending_approval" } else { "needs_review" },
+                    "diagnostics": transcription.diagnostics,
                     "segments": transcription.segments,
                 });
                 let bytes = serde_json::to_vec_pretty(&artifact).map_err(|error| {
                     CoreError::Persistence(format!("sérialisation du transcript : {error}"))
                 })?;
+                if u64::try_from(bytes.len()).map_err(|error| {
+                    CoreError::Persistence(format!(
+                        "taille du transcript non représentable : {error}"
+                    ))
+                })? > MAX_TRANSCRIPTION_ARTIFACT_BYTES
+                {
+                    return Err(CoreError::Conflict(
+                        "le transcript sérialisé dépasse la limite de 64 Mio".to_owned(),
+                    )
+                    .into());
+                }
+                let transcript_sha256 = format!("{:x}", Sha256::digest(&bytes));
+                let transcript_size_bytes = u64::try_from(bytes.len()).map_err(|error| {
+                    CoreError::Persistence(format!(
+                        "taille du transcript non représentable : {error}"
+                    ))
+                })?;
                 self.vault.write_atomic(&transcript_relative, &bytes)?;
-                let transcript_absolute = self.vault.resolve_relative(&transcript_relative)?;
-                let fingerprint = Vault::fingerprint_file(&transcript_absolute)?;
 
                 // Les transcriptions approuvables restent des artefacts versionnés ;
                 // leur texte est aussi indexé localement pour `nemo find`. Comme pour
@@ -675,10 +903,10 @@ impl NemoApp {
 
                 Ok((
                     transcription,
-                    fingerprint.sha256,
-                    fingerprint.size_bytes,
-                    raw_output_fingerprint.sha256,
-                    raw_output_fingerprint.size_bytes,
+                    transcript_sha256,
+                    transcript_size_bytes,
+                    raw_output_sha256,
+                    raw_output_size_bytes,
                 ))
             })();
 
@@ -739,25 +967,338 @@ impl NemoApp {
         })
     }
 
+    /// Récupère localement le JSON brut d'un job Whisper échoué sans relancer l'inférence.
+    ///
+    /// Le job historique et sa sortie brute restent immuables. La récupération crée un nouveau
+    /// job/run, met en quarantaine les segments localement incohérents et produit un brouillon
+    /// révisable à partir des segments valides et des diagnostics.
+    pub fn recover_transcription_from_failed_job(
+        &self,
+        job_reference: &str,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<TranscriptionOutcome, AppError> {
+        progress(ExecutionProgress::activity("Inspection du job de transcription à récupérer"));
+        let source_details = self.show_processing_job(job_reference)?;
+        if source_details.job.job_type != ProcessingJobType::Transcription
+            || !matches!(source_details.job.state, JobState::Failed | JobState::Interrupted)
+        {
+            return Err(CoreError::Conflict(
+                "la récupération exige un job de transcription échoué ou interrompu".to_owned(),
+            )
+            .into());
+        }
+        let material_id = match source_details.job.target {
+            ProcessingTarget::Material(material_id) => material_id,
+            _ => {
+                return Err(CoreError::Conflict(
+                    "le job source ne cible pas un matériel audio".to_owned(),
+                )
+                .into());
+            }
+        };
+        let material =
+            self.repository.get_material(material_id)?.ok_or_else(|| CoreError::NotFound {
+                entity: "matériel du job de transcription",
+                reference: material_id.to_string(),
+            })?;
+        if material.media_kind != MediaKind::Audio {
+            return Err(CoreError::Conflict(
+                "le matériel du job source n'est pas audio".to_owned(),
+            )
+            .into());
+        }
+        let source_run = source_details
+            .runs
+            .iter()
+            .rev()
+            .find(|run| {
+                run.engine.eq_ignore_ascii_case("whisper.cpp")
+                    && matches!(
+                        run.state,
+                        ProcessingRunState::Failed | ProcessingRunState::Interrupted
+                    )
+            })
+            .ok_or_else(|| CoreError::NotFound {
+                entity: "run Whisper échoué à récupérer",
+                reference: source_details.job.id.short_ref(),
+            })?;
+
+        let material_directory = Path::new(&material.stored_path)
+            .parent()
+            .ok_or_else(|| CoreError::Conflict("chemin de ressource audio invalide".to_owned()))?;
+        let raw_output_relative = material_directory
+            .join("derived")
+            .join("transcripts")
+            .join(format!("run-{}", source_run.id.short_ref()))
+            .join("whisper-output.json");
+        let raw_output_path = raw_output_relative.to_string_lossy().replace('\\', "/");
+        let raw_output_absolute = self.vault.resolve_relative(&raw_output_relative)?;
+        let raw_bytes =
+            read_regular_file_limited(&raw_output_absolute, MAX_TRANSCRIPTION_ARTIFACT_BYTES)?;
+        if raw_bytes.is_empty() {
+            return Err(CoreError::Conflict(
+                "le JSON Whisper brut est vide ; aucune récupération n'est possible".to_owned(),
+            )
+            .into());
+        }
+        let parsed_sha256 = format!("{:x}", Sha256::digest(&raw_bytes));
+        let raw_output_size_bytes = u64::try_from(raw_bytes.len()).map_err(|error| {
+            CoreError::Persistence(format!("taille du JSON Whisper non représentable : {error}"))
+        })?;
+        let raw_output_metadata = fs::symlink_metadata(&raw_output_absolute).map_err(|error| {
+            CoreError::Persistence(format!("réinspection du JSON Whisper impossible : {error}"))
+        })?;
+        if !raw_output_metadata.is_file()
+            || raw_output_metadata.file_type().is_symlink()
+            || raw_output_metadata.len() != raw_output_size_bytes
+        {
+            return Err(CoreError::Conflict(
+                "le JSON Whisper brut a changé pendant sa récupération".to_owned(),
+            )
+            .into());
+        }
+        progress(ExecutionProgress::activity(
+            "Récupération des segments exploitables depuis le JSON brut",
+        ));
+        let transcription = nemo_asr::parse_whisper_json_for_recovery(&raw_bytes)?;
+
+        let normalization_run_reference = source_run
+            .options
+            .get("normalization_run_id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                CoreError::Conflict(
+                    "le run Whisper ne référence pas son run de normalisation".to_owned(),
+                )
+            })?;
+        let normalized =
+            self.load_audio_normalization_outcome(&material, normalization_run_reference)?;
+        if source_run
+            .options
+            .get("normalized_audio_sha256")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|expected| expected != normalized.output_sha256)
+        {
+            return Err(CoreError::Conflict(
+                "le WAV normalisé ne correspond pas à l'empreinte du run Whisper source".to_owned(),
+            )
+            .into());
+        }
+        let model_sha256 = source_run
+            .options
+            .get("model_sha256")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let model_size_bytes = source_run
+            .options
+            .get("model_size_bytes")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or_default();
+        let model_file = source_run
+            .options
+            .get("model_file")
+            .and_then(serde_json::Value::as_str)
+            .or(source_run.model_id.as_deref())
+            .unwrap_or("modèle inconnu")
+            .to_owned();
+        if model_sha256.is_empty() || model_size_bytes == 0 {
+            return Err(CoreError::Conflict(
+                "le run Whisper source ne contient pas l'empreinte complète du modèle ; récupération refusée pour préserver la provenance".to_owned(),
+            )
+            .into());
+        }
+
+        let recovery_options = serde_json::json!({
+            "recovered_from_job_id": source_details.job.id.to_string(),
+            "recovered_from_run_id": source_run.id.to_string(),
+            "raw_output_path": raw_output_path,
+            "raw_output_sha256": parsed_sha256,
+            "normalization_run_id": normalized.run.id.to_string(),
+            "normalized_audio_sha256": normalized.output_sha256,
+            "recovery_policy": "quarantine-invalid-segments-preserve-diagnostics-v1",
+        });
+        let metadata = RunMetadata::new(
+            "nemo-asr-recovery",
+            Some("recovery-v1".to_owned()),
+            source_run.model_id.clone(),
+            recovery_options,
+            source_run.prompt_version.clone(),
+            source_run.input_manifest_path.clone(),
+            Some("nemo-transcript-recovery-v1".to_owned()),
+        )?;
+        let recovery_job = self.create_processing_job(
+            ProcessingTarget::Material(material.id),
+            ProcessingJobType::Transcription,
+        )?;
+        let recovery_job_reference = recovery_job.id.short_ref();
+        let recovery_run = self.start_processing_attempt(&recovery_job_reference, metadata)?;
+        super::processing::report_processing_run_started(&recovery_run, progress);
+        let recovery_run_directory = material_directory
+            .join("derived")
+            .join("transcripts")
+            .join(format!("run-{}", recovery_run.id.short_ref()));
+        let transcript_relative = recovery_run_directory.join("transcript.json");
+        let transcript_path = transcript_relative.to_string_lossy().replace('\\', "/");
+
+        let processing_result = (|| -> Result<(String, u64), AppError> {
+            self.vault.ensure_directory(&recovery_run_directory)?;
+            self.update_processing_progress(
+                &recovery_job_reference,
+                ProcessingStage::Validate,
+                0.25,
+            )?;
+            let artifact = serde_json::json!({
+                "schema_version": 1,
+                "artifact_kind": "transcription",
+                "job_id": recovery_job.id,
+                "run_id": recovery_run.id,
+                "material_id": material.id,
+                "source": {
+                    "original_path": material.stored_path,
+                    "original_sha256": material.sha256,
+                    "normalized_audio_path": normalized.output_path,
+                    "normalized_audio_sha256": normalized.output_sha256,
+                    "normalization_run_id": normalized.run.id,
+                },
+                "engine": {
+                    "id": "nemo-asr-recovery",
+                    "version": "recovery-v1",
+                },
+                "recovered_from": {
+                    "job_id": source_details.job.id,
+                    "run_id": source_run.id,
+                    "raw_output_path": raw_output_path,
+                    "raw_output_sha256": parsed_sha256,
+                },
+                "model_file": model_file,
+                "model_sha256": model_sha256,
+                "model_size_bytes": model_size_bytes,
+                "options": source_run.options,
+                "raw_output_path": raw_output_path,
+                "raw_output_sha256": parsed_sha256,
+                "raw_output_size_bytes": raw_output_size_bytes,
+                "audio_duration_ms": normalized.audio.duration_ms,
+                "detected_language": transcription.detected_language,
+                "review_state": "needs_review",
+                "diagnostics": transcription.diagnostics,
+                "segments": transcription.segments,
+            });
+            let bytes = serde_json::to_vec_pretty(&artifact).map_err(|error| {
+                CoreError::Persistence(format!("sérialisation du transcript récupéré : {error}"))
+            })?;
+            let transcript_size_bytes = u64::try_from(bytes.len()).map_err(|error| {
+                CoreError::Persistence(format!(
+                    "taille du transcript récupéré non représentable : {error}"
+                ))
+            })?;
+            if transcript_size_bytes > MAX_TRANSCRIPTION_ARTIFACT_BYTES {
+                return Err(CoreError::Conflict(
+                    "le transcript récupéré dépasse la limite de 64 Mio".to_owned(),
+                )
+                .into());
+            }
+            let transcript_sha256 = format!("{:x}", Sha256::digest(&bytes));
+            self.vault.write_atomic(&transcript_relative, &bytes)?;
+
+            const MAX_INDEXED_TRANSCRIPT_BYTES: usize = 2 * 1024 * 1024;
+            let transcript_text_bytes = transcription
+                .segments
+                .iter()
+                .fold(0_usize, |total, segment| total.saturating_add(segment.text.len() + 1));
+            let transcript_title = format!("Transcription récupérée — {}", material.original_name);
+            let mut search_content =
+                format!("{}\n{}\n", transcript_title, material.source_kind.as_str());
+            if transcript_text_bytes <= MAX_INDEXED_TRANSCRIPT_BYTES {
+                for segment in &transcription.segments {
+                    search_content.push_str(&segment.text);
+                    search_content.push('\n');
+                }
+            } else {
+                search_content.push_str("contenu de transcription volumineux non indexé");
+            }
+            self.search_repository.index_document(
+                "transcript",
+                &recovery_run.id.to_string(),
+                &transcript_title,
+                &search_content,
+            )?;
+            Ok((transcript_sha256, transcript_size_bytes))
+        })();
+
+        let (transcript_sha256, transcript_size_bytes) = match processing_result {
+            Ok(result) => result,
+            Err(error) => {
+                let _remove_transcript = self.vault.remove_file(&transcript_relative);
+                self.fail_processing_job(
+                    &recovery_job_reference,
+                    "transcription_recovery_failed",
+                    &truncate_failure_message(&error.to_string()),
+                )?;
+                return Err(error);
+            }
+        };
+        let completed_job = self.succeed_processing_job(
+            &recovery_job_reference,
+            Some(transcript_path.clone()),
+            RunValidationState::Valid,
+        )?;
+        let completed_run = self
+            .repository
+            .list_processing_runs(completed_job.id)?
+            .into_iter()
+            .last()
+            .ok_or_else(|| {
+                CoreError::Conflict("run de récupération introuvable après finalisation".to_owned())
+            })?;
+
+        Ok(TranscriptionOutcome {
+            material_id: material.id,
+            job: completed_job,
+            run: completed_run,
+            normalized_audio_path: normalized.output_path,
+            raw_output_path,
+            raw_output_sha256: parsed_sha256,
+            raw_output_size_bytes,
+            transcript_path,
+            transcript_sha256,
+            transcript_size_bytes,
+            model_sha256,
+            model_size_bytes,
+            audio_duration_ms: normalized.audio.duration_ms,
+            transcription,
+        })
+    }
+
+    /// Cas d'usage typé de récupération d'une sortie brute Whisper conservée.
+    #[tracing::instrument(skip_all, fields(operation = "audio.recover_transcription"))]
+    pub fn recover_transcription_use_case(
+        &self,
+        input: &crate::RecoverTranscriptionInput,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<TranscriptionOutcome>, AppError> {
+        self.recover_transcription_from_failed_job(&input.job_reference, progress)
+            .map(ApplicationResult::ok)
+    }
+
     /// Résout la transcription Whisper la plus récente d'une ressource audio.
     pub fn resolve_transcription_for_material(
         &self,
         material_reference: &str,
     ) -> Result<(String, String), AppError> {
         let material = self.resolve_audio_material(material_reference)?;
-        let jobs = self.repository.list_processing_jobs(None, 100)?;
+        let jobs = self.repository.list_processing_jobs_for_target(
+            ProcessingTarget::Material(material.id),
+            ProcessingJobType::Transcription,
+            100,
+        )?;
         let mut candidates: Vec<(ProcessingJob, ProcessingRun)> = Vec::new();
         for job in jobs {
-            if job.job_type != ProcessingJobType::Transcription {
-                continue;
-            }
-            if job.target != ProcessingTarget::Material(material.id) {
-                continue;
-            }
             let runs = self.repository.list_processing_runs(job.id)?;
             for run in runs {
                 if run.state == ProcessingRunState::Succeeded
-                    && run.engine.eq_ignore_ascii_case("whisper.cpp")
+                    && (run.engine.eq_ignore_ascii_case("whisper.cpp")
+                        || run.engine.eq_ignore_ascii_case("nemo-asr-recovery"))
                     && run.output_path.is_some()
                 {
                     candidates.push((job.clone(), run));
@@ -779,6 +1320,33 @@ impl NemoApp {
         run_reference: &str,
     ) -> Result<TranscriptionEditDraft, AppError> {
         let details = self.show_processing_job(job_reference)?;
+        if details.job.job_type != ProcessingJobType::Transcription {
+            return Err(CoreError::Conflict(
+                "le job ne correspond pas à un traitement de transcription".to_owned(),
+            )
+            .into());
+        }
+        let expected_material_id = match details.job.target {
+            ProcessingTarget::Material(material_id) => material_id,
+            _ => {
+                return Err(CoreError::Conflict(
+                    "le job de transcription ne cible pas un matériel".to_owned(),
+                )
+                .into());
+            }
+        };
+        let material = self.repository.get_material(expected_material_id)?.ok_or_else(|| {
+            CoreError::NotFound {
+                entity: "matériel de transcription",
+                reference: expected_material_id.to_string(),
+            }
+        })?;
+        if material.media_kind != MediaKind::Audio {
+            return Err(CoreError::Conflict(
+                "le matériel associé au job n'est pas audio".to_owned(),
+            )
+            .into());
+        }
         let wanted_run = run_reference.trim();
         if wanted_run.is_empty() {
             return Err(CoreError::Conflict("référence de run vide".to_owned()).into());
@@ -800,15 +1368,41 @@ impl NemoApp {
             )
             .into());
         }
+        if !run.engine.eq_ignore_ascii_case("whisper.cpp")
+            && !run.engine.eq_ignore_ascii_case("nemo-asr-recovery")
+        {
+            return Err(CoreError::Conflict(
+                "le run sélectionné ne provient pas d'un moteur de transcription reconnu"
+                    .to_owned(),
+            )
+            .into());
+        }
         let transcript_path = run.output_path.as_deref().ok_or_else(|| {
             CoreError::Conflict("le run ne référence aucun artefact de transcription".to_owned())
         })?;
         let transcript_relative = Path::new(transcript_path);
         let transcript_absolute = self.vault.resolve_relative(transcript_relative)?;
-        let transcript_bytes = fs::read(&transcript_absolute).map_err(|error| {
-            CoreError::Persistence(format!("lecture du transcript brut impossible : {error}"))
+        let transcript_bytes =
+            read_regular_file_limited(&transcript_absolute, MAX_TRANSCRIPTION_ARTIFACT_BYTES)?;
+        let transcript_sha256 = format!("{:x}", Sha256::digest(&transcript_bytes));
+        let transcript_size_bytes = u64::try_from(transcript_bytes.len()).map_err(|error| {
+            CoreError::Persistence(format!("taille du transcript non représentable : {error}"))
         })?;
-        let fingerprint = Vault::fingerprint_file(&transcript_absolute)?;
+        let metadata_after_read = fs::symlink_metadata(&transcript_absolute).map_err(|error| {
+            CoreError::Persistence(format!(
+                "réinspection du transcript source impossible : {error}"
+            ))
+        })?;
+        if !metadata_after_read.is_file()
+            || metadata_after_read.file_type().is_symlink()
+            || metadata_after_read.len() != transcript_size_bytes
+        {
+            return Err(CoreError::Conflict(
+                "le transcript source a changé pendant sa lecture ; recharge le brouillon"
+                    .to_owned(),
+            )
+            .into());
+        }
         let artifact: serde_json::Value =
             serde_json::from_slice(&transcript_bytes).map_err(|error| {
                 CoreError::Persistence(format!("JSON du transcript brut invalide : {error}"))
@@ -826,12 +1420,25 @@ impl NemoApp {
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| CoreError::Persistence("material_id absent du transcript".to_owned()))?
             .to_owned();
+        if material_id != material.id.to_string()
+            || artifact.pointer("/source/original_path").and_then(serde_json::Value::as_str)
+                != Some(material.stored_path.as_str())
+            || artifact.pointer("/source/original_sha256").and_then(serde_json::Value::as_str)
+                != Some(material.sha256.as_str())
+        {
+            return Err(CoreError::Conflict(
+                "le transcript ne correspond pas au matériel audio ciblé par le job".to_owned(),
+            )
+            .into());
+        }
         let detected_language: Option<String> = serde_json::from_value(
             artifact.get("detected_language").cloned().unwrap_or(serde_json::Value::Null),
         )
         .map_err(|error| {
             CoreError::Persistence(format!("langue du transcript invalide : {error}"))
         })?;
+        let audio_duration_ms =
+            artifact.get("audio_duration_ms").and_then(serde_json::Value::as_u64);
         let raw_segments: Vec<TranscriptionSegment> =
             serde_json::from_value(artifact.get("segments").cloned().ok_or_else(|| {
                 CoreError::Persistence("segments absents du transcript brut".to_owned())
@@ -839,8 +1446,18 @@ impl NemoApp {
             .map_err(|error| {
                 CoreError::Persistence(format!("segments du transcript invalides : {error}"))
             })?;
+        let diagnostics: Vec<nemo_core::TranscriptionDiagnostic> = serde_json::from_value(
+            artifact
+                .get("diagnostics")
+                .cloned()
+                .unwrap_or_else(|| serde_json::Value::Array(Vec::new())),
+        )
+        .map_err(|error| {
+            CoreError::Persistence(format!("diagnostics de transcription invalides : {error}"))
+        })?;
         let raw_transcription = TranscriptionOutput {
             detected_language: detected_language.clone(),
+            diagnostics: diagnostics.clone(),
             segments: raw_segments,
         };
         raw_transcription.validate()?;
@@ -857,10 +1474,10 @@ impl NemoApp {
         let latest = load_latest_transcription_revision(&revisions_absolute)?;
         let (transcription, parent_revision_id) = match latest {
             Some(revision) => {
-                validate_stored_transcription_revision(&revision)?;
+                validate_stored_transcription_revision(&revision, audio_duration_ms)?;
                 if revision.source_run_id != run_id
                     || revision.source_transcript_path != transcript_path
-                    || revision.source_transcript_sha256 != fingerprint.sha256
+                    || revision.source_transcript_sha256 != transcript_sha256
                     || revision.material_id != material_id
                 {
                     return Err(CoreError::Conflict(
@@ -872,6 +1489,7 @@ impl NemoApp {
                 (
                     TranscriptionOutput {
                         detected_language: revision.detected_language,
+                        diagnostics: Vec::new(),
                         segments: revision.segments,
                     },
                     Some(revision.revision_id),
@@ -898,9 +1516,11 @@ impl NemoApp {
             run_id,
             material_id,
             transcript_path: transcript_path.to_owned(),
-            transcript_sha256: fingerprint.sha256,
+            transcript_sha256,
             parent_revision_id,
             detected_language: transcription.detected_language,
+            audio_duration_ms,
+            diagnostics,
             segments,
         })
     }
@@ -911,20 +1531,25 @@ impl NemoApp {
         draft: &TranscriptionEditDraft,
         edits: Vec<TranscriptionSegmentEdit>,
     ) -> Result<TranscriptionRevisionOutcome, AppError> {
-        // Relecture pour détecter une modification concurrente depuis l'ouverture de l'éditeur.
+        // Première vérification optimiste, puis verrouillage exclusif du run.
+        let initial_current =
+            self.load_transcription_edit_draft(&draft.job_reference, &draft.run_reference)?;
+        ensure_transcription_edit_draft_is_current(draft, &initial_current)?;
+        let transcript_relative = Path::new(&initial_current.transcript_path);
+        let revision_directory = transcript_relative
+            .parent()
+            .ok_or_else(|| {
+                CoreError::Conflict("chemin du transcript sans dossier parent".to_owned())
+            })?
+            .join("revisions");
+        self.vault.ensure_directory(&revision_directory)?;
+        let _revision_lock = acquire_transcription_revision_lock(&self.vault, &revision_directory)?;
+
+        // La seconde lecture sous verrou empêche deux éditeurs de créer des
+        // révisions concurrentes partageant le même parent.
         let current =
             self.load_transcription_edit_draft(&draft.job_reference, &draft.run_reference)?;
-        if current.run_id != draft.run_id
-            || current.transcript_path != draft.transcript_path
-            || current.transcript_sha256 != draft.transcript_sha256
-            || current.parent_revision_id != draft.parent_revision_id
-        {
-            return Err(CoreError::Conflict(
-                "le transcript ou sa révision a changé pendant l'édition ; recharge le brouillon"
-                    .to_owned(),
-            )
-            .into());
-        }
+        ensure_transcription_edit_draft_is_current(draft, &current)?;
         let mut transcription = apply_transcription_segment_edits(&current, &edits)?;
         transcription.validate()?;
 
@@ -943,14 +1568,6 @@ impl NemoApp {
             detected_language: transcription.detected_language.clone(),
             segments: std::mem::take(&mut transcription.segments),
         };
-        let transcript_relative = Path::new(&current.transcript_path);
-        let revision_directory = transcript_relative
-            .parent()
-            .ok_or_else(|| {
-                CoreError::Conflict("chemin du transcript sans dossier parent".to_owned())
-            })?
-            .join("revisions");
-        self.vault.ensure_directory(&revision_directory)?;
         let revision_relative = revision_directory.join(format!("revision-{revision_id}.json"));
         let revision_absolute = self.vault.resolve_relative(&revision_relative)?;
         if revision_absolute.exists() {
@@ -959,11 +1576,21 @@ impl NemoApp {
             )
             .into());
         }
+        validate_stored_transcription_revision(&revision, current.audio_duration_ms)?;
         let bytes = serde_json::to_vec_pretty(&revision).map_err(|error| {
             CoreError::Persistence(format!("sérialisation de la révision impossible : {error}"))
         })?;
+        let revision_size_bytes = u64::try_from(bytes.len()).map_err(|error| {
+            CoreError::Persistence(format!("taille de la révision non représentable : {error}"))
+        })?;
+        if revision_size_bytes > MAX_TRANSCRIPTION_REVISION_BYTES {
+            return Err(CoreError::Conflict(
+                "la révision de transcription dépasse la limite de 64 Mio".to_owned(),
+            )
+            .into());
+        }
+        let revision_sha256 = format!("{:x}", Sha256::digest(&bytes));
         self.vault.write_atomic(&revision_relative, &bytes)?;
-        let fingerprint = Vault::fingerprint_file(&revision_absolute)?;
         let revision_path = revision_relative.to_string_lossy().replace('\\', "/");
 
         // Le document FTS du run est remplacé par la version humaine approuvée.
@@ -983,15 +1610,30 @@ impl NemoApp {
         } else {
             content.push_str("contenu de transcription volumineux non indexé");
         }
-        self.search_repository.index_document("transcript", &current.run_id, &title, &content)?;
+        if let Err(error) =
+            self.search_repository.index_document("transcript", &current.run_id, &title, &content)
+        {
+            let cleanup_result = self.vault.remove_file(&revision_relative);
+            if let Err(cleanup_error) = cleanup_result {
+                return Err(CoreError::Persistence(format!(
+                    concat!(
+                        "indexation de la révision impossible ({}) et nettoyage du fichier ",
+                        "échoué ({}) ; la révision reste dans {}"
+                    ),
+                    error, cleanup_error, revision_path
+                ))
+                .into());
+            }
+            return Err(error.into());
+        }
 
         Ok(TranscriptionRevisionOutcome {
             revision_id,
             parent_revision_id: revision.parent_revision_id,
             run_id: current.run_id,
             revision_path,
-            revision_sha256: fingerprint.sha256,
-            revision_size_bytes: fingerprint.size_bytes,
+            revision_sha256,
+            revision_size_bytes,
             segment_count: revision.segments.len(),
             review_state: revision.review_state,
         })

@@ -190,6 +190,9 @@ pub(super) fn row_to_course(row: &Row<'_>) -> rusqlite::Result<Course> {
     let status: String = row.get(4)?;
     let created: String = row.get(5)?;
     let updated: String = row.get(6)?;
+    let transcription_profile_json: String = row.get(7)?;
+    let transcription_profile = serde_json::from_str(&transcription_profile_json)
+        .map_err(|error| conversion_error(7, error))?;
     Ok(Course {
         id: parse_sql_id(0, &id)?,
         academic_year_id: parse_sql_id(1, &year)?,
@@ -198,6 +201,7 @@ pub(super) fn row_to_course(row: &Row<'_>) -> rusqlite::Result<Course> {
         status: parse_sql_enum(4, &status)?,
         created_at: parse_sql_datetime(5, &created)?,
         updated_at: parse_sql_datetime(6, &updated)?,
+        transcription_profile,
     })
 }
 

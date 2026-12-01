@@ -8,14 +8,14 @@ use nemo_core::{
     SelectedReference, TopicRepository,
 };
 use nemo_domain::{
-    AcademicYear, Course, JobState, Material, MediaKind, ProcessingFailure, ProcessingJob,
-    ProcessingJobType, ProcessingStage, ProcessingTarget, QuestionEvidence, QuestionId,
-    QuestionOption, QuestionPayload, QuestionState, QuestionType, QuestionVersionId,
-    QuestionVersionReviewAction, QuestionVersionReviewActionKind, QuestionVersionState,
-    QuizSessionId, ReviewIteration, ReviewIterationItem, ReviewIterationState, ReviewOption,
-    RunMetadata, RunValidationState, Session, SessionId, SessionStatus, SourceKind, Topic, TopicId,
-    TopicRelation, TopicRelationKind, TopicRelationOrigin, TopicSuggestion,
-    TopicSuggestionEvidence, TopicSuggestionState,
+    AcademicYear, Course, CourseTranscriptionProfile, JobState, Material, MediaKind,
+    ProcessingFailure, ProcessingJob, ProcessingJobType, ProcessingStage, ProcessingTarget,
+    QuestionEvidence, QuestionId, QuestionOption, QuestionPayload, QuestionState, QuestionType,
+    QuestionVersionId, QuestionVersionReviewAction, QuestionVersionReviewActionKind,
+    QuestionVersionState, QuizSessionId, ReviewIteration, ReviewIterationItem,
+    ReviewIterationState, ReviewOption, RunMetadata, RunValidationState, Session, SessionId,
+    SessionStatus, SourceKind, Topic, TopicId, TopicRelation, TopicRelationKind,
+    TopicRelationOrigin, TopicSuggestion, TopicSuggestionEvidence, TopicSuggestionState,
 };
 use nemo_quiz::{
     QuizAnswer, QuizCandidate, QuizPlanRecord, QuizSelectionRequest, QuizSession, QuizSessionState,
@@ -178,7 +178,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 10);
+    assert_eq!(store.migration_version()?, 11);
     let connection = rusqlite::Connection::open(&path)?;
     let attempt_count: i64 = connection.query_row(
         "SELECT attempt_count FROM processing_jobs WHERE id='legacy-job'",
@@ -217,7 +217,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
 fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
-    assert_eq!(store.migration_version()?, 10);
+    assert_eq!(store.migration_version()?, 11);
     assert_eq!(store.integrity_check()?, "ok");
     assert_eq!(store.foreign_key_violations()?, 0);
     assert!(store.fts5_available()?);
@@ -277,7 +277,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
         )?;
         connection.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (11, 'future')",
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (12, 'future')",
             [],
         )?;
     }
@@ -286,7 +286,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
         Ok(_) => return Err("une version de migration future a été acceptée".into()),
         Err(error) => error,
     };
-    assert!(error.to_string().contains("ne prend en charge que jusqu'à 10"));
+    assert!(error.to_string().contains("ne prend en charge que jusqu'à 11"));
 
     let connection = rusqlite::Connection::open(&path)?;
     let academic_schema_exists: i64 = connection.query_row(
@@ -300,7 +300,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
             connection.prepare("SELECT version FROM schema_migrations ORDER BY version")?;
         statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?
     };
-    assert_eq!(versions, vec![11]);
+    assert_eq!(versions, vec![12]);
     Ok(())
 }
 
@@ -346,7 +346,7 @@ fn migration_v2_backfills_existing_material_titles() -> Result<(), Box<dyn std::
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 10);
+    assert_eq!(store.migration_version()?, 11);
     let hits = store.search_documents("regularisation", 10)?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].title, "legacy-support.pdf");
@@ -401,7 +401,7 @@ fn lab_report_migration_preserves_existing_materials_and_session_links()
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 10);
+    assert_eq!(store.migration_version()?, 11);
     assert_eq!(store.foreign_key_violations()?, 0);
     let connection = store.lock_store().map_err(std::io::Error::other)?;
     let (source_kind, original_name): (String, String) = connection.query_row(
@@ -545,7 +545,7 @@ fn migration_v1_rebuilds_existing_search_documents() -> Result<(), Box<dyn std::
         )?;
     }
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 10);
+    assert_eq!(store.migration_version()?, 11);
     assert_eq!(store.search_documents("reseaux regularisation", 10)?.len(), 1);
     Ok(())
 }
@@ -558,7 +558,13 @@ fn academic_entities_and_current_context_round_trip() -> Result<(), Box<dyn std:
     store.create_year(&year)?;
     store.set_active_year(year.id)?;
     assert_eq!(store.current_context()?.academic_year_id, Some(year.id));
-    let course = Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    let mut course =
+        Course::new(year.id, "Apprentissage automatique", "apprentissage-automatique")?;
+    course.set_transcription_profile(CourseTranscriptionProfile {
+        language: Some("fr".to_owned()),
+        initial_prompt: Some("Cours de machine learning".to_owned()),
+        lexicon_terms: vec!["backpropagation".to_owned(), "gradient descent".to_owned()],
+    })?;
     store.create_course(&course)?;
     let date = NaiveDate::from_ymd_opt(2026, 11, 6)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "date invalide"))?;
@@ -567,7 +573,9 @@ fn academic_entities_and_current_context_round_trip() -> Result<(), Box<dyn std:
     store.set_current_session(session.id)?;
     store.record_selection(SelectedReference::Session(session.id))?;
     assert_eq!(store.active_year()?.map(|item| item.id), Some(year.id));
-    assert_eq!(store.get_course(course.id)?.map(|item| item.name), Some(course.name));
+    let stored_course = store.get_course(course.id)?.ok_or("cours absent après relecture")?;
+    assert_eq!(stored_course.name, course.name);
+    assert_eq!(stored_course.transcription_profile, course.transcription_profile);
     assert_eq!(store.get_session(session.id)?.map(|item| item.title), Some(session.title));
     assert_eq!(store.current_context()?.session_id, Some(session.id));
     assert_eq!(store.recent_selections(1)?, vec![SelectedReference::Session(session.id)]);
@@ -1812,7 +1820,7 @@ fn quiz_persistence_migration_keeps_legacy_sessions_unresumable()
         )?;
     }
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 10);
+    assert_eq!(store.migration_version()?, 11);
     let connection = rusqlite::Connection::open(&path)?;
     let state: String = connection.query_row(
         "SELECT state FROM quiz_sessions WHERE id=?1",

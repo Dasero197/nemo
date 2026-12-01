@@ -17,7 +17,8 @@ pub(super) const MIGRATION_7: &str =
 const MIGRATION_8: &str = include_str!("../../migrations/0008_quiz_attempt_persistence.sql");
 const MIGRATION_9: &str = include_str!("../../migrations/0009_lab_report_source.sql");
 const MIGRATION_10: &str = include_str!("../../migrations/0010_material_archival.sql");
-const LATEST_MIGRATION_VERSION: i64 = 10;
+const MIGRATION_11: &str = include_str!("../../migrations/0011_course_transcription_profile.sql");
+const LATEST_MIGRATION_VERSION: i64 = 11;
 
 /// Refuse an incomplete or newer migration ledger before changing the schema.
 /// A database with an unsupported version must be opened by a compatible Nemo
@@ -218,6 +219,21 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {
         transaction.execute_batch(MIGRATION_10)?;
         transaction.execute(
             "INSERT INTO schema_migrations(version, applied_at) VALUES (10, ?1)",
+            params![Utc::now().to_rfc3339()],
+        )?;
+        transaction.commit()?;
+    }
+
+    let course_transcription_profile_applied = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 11)",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !course_transcription_profile_applied {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(MIGRATION_11)?;
+        transaction.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (11, ?1)",
             params![Utc::now().to_rfc3339()],
         )?;
         transaction.commit()?;

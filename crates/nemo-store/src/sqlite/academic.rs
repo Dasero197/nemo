@@ -92,8 +92,8 @@ impl AcademicRepository for SqliteStore {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         connection
             .execute(
-                "INSERT INTO courses(id,academic_year_id,name,slug,status,created_at,updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                "INSERT INTO courses(id,academic_year_id,name,slug,status,created_at,updated_at,transcription_profile_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
                 params![
                     course.id.to_string(),
                     course.academic_year_id.to_string(),
@@ -101,7 +101,10 @@ impl AcademicRepository for SqliteStore {
                     course.slug,
                     course.status.as_str(),
                     course.created_at.to_rfc3339(),
-                    course.updated_at.to_rfc3339()
+                    course.updated_at.to_rfc3339(),
+                    serde_json::to_string(&course.transcription_profile).map_err(|error| {
+                        CoreError::Persistence(format!("sérialisation du profil de transcription du cours : {error}"))
+                    })?
                 ],
             )
             .map_err(map_sql_error)?;
@@ -112,12 +115,15 @@ impl AcademicRepository for SqliteStore {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let changed = connection
             .execute(
-                "UPDATE courses SET name=?1,slug=?2,status=?3,updated_at=?4 WHERE id=?5",
+                "UPDATE courses SET name=?1,slug=?2,status=?3,updated_at=?4,transcription_profile_json=?5 WHERE id=?6",
                 params![
                     course.name,
                     course.slug,
                     course.status.as_str(),
                     course.updated_at.to_rfc3339(),
+                    serde_json::to_string(&course.transcription_profile).map_err(|error| {
+                        CoreError::Persistence(format!("sérialisation du profil de transcription du cours : {error}"))
+                    })?,
                     course.id.to_string()
                 ],
             )
@@ -132,7 +138,7 @@ impl AcademicRepository for SqliteStore {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         let mut statement = connection
             .prepare(
-                "SELECT id,academic_year_id,name,slug,status,created_at,updated_at FROM courses
+                "SELECT id,academic_year_id,name,slug,status,created_at,updated_at,transcription_profile_json FROM courses
              WHERE (?1 IS NULL OR academic_year_id=?1) ORDER BY created_at DESC",
             )
             .map_err(map_sql_error)?;
@@ -146,7 +152,7 @@ impl AcademicRepository for SqliteStore {
     fn get_course(&self, id: CourseId) -> CoreResult<Option<Course>> {
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
         connection.query_row(
-            "SELECT id,academic_year_id,name,slug,status,created_at,updated_at FROM courses WHERE id=?1",
+            "SELECT id,academic_year_id,name,slug,status,created_at,updated_at,transcription_profile_json FROM courses WHERE id=?1",
             params![id.to_string()], row_to_course,
         ).optional().map_err(map_sql_error)
     }

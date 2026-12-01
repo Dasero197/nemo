@@ -88,6 +88,12 @@ pub(crate) fn initialize(options: RendererOptions) {
     let _ = CLI_RENDERER.set(CliRenderer::new(options));
 }
 
+/// Indique si l'entrée et la sortie standard permettent une interaction terminal.
+/// Les détections TTY restent centralisées dans la façade CLI autorisée.
+pub(crate) fn is_interactive_terminal() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
 fn renderer() -> CliRenderer {
     CLI_RENDERER
         .get()
