@@ -13,6 +13,11 @@ use super::{
 
 #[test]
 fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::Error>> {
+    let upgrade = Cli::try_parse_from(["nemo", "upgrade"])?;
+    assert!(matches!(upgrade.command, super::Command::Upgrade));
+    let update_alias = Cli::try_parse_from(["nemo", "update"])?;
+    assert!(matches!(update_alias.command, super::Command::Upgrade));
+
     let set = Cli::try_parse_from([
         "nemo",
         "context",
@@ -1131,7 +1136,7 @@ fn configured_boolean_defaults_respect_explicit_cli_overrides()
 }
 
 #[test]
-fn defaults_validate_known_option_values() {
+fn defaults_validate_known_option_values() -> Result<(), Box<dyn std::error::Error>> {
     let registry = ProviderRegistry::default();
     assert!(super::validate_default_value("digest.detail_level", "concise", &registry).is_ok());
     assert!(super::validate_default_value("digest.detail_level", "verbose", &registry).is_err());
@@ -1158,6 +1163,13 @@ fn defaults_validate_known_option_values() {
     assert!(super::validate_default_value("digest.max_output_tokens", "0", &registry).is_err());
     assert!(super::validate_default_value("digest.timeout_seconds", "240", &registry).is_ok());
     assert!(super::validate_default_value("digest.timeout_seconds", "601", &registry).is_err());
+    assert!(super::validate_default_value("update.check", "true", &registry).is_ok());
+    assert!(super::validate_default_value("update.check", "false", &registry).is_ok());
+    assert!(super::validate_default_value("update.check", "yes", &registry).is_err());
+    let mut defaults = nemo_llm::DefaultsRegistry::default();
+    defaults.set("update.check", "false")?;
+    assert_eq!(defaults.values.get("update.check").map(String::as_str), Some("false"));
+    Ok(())
 }
 
 #[test]

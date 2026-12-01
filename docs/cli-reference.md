@@ -17,6 +17,7 @@
 - Sans option de verbosité explicite, `RUST_LOG` fournit le filtre avancé du fichier ; `--info` et `--debug` ont priorité sur cette variable. `NEMO_LOG_DIR` permet de choisir explicitement le dossier des journaux.
 - `--no-interactive` refuse toute question interactive.
 - `--yes` confirme les opérations qui affichent un aperçu et demandent normalement un accord.
+- La vérification périodique des releases se configure avec `nemo config defaults set update.check false|true`. `nemo upgrade` (alias `nemo update`) ignore ce réglage et le cache, vérifie en ligne puis lance l'installateur officiel à jour.
 - `-h/--help` affiche l’aide ; `-V/--version` affiche la version.
 
 ## Découverte et contexte
@@ -120,6 +121,7 @@ Usage: nemo [OPTIONS] <COMMAND>
 Commands:
   setup       Configure Nemo pas à pas (vault, fuseau horaire et fournisseur IA facultatif)
   init        Initialise un nouveau vault
+  upgrade     Vérifie et installe explicitement la dernière version de Nemo
   year        Gestion des années académiques
   course      Gestion des cours/matières
   session     Gestion des séances (occurrences de cours)
@@ -163,6 +165,29 @@ Options:
   -h, --help            Print help
   -V, --version         Print version
 ```
+
+## `nemo upgrade`
+
+```text
+Vérifie et installe explicitement la dernière version de Nemo
+
+Usage: nemo upgrade [OPTIONS]
+
+Options:
+      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
+      --json            Produit une sortie JSON destinée aux scripts
+      --quiet           Demande au renderer de masquer les progressions et notifications ; les débuts/fins de tâche et événements importants restent visibles
+      --info            Enregistre les événements techniques INFO et supérieurs dans les fichiers journaux
+      --debug           Enregistre les événements techniques DEBUG et supérieurs dans les fichiers journaux
+      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
+      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
+  -h, --help            Print help
+```
+
+La commande `upgrade` n'accepte pas `--json`, car les sorties de l'installateur
+sont relayées directement. Elle télécharge le script depuis la branche `main` ;
+sur Windows, le processus d'installation attend la fermeture de Nemo avant de
+remplacer le binaire en cours d'utilisation.
 
 ## `nemo setup`
 

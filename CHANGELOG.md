@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0] — 2026-12-01
+### Ajouté
+
+- Ajoute la vérification des releases au démarrage, configurable avec
+  `nemo config defaults set update.check false`, avec résultat mis en cache et
+  vérification manuelle forcée via `nemo upgrade` (`nemo update`).
+- Télécharge et exécute l'installateur officiel courant avec `nemo upgrade` ;
+  les téléchargements d'archives affichent une progression sous Linux, macOS
+  et Windows, et les sommes SHA-256 restent vérifiées avant installation.
+- Ajoute des tests locaux avec serveur HTTP et installateur factice afin de
+  tester le chemin de mise à jour sans publier une release.
+
 ## [0.3.0] — 2026-12-01
 ### Ajouté
 

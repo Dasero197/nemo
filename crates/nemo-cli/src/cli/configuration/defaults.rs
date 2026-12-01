@@ -261,6 +261,11 @@ pub(crate) fn validate_default_value(
                 bail!("extract.ocr doit valoir true ou false");
             }
         }
+        "update.check" => {
+            if !matches!(value, "true" | "false") {
+                bail!("update.check doit valoir true ou false");
+            }
+        }
         "extract.ocr_languages" => {
             validate_ocr_languages(value)?;
         }
@@ -320,6 +325,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
             {"key":"transcription.threads","type":"entier","accepted":"1 à 64"},
             {"key":"extract.ocr","type":"booléen","accepted":["true","false"]},
             {"key":"extract.ocr_languages","type":"enum","accepted":["fra","eng","fra+eng"]},
+            {"key":"update.check","type":"booléen","accepted":["true","false"]},
             {"key":"digest.model","type":"obsolète","accepted":"non modifiable ; configurer le modèle dans le profil fournisseur"},
             {"key":"digest.max_output_tokens","type":"obsolète","accepted":"non modifiable ; configurer les capacités dans le profil fournisseur"}
         ]);
@@ -423,6 +429,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     "transcription.threads": defaults.values.get("transcription.threads").cloned().unwrap_or_else(|| nemo_config::defaults().transcription.threads.to_string()),
                     "extract.ocr": defaults.values.get("extract.ocr").cloned().unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr.to_string()),
                     "extract.ocr_languages": defaults.values.get("extract.ocr_languages").cloned().unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr_languages.clone()),
+                    "update.check": defaults.values.get("update.check").cloned().unwrap_or_else(|| "true".to_owned()),
                 },
             });
             if json {
@@ -507,6 +514,10 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     result["effective"]["extract.ocr_languages"].as_str().unwrap_or(
                         nemo_config::defaults().document_extraction.ocr_languages.as_str()
                     )
+                );
+                crate::nemo_println!(
+                    "Vérification des mises à jour : {}",
+                    result["effective"]["update.check"].as_str().unwrap_or("true")
                 );
             }
         }

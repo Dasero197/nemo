@@ -43,7 +43,7 @@ pub(super) fn run() -> Result<ExitCode> {
     // système issus de `nemo-deps` ; elle sera ajoutée au rapport de diagnostic.
     let (vault_path, vault_resolution_error) = match resolve_vault_path(cli.vault.clone()) {
         Ok(path) => (path, None),
-        Err(error) if matches!(&cli.command, Command::Doctor(_)) => {
+        Err(error) if matches!(&cli.command, Command::Doctor(_) | Command::Upgrade) => {
             (None, Some(format!("{error:#}")))
         }
         Err(error) => return Err(error),
@@ -54,6 +54,9 @@ pub(super) fn run() -> Result<ExitCode> {
     let log_vault_path =
         if matches!(&cli.command, Command::Doctor(_)) { None } else { vault_path.as_deref() };
     super::logging::initialize(&cli, log_vault_path)?;
+    if !matches!(&cli.command, Command::Upgrade) {
+        super::update::notify_if_available(cli.json)?;
+    }
 
     // Snapshot only the options used by domain dispatchers before moving `cli.command`.
     let dispatch_options =
@@ -63,6 +66,7 @@ pub(super) fn run() -> Result<ExitCode> {
         Command::Setup(args) => {
             run_setup(args, cli.no_interactive, cli.json, vault_path)?;
         }
+        Command::Upgrade => return super::update::upgrade(cli.json),
         Command::Discover(args) => {
             let discovery = discover_cli_tree(args.command.as_deref());
             let model = discovery_presentation_model(&discovery);

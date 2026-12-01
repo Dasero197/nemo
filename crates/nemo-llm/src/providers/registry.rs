@@ -248,6 +248,7 @@ impl DefaultsRegistry {
         "transcription.threads",
         "extract.ocr",
         "extract.ocr_languages",
+        "update.check",
     ];
 
     pub fn validate(&self) -> Result<(), ProviderConfigError> {
@@ -277,6 +278,11 @@ impl DefaultsRegistry {
                 "extract.ocr" if !matches!(value.as_str(), "true" | "false") => {
                     return Err(ProviderConfigError::Invalid(
                         "extract.ocr doit valoir true ou false".to_owned(),
+                    ));
+                }
+                "update.check" if !matches!(value.as_str(), "true" | "false") => {
+                    return Err(ProviderConfigError::Invalid(
+                        "update.check doit valoir true ou false".to_owned(),
                     ));
                 }
                 "extract.ocr_languages" if !matches!(value.as_str(), "fra" | "eng" | "fra+eng") => {

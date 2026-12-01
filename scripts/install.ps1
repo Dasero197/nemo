@@ -6,29 +6,105 @@ $ErrorActionPreference = "Stop"
 $repository = "Dasero197/nemo"
 $asset = "nemo-windows-x86_64.zip"
 
+function Invoke-DownloadWithProgress {
+    param(
+        [Parameter(Mandatory)][string]$Uri,
+        [Parameter(Mandatory)][string]$Destination,
+        [Parameter(Mandatory)][string]$Activity
+    )
+
+    Add-Type -AssemblyName System.Net.Http
+    $client = New-Object System.Net.Http.HttpClient
+    $client.Timeout = [TimeSpan]::FromMinutes(10)
+    $response = $null
+    $downloadStream = $null
+    $outputStream = $null
+    $downloadFailed = $false
+
+    try {
+        $response = $client.GetAsync(
+            $Uri,
+            [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead
+        ).GetAwaiter().GetResult()
+        $response.EnsureSuccessStatusCode()
+        $totalBytes = $response.Content.Headers.ContentLength
+        $downloadStream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+        $outputStream = [System.IO.File]::Open(
+            $Destination,
+            [System.IO.FileMode]::CreateNew,
+            [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::None
+        )
+        $buffer = New-Object byte[] 65536
+        [long]$downloadedBytes = 0
+
+        while (($bytesRead = $downloadStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            $outputStream.Write($buffer, 0, $bytesRead)
+            $downloadedBytes += $bytesRead
+            if ($totalBytes -gt 0) {
+                $percent = [int][Math]::Min(100, ($downloadedBytes * 100 / $totalBytes))
+                $status = "{0:N1} / {1:N1} MiB" -f `
+                    ($downloadedBytes / 1MB), ($totalBytes / 1MB)
+                Write-Progress -Activity $Activity -Status $status -PercentComplete $percent
+            } else {
+                Write-Progress -Activity $Activity -Status "$downloadedBytes octets téléchargés"
+            }
+        }
+    } catch {
+        $downloadFailed = $true
+        throw
+    } finally {
+        if ($outputStream) { $outputStream.Dispose() }
+        if ($downloadStream) { $downloadStream.Dispose() }
+        if ($response) { $response.Dispose() }
+        if ($client) { $client.Dispose() }
+        if ($downloadFailed) {
+            Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+        }
+        Write-Progress -Activity $Activity -Completed
+    }
+}
+
 if (-not $env:APPDATA -or -not $env:LOCALAPPDATA -or -not $env:TEMP) {
     throw "APPDATA, LOCALAPPDATA et TEMP doivent être définis pour installer Nemo."
 }
 
-if ($Version -ne "latest" -and $Version -notmatch '^v?[A-Za-z0-9][A-Za-z0-9._-]*$') {
+if ($Version -eq "latest") {
+    $latestRelease = Invoke-RestMethod `
+        -Uri "https://api.github.com/repos/$repository/releases/latest" `
+        -Headers @{ "User-Agent" = "nemo-installer" } `
+        -TimeoutSec 15
+    $Version = [string]$latestRelease.tag_name
+}
+
+if ($Version -notmatch '^v?[A-Za-z0-9][A-Za-z0-9._-]*$') {
     throw "Tag de version invalide : $Version"
 }
 
-if ($Version -eq "latest") {
-    $releaseUrl = "https://github.com/$repository/releases/latest/download"
-} else {
-    $releaseUrl = "https://github.com/$repository/releases/download/$Version"
+$targetVersion = $Version.TrimStart('v')
+$installDirectory = Join-Path $env:LOCALAPPDATA "Programs\Nemo"
+$installedBinary = Join-Path $installDirectory "nemo.exe"
+if (Test-Path -LiteralPath $installedBinary -PathType Leaf) {
+    $installedOutput = & $installedBinary --version 2>$null
+    $installedExitCode = $LASTEXITCODE
+    if ($installedExitCode -eq 0 -and $installedOutput) {
+        $installedVersion = (($installedOutput -join " ").Trim() -split '\s+')[-1].TrimStart('v')
+        if ($installedVersion -eq $targetVersion) {
+            Write-Output "Nemo $targetVersion est déjà installé ; aucun téléchargement nécessaire."
+            return
+        }
+    }
 }
 
+$releaseUrl = "https://github.com/$repository/releases/download/$Version"
 $tempDirectory = Join-Path $env:TEMP ("nemo-install-" + [guid]::NewGuid())
-$installDirectory = Join-Path $env:LOCALAPPDATA "Programs\Nemo"
 New-Item -ItemType Directory -Path $tempDirectory | Out-Null
 
 try {
     $archive = Join-Path $tempDirectory $asset
     $checksums = Join-Path $tempDirectory "SHA256SUMS.txt"
-    Invoke-WebRequest -Uri "$releaseUrl/$asset" -OutFile $archive
-    Invoke-WebRequest -Uri "$releaseUrl/SHA256SUMS.txt" -OutFile $checksums
+    Invoke-DownloadWithProgress "$releaseUrl/$asset" $archive "Téléchargement de Nemo"
+    Invoke-DownloadWithProgress "$releaseUrl/SHA256SUMS.txt" $checksums "Téléchargement des sommes de contrôle"
 
     $checksumLine = Get-Content $checksums |
         Where-Object { $_ -match ("^([0-9a-fA-F]{64})\s+" + [regex]::Escape($asset) + "$") } |

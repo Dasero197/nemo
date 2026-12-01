@@ -22,6 +22,7 @@ nemo config defaults set transcription.language fr
 nemo config defaults set transcription.threads 4
 nemo config defaults set extract.ocr true
 nemo config defaults set extract.ocr_languages fra+eng
+nemo config defaults set update.check false
 nemo config defaults reset extract.ocr
 nemo config defaults reset                 # efface tous les defaults
 ```
@@ -42,6 +43,12 @@ Clés actuellement appliquées :
 | `transcription.threads` | Nombre de threads (défaut intégré : `4`) |
 | `extract.ocr` | Active/désactive l'OCR par défaut (défaut intégré : `false`) |
 | `extract.ocr_languages` | Langues Tesseract (défaut intégré : `fra+eng`) |
+| `update.check` | Active/désactive la vérification des nouvelles releases au démarrage (défaut : `true`) |
+
+Réactive-la avec `nemo config defaults set update.check true`. La commande
+`nemo upgrade` force toujours une vérification en ligne et ignore ce réglage,
+pour permettre une mise à jour manuelle même lorsque la vérification au
+démarrage est désactivée.
 
 Les valeurs initiales des clés ci-dessus sont embarquées dans la section
 `user_defaults` de `config/defaults.json` et sont utilisées même lorsqu'aucun

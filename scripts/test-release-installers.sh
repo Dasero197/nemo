@@ -20,6 +20,61 @@ for support_script in \
     || fail "script de dépendance absent du packaging release : $support_script"
 done
 
+grep -Fq -- '--progress-bar' "$ROOT_DIR/scripts/install.sh" \
+  || fail "l'installateur Unix n'affiche pas la progression du téléchargement"
+grep -Fq 'Write-Progress -Activity $Activity' "$ROOT_DIR/scripts/install.ps1" \
+  || fail "l'installateur Windows n'affiche pas la progression du téléchargement"
+
+# An explicit install of the already-installed version must exit before
+# downloading a release archive or checksums.
+WORKSPACE_VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"/\1/p;}' "$ROOT_DIR/Cargo.toml")"
+UPDATE_HOME="$TEMP_DIR/update-home"
+UPDATE_FAKE_BIN="$TEMP_DIR/update-fake-bin"
+mkdir -p "$UPDATE_HOME/.local/bin" "$UPDATE_FAKE_BIN"
+cat > "$UPDATE_HOME/.local/bin/nemo" <<'NEMO_VERSION_STUB'
+#!/bin/sh
+[ "${1:-}" = "--version" ] || exit 2
+printf 'nemo %s\n' "$NEMO_TEST_VERSION"
+NEMO_VERSION_STUB
+chmod +x "$UPDATE_HOME/.local/bin/nemo"
+cat > "$UPDATE_FAKE_BIN/curl" <<'CURL_MUST_NOT_RUN'
+#!/bin/sh
+set -eu
+url=''
+for argument in "$@"; do url="$argument"; done
+case "$url" in
+  *api.github.com/repos/Dasero197/nemo/releases/latest)
+    printf 'api-query\n' >> "$NEMO_TEST_API_MARKER"
+    printf '{"tag_name":"v%s"}\n' "$NEMO_TEST_VERSION"
+    ;;
+  *)
+    printf 'unexpected release-asset download\n' >> "$NEMO_TEST_ASSET_MARKER"
+    exit 99
+    ;;
+esac
+CURL_MUST_NOT_RUN
+chmod +x "$UPDATE_FAKE_BIN/curl"
+(
+  export HOME="$UPDATE_HOME"
+  export PATH="$UPDATE_FAKE_BIN:$PATH"
+  export NEMO_TEST_VERSION="$WORKSPACE_VERSION"
+  export NEMO_TEST_API_MARKER="$TEMP_DIR/update-api-query.txt"
+  export NEMO_TEST_ASSET_MARKER="$TEMP_DIR/unexpected-release-download.txt"
+  bash "$ROOT_DIR/scripts/install.sh" --version "v$WORKSPACE_VERSION" \
+    > "$TEMP_DIR/already-current.txt"
+  grep -Fq "Nemo $WORKSPACE_VERSION est déjà installé" "$TEMP_DIR/already-current.txt" \
+    || fail "l'installateur n'a pas annoncé la version déjà présente"
+  [[ ! -e "$NEMO_TEST_API_MARKER" && ! -e "$NEMO_TEST_ASSET_MARKER" ]] \
+    || fail "l'installateur a contacté le réseau pour une version explicitement déjà installée"
+  bash "$ROOT_DIR/scripts/install.sh" > "$TEMP_DIR/already-latest.txt"
+  grep -Fq "Nemo $WORKSPACE_VERSION est déjà installé" "$TEMP_DIR/already-latest.txt" \
+    || fail "l'installateur n'a pas reconnu la version installée de la dernière release"
+  grep -Fq 'api-query' "$NEMO_TEST_API_MARKER" \
+    || fail "l'installateur n'a pas vérifié le tag de la dernière release"
+  [[ ! -e "$NEMO_TEST_ASSET_MARKER" ]] \
+    || fail "l'installateur a téléchargé l'archive Nemo déjà installée"
+)
+
 # Exercise the Linux shared-library preflight with a deterministic ldd stub.
 RUNTIME_CHECK_FUNCTION="$TEMP_DIR/runtime-check-function.sh"
 sed -n '/^check_linux_runtime_libraries() {$/,/^}$/p' "$ROOT_DIR/scripts/install.sh" > "$RUNTIME_CHECK_FUNCTION"

@@ -37,6 +37,9 @@ pub(crate) enum Command {
     Discover(DiscoverArgs),
     /// Initialise un nouveau vault.
     Init(InitArgs),
+    /// Vérifie et installe explicitement la dernière version de Nemo.
+    #[command(alias = "update")]
+    Upgrade,
     /// Gestion des années académiques.
     Year {
         #[command(subcommand)]

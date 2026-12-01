@@ -82,6 +82,7 @@ mod interactions;
 mod logging;
 pub(crate) mod output;
 mod support;
+mod update;
 
 use crate::{history, pdf_export, presentation};
 use discovery::{discover_cli_tree, discovery_presentation_model};

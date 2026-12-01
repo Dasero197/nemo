@@ -20,7 +20,7 @@ J'ai créé Nemo pour répondre à un besoin personnel : je reprends mes études
 
 Nemo reste un **projet personnel en développement**, et non un produit commercial ou un service hébergé. J'y ai consacré beaucoup de travail et j'en suis satisfait, mais le projet est encore jeune : il reste des améliorations à faire, des idées à explorer et des cas d'usage à mieux comprendre. Les retours, suggestions et contributions sont les bienvenus, sans garantie de calendrier ni de réalisation.
 
-> **Version actuelle :** le workspace Nemo est en version `0.3.0`. Avant la version `1.0`, les fonctionnalités et interfaces peuvent encore évoluer, y compris de manière incompatible. Les évolutions publiées sont suivies dans le [changelog](./CHANGELOG.md) ; les pistes de développement sont présentées dans la [vision du projet](./docs/project-vision.md).
+> **Version actuelle :** le workspace Nemo est en version `0.4.0`. Avant la version `1.0`, les fonctionnalités et interfaces peuvent encore évoluer, y compris de manière incompatible. Les évolutions publiées sont suivies dans le [changelog](./CHANGELOG.md) ; les pistes de développement sont présentées dans la [vision du projet](./docs/project-vision.md).
 
 Pour en savoir plus sur l'origine de Nemo, son état actuel et les évolutions envisagées, consulte la [vision du projet](./docs/project-vision.md).
 
@@ -156,7 +156,7 @@ Le script détecte l'OS et l'architecture, installe ou met à jour Nemo dans `~/
 
 ```bash
 # Installer une version spécifique
-curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --version v0.3.0
+curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --version v0.4.0
 
 # Sans modifier le PATH automatiquement
 curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --no-path
@@ -190,8 +190,28 @@ cargo build --release --bin nemo
 
 ### Mise à jour
 
-Pour mettre à jour une installation existante, relance le script de release — il remplace le binaire Nemo en place :
+Nemo vérifie périodiquement si une nouvelle release est disponible et affiche la
+commande de mise à jour au démarrage. Une vérification réussie est mémorisée
+pendant 24 heures ; en cas d'échec réseau, Nemo réessaie au plus tôt une heure
+plus tard et reste utilisable hors ligne. Désactive cette vérification avec
+`nemo config defaults set update.check false` (ou `NEMO_NO_UPDATE_CHECK=1`).
 
+Pour forcer la vérification et lancer la mise à jour directement depuis Nemo,
+utilise `nemo upgrade`. Cette commande ignore le cache et le réglage de
+vérification automatique, télécharge le dernier installateur officiel depuis
+GitHub et l'exécute ; l'installateur vérifie la somme SHA-256 de l'archive
+avant de remplacer le binaire et affiche la progression du téléchargement.
+Sur Windows, il termine le remplacement après la fermeture de la commande Nemo.
+
+Pour tester le parcours de mise à jour sans publier de release ni modifier une
+installation, lance les tests avec des réponses HTTP locales et un installateur
+factice :
+
+```bash
+cargo test --locked -p nemo-cli --bin nemo update::tests
+```
+
+La mise à jour manuelle via script reste disponible :
 ```bash
 curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash
 ```
@@ -345,6 +365,7 @@ nemo config providers list
 | [docs/dependencies.md](./docs/dependencies.md) | Catalogue, installation et diagnostic des dépendances externes |
 | [docker/dependency-lab/README.md](./docker/dependency-lab/README.md) | Laboratoire Docker multi-distribution et tests du build local |
 | [docs/dependency-lab-local-build.md](./docs/dependency-lab-local-build.md) | Compiler une fois et tester le build local sur Ubuntu, Fedora et Arch |
+| [docs/releases/v0.4.0.md](./docs/releases/v0.4.0.md) | Notes de publication de la version 0.4.0 |
 | [docs/releases/v0.3.0.md](./docs/releases/v0.3.0.md) | Notes de publication de la version 0.3.0 |
 | [docs/releases/v0.2.2.md](./docs/releases/v0.2.2.md) | Notes de publication de la version 0.2.2 |
 | [docs/releases/v0.2.1.md](./docs/releases/v0.2.1.md) | Notes de publication de la version 0.2.1 |

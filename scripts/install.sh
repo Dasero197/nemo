@@ -92,11 +92,35 @@ case "$OS/$ARCH" in
     ;;
 esac
 
-if [[ "$VERSION" == "latest" ]]; then
-  RELEASE_URL="https://github.com/$REPOSITORY/releases/latest/download"
-else
-  RELEASE_URL="https://github.com/$REPOSITORY/releases/download/$VERSION"
+INSTALLED_BINARY="$INSTALL_DIR/nemo"
+if [[ -L "$INSTALLED_BINARY" ]]; then
+  fail "refus de remplacer le lien symbolique : $INSTALLED_BINARY"
 fi
+if [[ -e "$INSTALLED_BINARY" && ! -f "$INSTALLED_BINARY" ]]; then
+  fail "la destination existe mais n'est pas un fichier régulier : $INSTALLED_BINARY"
+fi
+
+if [[ "$VERSION" == "latest" ]]; then
+  RELEASE_JSON="$(curl --fail --silent --show-error --location \
+    "https://api.github.com/repos/$REPOSITORY/releases/latest")" \
+    || fail "impossible de vérifier la dernière release Nemo"
+  VERSION="$(printf '%s\n' "$RELEASE_JSON" | awk -F '"' '/"tag_name"[[:space:]]*:/ { print $4; exit }')"
+  [[ -n "$VERSION" ]] || fail "la réponse GitHub ne contient pas de tag de release"
+fi
+
+[[ "$VERSION" =~ ^v?[[:alnum:]][[:alnum:]._-]*$ ]] || fail "tag de release invalide : $VERSION"
+TARGET_VERSION="${VERSION#v}"
+if [[ -f "$INSTALLED_BINARY" && -x "$INSTALLED_BINARY" ]]; then
+  INSTALLED_OUTPUT="$("$INSTALLED_BINARY" --version 2>/dev/null || true)"
+  INSTALLED_VERSION="$(printf '%s\n' "$INSTALLED_OUTPUT" | awk 'NF { version = $NF } END { print version }')"
+  INSTALLED_VERSION="${INSTALLED_VERSION#v}"
+  if [[ -n "$INSTALLED_VERSION" && "$INSTALLED_VERSION" == "$TARGET_VERSION" ]]; then
+    printf 'Nemo %s est déjà installé ; aucun téléchargement nécessaire.\n' "$TARGET_VERSION"
+    exit 0
+  fi
+fi
+
+RELEASE_URL="https://github.com/$REPOSITORY/releases/download/$VERSION"
 
 TEMP_DIR="$(mktemp -d)"
 cleanup() {
@@ -106,9 +130,11 @@ trap cleanup EXIT
 
 ARCHIVE="$TEMP_DIR/$ASSET"
 CHECKSUMS="$TEMP_DIR/SHA256SUMS.txt"
-curl --fail --silent --show-error --location "$RELEASE_URL/$ASSET" --output "$ARCHIVE" \
+printf 'Téléchargement de Nemo (%s)...\n' "$ASSET" >&2
+curl --fail --show-error --location --progress-bar "$RELEASE_URL/$ASSET" --output "$ARCHIVE" \
   || fail "impossible de télécharger $ASSET pour $VERSION ; vérifie qu'une release existe"
-curl --fail --silent --show-error --location "$RELEASE_URL/SHA256SUMS.txt" --output "$CHECKSUMS" \
+printf 'Téléchargement des sommes de contrôle...\n' >&2
+curl --fail --show-error --location --progress-bar "$RELEASE_URL/SHA256SUMS.txt" --output "$CHECKSUMS" \
   || fail "impossible de télécharger les sommes de contrôle de la release"
 
 EXPECTED_HASH="$(awk -v asset="$ASSET" '$2 == asset { print $1; found = 1 } END { if (!found) exit 1 }' "$CHECKSUMS")" \
@@ -134,13 +160,6 @@ if [[ "$OS" == Linux ]]; then
 fi
 
 mkdir -p -- "$INSTALL_DIR"
-INSTALLED_BINARY="$INSTALL_DIR/nemo"
-if [[ -L "$INSTALLED_BINARY" ]]; then
-  fail "refus de remplacer le lien symbolique : $INSTALLED_BINARY"
-fi
-if [[ -e "$INSTALLED_BINARY" && ! -f "$INSTALLED_BINARY" ]]; then
-  fail "la destination existe mais n'est pas un fichier régulier : $INSTALLED_BINARY"
-fi
 
 INSTALL_TMP="$(mktemp "$INSTALL_DIR/.nemo.XXXXXX")"
 install -m 0755 "$BUILT_BINARY" "$INSTALL_TMP"
