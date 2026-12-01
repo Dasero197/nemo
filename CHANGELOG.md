@@ -12,6 +12,11 @@
 - Ajoute des tests locaux avec serveur HTTP et installateur factice afin de
   tester le chemin de mise à jour sans publier une release.
 
+### Corrigé
+
+- Évite le débordement de pile au démarrage du CLI Windows en réservant une
+  pile plus grande pour l'exécutable.
+
 ## [0.3.0] — 2026-12-01
 ### Ajouté
 

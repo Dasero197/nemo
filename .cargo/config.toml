@@ -1,3 +1,7 @@
 [build]
 # Ajustable selon la machine ; valeur initiale raisonnable pour le poste de référence.
 jobs = 4
+
+[target.x86_64-pc-windows-msvc]
+# L'arbre de commandes Clap dépasse la pile de démarrage Windows par défaut.
+rustflags = ["-C", "link-arg=/STACK:8388608"]
