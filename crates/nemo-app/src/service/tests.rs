@@ -1773,8 +1773,14 @@ fn faster_whisper_uses_the_same_transcription_and_revision_workflow()
 
     let model = dir.path().join("ct2-small");
     std::fs::create_dir(&model)?;
-    std::fs::write(model.join("config.json"), br#"{"model_type":"whisper"}"#)?;
-    std::fs::write(model.join("model.bin"), b"fake ctranslate2 weights")?;
+    let config: &[u8] = br#"{"model_type":"whisper"}"#;
+    let weights: &[u8] = b"fake ctranslate2 weights";
+    let tokenizer: &[u8] = b"{}";
+    let vocabulary: &[u8] = b"fake vocabulary";
+    std::fs::write(model.join("config.json"), config)?;
+    std::fs::write(model.join("model.bin"), weights)?;
+    std::fs::write(model.join("tokenizer.json"), tokenizer)?;
+    std::fs::write(model.join("vocabulary.txt"), vocabulary)?;
 
     let outcome = {
         let mut progress = |_event| {};
@@ -1789,7 +1795,11 @@ fn faster_whisper_uses_the_same_transcription_and_revision_workflow()
     assert_eq!(outcome.run.state, nemo_domain::ProcessingRunState::Succeeded);
     assert_eq!(outcome.run.engine, "faster-whisper");
     assert_eq!(outcome.run.model_id.as_deref(), Some("ct2-small"));
-    assert_eq!(outcome.model_size_bytes, b"{\"model_type\":\"whisper\"}".len() as u64 + b"fake ctranslate2 weights".len() as u64);
+    let expected_model_size_bytes = [config, weights, tokenizer, vocabulary]
+        .iter()
+        .map(|contents| contents.len() as u64)
+        .sum::<u64>();
+    assert_eq!(outcome.model_size_bytes, expected_model_size_bytes);
     assert_eq!(outcome.transcription.detected_language.as_deref(), Some("fr"));
 
     let run_options = &outcome.run.options;

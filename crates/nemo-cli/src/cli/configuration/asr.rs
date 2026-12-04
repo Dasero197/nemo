@@ -237,13 +237,43 @@ fn run_asr_model_command(
             let engine = selected_engine(engine.as_deref(), &defaults)?;
             let model = parse_model(&model)?;
             let descriptor = descriptor_for(engine, model)?;
-            // Barrière de sécurité : aucune URL mutable ou archive non vérifiée n'est téléchargée.
             descriptor.require_download_ready().with_context(|| {
                 format!(
-                    "téléchargement refusé pour {engine} / {model} : le catalogue ne fournit pas encore de révision immuable, taille et SHA-256 exhaustif qualifiés"
+                    "téléchargement refusé pour {engine} / {model} : aucune révision Hugging Face immuable et qualifiée"
                 )
             })?;
-            bail!("le transfert et l'installation atomique des modèles ne sont pas encore activés dans cette version de Nemo ; aucun accès réseau n'a été effectué")
+            let cache_root = asr_cache_root()?;
+            let mut progress_tick = 0_usize;
+            let stderr_is_terminal = io::stderr().is_terminal();
+            let download_result = nemo_asr::download_model_with_progress(
+                descriptor,
+                &cache_root,
+                &mut |event| {
+                    super::super::support::render_progress_event(
+                        event,
+                        &mut progress_tick,
+                        json,
+                        stderr_is_terminal,
+                    );
+                },
+            );
+            if download_result.is_err() {
+                super::super::support::finish_progress_line(stderr_is_terminal, json);
+            }
+            let report = download_result
+                .with_context(|| format!("téléchargement et vérification de {engine} / {model}"))?;
+            emit(json, &serde_json::json!({
+                "status":report.status,
+                "engine":report.engine,
+                "model":report.model,
+                "repository":report.repository,
+                "revision":report.revision,
+                "path":report.path,
+                "size_bytes":report.total_size_bytes,
+                "manifest_sha256":report.manifest_sha256,
+                "files":report.files,
+                "integrity_verified":report.integrity_verified,
+            }))
         }
         AsrModelCommand::Verify { model, engine } => {
             let defaults = defaults_registry()?;
@@ -252,18 +282,21 @@ fn run_asr_model_command(
             let model = parse_model(&model)?;
             let descriptor = descriptor_for(engine, model)?;
             let cache_root = asr_cache_root()?;
-            let path = artifact_path(descriptor, &cache_root);
-            descriptor.validate_local_structure(&cache_root).with_context(|| {
-                format!("vérification structurelle du modèle {engine} / {model}")
+            let report = nemo_asr::verify_model(descriptor, &cache_root).with_context(|| {
+                format!("vérification d'intégrité du modèle {engine} / {model}")
             })?;
             emit(json, &serde_json::json!({
-                "status":"structure_valid",
+                "status":"integrity_valid",
                 "engine":engine,
                 "model":model,
-                "path":path,
+                "path":report.path,
                 "is_default":engine == preferences.default_engine && model == preferences.default_model,
-                "integrity_verified":false,
-                "warning":"la structure locale est valide, mais la provenance et les checksums ne sont pas vérifiés car aucun manifeste qualifié n'est publié dans le catalogue",
+                "integrity_verified":report.integrity_verified,
+                "manifest_sha256":report.manifest_sha256,
+                "repository":report.repository,
+                "revision":report.revision,
+                "size_bytes":report.total_size_bytes,
+                "files":report.files,
             }))
         }
         AsrModelCommand::Remove { model, engine } => {
@@ -473,8 +506,27 @@ fn remove_model_artifact_safely(cache_root: &Path, target: &Path) -> Result<bool
         fs::remove_dir_all(target)
             .with_context(|| format!("suppression du répertoire de modèle {}", target.display()))?;
     } else if metadata.is_file() {
+        // Le reçu appartient au répertoire de révision GGML. Le valider avant
+        // de toucher au poids évite une suppression partielle si le reçu est suspect.
+        let receipt = target.parent().map(|parent| parent.join(".nemo-model-manifest.json"));
+        let receipt_exists = if let Some(receipt_path) = receipt.as_deref() {
+            match fs::symlink_metadata(receipt_path) {
+                Ok(receipt_metadata) if receipt_metadata.is_file() && !receipt_metadata.file_type().is_symlink() => true,
+                Ok(_) => bail!("reçu ASR non régulier ou symbolique refusé : {}", receipt_path.display()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error).with_context(|| format!("inspection du reçu {}", receipt_path.display())),
+            }
+        } else {
+            false
+        };
         fs::remove_file(target)
             .with_context(|| format!("suppression du fichier de modèle {}", target.display()))?;
+        if receipt_exists {
+            if let Some(receipt_path) = receipt {
+                fs::remove_file(&receipt_path)
+                    .with_context(|| format!("suppression du reçu de modèle {}", receipt_path.display()))?;
+            }
+        }
     } else {
         bail!("l'artefact ASR n'est ni un fichier ni un répertoire régulier : {}", target.display());
     }

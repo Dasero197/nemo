@@ -19,16 +19,17 @@ qualification de distribution ASR n'est pas encore terminée :
 - **whisper.cpp reste sélectionnable** comme moteur secondaire. Son exécutable
   est géré par le catalogue de dépendances et peut être installé ou compilé
   selon la plateforme et les prérequis disponibles.
-- **Le téléchargement des modèles par Nemo est désactivé** tant que chaque
-  manifeste ne contient pas une révision immuable, la taille qualifiée et une
-  empreinte SHA-256 exhaustive couvrant tous les fichiers de l'artefact. La
-  commande `model download` refuse le transfert sans effectuer de requête réseau.
-- `model verify` valide uniquement la structure locale requise. Ce contrôle ne
-  certifie ni l'origine, ni la provenance, ni l'intégrité cryptographique.
+- **Le téléchargement des modèles est activé** pour les snapshots épinglés de
+  `Systran/faster-whisper-*` et `ggerganov/whisper.cpp`. Nemo récupère la liste des
+  fichiers de la révision exacte, vérifie les objets LFS en SHA-256 et les blobs
+  Git ordinaires en SHA-1 Git, puis publie le modèle par renommage atomique.
+- `model verify` contrôle à nouveau les tailles et empreintes upstream ; cette
+  commande nécessite une connexion à Hugging Face. Les téléchargements interrompus
+  conservent les fichiers `.partial` et reprennent lors d'une nouvelle tentative.
 
 Une installation fraîche n'est donc pas encore un parcours ASR complètement
-automatisé de bout en bout. La qualification du bundle worker et des manifestes
-de modèles est une condition de publication ; Nemo ne simule pas leur présence.
+automatisé de bout en bout. La disponibilité d'un bundle worker faster-whisper
+qualifié reste une condition de publication ; Nemo ne simule pas sa présence.
 
 ## Diagnostic de départ
 
@@ -94,8 +95,9 @@ utilisateurs déclarés.
 
 ## Catalogue logique des modèles
 
-Les IDs logiques reconnus sont `tiny`, `base`, `small`, `medium`, `large-v3` et
-`large-v3-turbo`.
+Les cinq IDs logiques reconnus par Nemo sont `tiny`, `base`, `small`, `medium` et
+`large-v3`. Ce même catalogue est utilisé pour les deux moteurs : cinq modèles
+logiques donnent exactement dix artefacts physiques (cinq CTranslate2 et cinq GGML).
 
 | ID logique | Artefact faster-whisper | Artefact whisper.cpp |
 |---|---|---|
@@ -104,7 +106,6 @@ Les IDs logiques reconnus sont `tiny`, `base`, `small`, `medium`, `large-v3` et
 | `small` | Répertoire CTranslate2 | Fichier GGML |
 | `medium` | Répertoire CTranslate2 | Fichier GGML |
 | `large-v3` | Répertoire CTranslate2 | Fichier GGML |
-| `large-v3-turbo` | Répertoire CTranslate2 | Fichier GGML |
 
 Les formats ne sont pas interchangeables : faster-whisper charge un répertoire
 CTranslate2 multi-fichiers ; whisper.cpp charge un fichier GGML. Le chemin
@@ -114,6 +115,7 @@ physique est résolu en fonction du moteur et de l'ID logique.
 nemo config asr model list
 nemo config asr model show small
 nemo config asr model show small --engine whisper.cpp
+nemo config asr model download small
 nemo config asr model verify small
 nemo config asr model set-default small
 ```
@@ -123,16 +125,16 @@ installé. Le préflight de transcription valide l'exécutable, le modèle local
 le Transcribe Set, les options et les empreintes avant toute normalisation audio
 coûteuse.
 
-La commande suivante est actuellement volontairement bloquée :
+`large-v3-turbo` n'est pas un ID logique Nemo. Les fichiers Turbo présents dans
+le dépôt `ggerganov/whisper.cpp` ne sont donc pas exposés par la CLI et ne sont
+pas ajoutés au cache ASR de Nemo. Le catalogue s'arrête volontairement à
+`large-v3` pour conserver la même liste de cinq IDs sur les deux moteurs.
 
-```bash
-nemo config asr model download small
-```
-
-Ne remplace pas cette protection par un téléchargement depuis une branche, un
-alias mutable ou une URL sans checksum exhaustif. `verify` confirme uniquement
-la structure des fichiers requis ; son résultat ne signifie pas que SHA-256 a
-été vérifié par rapport à un manifeste qualifié.
+Le téléchargement utilise toujours une révision immuable, jamais `main` ou un
+tag mutable. Les gros fichiers Hugging Face (LFS/Xet) sont vérifiés par SHA-256 ;
+les petits fichiers stockés comme blobs Git sont vérifiés avec le SHA-1 Git,
+qui inclut l'en-tête `blob <taille>\0`. Une révision upstream différente de celle
+épinglée dans le catalogue fait échouer le téléchargement et la vérification.
 
 La suppression passe par `model remove`, demande une confirmation et utilise un
 verrou exclusif. Elle échoue si une transcription utilise déjà l'artefact.

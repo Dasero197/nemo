@@ -141,6 +141,17 @@ fn migrate_locked(
     })?;
     let mut document: UserDefaultsFile = toml::from_str(source)?;
     if document.schema_version == CURRENT_DEFAULTS_SCHEMA_VERSION {
+        if document.values.get("asr.default_model").is_some_and(|model| model == "large-v3-turbo") {
+            document.values.insert("asr.default_model".to_owned(), "large-v3".to_owned());
+            let serialized = toml::to_string_pretty(&document)?;
+            create_backup(defaults_path, &raw)?;
+            atomic_replace_defaults(defaults_path, serialized.as_bytes())?;
+            return Ok(AsrMigrationReport {
+                migrated: true,
+                migrated_fields: vec!["asr.default_model large-v3-turbo → large-v3".to_owned()],
+                legacy_model_reference: None,
+            });
+        }
         return Ok(AsrMigrationReport::default());
     }
     if document.schema_version != LEGACY_DEFAULTS_SCHEMA_VERSION {
@@ -204,7 +215,10 @@ fn migrate_locked(
     }
 
     if let Some(model) = next_values.remove("transcription.model") {
-        if let Ok(model_id) = model.parse::<AsrModelId>() {
+        if model == "large-v3-turbo" {
+            next_values.entry("asr.default_model".to_owned()).or_insert_with(|| "large-v3".to_owned());
+            report.migrated_fields.push("ancien modèle large-v3-turbo remplacé par large-v3".to_owned());
+        } else if let Ok(model_id) = model.parse::<AsrModelId>() {
             next_values.entry("asr.default_model".to_owned()).or_insert_with(|| model_id.to_string());
             report.migrated_fields.push("transcription.model (ID logique) → asr.default_model".to_owned());
         } else {
@@ -278,8 +292,13 @@ fn migrate_locked(
             ));
         }
     }
-    if let Some(model) = next_values.get("asr.default_model") {
-        model.parse::<AsrModelId>().map_err(|error| AsrMigrationError::Invalid(error.to_string()))?;
+    if let Some(model) = next_values.get("asr.default_model").cloned() {
+        if model == "large-v3-turbo" {
+            next_values.insert("asr.default_model".to_owned(), "large-v3".to_owned());
+            report.migrated_fields.push("asr.default_model large-v3-turbo → large-v3".to_owned());
+        } else {
+            model.parse::<AsrModelId>().map_err(|error| AsrMigrationError::Invalid(error.to_string()))?;
+        }
     }
     if let Some(engine) = next_values.get("asr.default_engine") {
         if !matches!(engine.as_str(), "faster-whisper" | "whisper.cpp") {
@@ -705,6 +724,28 @@ mod tests {
         assert!(!swap_path.exists());
         let restored = fs::read_to_string(defaults_path)?;
         assert!(restored.contains("schema_version = 2"));
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_removed_turbo_default_to_large_v3_idempotently() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
+        let defaults_path = directory.path().join("defaults.toml");
+        fs::write(&defaults_path,
+            "schema_version = 2\n\n[values]\n\"asr.default_model\" = \"large-v3-turbo\"\n")?;
+
+        let first = migrate_legacy_configuration(directory.path(), &defaults_path)?;
+        assert!(first.migrated);
+        assert!(first.migrated_fields.iter().any(|field| field.as_str() == "asr.default_model large-v3-turbo → large-v3"));
+        let migrated: toml::Value = toml::from_str(&fs::read_to_string(&defaults_path)?)?;
+        let values = migrated.get("values").and_then(toml::Value::as_table)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "values absente"))?;
+        assert_eq!(values.get("asr.default_model").and_then(toml::Value::as_str), Some("large-v3"));
+        assert!(directory.path().join("defaults.toml.pre-asr-v2.bak").is_file());
+
+        let second = migrate_legacy_configuration(directory.path(), &defaults_path)?;
+        assert!(!second.migrated);
+        assert!(second.migrated_fields.is_empty());
         Ok(())
     }
 }

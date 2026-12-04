@@ -208,7 +208,7 @@ impl NemoApp {
         let model = match explicit_model_id {
             Some(value) => AsrModelId::from_str(value.trim()).map_err(|error| {
                 CoreError::Conflict(format!(
-                    "modèle ASR ponctuel invalide `{value}` : {error}. Utilise un ID logique du catalogue (`tiny`, `base`, `small`, `medium`, `large-v3` ou `large-v3-turbo`), pas un chemin de fichier."
+                    "modèle ASR ponctuel invalide `{value}` : {error}. Utilise un ID logique du catalogue (`tiny`, `base`, `small`, `medium` ou `large-v3`), pas un chemin de fichier."
                 ))
             })?,
             None => self.asr_preferences.default_model,

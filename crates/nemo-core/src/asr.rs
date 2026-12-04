@@ -54,18 +54,15 @@ pub enum AsrModelId {
     Medium,
     #[serde(rename = "large-v3")]
     LargeV3,
-    #[serde(rename = "large-v3-turbo")]
-    LargeV3Turbo,
 }
 
 impl AsrModelId {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Tiny,
         Self::Base,
         Self::Small,
         Self::Medium,
         Self::LargeV3,
-        Self::LargeV3Turbo,
     ];
 
     #[must_use]
@@ -76,7 +73,6 @@ impl AsrModelId {
             Self::Small => "small",
             Self::Medium => "medium",
             Self::LargeV3 => "large-v3",
-            Self::LargeV3Turbo => "large-v3-turbo",
         }
     }
 }
@@ -97,7 +93,6 @@ impl FromStr for AsrModelId {
             "small" => Ok(Self::Small),
             "medium" => Ok(Self::Medium),
             "large-v3" => Ok(Self::LargeV3),
-            "large-v3-turbo" => Ok(Self::LargeV3Turbo),
             other => Err(AsrIdentifierError::UnknownModel(other.to_owned())),
         }
     }
@@ -226,7 +221,7 @@ fn required_asr_value<'a>(
 pub enum AsrIdentifierError {
     #[error("moteur ASR inconnu : `{0}` (attendu : faster-whisper ou whisper.cpp)")]
     UnknownEngine(String),
-    #[error("modèle ASR inconnu : `{0}` (attendu : tiny, base, small, medium, large-v3 ou large-v3-turbo)")]
+    #[error("modèle ASR inconnu : `{0}` (attendu : tiny, base, small, medium ou large-v3)")]
     UnknownModel(String),
     #[error("identifiant Transcribe Set invalide : `{0}`")]
     InvalidProfileId(String),
@@ -276,7 +271,7 @@ mod tests {
         for model in AsrModelId::ALL {
             assert_eq!(AsrModelId::from_str(model.as_str()), Ok(model));
         }
-        assert_eq!(AsrModelId::LargeV3Turbo.as_str(), "large-v3-turbo");
+        assert_eq!(AsrModelId::ALL.len(), 5);
     }
 
     #[test]
@@ -306,17 +301,23 @@ mod tests {
 
         let overrides = BTreeMap::from([
             ("asr.default_engine".to_owned(), "whisper.cpp".to_owned()),
-            ("asr.default_model".to_owned(), "large-v3-turbo".to_owned()),
+            ("asr.default_model".to_owned(), "large-v3".to_owned()),
             ("asr.default_transcribe_set".to_owned(), "standard-cpu".to_owned()),
             ("asr.language".to_owned(), "fr".to_owned()),
             ("asr.timeout_seconds".to_owned(), "7200".to_owned()),
         ]);
         let preferences = AsrPreferences::from_layers(&builtins, &overrides)?;
         assert_eq!(preferences.default_engine, AsrEngineId::WhisperCpp);
-        assert_eq!(preferences.default_model, AsrModelId::LargeV3Turbo);
+        assert_eq!(preferences.default_model, AsrModelId::LargeV3);
         assert_eq!(preferences.default_transcribe_set, "standard-cpu");
         assert_eq!(preferences.language, "fr");
         Ok(())
+    }
+
+    #[test]
+    fn large_v3_turbo_is_not_a_logical_nemo_model() {
+        assert_eq!(AsrModelId::ALL.len(), 5);
+        assert!(AsrModelId::from_str("large-v3-turbo").is_err());
     }
 
     #[test]

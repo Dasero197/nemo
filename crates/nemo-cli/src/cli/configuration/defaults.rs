@@ -263,7 +263,7 @@ pub(crate) fn validate_default_value(
             }
         }
         "asr.default_model" => {
-            if !matches!(value, "tiny" | "base" | "small" | "medium" | "large-v3" | "large-v3-turbo") {
+            if !matches!(value, "tiny" | "base" | "small" | "medium" | "large-v3") {
                 bail!("asr.default_model doit être un ID du catalogue ASR");
             }
         }
@@ -355,7 +355,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
             {"key":"quiz.count","type":"entier","accepted":"1 à 100"},
             {"key":"quiz.repeat_after_days","type":"entier","accepted":"0 à 365"},
             {"key":"asr.default_engine","type":"enum","accepted":["faster-whisper","whisper.cpp"]},
-            {"key":"asr.default_model","type":"enum","accepted":["tiny","base","small","medium","large-v3","large-v3-turbo"]},
+            {"key":"asr.default_model","type":"enum","accepted":["tiny","base","small","medium","large-v3"]},
             {"key":"asr.default_transcribe_set","type":"identifiant","accepted":"slug de 1 à 48 caractères"},
             {"key":"asr.language","type":"code de langue","accepted":"auto ou code ISO de deux ou trois lettres"},
             {"key":"asr.timeout_seconds","type":"entier","accepted":"1 à 86400"},

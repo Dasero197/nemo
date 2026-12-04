@@ -60,8 +60,8 @@ Avant une publication ASR, exécuter sur chaque cible :
 
 1. `nemo doctor`, `nemo config asr show` et `nemo deps list` sur une installation propre ;
 2. vérifier version, capacités et provenance du moteur sélectionné ;
-3. vérifier le modèle avec `nemo config asr model verify <id> --engine <engine>`
-   et conserver manifestes et checksums qualifiés ;
+3. télécharger le modèle avec `nemo config asr model download <id> --engine <engine>`,
+   puis vérifier l'artefact avec `nemo config asr model verify <id> --engine <engine>` ;
 4. transcrire le même corpus avec les deux moteurs et des options comparables ;
 5. contrôler JSON complet, timestamps, durée, langue et diagnostics ;
 6. corriger, supprimer, fusionner et diviser des segments puis vérifier
@@ -70,12 +70,12 @@ Avant une publication ASR, exécuter sur chaque cible :
 8. consigner versions, empreintes, temps, mémoire et métriques WER/CER.
 
 **Blocages actuels :** aucun dépôt/release du worker faster-whisper n'est déclaré
-comme source installable par Nemo (candidat `UserProvided`) et les modèles sont
-`catalogued_only` ; `model download` refuse le transfert tant que les manifestes
-ne sont pas qualifiés. Le dépôt du worker, sa CI quatre plateformes, ses archives
-autonomes, son SBOM et ses tests d'inférence réels ne sont pas inclus dans le
-workspace Nemo. Le critère d'installation propre ASR reste donc ouvert, même si
-les tests automatisés du workspace sont verts.
+comme source installable par Nemo (candidat `UserProvided`). Les dix artefacts de
+modèle sont épinglés à des révisions immuables ; `model download` résout leurs
+métadonnées sur Hugging Face et vérifie les fichiers avant publication. Le dépôt
+du worker, sa CI quatre plateformes, ses archives autonomes, son SBOM et ses tests
+d'inférence réels ne sont pas inclus dans le workspace Nemo. Le critère d'installation
+propre ASR reste donc ouvert, même si les tests automatisés du workspace sont verts.
 
 ## Acceptation manuelle avec des ressources réelles
 

@@ -376,7 +376,7 @@ impl DefaultsRegistry {
                 "asr.default_model"
                     if !matches!(
                         value.as_str(),
-                        "tiny" | "base" | "small" | "medium" | "large-v3" | "large-v3-turbo"
+                        "tiny" | "base" | "small" | "medium" | "large-v3"
                     ) =>
                 {
                     return Err(ProviderConfigError::Invalid(

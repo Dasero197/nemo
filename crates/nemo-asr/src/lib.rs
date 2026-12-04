@@ -7,6 +7,7 @@
 mod engine_factory;
 mod faster_whisper;
 mod model_catalog;
+mod model_download;
 mod model_lock;
 mod migration;
 mod progress_supervisor;
@@ -15,6 +16,9 @@ mod worker_protocol;
 
 pub use engine_factory::AsrEngineFactory;
 pub use faster_whisper::{FasterWhisperEngine, discover_faster_whisper_worker};
+pub use model_download::{
+    ModelDownloadReport, download_model, download_model_with_progress, verify_model,
+};
 pub use model_lock::AsrModelLock;
 pub use migration::{AsrMigrationError, AsrMigrationReport, migrate_legacy_configuration};
 pub use model_catalog::{

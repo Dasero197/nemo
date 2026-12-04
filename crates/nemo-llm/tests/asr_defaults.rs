@@ -4,7 +4,7 @@ use nemo_llm::DefaultsRegistry;
 fn asr_preferences_are_supported_as_non_secret_defaults() -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = DefaultsRegistry::default();
     registry.set("asr.default_engine", "whisper.cpp")?;
-    registry.set("asr.default_model", "large-v3-turbo")?;
+    registry.set("asr.default_model", "large-v3")?;
     registry.set("asr.default_transcribe_set", "standard-cpu")?;
     registry.set("asr.language", "fr")?;
     registry.set("asr.timeout_seconds", "7200")?;
@@ -18,6 +18,7 @@ fn invalid_asr_default_values_are_rejected() {
     let invalid = [
         ("asr.default_engine", "whisper"),
         ("asr.default_model", "max"),
+        ("asr.default_model", "large-v3-turbo"),
         ("asr.default_transcribe_set", "../escape"),
         ("asr.language", "français"),
         ("asr.timeout_seconds", "0"),

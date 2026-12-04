@@ -62,7 +62,7 @@ Nemo est un outil en ligne de commande (CLI) qui aide les étudiants et enseigna
 | Système | Linux x86_64, macOS x86_64/Apple Silicon, Windows x86_64 pour les releases officielles | Cibles publiées |
 | [FFmpeg](https://ffmpeg.org/) et FFprobe | Inspection, lecture, normalisation et traitements audio | Requis pour les fonctions audio concernées |
 | Worker faster-whisper ou `whisper-cli` | Moteur ASR local sélectionné | Requis selon `asr.default_engine` ; faster-whisper est actuellement fourni manuellement |
-| Modèle ASR (`tiny` à `large-v3-turbo`) | Poids locaux du moteur | Requis pour transcrire ; téléchargement Nemo bloqué tant que les manifestes ne sont pas qualifiés |
+| Modèle ASR (`tiny` à `large-v3`) | Poids locaux du moteur | Téléchargés depuis des révisions Hugging Face épinglées, puis vérifiés avant installation |
 | [Poppler](https://poppler.freedesktop.org/) | Extraction PDF (`pdftotext`, `pdfimages`, `pdftoppm`) | Requis pour l'extraction PDF |
 | [Tesseract](https://github.com/tesseract-ocr/tesseract) | OCR complémentaire des PDF image | Optionnel |
 | [Typst](https://typst.app/) | Compilation des supports PDF | Optionnel |
@@ -74,9 +74,10 @@ Après l'installation de Nemo, lance `nemo doctor` pour inspecter le vault et le
 outils externes. Le catalogue intégré permet d'afficher les sources connues
 (`nemo deps list`) et de préparer l'installation des composants automatisables.
 Le worker faster-whisper est actuellement une dépendance fournie par l'utilisateur
-et le téléchargement des modèles ASR reste désactivé tant que les manifestes ne
-sont pas qualifiés. Consulte le [guide ASR](./docs/asr.md) avant de préparer une
-installation de transcription.
+et les modèles ASR peuvent être téléchargés par Nemo depuis les révisions Hugging
+Face épinglées dans son catalogue, avec vérification cryptographique avant leur
+publication dans le cache. Consulte le [guide ASR](./docs/asr.md) avant de préparer
+une installation de transcription.
 L'installation affiche son plan et demande une confirmation ; en mode non
 interactif, utilise explicitement `--yes`. Consulte le [guide des dépendances](./docs/dependencies.md)
 pour les limites par plateforme et les prérequis de compilation.

@@ -1850,10 +1850,14 @@ name = "nemo-asr"
 version = "0.4.0"
 dependencies = [
  "fs2",
+ "hex",
  "nemo-config",
  "nemo-core",
+ "reqwest",
  "serde",
  "serde_json",
+ "sha1",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "toml",

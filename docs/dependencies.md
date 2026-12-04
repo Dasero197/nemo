@@ -17,7 +17,7 @@ plateformes et les prérequis de chaque candidat de résolution. `nemo doctor`,
 | Audio | FFmpeg et FFprobe | Requises pour les fonctions audio qui les utilisent |
 | Extraction PDF | Poppler : `pdftotext`, `pdfimages`, `pdftoppm` | Requis pour l'extraction PDF |
 | Reconnaissance vocale | Worker faster-whisper ou `whisper-cli` selon le moteur ASR sélectionné | Le moteur sélectionné est requis ; l'autre reste optionnel |
-| Modèles de transcription | Catalogue logique `nemo-asr` (`tiny` à `large-v3-turbo`) | Gérés séparément sous `nemo config asr model`, jamais par `nemo-deps` |
+| Modèles de transcription | Catalogue logique `nemo-asr` (`tiny` à `large-v3`) | Gérés séparément sous `nemo config asr model`, jamais par `nemo-deps` |
 | OCR | Tesseract | Optionnel ; OCR complémentaire des PDF image |
 | Export PDF | Typst | Optionnel ; compilation des supports |
 | LLM local | Ollama et `llama-cli` (llama.cpp) | Optionnels ; les runtimes se configurent séparément |
@@ -211,8 +211,8 @@ C++ de Visual Studio ; whisper.cpp respecte `NEMO_WHISPER_CLI_BIN`, le binaire
 voisin de Nemo et les emplacements utilisateur déclarés. Le worker faster-whisper
 est contrôlé par sa version, son manifeste et son protocole. Les modèles ne sont
 pas des dépendances `nemo-deps` : le catalogue `nemo-asr` vérifie leur structure
-locale, sans vérification cryptographique tant que les manifestes ne sont pas
-qualifiés.
+locale et compare les empreintes aux métadonnées de la révision Hugging Face
+épinglée (SHA-256 pour LFS/Xet, SHA-1 Git pour les petits blobs ordinaires).
 
 Ajouter une entrée `Required` ou `Optional` au catalogue la rend
 automatiquement éligible au diagnostic `doctor`. Les outils conditionnels sont
@@ -236,8 +236,9 @@ sous-modules puis compile la cible `whisper-cli`.
 | Windows | Git, CMake et compilateur C++ | Visual Studio Build Tools avec les composants C++ x64 ; Make n'est pas un prérequis Windows |
 
 Les utilitaires HTTP ci-dessus restent utilisés par les autres installations
-cataloguées. Les téléchargements de modèles ASR suivent un contrat séparé et ne
-réutilisent pas ces mécanismes tant que leurs manifestes ne sont pas qualifiés.
+cataloguées. Les téléchargements de modèles ASR suivent un contrat séparé : ils
+utilisent leur propre catalogue d'artefacts épinglés et leur vérification de taille
+et d'empreinte, indépendamment du mécanisme d'installation des dépendances.
 
 ## Modèles ASR et intégrité
 
@@ -247,13 +248,12 @@ commandes `nemo config asr model list|show|verify|download|remove` inspectent ou
 gèrent ces artefacts dans le cache dédié. `nemo doctor` signale séparément la
 présence structurelle du modèle par défaut ; il ne télécharge rien.
 
-Les entrées actuelles du catalogue restent en état `catalogued_only` tant que
-la révision immuable, la taille totale et l'empreinte SHA-256 exhaustive de tous
-les fichiers ne sont pas publiées et qualifiées. En conséquence, `nemo config
-asr model download` refuse explicitement le transfert et `verify` ne revendique
-qu'une vérification structurelle locale, jamais une provenance ou une intégrité
-cryptographique. Un fichier ou répertoire existant n'est ni écrasé ni réparé
-implicitement.
+Les cinq dépôts Systran faster-whisper et les cinq poids quantifiés du dépôt
+`ggerganov/whisper.cpp` sont épinglés à des révisions immuables. Au téléchargement,
+Nemo résout taille et empreinte de chaque fichier requis depuis l'API de cette
+révision, puis vérifie SHA-256 des objets LFS/Xet et SHA-1 Git des blobs ordinaires
+avant publication atomique. `verify` reprend le contrôle en ligne ; un transfert
+interrompu est reprenable et un modèle installé n'est jamais écrasé.
 
 Le worker `nemo-faster-whisper-worker` est détecté et contrôlé par `nemo doctor`,
 mais son candidat est actuellement `UserProvided` : le catalogue ne déclare ni
@@ -264,8 +264,9 @@ est fourni à part, son chemin peut être précisé par
 de version, de manifeste et de protocole effectué par l'adaptateur.
 
 Pour `whisper.cpp`, le catalogue conserve une stratégie de build/installation
-séparée. Sélectionner ce moteur ne lève pas le blocage du catalogue de modèles :
-le fichier GGML doit déjà être présent et correspondre à l'ID logique sélectionné.
+du moteur séparée. La sélection du moteur ne déclenche pas le téléchargement du
+modèle : demande-le explicitement avec `nemo config asr model download`, puis vérifie
+que le fichier GGML installé correspond à l'ID logique sélectionné.
 
 Les anciennes clés `transcription.model` et la variable
 `NEMO_WHISPER_MODEL` ne sélectionnent plus le modèle actif. Une ancienne valeur
