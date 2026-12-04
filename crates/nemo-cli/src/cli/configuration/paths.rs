@@ -7,12 +7,8 @@ fn xdg_nemo_dir(env_var: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn user_config_directory() -> Result<PathBuf> {
-    if let Some(config_dir) = xdg_nemo_dir("XDG_CONFIG_HOME") {
-        return Ok(config_dir);
-    }
-    let directories = directories::ProjectDirs::from("org", "Nemo", "Nemo")
-        .context("impossible de déterminer le répertoire de configuration utilisateur")?;
-    Ok(directories.config_dir().to_path_buf())
+    nemo_config::user_config_directory()
+        .context("impossible de déterminer le répertoire de configuration utilisateur")
 }
 
 pub(crate) fn provider_config_path() -> Result<PathBuf> {

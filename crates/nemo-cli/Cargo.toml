@@ -18,6 +18,7 @@ chrono-tz.workspace = true
 clap.workspace = true
 directories.workspace = true
 nemo-app = { path = "../nemo-app" }
+nemo-asr = { path = "../nemo-asr" }
 nemo-core = { path = "../nemo-core" }
 nemo-docs = { path = "../nemo-docs" }
 nemo-domain = { path = "../nemo-domain" }

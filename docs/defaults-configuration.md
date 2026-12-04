@@ -31,7 +31,7 @@ L'installateur Linux copie `config/defaults.json` dans le répertoire de donnée
 | `user_defaults` | Valeurs livrées pour le mécanisme de préférences `nemo config defaults`. |
 | `quiz` | Taille et intervalle de répétition des nouveaux quiz. |
 | `audio` | Délais d'inspection/normalisation et paramètres WAV normalisés. |
-| `transcription` | Langue, threads et timeout de Whisper. |
+| `transcription` | Anciennes valeurs conservées dans les defaults embarqués pour compatibilité interne ; les préférences utilisateur sont désormais gérées sous `asr.*`. |
 | `document_extraction` | Activation initiale de l'OCR et langues Tesseract. |
 | `web_quiz` | Durée de vie initiale du serveur de quiz. |
 | `processing` | Nombre de tentatives par défaut d'un nouveau job. |

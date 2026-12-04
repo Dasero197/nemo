@@ -4,6 +4,29 @@
 //! explicitement installé, sur un WAV PCM préparé par `nemo-media`.
 #![forbid(unsafe_code)]
 
+mod engine_factory;
+mod faster_whisper;
+mod model_catalog;
+mod model_lock;
+mod migration;
+mod progress_supervisor;
+mod transcribe_set;
+mod worker_protocol;
+
+pub use engine_factory::AsrEngineFactory;
+pub use faster_whisper::{FasterWhisperEngine, discover_faster_whisper_worker};
+pub use model_lock::AsrModelLock;
+pub use migration::{AsrMigrationError, AsrMigrationReport, migrate_legacy_configuration};
+pub use model_catalog::{
+    ArtifactQualification, MODEL_ARTIFACTS, ModelArtifactDescriptor, artifact_for, logical_models,
+};
+pub use transcribe_set::{
+    BUILTIN_STANDARD_ID, MAX_TRANSCRIBE_SET_BYTES, TranscribeSet, TranscribeSetError,
+    TranscribeSetStore, TranscribeSetSummary, TRANSCRIBE_SET_SCHEMA_VERSION,
+};
+
+use progress_supervisor::{ProgressHeartbeat, HEARTBEAT_INTERVAL};
+
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -52,6 +75,14 @@ impl WhisperCliEngine {
         }
     }
 
+    /// Construit whisper-cli avec le délai explicite des préférences ASR.
+    #[must_use]
+    pub fn with_timeout(timeout: Duration) -> Self {
+        let mut engine = Self::new();
+        engine.timeout = timeout;
+        engine
+    }
+
     /// Constructeur déterministe, notamment destiné aux tests avec exécutable simulé.
     #[must_use]
     pub fn with_program(program: impl Into<OsString>, timeout: Duration) -> Self {
@@ -93,6 +124,7 @@ impl WhisperCliEngine {
         model_path: &Path,
         output_json: &Path,
         options: TranscriptionOptions,
+        engine_options: Value,
         mut progress: Option<&mut ProgressCallback<'_>>,
     ) -> CoreResult<TranscriptionOutput> {
         validate_regular_file(input_audio, "audio")?;
@@ -117,6 +149,7 @@ impl WhisperCliEngine {
         if let Some(prompt) = options.effective_prompt() {
             command.arg("--prompt").arg(prompt);
         }
+        append_whisper_cpp_options(&mut command, &engine_options)?;
 
         command.arg("--model").arg(model_path).arg("--file").arg(input_audio);
 
@@ -248,7 +281,7 @@ impl TranscriptionEngine for WhisperCliEngine {
         options: TranscriptionOptions,
     ) -> CoreResult<TranscriptionOutput> {
         let options = options.validate()?;
-        self.execute_transcription(input_audio, model_path, output_json, options, None)
+        self.execute_transcription(input_audio, model_path, output_json, options, Value::Null, None)
     }
 
     fn transcribe_with_progress(
@@ -260,8 +293,83 @@ impl TranscriptionEngine for WhisperCliEngine {
         progress: &mut ProgressCallback<'_>,
     ) -> CoreResult<TranscriptionOutput> {
         let options = options.validate()?;
-        self.execute_transcription(input_audio, model_path, output_json, options, Some(progress))
+        self.execute_transcription(input_audio, model_path, output_json, options, Value::Null, Some(progress))
     }
+
+    fn transcribe_with_engine_options(
+        &self,
+        input_audio: &Path,
+        model_path: &Path,
+        output_json: &Path,
+        options: TranscriptionOptions,
+        engine_options: &Value,
+    ) -> CoreResult<TranscriptionOutput> {
+        let options = options.validate()?;
+        self.execute_transcription(input_audio, model_path, output_json, options, engine_options.clone(), None)
+    }
+
+    fn transcribe_with_engine_options_and_progress(
+        &self,
+        input_audio: &Path,
+        model_path: &Path,
+        output_json: &Path,
+        options: TranscriptionOptions,
+        engine_options: &Value,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<TranscriptionOutput> {
+        let options = options.validate()?;
+        self.execute_transcription(input_audio, model_path, output_json, options, engine_options.clone(), Some(progress))
+    }
+}
+
+fn append_whisper_cpp_options(command: &mut Command, options: &Value) -> CoreResult<()> {
+    if options.is_null() {
+        return Ok(());
+    }
+    let object = options.as_object().ok_or_else(|| {
+        external_error("validate_options", "les options whisper.cpp doivent être un objet JSON")
+    })?;
+    let allowed = [
+        "beam_size",
+        "condition_on_previous_text",
+        "temperature",
+        "temperature_increment",
+        "no_speech_threshold",
+    ];
+    if let Some(unknown) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(external_error(
+            "validate_options",
+            format!("option whisper.cpp inconnue : {unknown}"),
+        ));
+    }
+    let beam_size = object
+        .get("beam_size")
+        .and_then(Value::as_u64)
+        .filter(|value| (1..=20).contains(value))
+        .ok_or_else(|| external_error("validate_options", "beam_size whisper.cpp absent ou invalide"))?;
+    command.arg("--beam-size").arg(beam_size.to_string());
+
+    let condition_on_previous_text = object
+        .get("condition_on_previous_text")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| external_error("validate_options", "condition_on_previous_text absent ou invalide"))?;
+    if !condition_on_previous_text {
+        command.arg("--no-context");
+    }
+
+    for (key, flag) in [
+        ("temperature", "--temperature"),
+        ("temperature_increment", "--temperature-inc"),
+        ("no_speech_threshold", "--no-speech-thold"),
+    ] {
+        let number = object
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+            .ok_or_else(|| external_error("validate_options", format!("{key} absent ou invalide")))?;
+        command.arg(flag).arg(number.to_string());
+    }
+    Ok(())
 }
 
 fn parse_version_output(output: &CommandOutput) -> CoreResult<String> {
@@ -812,12 +920,13 @@ fn run_command_with_progress(
     let (progress_sender, progress_receiver) = mpsc::sync_channel(64);
     let stderr_reader = spawn_line_reader(stderr, MAX_STDERR_BYTES, progress_sender);
     let started_at = Instant::now();
-    let mut last_heartbeat = started_at;
+    let mut heartbeat = ProgressHeartbeat::new(started_at);
     let deadline = started_at + timeout;
     let mut timed_out = false;
     let status: ExitStatus = loop {
         for line in progress_receiver.try_iter() {
             if let Some(percent) = parse_whisper_progress(&line) {
+                heartbeat.record_engine_event(Instant::now());
                 if let Some(callback) = progress.as_mut() {
                     callback(ExecutionProgress::percentage(
                         percent,
@@ -830,14 +939,15 @@ fn run_command_with_progress(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => {
-                if progress.is_some() && last_heartbeat.elapsed() >= Duration::from_secs(1) {
-                    let elapsed = format_elapsed(started_at.elapsed());
+                let now = Instant::now();
+                if progress.is_some() && heartbeat.should_emit(now, HEARTBEAT_INTERVAL) {
+                    let elapsed = format_elapsed(heartbeat.elapsed(now));
                     if let Some(callback) = progress.as_mut() {
                         callback(ExecutionProgress::activity(format!(
                             "Processus Whisper toujours actif · temps écoulé {elapsed}"
                         )));
                     }
-                    last_heartbeat = Instant::now();
+                    heartbeat.record_heartbeat(now);
                 }
                 thread::sleep(Duration::from_millis(100));
             }

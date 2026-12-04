@@ -88,25 +88,16 @@ pub(super) fn dispatch(
         }
         Command::Transcribe(args) => {
             {
-                let defaults = load_defaults(&defaults_config_path()?)?;
-                let model = args.model
-                    .or_else(|| defaults.values.get("transcription.model").map(PathBuf::from))
-                    .or_else(|| std::env::var_os("NEMO_WHISPER_MODEL").map(PathBuf::from))
-                    .context("modèle Whisper absent ; passe --model PATH ou configure `nemo config defaults set transcription.model PATH`")?;
-                let default_language = defaults
-                    .values
-                    .get("transcription.language")
-                    .cloned()
-                    .unwrap_or_else(|| nemo_config::defaults().transcription.language.clone());
+                // Le moteur, son runtime, le modèle et le Transcribe Set sont vérifiés
+                // avant toute normalisation ou autre dérivation coûteuse de l'audio.
+                let preflight = run_with_cli_operation_events(
+                    "audio.transcribe.preflight",
+                    cli.json,
+                    |progress| app.preflight_transcription(args.model.as_deref(), progress),
+                )?;
                 let threads = args
                     .threads
-                    .or_else(|| {
-                        defaults
-                            .values
-                            .get("transcription.threads")
-                            .and_then(|value| value.parse::<usize>().ok())
-                    })
-                    .unwrap_or(nemo_config::defaults().transcription.threads);
+                    .unwrap_or(preflight.transcribe_set().common.execution.threads);
                 if !(1..=64).contains(&threads) {
                     anyhow::bail!("le nombre de threads doit être compris entre 1 et 64");
                 }
@@ -115,7 +106,7 @@ pub(super) fn dispatch(
                     None => Vec::new(),
                 };
                 let options = TranscriptionOptions {
-                    language: default_language,
+                    language: preflight.preferences().language.clone(),
                     language_override: args.language,
                     replace_initial_prompt: args.replace_prompt,
                     replace_lexicon: args.replace_lexicon,
@@ -123,12 +114,11 @@ pub(super) fn dispatch(
                     initial_prompt: args.prompt,
                     lexicon_terms,
                 };
-                // Prépare une dérivation distincte avant Whisper. En terminal interactif,
-                // l'utilisateur peut écouter l'original et la version préparée puis refaire
-                // une passe depuis l'original ; aucun traitement n'est empilé.
-                // Le profil peut changer après l'écoute comparative. Construire les options
-                // dans chaque itération évite une mutation partielle d'une valeur Default
-                // et garantit que chaque dérivation repart de l'original.
+
+                // Prépare une dérivation distincte après validation ASR. En terminal
+                // interactif, l'utilisateur peut comparer l'original et la version préparée.
+                // Le profil peut changer après l'écoute comparative : chaque nouvelle passe
+                // repart toujours de l'original, jamais d'une dérivation précédente.
                 let mut enhancement: nemo_core::AudioEnhancementPreset = args.enhance.into();
                 let noise_sample_duration_ms =
                     args.noise_sample_seconds.map(|seconds| seconds * 1_000);
@@ -166,13 +156,19 @@ pub(super) fn dispatch(
                         args.reference
                     ));
                     preview.add_paragraph(format!(
-                        "Profil appliqué : {:?}. Toute nouvelle passe repartira de l'original, jamais de cette dérivation.",
+                        "Moteur retenu : {} · modèle {} · Transcribe Set {}",
+                        preflight.preferences().default_engine,
+                        preflight.preferences().default_model,
+                        preflight.transcribe_set().id,
+                    ));
+                    preview.add_paragraph(format!(
+                        "Profil audio appliqué : {:?}. Toute nouvelle passe repartira de l'original, jamais de cette dérivation.",
                         audio_options.enhancement
                     ));
                     preview.add_paragraph("Écoute les deux versions, puis accepte la dérivation ou demande une autre passe audio.");
                     emit_presentation(false, &preview)?;
                     if prompt_yes_no(
-                        "L'audio préparé est-il suffisamment clair pour lancer Whisper ?",
+                        "L'audio préparé est-il suffisamment clair pour lancer le moteur ASR sélectionné ?",
                     )? {
                         break normalized;
                     }
@@ -194,7 +190,7 @@ pub(super) fn dispatch(
                 };
                 let input = TranscribeAudioInput {
                     material_reference: args.reference,
-                    model_path: model,
+                    preflight,
                     options,
                     normalization_run_reference: Some(normalized.run.id.short_ref()),
                 };
@@ -203,7 +199,7 @@ pub(super) fn dispatch(
                         app.transcribe_audio_use_case(&input, progress).map(|result| result.data)
                     })?;
                 emit_transcription_summary(cli.json, app, &outcome)?;
-            };
+            }
             Ok(None)
         }
         other => Ok(Some(other)),

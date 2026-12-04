@@ -53,7 +53,8 @@ Les dépendances clés :
 | Dépendance | Usage | Installation |
 |-----------|-------|-------------|
 | FFmpeg | Inspection, lecture et normalisation audio | `nemo deps install --needed` |
-| whisper.cpp + modèle small | Moteur ASR | `nemo deps install --needed` |
+| Worker faster-whisper ou `whisper-cli` | Moteur ASR sélectionné dans `nemo config asr` | Dépend de `asr.default_engine` ; faster-whisper est actuellement fourni manuellement |
+| Modèle logique ASR | Poids du moteur sélectionné | Téléchargement Nemo non activé avant qualification des manifestes |
 | Poppler | Extraction PDF | `nemo deps install --needed` |
 | Tesseract | OCR (optionnel) | `nemo deps install --all` |
 | Typst | Export PDF (optionnel) | `nemo deps install --all` |
@@ -61,7 +62,10 @@ Les dépendances clés :
 Le catalogue intégré distingue les dépendances nécessaires à une fonction,
 les options facultatives et les outils conditionnels nécessaires à une
 installation donnée. `nemo doctor` est en lecture seule : il n'installe rien et
-ne télécharge pas le modèle Whisper.
+ne télécharge aucun modèle ASR. Le worker faster-whisper n'a pas encore de source
+de release officielle déclarée dans le catalogue : il doit être fourni
+manuellement. Les modèles ne peuvent pas encore être téléchargés par Nemo ;
+consulte le [guide ASR](./asr.md) pour connaître les limites et contrôles disponibles.
 
 ```bash
 # Installer les dépendances Required et leurs prérequis résolus
@@ -167,7 +171,7 @@ Nemo calcule l'empreinte SHA-256 de chaque fichier et le copie dans le vault. Le
 
 ## 6. Transcrire un audio
 
-> **Prérequis :** whisper.cpp installé et un modèle téléchargé.
+> **Prérequis :** le moteur ASR sélectionné et son artefact de modèle doivent être présents et compatibles. Les installations neuves ne sont pas encore entièrement automatisées : le worker faster-whisper est fourni manuellement et le téléchargement des modèles par Nemo est bloqué tant que les manifestes ne sont pas qualifiés. Voir le [guide ASR](./asr.md).
 
 ```bash
 # Lancer la transcription d'un enregistrement importé

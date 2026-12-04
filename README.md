@@ -31,7 +31,7 @@ Pour en savoir plus sur l'origine de Nemo, son état actuel et les évolutions e
 Nemo est un outil en ligne de commande (CLI) qui aide les étudiants et enseignants à exploiter leurs ressources pédagogiques (PDF, audio, vidéo), avec un stockage local et sans service cloud obligatoire. Un fournisseur LLM distant reste optionnel :
 
 - 📁 **Organise** vos années, cours et séances
-- 🎙️ **Transcrit** localement les enregistrements audio/vidéo via [whisper.cpp](https://github.com/ggml-org/whisper.cpp), avec profils par cours, récupération et révisions humaines
+- 🎙️ **Transcrit** localement les enregistrements audio/vidéo avec une architecture à deux moteurs (faster-whisper par défaut, whisper.cpp en alternative), profils par cours, récupération et révisions humaines
 - 📄 **Extrait** le texte des PDF (natif + OCR)
 - 🧠 **Génère des digests** (résumés structurés) via un LLM au choix (Claude, Gemini, OpenAI, Ollama…)
 - ❓ **Crée des quiz** déterministes et les sert en web local
@@ -61,7 +61,8 @@ Nemo est un outil en ligne de commande (CLI) qui aide les étudiants et enseigna
 |-----------|------|------------|
 | Système | Linux x86_64, macOS x86_64/Apple Silicon, Windows x86_64 pour les releases officielles | Cibles publiées |
 | [FFmpeg](https://ffmpeg.org/) et FFprobe | Inspection, lecture, normalisation et traitements audio | Requis pour les fonctions audio concernées |
-| [whisper.cpp](https://github.com/ggml-org/whisper.cpp) et modèle `small` | Transcription ASR locale | Requis pour la transcription |
+| Worker faster-whisper ou `whisper-cli` | Moteur ASR local sélectionné | Requis selon `asr.default_engine` ; faster-whisper est actuellement fourni manuellement |
+| Modèle ASR (`tiny` à `large-v3-turbo`) | Poids locaux du moteur | Requis pour transcrire ; téléchargement Nemo bloqué tant que les manifestes ne sont pas qualifiés |
 | [Poppler](https://poppler.freedesktop.org/) | Extraction PDF (`pdftotext`, `pdfimages`, `pdftoppm`) | Requis pour l'extraction PDF |
 | [Tesseract](https://github.com/tesseract-ocr/tesseract) | OCR complémentaire des PDF image | Optionnel |
 | [Typst](https://typst.app/) | Compilation des supports PDF | Optionnel |
@@ -70,9 +71,12 @@ Nemo est un outil en ligne de commande (CLI) qui aide les étudiants et enseigna
 | Clé API LLM | Fournisseur distant | Optionnelle |
 
 Après l'installation de Nemo, lance `nemo doctor` pour inspecter le vault et les
-outils externes. Le catalogue intégré permet ensuite d'afficher les sources
-connues (`nemo deps list`) et de préparer l'installation des composants requis
-ou optionnels : `nemo deps install --needed` ou `nemo deps install --all`.
+outils externes. Le catalogue intégré permet d'afficher les sources connues
+(`nemo deps list`) et de préparer l'installation des composants automatisables.
+Le worker faster-whisper est actuellement une dépendance fournie par l'utilisateur
+et le téléchargement des modèles ASR reste désactivé tant que les manifestes ne
+sont pas qualifiés. Consulte le [guide ASR](./docs/asr.md) avant de préparer une
+installation de transcription.
 L'installation affiche son plan et demande une confirmation ; en mode non
 interactif, utilise explicitement `--yes`. Consulte le [guide des dépendances](./docs/dependencies.md)
 pour les limites par plateforme et les prérequis de compilation.
@@ -279,7 +283,9 @@ nemo course new "Algorithmes et structures de données"
 nemo session new "Intro aux graphes"
 nemo doc add cours-graphes.pdf
 
-# 6. Lancer la transcription d'un enregistrement
+# 6. Configurer et lancer la transcription
+nemo config asr show
+nemo doctor
 nemo transcribe enregistrement.m4a
 
 # 7. Générer un digest (résumé IA)
@@ -302,7 +308,7 @@ nemo quiz start
 ### Gestion du contenu pédagogique
 - **Années / Cours / Séances** : organisation hiérarchique, contexte persistant
 - **Import de documents** : PDF, images, audio, vidéo, texte — déduplication SHA-256
-- **Transcription ASR** : via whisper.cpp, avec correction humaine et révisions immuables
+- **Transcription ASR** : factory faster-whisper / whisper.cpp, préflight, correction humaine et révisions immuables
 - **Extraction PDF** : texte natif + OCR page par page, artefacts versionnés
 
 ### Digest et IA
@@ -363,6 +369,8 @@ nemo config providers list
 | [docs/README.md](./docs/README.md) | Index de toute la documentation |
 | [docs/getting-started.md](./docs/getting-started.md) | Guide de démarrage utilisateur |
 | [docs/dependencies.md](./docs/dependencies.md) | Catalogue, installation et diagnostic des dépendances externes |
+| [docs/asr.md](./docs/asr.md) | Moteurs ASR, modèles, Transcribe Sets et limites de disponibilité |
+| [docs/asr-benchmarks.md](./docs/asr-benchmarks.md) | Mesures ASR de référence et protocole de comparaison |
 | [docker/dependency-lab/README.md](./docker/dependency-lab/README.md) | Laboratoire Docker multi-distribution et tests du build local |
 | [docs/dependency-lab-local-build.md](./docs/dependency-lab-local-build.md) | Compiler une fois et tester le build local sur Ubuntu, Fedora et Arch |
 | [docs/releases/v0.4.0.md](./docs/releases/v0.4.0.md) | Notes de publication de la version 0.4.0 |

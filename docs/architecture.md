@@ -63,7 +63,7 @@ Les interfaces CLI utilisent `nemo-app` pour les opérations académiques, les l
 
 `nemo-app::doctor` reste responsable des contrôles du vault et de la persistance (SQLite, intégrité, espace et permissions). À la frontière CLI, `nemo doctor` compose ces contrôles avec ceux construits depuis `DEPENDENCY_CATALOG`. Les contrôles de dépendances système sont exécutés même lorsqu'aucun vault n'est initialisé ; les contrôles `nemo-app` ne sont ajoutés que lorsqu'un vault existe et peut être ouvert. Un vault absent produit un statut informatif, tandis qu'un vault existant mais invalide produit une erreur sans interrompre les contrôles système. Les entrées `Required` et `Optional` forment les racines ; les entrées `Conditional` sont dérivées des prérequis du candidat retenu par la résolution courante. Cette composition maintient `nemo-app` indépendant des gestionnaires de paquets et évite un second catalogue dans le code de Doctor.
 
-`nemo deps list` expose les informations du même catalogue. `nemo deps install` utilise les candidats résolus, affiche le plan avant confirmation et n'exécute pas une source `Guided`/`UserOnly` comme s'il s'agissait d'une installation automatique. Les détections spécifiques (compilateur, outils natifs, plusieurs exécutables Poppler, chemin Whisper et empreinte du modèle) sont implémentées exhaustivement à la frontière CLI selon les variantes de `VerificationProbe`.
+`nemo deps list` expose les informations du même catalogue. `nemo deps install` utilise les candidats résolus, affiche le plan avant confirmation et n'exécute pas une source `Guided`/`UserOnly` comme s'il s'agissait d'une installation automatique. Les détections spécifiques (compilateur, outils natifs, plusieurs exécutables Poppler et exécutable whisper.cpp) sont implémentées exhaustivement à la frontière CLI selon les variantes de `VerificationProbe`. Le worker faster-whisper est validé par son manifeste de capacités ; les modèles restent gérés par `nemo-asr`, avec validation structurelle locale tant que les checksums exhaustifs ne sont pas publiés.
 
 ## Pipeline audio et transcription résiliente
 
@@ -280,15 +280,18 @@ l'hôte.
 
 ## Transcription locale
 
-`nemo-core` définit `TranscriptionEngine`, `TranscriptionOptions`, `TranscriptionOutput` et `TranscriptionSegment`. `nemo-asr` fournit `WhisperCliEngine` : il valide les entrées/sorties, passe des arguments séparés à `whisper-cli` (aucun shell), applique un timeout, borne la capture stdout/stderr et parse le JSON généré. Le contrat ASR reste indépendant du schéma JSON upstream.
+`nemo-core` définit `TranscriptionEngine`, `TranscriptionOptions`, `TranscriptionOutput`, `TranscriptionSegment`, les IDs logiques et les préférences ASR. `nemo-asr` fournit deux adaptateurs derrière ce contrat : `FasterWhisperEngine` lance le worker externe `nemo-faster-whisper-worker`, tandis que `WhisperCliEngine` lance `whisper-cli`. La factory choisit l'adaptateur depuis les préférences globales. Les processus sont lancés avec des arguments séparés, sans shell.
 
-`nemo-app` compose les ports audio et ASR. `transcribe_audio` crée d'abord une dérivation WAV auditable (job/run de normalisation), puis un job/run ASR distinct. Il conserve le JSON brut et un transcript canonique versionné, les timestamps en millisecondes, la langue détectée, la version du moteur, l'identité et les empreintes du modèle et des sources. Les empreintes du modèle et du WAV sont revérifiées après l'exécution. Le transcript ne remplace ni ne modifie la ressource originale. Le texte des segments est indexé sous `transcript:<run-id>` dans FTS5 afin que `nemo find` puisse le retrouver ; le texte de très grande taille n'est pas copié intégralement dans l'index.
+Le worker faster-whisper communique sa version et ses capacités à Nemo, puis émet des événements JSON Lines de supervision ; le résultat complet reste un fichier JSON validé après la fin du processus. Le texte des segments ne transite pas dans le flux d'événements. Les événements moteur ne remplacent pas le heartbeat du superviseur Rust. Les deux adaptateurs produisent le contrat de résultat commun attendu par `nemo-core`.
+
+`nemo-app` compose les ports audio et ASR. Avant toute normalisation audio coûteuse, le préflight valide le moteur, le modèle local, le Transcribe Set, les options et les empreintes. `transcribe_audio` crée ensuite une dérivation WAV auditable (job/run de normalisation), puis un job/run ASR distinct. Il conserve le JSON brut et un transcript canonique versionné, les timestamps en millisecondes, la langue détectée, la version du moteur, l'identité et les empreintes du modèle et des sources. Les empreintes du modèle et du WAV sont revérifiées après l'exécution. Le transcript ne remplace ni ne modifie la ressource originale. Le texte des segments est indexé sous `transcript:<run-id>` dans FTS5 afin que `nemo find` puisse le retrouver ; le texte de très grande taille n'est pas copié intégralement dans l'index.
 
 Les options de transcription peuvent inclure un contexte initial et un lexique
 technique bornés ; un profil durable peut être associé à chaque cours et est
 résolu depuis le cours propriétaire de la ressource, indépendamment du contexte
 actif. La résolution suit la priorité global Nemo < cours < exécution. Un seul
-code de langue est transmis à `whisper-cli`.
+code de langue est transmis au moteur sélectionné selon ses capacités ; les options
+spécifiques à chaque backend sont validées par le Transcribe Set.
 
 La normalisation FFmpeg propose les profils `minimal`, `speech` et
 `lecture_room`. Un préambule facultatif de bruit (5, 10, 15 ou 20 secondes) est
@@ -300,10 +303,7 @@ Le parseur ASR met en quarantaine les segments individuellement incohérents et
 signale les répétitions suspectes sans les supprimer. Le JSON brut est conservé
 et les segments exploitables sont écrits dans le transcript. `nemo transcript
 edit` permet de corriger, supprimer, fusionner et diviser des blocs, puis crée
-une révision approuvée, immuable et chaînée. Les options effectives, profils et
-empreintes restent conservés avec les artefacts. Le build de whisper.cpp et le
-téléchargement des modèles restent des opérations explicites, hors de Cargo ;
-la version upstream est épinglée dans le script d'installation correspondant.
+une révision approuvée, immuable et chaînée. Les options effectives, profils et empreintes restent conservés avec les artefacts. Le catalogue de modèles refuse tout téléchargement tant que les révisions immuables, les tailles et les checksums exhaustifs ne sont pas qualifiés. Le worker faster-whisper reste pour le moment une dépendance fournie par l'utilisateur ; son bundle et sa CI multiplateforme ne sont pas publiés dans ce dépôt.
 
 
 ## Présentation commune et événements d'opération

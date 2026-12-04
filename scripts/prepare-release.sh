@@ -152,11 +152,13 @@ grep -Eq "^## \\[${VERSION//./\\.}\\]" CHANGELOG.md \
 
 RELEASE_WORKFLOW=.github/workflows/release.yml
 for required_file in \
+  LICENSE \
   config/defaults.json \
   scripts/install-whisper.cpp.sh \
   scripts/download-whisper-model.sh \
   scripts/install-whisper.ps1 \
-  scripts/download-whisper-model.ps1; do
+  scripts/download-whisper-model.ps1 \
+  scripts/install-github-release-binary.sh; do
   [[ -f "$required_file" ]] || fail "fichier nécessaire au packaging absent : $required_file"
   grep -Fq "$required_file" "$RELEASE_WORKFLOW" \
     || fail "$required_file existe mais n'est pas référencé par le workflow de release"
@@ -168,6 +170,10 @@ grep -Fq 'sha256sum nemo-* > SHA256SUMS.txt' "$RELEASE_WORKFLOW" \
   || fail "la génération des sommes SHA-256 est absente du workflow de release"
 grep -Fq 'gh release upload' "$RELEASE_WORKFLOW" \
   || fail "la publication des assets est absente du workflow de release"
+grep -Fq 'cp LICENSE package/nemo/LICENSE' "$RELEASE_WORKFLOW" \
+  || fail "la licence n'est pas incluse dans le paquet Unix"
+grep -Fq 'Copy-Item LICENSE package/nemo/LICENSE' "$RELEASE_WORKFLOW" \
+  || fail "la licence n'est pas incluse dans le paquet Windows"
 
 for runner in ubuntu-24.04 macos-15 macos-15-intel windows-2022; do
   grep -Fq "$runner" "$RELEASE_WORKFLOW" \
@@ -244,6 +250,11 @@ VERSION_OUTPUT="$("$NEMO_BIN" --version 2>&1)" \
 "$NEMO_BIN" --help >/dev/null || fail "nemo --help a échoué"
 "$NEMO_BIN" deps --help >/dev/null || fail "nemo deps --help a échoué"
 "$NEMO_BIN" doctor --help >/dev/null || fail "nemo doctor --help a échoué"
+"$NEMO_BIN" config asr --help >/dev/null || fail "nemo config asr --help a échoué"
+"$NEMO_BIN" config asr engine --help >/dev/null || fail "nemo config asr engine --help a échoué"
+"$NEMO_BIN" config asr model --help >/dev/null || fail "nemo config asr model --help a échoué"
+"$NEMO_BIN" config asr transcribe-set --help >/dev/null || fail "nemo config asr transcribe-set --help a échoué"
+"$NEMO_BIN" discover --json --command config.asr >/dev/null || fail "nemo discover config.asr a échoué"
 info "$VERSION_OUTPUT"
 info "Aides CLI principales exécutées avec succès"
 
@@ -257,12 +268,14 @@ TEMP_DIR="$(mktemp -d)"
 PACKAGE_DIR="$TEMP_DIR/package/nemo"
 mkdir -p "$PACKAGE_DIR/config" "$PACKAGE_DIR/scripts"
 cp "$NEMO_BIN" "$PACKAGE_DIR/nemo"
+cp LICENSE "$PACKAGE_DIR/LICENSE"
 cp config/defaults.json "$PACKAGE_DIR/config/defaults.json"
 cp \
   scripts/install-whisper.cpp.sh \
   scripts/download-whisper-model.sh \
   scripts/install-whisper.ps1 \
   scripts/download-whisper-model.ps1 \
+  scripts/install-github-release-binary.sh \
   "$PACKAGE_DIR/scripts/"
 
 LOCAL_ARCHIVE="$TEMP_DIR/nemo-preflight-${VERSION}.tar.gz"
@@ -272,11 +285,13 @@ tar -tzf "$LOCAL_ARCHIVE" > "$ARCHIVE_LIST" \
   || fail "archive de packaging locale illisible"
 for expected in \
   nemo/nemo \
+  nemo/LICENSE \
   nemo/config/defaults.json \
   nemo/scripts/install-whisper.cpp.sh \
   nemo/scripts/download-whisper-model.sh \
   nemo/scripts/install-whisper.ps1 \
-  nemo/scripts/download-whisper-model.ps1; do
+  nemo/scripts/download-whisper-model.ps1 \
+  nemo/scripts/install-github-release-binary.sh; do
   grep -Fxq "$expected" "$ARCHIVE_LIST" \
     || fail "fichier absent de l'archive de préflight : $expected"
 done

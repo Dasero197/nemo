@@ -82,16 +82,16 @@ pub(crate) enum AudioCommand {
 pub(crate) struct TranscribeArgs {
     /// Référence de la ressource audio importée.
     pub(crate) reference: String,
-    /// Fichier modèle GGML ; à défaut, default `transcription.model` ou NEMO_WHISPER_MODEL.
-    #[arg(long)]
-    pub(crate) model: Option<PathBuf>,
-    /// Nombre de threads CPU (1 à 64) ; sinon default puis 4.
+    /// ID logique d'un modèle du catalogue pour cette exécution ; à défaut, modèle configuré.
+    #[arg(long, value_name = "MODEL_ID")]
+    pub(crate) model: Option<String>,
+    /// Override ponctuel des threads CPU (1 à 64), non persistant ; sinon valeur du Transcribe Set.
     #[arg(long)]
     pub(crate) threads: Option<usize>,
     /// Langue prioritaire de cette exécution ; remplace celle du cours.
     #[arg(long)]
     pub(crate) language: Option<String>,
-    /// Contexte additionnel transmis à Whisper (400 caractères max après composition).
+    /// Contexte additionnel transmis au moteur ASR (400 caractères max après composition).
     #[arg(long)]
     pub(crate) prompt: Option<String>,
     /// Fichier UTF-8 contenant un terme du lexique par ligne.

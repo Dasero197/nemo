@@ -7,6 +7,8 @@
 - [Référence des commandes CLI](./cli-reference.md)
 - [Questions et quiz](./questions-and-quizzes.md)
 - [Taxonomie des topics](./topics.md)
+- [Transcription ASR : moteurs, modèles et profils](./asr.md)
+- [Benchmarks ASR de référence](./asr-benchmarks.md)
 - [Révisions de transcription](./transcription-revisions.md)
 - [Qualité et résilience des transcriptions audio](./transcription-quality-pipeline.md)
 - [Fournisseurs IA](./llm-providers.md)

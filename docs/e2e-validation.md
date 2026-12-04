@@ -42,9 +42,40 @@ Sur les plateformes concernées, vérifier `nemo deps list`, `nemo doctor`,
 prérequis conditionnels ne sont proposés que lorsqu'ils sont nécessaires, que
 les dépendances optionnelles restent non bloquantes, que la relance après
 installation est idempotente et qu'une source manuelle n'est pas exécutée comme
-une installation automatique. Tester également le modèle Whisper valide, le
-fichier modèle invalide déjà présent (qui doit être préservé) et le chemin
-personnalisé via configuration / `NEMO_WHISPER_MODEL`.
+une installation automatique. Vérifier séparément le modèle ASR par défaut
+avec `nemo config asr model show` et `nemo config asr model verify` : le rapport
+peut confirmer la structure locale, mais doit clairement indiquer que l'intégrité
+cryptographique n'est pas garantie tant qu'un manifeste qualifié n'est pas publié.
+Les anciens chemins personnalisés doivent rester inactifs après migration.
+
+## Acceptation ASR sur les cibles officielles
+
+La CI Nemo compile et teste le workspace sur Linux x86-64, Windows x86-64,
+macOS Intel x86-64 et macOS Apple Silicon ARM64. Ces tests couvrent les contrats
+Rust, la factory, le protocole, les Transcribe Sets et la validation de résultats
+sans télécharger de gros modèles. Ils ne prouvent pas que le worker externe ou
+une inférence réelle fonctionne sur chaque cible.
+
+Avant une publication ASR, exécuter sur chaque cible :
+
+1. `nemo doctor`, `nemo config asr show` et `nemo deps list` sur une installation propre ;
+2. vérifier version, capacités et provenance du moteur sélectionné ;
+3. vérifier le modèle avec `nemo config asr model verify <id> --engine <engine>`
+   et conserver manifestes et checksums qualifiés ;
+4. transcrire le même corpus avec les deux moteurs et des options comparables ;
+5. contrôler JSON complet, timestamps, durée, langue et diagnostics ;
+6. corriger, supprimer, fusionner et diviser des segments puis vérifier
+   l'immuabilité du JSON brut et des révisions précédentes ;
+7. vérifier persistance et traitements aval : recherche, digest, quiz et export PDF ;
+8. consigner versions, empreintes, temps, mémoire et métriques WER/CER.
+
+**Blocages actuels :** aucun dépôt/release du worker faster-whisper n'est déclaré
+comme source installable par Nemo (candidat `UserProvided`) et les modèles sont
+`catalogued_only` ; `model download` refuse le transfert tant que les manifestes
+ne sont pas qualifiés. Le dépôt du worker, sa CI quatre plateformes, ses archives
+autonomes, son SBOM et ses tests d'inférence réels ne sont pas inclus dans le
+workspace Nemo. Le critère d'installation propre ASR reste donc ouvert, même si
+les tests automatisés du workspace sont verts.
 
 ## Acceptation manuelle avec des ressources réelles
 
@@ -52,9 +83,9 @@ Les contrôles suivants ne sont pas simulés par le test CLI et restent à réal
 
 - import `ingest add --upload` depuis un téléphone et un autre ordinateur, avec un document et un enregistrement audio ;
 - capture avec un microphone réel et récupération après interruption ;
-- transcription avec le modèle Whisper choisi, ainsi que l'extraction/OCR sur des PDF représentatifs ;
+- transcription avec chacun des moteurs ASR et des modèles qualifiés, ainsi que l'extraction/OCR sur des PDF représentatifs ;
 - correction d'une transcription : retimer un segment, corriger son texte, en fusionner deux, en diviser un, supprimer un bloc et approuver une liste vide ; vérifier que les timestamps restent dans la durée du fichier, que les anciennes révisions et le JSON brut ne changent pas et que FTS reflète la dernière révision approuvée ;
-- récupération d'un job Whisper échoué dont le JSON brut contient un segment à durée nulle : vérifier que `nemo transcript recover` ne relance pas Whisper, conserve le texte du segment dans les diagnostics, puis permet de le replacer manuellement après écoute ;
+- récupération d'un job ASR échoué dont le JSON brut contient un segment à durée nulle : vérifier que `nemo transcript recover` ne relance pas le moteur, conserve le texte du segment dans les diagnostics, puis permet de le replacer manuellement après écoute ;
 - ouvrir deux éditeurs sur le même run : la première sauvegarde doit réussir et le second brouillon devenu obsolète doit être refusé sans créer de branche concurrente ;
 - génération Digest avec un fournisseur configuré et revue des preuves ;
 - rendu visuel PDF avec Typst, thèmes/templates personnalisés et documents de plusieurs pages ;

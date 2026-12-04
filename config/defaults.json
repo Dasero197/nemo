@@ -22,7 +22,13 @@
     "digest.detail_level": "detailed",
     "question_generation.max_questions": "50",
     "quiz.count": "5",
-    "quiz.repeat_after_days": "0"
+    "quiz.repeat_after_days": "0",
+    "asr.default_engine": "faster-whisper",
+    "asr.default_model": "small",
+    "asr.default_transcribe_set": "standard",
+    "asr.language": "auto",
+    "asr.timeout_seconds": "21600",
+    "asr.whisper_cpp_program": "whisper-cli"
   },
   "quiz": {
     "count": 5,

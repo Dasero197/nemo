@@ -251,17 +251,29 @@ impl OperationProgressReporter {
                     let mut current =
                         ExecutionProgress::activity(format!("Démarrage de {operation_name}"));
                     let mut current_class = super::output::PresentationEventClass::Progress;
+                    let mut last_progress_percent = None;
                     let mut tick = 0_usize;
                     loop {
                         let mut render_current = true;
                         match receiver.recv_timeout(Duration::from_millis(100)) {
-                            Ok(OperationProgressMessage::Event(event, class)) => {
+                            Ok(OperationProgressMessage::Event(mut event, class)) => {
+                                if class == super::output::PresentationEventClass::TaskStarted {
+                                    last_progress_percent = None;
+                                    current = event.clone();
+                                    current_class = super::output::PresentationEventClass::Progress;
+                                }
                                 if class != super::output::PresentationEventClass::Progress {
                                     render_progress_event_with_class(
                                         event, class, &mut tick, false, true,
                                     );
                                     render_current = false;
                                 } else {
+                                    // Une activité/heartbeat sans mesure ne doit pas effacer
+                                    // la dernière progression moteur connue ni la faire régresser.
+                                    event.percent = retain_visible_progress_percent(
+                                        &mut last_progress_percent,
+                                        event.percent,
+                                    );
                                     current = event;
                                     current_class = class;
                                 }
@@ -323,6 +335,14 @@ impl OperationProgressReporter {
         }
         Ok(())
     }
+}
+
+fn retain_visible_progress_percent(last: &mut Option<u8>, incoming: Option<u8>) -> Option<u8> {
+    if let Some(percent) = incoming {
+        let retained = (*last).map_or(percent, |previous| previous.max(percent));
+        *last = Some(retained);
+    }
+    *last
 }
 
 fn render_digest_spinner(event: &ExecutionProgress, tick: &mut usize) {
@@ -825,10 +845,22 @@ pub(super) fn emit_table(
 
 #[cfg(test)]
 mod support_contract_tests {
-    use super::{presentation_from_data, resolve_provider_route_profiles};
+    use super::{
+        presentation_from_data, resolve_provider_route_profiles, retain_visible_progress_percent,
+    };
     use crate::cli::{ProviderKind, ProviderProfile, ProviderRegistry};
     use nemo_core::{JsonRenderer, PresentationRenderer};
     use serde::Serialize;
+
+    #[test]
+    fn terminal_progress_keeps_last_percent_and_never_regresses() {
+        let mut last = None;
+        assert_eq!(retain_visible_progress_percent(&mut last, Some(42)), Some(42));
+        assert_eq!(retain_visible_progress_percent(&mut last, None), Some(42));
+        assert_eq!(retain_visible_progress_percent(&mut last, Some(20)), Some(42));
+        assert_eq!(retain_visible_progress_percent(&mut last, None), Some(42));
+        assert_eq!(retain_visible_progress_percent(&mut last, Some(75)), Some(75));
+    }
 
     fn profile(id: &str) -> ProviderProfile {
         ProviderProfile::new(id.to_owned(), ProviderKind::OpenAi, format!("{id}-model"))

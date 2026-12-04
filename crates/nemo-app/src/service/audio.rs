@@ -568,9 +568,9 @@ impl NemoApp {
         input: &crate::TranscribeAudioInput,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ApplicationResult<TranscriptionOutcome>, AppError> {
-        self.transcribe_audio_with_normalization_reference(
+        self.transcribe_audio_with_preflight(
             &input.material_reference,
-            &input.model_path,
+            &input.preflight,
             input.options.clone(),
             input.normalization_run_reference.as_deref(),
             progress,
@@ -578,10 +578,10 @@ impl NemoApp {
         .map(ApplicationResult::ok)
     }
 
-    /// Transcrit une ressource audio via l'adaptateur ASR configuré.
+    /// Transcrit une ressource audio avec le moteur sélectionné dans les préférences ASR.
     ///
-    /// La normalisation et la transcription sont deux jobs distincts : chaque run
-    /// conserve ses propres options, ses entrées et ses artefacts immuables.
+    /// La factory ne bascule jamais vers un autre moteur en cas d'échec. Le chemin
+    /// du modèle est vérifié contre le format physique attendu par ce moteur.
     pub fn transcribe_audio(
         &self,
         reference: &str,
@@ -600,9 +600,8 @@ impl NemoApp {
         options: TranscriptionOptions,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<TranscriptionOutcome, AppError> {
-        self.transcribe_audio_with_normalization_reference(
-            reference, model_path, options, None, progress,
-        )
+        let preflight = self.preflight_transcription_with_explicit_path(model_path, progress)?;
+        self.transcribe_audio_with_preflight(reference, &preflight, options, None, progress)
     }
 
     /// Transcrit en réutilisant un run FFmpeg déjà validé, sans refaire la normalisation.
@@ -614,24 +613,44 @@ impl NemoApp {
         normalization_run_reference: &str,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<TranscriptionOutcome, AppError> {
-        self.transcribe_audio_with_normalization_reference(
+        let preflight = self.preflight_transcription_with_explicit_path(model_path, progress)?;
+        self.transcribe_audio_with_preflight(
             reference,
-            model_path,
+            &preflight,
             options,
             Some(normalization_run_reference),
             progress,
         )
     }
 
-    fn transcribe_audio_with_normalization_reference(
+    fn transcribe_audio_with_preflight(
         &self,
         reference: &str,
-        model_path: &Path,
+        preflight: &AsrPreflight,
         options: TranscriptionOptions,
         normalization_run_reference: Option<&str>,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<TranscriptionOutcome, AppError> {
         progress(ExecutionProgress::activity("Préparation de la transcription"));
+        let preferences = &preflight.preferences;
+        let engine_id = preferences.default_engine;
+        let model_id = preferences.default_model;
+        let model_path = &preflight.model_path;
+        // Le verrou partagé précède toute validation qui dépend du modèle : une
+        // suppression concurrente ne peut pas gagner la course entre preflight et usage.
+        // Une suppression doit obtenir le verrou exclusif correspondant.
+        let _model_lock = AsrModelLock::lock_shared(&self.asr_model_cache_root, engine_id, model_id)?;
+        validate_asr_preflight(self, preflight)?;
+        let descriptor = artifact_for(engine_id, model_id).ok_or_else(|| {
+            CoreError::Conflict(format!(
+                "aucun artefact n'est catalogué pour {engine_id} / {model_id}"
+            ))
+        })?;
+        let engine = self.engine_for(engine_id)?;
+        // Le moteur est une instance immuable liée à NemoApp : son identité et son
+        // chemin d'exécutable sont ceux qui ont réussi la prévalidation avant l'audio.
+        let engine_version = preflight.engine_version.clone();
+
         let options = options.validate()?;
         let requested_language_override = options.language_override.clone();
         let material = self.resolve_audio_material(reference)?;
@@ -642,31 +661,6 @@ impl NemoApp {
                 reference: material.course_id.to_string(),
             })?;
         let options = options.resolve_for_course(&course.transcription_profile)?;
-        let model_metadata =
-            std::fs::symlink_metadata(model_path).map_err(|error| CoreError::External {
-                component: "whisper.cpp",
-                operation: "validate_model",
-                message: format!("accès au modèle {} : {error}", model_path.display()),
-            })?;
-        if !model_metadata.is_file()
-            || model_metadata.file_type().is_symlink()
-            || model_metadata.len() == 0
-        {
-            return Err(CoreError::Conflict(format!(
-                "le modèle Whisper doit être un fichier régulier non vide : {}",
-                model_path.display()
-            ))
-            .into());
-        }
-        let model_fingerprint = Vault::fingerprint_file(model_path)?;
-        let model_name = model_path
-            .file_name()
-            .map(|value| value.to_string_lossy().into_owned())
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| {
-                CoreError::Conflict("nom de fichier du modèle Whisper absent".to_owned())
-            })?;
-        let engine_version = self.transcription_engine.version_with_progress(progress)?;
 
         // Cette opération crée et vérifie le WAV d'interopérabilité en conservant
         // l'original. Son job/run reste séparé du run ASR ci-dessous.
@@ -688,6 +682,19 @@ impl NemoApp {
             .into());
         }
 
+        // Un modèle faster-whisper est un répertoire multi-fichiers, alors que
+        // whisper.cpp consomme un fichier GGML. Le fingerprint est canonique et
+        // refuse les liens symboliques, fichiers spéciaux et arbres démesurés.
+        let model_fingerprint = ModelArtifactFingerprint {
+            sha256: preflight.model_sha256.clone(),
+            size_bytes: preflight.model_size_bytes,
+        };
+        let model_name = model_path
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| CoreError::Conflict("nom d'artefact modèle absent".to_owned()))?;
+
         let normalized_directory = Path::new(&normalized.output_path)
             .parent()
             .ok_or_else(|| CoreError::Conflict("chemin WAV normalisé invalide".to_owned()))?;
@@ -702,6 +709,13 @@ impl NemoApp {
         }
         let normalization_manifest_path =
             normalization_manifest.to_string_lossy().replace('\\', "/");
+        let transcribe_set_snapshot = serde_json::to_value(&preflight.transcribe_set).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation du Transcribe Set : {error}"))
+        })?;
+        let engine_options_snapshot = preflight.engine_options.clone();
+        let preferences_snapshot = serde_json::to_value(preferences).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation des préférences ASR : {error}"))
+        })?;
         let run_options = serde_json::json!({
             "language": options.language,
             "requested_language_override": requested_language_override,
@@ -712,20 +726,31 @@ impl NemoApp {
             "effective_prompt": options.effective_prompt(),
             "device": "cpu",
             "input_format": "wav_pcm_s16le_16000_mono",
+            "engine_id": engine_id.as_str(),
+            "engine_version": engine_version,
+            "engine_options": engine_options_snapshot,
+            "asr_preferences": preferences_snapshot,
+            "transcribe_set": transcribe_set_snapshot,
             "model_file": model_name,
+            "model_id": model_id.as_str(),
+            "model_format": descriptor.format,
             "model_sha256": model_fingerprint.sha256,
             "model_size_bytes": model_fingerprint.size_bytes,
             "normalization_run_id": normalized.run.id,
             "normalized_audio_sha256": normalized.output_sha256,
         });
+        let schema_version = match engine_id {
+            AsrEngineId::FasterWhisper => "faster-whisper-worker-json-v1",
+            AsrEngineId::WhisperCpp => "whisper-cli-json-v1",
+        };
         let metadata = RunMetadata::new(
-            "whisper.cpp",
+            engine_id.as_str(),
             Some(engine_version.clone()),
             Some(model_name.clone()),
             run_options,
             None,
             normalization_manifest_path,
-            Some("whisper-cli-json-v1".to_owned()),
+            Some(schema_version.to_owned()),
         )?;
         let job = self.create_processing_job(
             ProcessingTarget::Material(material.id),
@@ -741,6 +766,7 @@ impl NemoApp {
             .join("derived")
             .join("transcripts")
             .join(format!("run-{}", run.id.short_ref()));
+        // Conserver le nom historique garantit la récupération des runs déjà persistés.
         let raw_output_relative = run_directory.join("whisper-output.json");
         let transcript_relative = run_directory.join("transcript.json");
         let raw_output_path = raw_output_relative.to_string_lossy().replace('\\', "/");
@@ -772,17 +798,18 @@ impl NemoApp {
                         }
                         progress(event);
                     };
-                    self.transcription_engine.transcribe_with_progress(
+                    engine.transcribe_with_engine_options_and_progress(
                         &normalized_audio_absolute,
                         model_path,
                         &raw_output_absolute,
                         options.clone(),
+                        &preflight.engine_options,
                         &mut report_asr_progress,
                     )?
                 };
                 if let Some(error) = progress_error {
                     progress(ExecutionProgress::activity(format!(
-                        "Attention : progression Whisper non enregistrée en base ({}) ; le traitement continue",
+                        "Attention : progression ASR non enregistrée en base ({}) ; le traitement continue",
                         truncate_failure_message(&error),
                     )));
                 }
@@ -796,12 +823,12 @@ impl NemoApp {
                     )
                     .into());
                 }
-                let model_after = Vault::fingerprint_file(model_path)?;
+                let model_after = fingerprint_model_artifact(model_path)?;
                 if model_after.sha256 != model_fingerprint.sha256
                     || model_after.size_bytes != model_fingerprint.size_bytes
                 {
                     return Err(CoreError::Conflict(
-                        "le modèle Whisper a été modifié pendant la transcription".to_owned(),
+                        "l'artefact modèle ASR a été modifié pendant la transcription".to_owned(),
                     )
                     .into());
                 }
@@ -811,7 +838,7 @@ impl NemoApp {
                 )?;
                 if raw_output_bytes.is_empty() {
                     return Err(CoreError::Conflict(
-                        "whisper-cli a produit un JSON brut vide".to_owned(),
+                        "le moteur ASR a produit un JSON brut vide".to_owned(),
                     )
                     .into());
                 }
@@ -819,7 +846,7 @@ impl NemoApp {
                 let raw_output_size_bytes =
                     u64::try_from(raw_output_bytes.len()).map_err(|error| {
                         CoreError::Persistence(format!(
-                            "taille du JSON Whisper non représentable : {error}"
+                            "taille du JSON ASR non représentable : {error}"
                         ))
                     })?;
                 self.update_processing_progress(&job_reference, ProcessingStage::Validate, 0.95)?;
@@ -836,12 +863,22 @@ impl NemoApp {
                         "normalization_run_id": normalized.run.id,
                     },
                     "engine": {
-                        "id": "whisper.cpp",
+                        "id": engine_id.as_str(),
                         "version": engine_version,
+                    },
+                    "model": {
+                        "id": model_id.as_str(),
+                        "artifact_name": model_name,
+                        "format": descriptor.format,
+                        "sha256": model_fingerprint.sha256,
+                        "size_bytes": model_fingerprint.size_bytes,
                     },
                     "model_file": model_name,
                     "model_sha256": model_fingerprint.sha256,
                     "model_size_bytes": model_fingerprint.size_bytes,
+                    "asr_preferences": preferences,
+                    "transcribe_set": preflight.transcribe_set,
+                    "engine_options": preflight.engine_options,
                     "options": options,
                     "raw_output_path": raw_output_path,
                     "raw_output_sha256": raw_output_sha256,
@@ -927,7 +964,7 @@ impl NemoApp {
                     .is_ok_and(|path| path.is_file());
                 if raw_output_exists {
                     failure_message.push_str(&format!(
-                        " ; JSON Whisper brut conservé pour diagnostic : {raw_output_path}"
+                        " ; JSON ASR brut conservé pour diagnostic : {raw_output_path}"
                     ));
                 }
                 self.fail_processing_job(&job_reference, "transcription_failed", &failure_message)?;
@@ -967,7 +1004,7 @@ impl NemoApp {
         })
     }
 
-    /// Récupère localement le JSON brut d'un job Whisper échoué sans relancer l'inférence.
+    /// Récupère localement le JSON brut d'un job ASR échoué sans relancer l'inférence.
     ///
     /// Le job historique et sa sortie brute restent immuables. La récupération crée un nouveau
     /// job/run, met en quarantaine les segments localement incohérents et produit un brouillon
@@ -1012,14 +1049,14 @@ impl NemoApp {
             .iter()
             .rev()
             .find(|run| {
-                run.engine.eq_ignore_ascii_case("whisper.cpp")
+                is_supported_asr_engine(&run.engine)
                     && matches!(
                         run.state,
                         ProcessingRunState::Failed | ProcessingRunState::Interrupted
                     )
             })
             .ok_or_else(|| CoreError::NotFound {
-                entity: "run Whisper échoué à récupérer",
+                entity: "run ASR échoué à récupérer",
                 reference: source_details.job.id.short_ref(),
             })?;
 
@@ -1037,23 +1074,23 @@ impl NemoApp {
             read_regular_file_limited(&raw_output_absolute, MAX_TRANSCRIPTION_ARTIFACT_BYTES)?;
         if raw_bytes.is_empty() {
             return Err(CoreError::Conflict(
-                "le JSON Whisper brut est vide ; aucune récupération n'est possible".to_owned(),
+                "le JSON ASR brut est vide ; aucune récupération n'est possible".to_owned(),
             )
             .into());
         }
         let parsed_sha256 = format!("{:x}", Sha256::digest(&raw_bytes));
         let raw_output_size_bytes = u64::try_from(raw_bytes.len()).map_err(|error| {
-            CoreError::Persistence(format!("taille du JSON Whisper non représentable : {error}"))
+            CoreError::Persistence(format!("taille du JSON ASR non représentable : {error}"))
         })?;
         let raw_output_metadata = fs::symlink_metadata(&raw_output_absolute).map_err(|error| {
-            CoreError::Persistence(format!("réinspection du JSON Whisper impossible : {error}"))
+            CoreError::Persistence(format!("réinspection du JSON ASR impossible : {error}"))
         })?;
         if !raw_output_metadata.is_file()
             || raw_output_metadata.file_type().is_symlink()
             || raw_output_metadata.len() != raw_output_size_bytes
         {
             return Err(CoreError::Conflict(
-                "le JSON Whisper brut a changé pendant sa récupération".to_owned(),
+                "le JSON ASR brut a changé pendant sa récupération".to_owned(),
             )
             .into());
         }
@@ -1068,7 +1105,7 @@ impl NemoApp {
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| {
                 CoreError::Conflict(
-                    "le run Whisper ne référence pas son run de normalisation".to_owned(),
+                    "le run ASR ne référence pas son run de normalisation".to_owned(),
                 )
             })?;
         let normalized =
@@ -1080,7 +1117,7 @@ impl NemoApp {
             .is_some_and(|expected| expected != normalized.output_sha256)
         {
             return Err(CoreError::Conflict(
-                "le WAV normalisé ne correspond pas à l'empreinte du run Whisper source".to_owned(),
+                "le WAV normalisé ne correspond pas à l'empreinte du run ASR source".to_owned(),
             )
             .into());
         }
@@ -1104,7 +1141,7 @@ impl NemoApp {
             .to_owned();
         if model_sha256.is_empty() || model_size_bytes == 0 {
             return Err(CoreError::Conflict(
-                "le run Whisper source ne contient pas l'empreinte complète du modèle ; récupération refusée pour préserver la provenance".to_owned(),
+                "le run ASR source ne contient pas l'empreinte complète du modèle ; récupération refusée pour préserver la provenance".to_owned(),
             )
             .into());
         }
@@ -1270,7 +1307,7 @@ impl NemoApp {
         })
     }
 
-    /// Cas d'usage typé de récupération d'une sortie brute Whisper conservée.
+    /// Cas d'usage typé de récupération d'une sortie brute ASR conservée.
     #[tracing::instrument(skip_all, fields(operation = "audio.recover_transcription"))]
     pub fn recover_transcription_use_case(
         &self,
@@ -1281,7 +1318,7 @@ impl NemoApp {
             .map(ApplicationResult::ok)
     }
 
-    /// Résout la transcription Whisper la plus récente d'une ressource audio.
+    /// Résout la transcription ASR la plus récente d'une ressource audio.
     pub fn resolve_transcription_for_material(
         &self,
         material_reference: &str,
@@ -1297,7 +1334,7 @@ impl NemoApp {
             let runs = self.repository.list_processing_runs(job.id)?;
             for run in runs {
                 if run.state == ProcessingRunState::Succeeded
-                    && (run.engine.eq_ignore_ascii_case("whisper.cpp")
+                    && (is_supported_asr_engine(&run.engine)
                         || run.engine.eq_ignore_ascii_case("nemo-asr-recovery"))
                     && run.output_path.is_some()
                 {
@@ -1368,7 +1405,7 @@ impl NemoApp {
             )
             .into());
         }
-        if !run.engine.eq_ignore_ascii_case("whisper.cpp")
+        if !is_supported_asr_engine(&run.engine)
             && !run.engine.eq_ignore_ascii_case("nemo-asr-recovery")
         {
             return Err(CoreError::Conflict(
@@ -1679,5 +1716,384 @@ impl NemoApp {
     ) -> Result<ApplicationResult<TranscriptionRevisionOutcome>, AppError> {
         self.save_transcription_revision(&input.draft, input.edits.clone())
             .map(ApplicationResult::ok)
+    }
+}
+
+fn is_supported_asr_engine(engine: &str) -> bool {
+    engine.eq_ignore_ascii_case(AsrEngineId::FasterWhisper.as_str())
+        || engine.eq_ignore_ascii_case(AsrEngineId::WhisperCpp.as_str())
+}
+
+/// Compare le snapshot ASR aux préférences de l'instance en autorisant uniquement
+/// l'ID de modèle remplacé pour une commande `transcribe --model <id>`.
+fn preflight_preferences_match(
+    app_preferences: &AsrPreferences,
+    preflight_preferences: &AsrPreferences,
+) -> bool {
+    let mut expected = app_preferences.clone();
+    expected.default_model = preflight_preferences.default_model;
+    expected == *preflight_preferences
+}
+
+fn validate_asr_preflight(app: &NemoApp, preflight: &AsrPreflight) -> Result<(), AppError> {
+    if preflight.preflight_token != app.asr_preflight_token {
+        return Err(CoreError::Conflict(
+            "le snapshot ASR ne provient pas de la prévalidation de cette instance NemoApp".to_owned(),
+        )
+        .into());
+    }
+    if !preflight_preferences_match(app.asr_preferences(), &preflight.preferences) {
+        return Err(CoreError::Conflict(
+            "le snapshot ASR ne correspond pas aux préférences chargées par cette instance de Nemo, hors override de modèle ponctuel".to_owned(),
+        )
+        .into());
+    }
+    preflight
+        .preferences
+        .validate()
+        .map_err(|error| CoreError::Conflict(error.to_string()))?;
+    let engine = preflight.preferences.default_engine;
+    let descriptor = artifact_for(engine, preflight.preferences.default_model).ok_or_else(|| {
+        CoreError::Conflict(format!(
+            "aucun artefact n'est catalogué pour {engine} / {}",
+            preflight.preferences.default_model,
+        ))
+    })?;
+    descriptor.validate_path(&preflight.model_path)?;
+    if preflight.model_sha256.len() != 64
+        || !preflight.model_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || preflight.model_size_bytes == 0
+    {
+        return Err(CoreError::Conflict(
+            "l'empreinte du modèle dans le snapshot ASR est absente ou invalide".to_owned(),
+        )
+        .into());
+    }
+    if preflight.transcribe_set.id != preflight.preferences.default_transcribe_set {
+        return Err(CoreError::Conflict(
+            "le Transcribe Set du snapshot ne correspond pas au set sélectionné dans les préférences".to_owned(),
+        )
+        .into());
+    }
+    preflight
+        .transcribe_set
+        .validate_for_engine(engine)
+        .map_err(|error| CoreError::Conflict(error.to_string()))?;
+    let resolved_options = preflight
+        .transcribe_set
+        .engine_options(engine)
+        .map_err(|error| CoreError::Conflict(error.to_string()))?;
+    if resolved_options != preflight.engine_options {
+        return Err(CoreError::Conflict(
+            "les options moteur du snapshot ne correspondent plus au Transcribe Set".to_owned(),
+        )
+        .into());
+    }
+    if preflight.engine_version.trim().is_empty()
+        || preflight.engine_version.len() > 128
+        || preflight.engine_version.chars().any(char::is_control)
+    {
+        return Err(CoreError::Conflict(
+            "la version du moteur ASR prévalidée est absente ou invalide".to_owned(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ModelArtifactFingerprint {
+    pub(super) sha256: String,
+    pub(super) size_bytes: u64,
+}
+
+const MAX_MODEL_ARTIFACT_ENTRIES: usize = 100_000;
+const MAX_MODEL_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+const MAX_MODEL_ARTIFACT_DEPTH: usize = 64;
+
+/// Empreinte stable d'un fichier modèle ou de l'arbre CTranslate2 complet.
+/// Les liens symboliques et fichiers spéciaux sont refusés pour ne jamais suivre
+/// silencieusement une cible extérieure au modèle.
+pub(super) fn fingerprint_model_artifact(path: &Path) -> Result<ModelArtifactFingerprint, AppError> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        CoreError::Persistence(format!("inspection de l'artefact modèle {} : {error}", path.display()))
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err(CoreError::Conflict(
+            "l'artefact modèle ne peut pas être un lien symbolique".to_owned(),
+        )
+        .into());
+    }
+    if metadata.is_file() {
+        if metadata.len() == 0 || metadata.len() > MAX_MODEL_ARTIFACT_BYTES {
+            return Err(CoreError::Conflict(format!(
+                "la taille du modèle fichier doit être comprise entre 1 octet et {} Gio",
+                MAX_MODEL_ARTIFACT_BYTES / (1024 * 1024 * 1024)
+            ))
+            .into());
+        }
+        let fingerprint = Vault::fingerprint_file(path)?;
+        let final_metadata = fs::symlink_metadata(path).map_err(|error| {
+            CoreError::Persistence(format!("réinspection du modèle fichier : {error}"))
+        })?;
+        if !final_metadata.is_file()
+            || final_metadata.file_type().is_symlink()
+            || final_metadata.len() != metadata.len()
+            || fingerprint.size_bytes != metadata.len()
+        {
+            return Err(CoreError::Conflict(
+                "le fichier modèle a changé pendant son empreinte".to_owned(),
+            )
+            .into());
+        }
+        return Ok(ModelArtifactFingerprint {
+            sha256: fingerprint.sha256,
+            size_bytes: fingerprint.size_bytes,
+        });
+    }
+    if !metadata.is_dir() {
+        return Err(CoreError::Conflict(
+            "l'artefact modèle doit être un fichier GGML ou un répertoire CTranslate2".to_owned(),
+        )
+        .into());
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"NEMO-ASR-MODEL-TREE-V1\0");
+    let mut total_size = 0_u64;
+    let mut entry_count = 0_usize;
+    fingerprint_model_directory(
+        path,
+        path,
+        0,
+        &mut hasher,
+        &mut total_size,
+        &mut entry_count,
+    )?;
+    if total_size == 0 {
+        return Err(CoreError::Conflict("le répertoire modèle est vide".to_owned()).into());
+    }
+    Ok(ModelArtifactFingerprint {
+        sha256: format!("{:x}", hasher.finalize()),
+        size_bytes: total_size,
+    })
+}
+
+fn fingerprint_model_directory(
+    root: &Path,
+    directory: &Path,
+    depth: usize,
+    hasher: &mut Sha256,
+    total_size: &mut u64,
+    entry_count: &mut usize,
+) -> Result<(), AppError> {
+    if depth > MAX_MODEL_ARTIFACT_DEPTH {
+        return Err(CoreError::Conflict(format!(
+            "l'arborescence du modèle dépasse {MAX_MODEL_ARTIFACT_DEPTH} niveaux"
+        ))
+        .into());
+    }
+    let read_dir = fs::read_dir(directory).map_err(|error| {
+        CoreError::Persistence(format!("lecture du répertoire modèle {} : {error}", directory.display()))
+    })?;
+    let mut entries = Vec::new();
+    for entry in read_dir {
+        let entry = entry.map_err(|error| {
+            CoreError::Persistence(format!("lecture d'une entrée modèle {} : {error}", directory.display()))
+        })?;
+        *entry_count = (*entry_count).checked_add(1).ok_or_else(|| {
+            CoreError::Conflict("nombre d'entrées du modèle non représentable".to_owned())
+        })?;
+        if *entry_count > MAX_MODEL_ARTIFACT_ENTRIES {
+            return Err(CoreError::Conflict(format!(
+                "le modèle dépasse la limite de {MAX_MODEL_ARTIFACT_ENTRIES} entrées"
+            ))
+            .into());
+        }
+        entries.push(entry.path());
+    }
+    entries.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
+
+    for entry_path in entries {
+        let relative = entry_path.strip_prefix(root).map_err(|error| {
+            CoreError::Persistence(format!("chemin de modèle incohérent : {error}"))
+        })?;
+        let relative = relative.to_str().ok_or_else(|| {
+            CoreError::Conflict("un nom de fichier du modèle n'est pas représentable en UTF-8".to_owned())
+        })?;
+        let relative = relative.replace('\\', "/");
+        let metadata = fs::symlink_metadata(&entry_path).map_err(|error| {
+            CoreError::Persistence(format!("inspection de l'entrée modèle {} : {error}", entry_path.display()))
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Err(CoreError::Conflict(format!(
+                "le modèle contient un lien symbolique interdit : {relative}"
+            ))
+            .into());
+        }
+        let entry_kind = if metadata.is_dir() {
+            b'D'
+        } else if metadata.is_file() {
+            b'F'
+        } else {
+            return Err(CoreError::Conflict(format!(
+                "le modèle contient un fichier spécial interdit : {relative}"
+            ))
+            .into());
+        };
+        hasher.update([entry_kind]);
+        let relative_bytes = relative.as_bytes();
+        let relative_size = u64::try_from(relative_bytes.len()).map_err(|error| {
+            CoreError::Persistence(format!("longueur de chemin modèle non représentable : {error}"))
+        })?;
+        hasher.update(relative_size.to_le_bytes());
+        hasher.update(relative_bytes);
+
+        if metadata.is_dir() {
+            fingerprint_model_directory(
+                root,
+                &entry_path,
+                depth + 1,
+                hasher,
+                total_size,
+                entry_count,
+            )?;
+            continue;
+        }
+
+        let next_total = total_size.checked_add(metadata.len()).ok_or_else(|| {
+            CoreError::Conflict("taille totale du modèle non représentable".to_owned())
+        })?;
+        if next_total > MAX_MODEL_ARTIFACT_BYTES {
+            return Err(CoreError::Conflict(format!(
+                "le modèle dépasse la limite de {} Gio",
+                MAX_MODEL_ARTIFACT_BYTES / (1024 * 1024 * 1024)
+            ))
+            .into());
+        }
+        hasher.update(metadata.len().to_le_bytes());
+        let mut file = File::open(&entry_path).map_err(|error| {
+            CoreError::Persistence(format!("ouverture du fichier modèle {} : {error}", entry_path.display()))
+        })?;
+        let opened_metadata = file.metadata().map_err(|error| {
+            CoreError::Persistence(format!("inspection du fichier modèle ouvert : {error}"))
+        })?;
+        if !opened_metadata.is_file() || opened_metadata.len() != metadata.len() {
+            return Err(CoreError::Conflict(format!(
+                "le fichier modèle a changé pendant son ouverture : {relative}"
+            ))
+            .into());
+        }
+        let mut bytes_read = 0_u64;
+        let mut buffer = [0_u8; 1024 * 1024];
+        loop {
+            let count = file.read(&mut buffer).map_err(|error| {
+                CoreError::Persistence(format!("lecture du fichier modèle {relative} : {error}"))
+            })?;
+            if count == 0 {
+                break;
+            }
+            let count_u64 = u64::try_from(count).map_err(|error| {
+                CoreError::Persistence(format!("taille lue du modèle non représentable : {error}"))
+            })?;
+            bytes_read = bytes_read.checked_add(count_u64).ok_or_else(|| {
+                CoreError::Conflict("taille lue du modèle non représentable".to_owned())
+            })?;
+            if bytes_read > metadata.len() {
+                return Err(CoreError::Conflict(format!(
+                    "le fichier modèle a grandi pendant sa lecture : {relative}"
+                ))
+                .into());
+            }
+            hasher.update(&buffer[..count]);
+        }
+        if bytes_read != metadata.len() {
+            return Err(CoreError::Conflict(format!(
+                "le fichier modèle a changé pendant sa lecture : {relative}"
+            ))
+            .into());
+        }
+        let final_metadata = fs::symlink_metadata(&entry_path).map_err(|error| {
+            CoreError::Persistence(format!("réinspection du fichier modèle {relative} : {error}"))
+        })?;
+        if !final_metadata.is_file()
+            || final_metadata.file_type().is_symlink()
+            || final_metadata.len() != metadata.len()
+        {
+            return Err(CoreError::Conflict(format!(
+                "le fichier modèle a changé pendant son empreinte : {relative}"
+            ))
+            .into());
+        }
+        *total_size = next_total;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod asr_artifact_tests {
+    use super::{fingerprint_model_artifact, preflight_preferences_match};
+    use nemo_core::{AsrEngineId, AsrModelId, AsrPreferences};
+    use std::fs;
+
+    #[test]
+    fn ctranslate2_fingerprint_is_stable_and_covers_the_full_tree()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let model = root.path().join("model");
+        fs::create_dir(&model)?;
+        fs::write(model.join("config.json"), br#"{"model_type":"whisper"}"#)?;
+        fs::write(model.join("model.bin"), b"weights")?;
+
+        let first = fingerprint_model_artifact(&model)?;
+        let second = fingerprint_model_artifact(&model)?;
+        assert_eq!(first, second);
+        assert_eq!(first.size_bytes, br#"{"model_type":"whisper"}"#.len() as u64 + 7);
+
+        fs::write(model.join("tokenizer.json"), b"tokenizer")?;
+        let with_tokenizer = fingerprint_model_artifact(&model)?;
+        assert_ne!(first.sha256, with_tokenizer.sha256);
+        assert_eq!(with_tokenizer.size_bytes, first.size_bytes + 9);
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_preferences_allow_only_a_per_run_model_override() {
+        let app_preferences = AsrPreferences {
+            default_engine: AsrEngineId::FasterWhisper,
+            default_model: AsrModelId::Small,
+            default_transcribe_set: "standard".to_owned(),
+            language: "auto".to_owned(),
+            timeout_seconds: 21_600,
+            whisper_cpp_program: "whisper-cli".to_owned(),
+        };
+        let mut preflight_preferences = app_preferences.clone();
+        preflight_preferences.default_model = AsrModelId::Medium;
+        assert!(preflight_preferences_match(&app_preferences, &preflight_preferences));
+
+        preflight_preferences.language = "fr".to_owned();
+        assert!(!preflight_preferences_match(&app_preferences, &preflight_preferences));
+        preflight_preferences.language = app_preferences.language.clone();
+        preflight_preferences.default_engine = AsrEngineId::WhisperCpp;
+        assert!(!preflight_preferences_match(&app_preferences, &preflight_preferences));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ctranslate2_fingerprint_rejects_symbolic_links()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir()?;
+        let model = root.path().join("model");
+        fs::create_dir(&model)?;
+        fs::write(model.join("config.json"), b"config")?;
+        fs::write(model.join("model.bin"), b"weights")?;
+        let outside = root.path().join("outside.bin");
+        fs::write(&outside, b"outside")?;
+        symlink(&outside, model.join("linked.bin"))?;
+
+        assert!(fingerprint_model_artifact(&model).is_err());
+        Ok(())
     }
 }

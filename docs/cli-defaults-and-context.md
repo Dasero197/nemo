@@ -17,9 +17,10 @@ nemo config defaults set digest.timeout_seconds 120
 nemo config defaults set question_generation.max_questions 50
 nemo config defaults set quiz.count 5
 nemo config defaults set quiz.repeat_after_days 0
-nemo config defaults set transcription.model ~/Models/ggml-small.bin
-nemo config defaults set transcription.language fr
-nemo config defaults set transcription.threads 4
+nemo config asr show
+nemo config asr engine set faster-whisper
+nemo config asr model set-default small
+nemo config asr transcribe-set set-default standard
 nemo config defaults set extract.ocr true
 nemo config defaults set extract.ocr_languages fra+eng
 nemo config defaults set update.check false
@@ -38,9 +39,12 @@ Clés actuellement appliquées :
 | `question_generation.max_questions` | Plafond de questions candidates par `nemo questions generate` (1 à 500 ; défaut livré : `50`) |
 | `quiz.count` | Nombre de questions d'un nouveau quiz, sauf `--count` (1 à 100 ; défaut livré : `5`) |
 | `quiz.repeat_after_days` | Délai anti-répétition d'un nouveau quiz, sauf `--repeat-after-days` (défaut livré : `0`) |
-| `transcription.model` | Chemin du modèle Whisper local |
-| `transcription.language` | Langue Whisper (défaut intégré : `auto`) |
-| `transcription.threads` | Nombre de threads (défaut intégré : `4`) |
+| `asr.default_engine` | Moteur ASR global (`faster-whisper` ou `whisper.cpp`) |
+| `asr.default_model` | ID logique du catalogue de modèles ASR |
+| `asr.default_transcribe_set` | Profil technique actif (décodage, threads et options moteur) |
+| `asr.language` | Langue globale ASR (`auto` par défaut) |
+| `asr.timeout_seconds` | Limite d'exécution du moteur (1 à 86400 secondes) |
+| `asr.whisper_cpp_program` | Exécutable `whisper-cli` utilisé lorsque whisper.cpp est sélectionné |
 | `extract.ocr` | Active/désactive l'OCR par défaut (défaut intégré : `false`) |
 | `extract.ocr_languages` | Langues Tesseract (défaut intégré : `fra+eng`) |
 | `update.check` | Active/désactive la vérification des nouvelles releases au démarrage (défaut : `true`) |
@@ -63,6 +67,19 @@ transcription, LLM, PDF et CLI) ; ils ne sont pas nécessairement modifiables vi
 Les anciennes clés `digest.model` et `digest.max_output_tokens` sont conservées
 pour compatibilité de lecture mais sont obsolètes et ignorées : le modèle et les
 capacités de sortie proviennent du profil fournisseur.
+
+Les anciennes préférences `transcription.*` de `defaults.toml` sont migrées une
+seule fois vers le schéma ASR v2 au démarrage. La migration conserve une sauvegarde
+`defaults.toml.pre-asr-v2.bak`, déplace la langue et le timeout, et clone le
+Transcribe Set actif lorsque l'ancien nombre de threads diffère de `standard`.
+Un ancien ID de modèle reconnu est converti en ID logique. Un ancien chemin de
+modèle arbitraire est conservé dans `asr.legacy_model_reference`, uniquement comme
+référence inactive : Nemo ne le charge ni ne le télécharge. Choisis ensuite un
+modèle du catalogue avec `nemo config asr model set-default`. Un ancien
+`transcription.program` explicite est conservé comme `asr.whisper_cpp_program` et
+sélectionne whisper.cpp, sauf si une préférence `asr.*` plus récente existe déjà.
+Les modèles ne sont plus des dépendances génériques `nemo deps` : leur gestion
+appartient exclusivement à `nemo config asr model`.
 
 Résolution d'un choix de fournisseur de digest :
 

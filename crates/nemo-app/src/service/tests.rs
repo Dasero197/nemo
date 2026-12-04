@@ -1752,6 +1752,102 @@ fn transcription_is_traced_and_keeps_original_and_normalized_sources()
 }
 
 #[test]
+fn faster_whisper_uses_the_same_transcription_and_revision_workflow()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let app = NemoApp::from_vault_with_test_asr_engine(
+        vault,
+        Arc::new(FakeAudioEngine),
+        Arc::new(FakeAudioCaptureEngine),
+        AsrEngineId::FasterWhisper,
+        Arc::new(FakeTranscriptionEngine),
+    )?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Transcription faster-whisper", None)?;
+    let source = dir.path().join("cours.m4a");
+    std::fs::write(&source, b"\0\0\0\x18ftypM4A faster whisper source")?;
+    let imported =
+        app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+
+    let model = dir.path().join("ct2-small");
+    std::fs::create_dir(&model)?;
+    std::fs::write(model.join("config.json"), br#"{"model_type":"whisper"}"#)?;
+    std::fs::write(model.join("model.bin"), b"fake ctranslate2 weights")?;
+
+    let outcome = {
+        let mut progress = |_event| {};
+        app.transcribe_audio_with_progress(
+            &imported.material.id.short_ref(),
+            &model,
+            TranscriptionOptions::default(),
+            &mut progress,
+        )?
+    };
+    assert_eq!(outcome.job.state, nemo_domain::JobState::Succeeded);
+    assert_eq!(outcome.run.state, nemo_domain::ProcessingRunState::Succeeded);
+    assert_eq!(outcome.run.engine, "faster-whisper");
+    assert_eq!(outcome.run.model_id.as_deref(), Some("ct2-small"));
+    assert_eq!(outcome.model_size_bytes, b"{\"model_type\":\"whisper\"}".len() as u64 + b"fake ctranslate2 weights".len() as u64);
+    assert_eq!(outcome.transcription.detected_language.as_deref(), Some("fr"));
+
+    let run_options = &outcome.run.options;
+    assert_eq!(run_options["engine_id"].as_str(), Some("faster-whisper"));
+    assert_eq!(run_options["model_id"].as_str(), Some("small"));
+    assert_eq!(run_options["model_format"].as_str(), Some("ctranslate2_directory"));
+    assert_eq!(run_options["transcribe_set"]["id"].as_str(), Some("standard"));
+    assert_eq!(run_options["engine_options"]["compute_type"].as_str(), Some("int8"));
+
+    let (resolved_job, resolved_run) =
+        app.resolve_transcription_for_material(&imported.material.id.short_ref())?;
+    assert_eq!(resolved_job, outcome.job.id.short_ref());
+    assert_eq!(resolved_run, outcome.run.id.short_ref());
+    let draft = app.load_transcription_edit_draft(
+        &outcome.job.id.short_ref(),
+        &outcome.run.id.short_ref(),
+    )?;
+    assert_eq!(draft.segments.len(), 1);
+    assert_eq!(draft.segments[0].text, "La transcription locale fonctionne.");
+    let revision = app.save_transcription_revision(
+        &draft,
+        vec![TranscriptionSegmentEdit {
+            start_ms: 300,
+            end_ms: 1_500,
+            text: "Transcription faster-whisper corrigée.".to_owned(),
+            speaker_label: Some("Professeur".to_owned()),
+            confidence: None,
+        }],
+    )?;
+    assert_eq!(revision.review_state, "approved");
+    let reloaded = app.load_transcription_edit_draft(
+        &outcome.job.id.short_ref(),
+        &outcome.run.id.short_ref(),
+    )?;
+    assert_eq!(reloaded.segments[0].text, "Transcription faster-whisper corrigée.");
+    Ok(())
+}
+
+#[test]
+fn asr_preflight_rejects_a_non_catalogue_model_override_before_creating_audio_jobs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let app = NemoApp::from_vault_with_engines(
+        vault,
+        Arc::new(FakeAudioEngine),
+        Arc::new(FakeTranscriptionEngine),
+    )?;
+    let result = {
+        let mut progress = |_event| {};
+        app.preflight_transcription(Some("unknown-model-id"), &mut progress)
+    };
+    assert!(result.is_err());
+    assert!(app.list_processing_jobs(None, 10)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn audio_commands_reject_non_audio_materials() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let app = NemoApp::initialize(dir.path().join("vault"), None)?;

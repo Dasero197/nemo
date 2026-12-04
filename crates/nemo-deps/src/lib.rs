@@ -1,6 +1,10 @@
 //! Résolution déclarative des dépendances externes de Nemo.
 #![forbid(unsafe_code)]
 
+mod asr_context;
+
+pub use asr_context::{DependencyContext, effective_importance};
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use thiserror::Error;
@@ -65,7 +69,7 @@ pub enum DependencyId {
     Ffprobe,
     Poppler,
     WhisperCli,
-    WhisperModelSmall,
+    NemoFasterWhisperWorker,
     Tesseract,
     Typst,
     Ollama,
@@ -88,7 +92,7 @@ impl DependencyId {
         Self::Ffprobe,
         Self::Poppler,
         Self::WhisperCli,
-        Self::WhisperModelSmall,
+        Self::NemoFasterWhisperWorker,
         Self::Tesseract,
         Self::Typst,
         Self::Ollama,
@@ -111,7 +115,7 @@ impl DependencyId {
             Self::Ffprobe => "ffprobe",
             Self::Poppler => "poppler",
             Self::WhisperCli => "whisper_cli",
-            Self::WhisperModelSmall => "whisper_model_small",
+            Self::NemoFasterWhisperWorker => "nemo_faster_whisper_worker",
             Self::Tesseract => "tesseract",
             Self::Typst => "typst",
             Self::Ollama => "ollama",
@@ -141,7 +145,7 @@ impl DependencyId {
             Self::Ffprobe => "FFprobe",
             Self::Poppler => "Poppler",
             Self::WhisperCli => "whisper.cpp / whisper-cli",
-            Self::WhisperModelSmall => "Modèle Whisper small",
+            Self::NemoFasterWhisperWorker => "worker faster-whisper Nemo",
             Self::Tesseract => "Tesseract OCR",
             Self::Typst => "Typst",
             Self::Ollama => "Ollama",
@@ -220,8 +224,13 @@ pub enum VerificationProbe {
         search_sibling: bool,
         user_bin_directories: &'static [&'static str],
     },
-    /// Vérifie le fichier du modèle décrit dans le catalogue.
-    ModelFile { config_key: &'static str, override_env: &'static str },
+    /// Vérifie le worker Nemo, ses capacités et le protocole ASR pris en charge.
+    FasterWhisperWorker {
+        name: &'static str,
+        override_env: &'static str,
+        search_sibling: bool,
+        user_bin_directories: &'static [&'static str],
+    },
 }
 
 impl VerificationProbe {
@@ -235,7 +244,7 @@ impl VerificationProbe {
     #[must_use]
     pub fn primary_executable_on(self, platform: Platform) -> Option<&'static str> {
         match self {
-            Self::Executable { name } | Self::WhisperCli { name, .. } => Some(name),
+            Self::Executable { name } | Self::WhisperCli { name, .. } | Self::FasterWhisperWorker { name, .. } => Some(name),
             Self::AnyExecutable { names } | Self::AllExecutables { names } => {
                 names.first().copied()
             }
@@ -252,7 +261,6 @@ impl VerificationProbe {
                 Platform::Windows => Some(windows_program),
                 Platform::Linux | Platform::Macos => unix_names.first().copied(),
             },
-            Self::ModelFile { .. } => None,
         }
     }
 
@@ -260,7 +268,7 @@ impl VerificationProbe {
     #[must_use]
     pub fn contains_executable(self, executable: &str) -> bool {
         match self {
-            Self::Executable { name } | Self::WhisperCli { name, .. } => name == executable,
+            Self::Executable { name } | Self::WhisperCli { name, .. } | Self::FasterWhisperWorker { name, .. } => name == executable,
             Self::AnyExecutable { names } | Self::AllExecutables { names } => {
                 names.contains(&executable)
             }
@@ -271,7 +279,6 @@ impl VerificationProbe {
             Self::HttpDownloader { unix_names, windows_program, .. } => {
                 unix_names.contains(&executable) || windows_program == executable
             }
-            Self::ModelFile { .. } => false,
         }
     }
 }
@@ -837,7 +844,7 @@ pub const DEPENDENCY_CATALOG: &[DependencySpec] = &[
     DependencySpec {
         id: DependencyId::WhisperCli,
         feature: Feature::Asr,
-        importance: Importance::Required,
+        importance: Importance::Optional,
         verification: VerificationProbe::WhisperCli {
             name: "whisper-cli",
             override_env: "NEMO_WHISPER_CLI_BIN",
@@ -852,24 +859,23 @@ pub const DEPENDENCY_CATALOG: &[DependencySpec] = &[
         verification_args: &["--version"],
     },
     DependencySpec {
-        id: DependencyId::WhisperModelSmall,
+        id: DependencyId::NemoFasterWhisperWorker,
         feature: Feature::Asr,
-        importance: Importance::Required,
-        verification: VerificationProbe::ModelFile {
-            config_key: "transcription.model",
-            override_env: "NEMO_WHISPER_MODEL",
+        importance: Importance::Optional,
+        verification: VerificationProbe::FasterWhisperWorker {
+            name: "nemo-faster-whisper-worker",
+            override_env: "NEMO_FASTER_WHISPER_WORKER_BIN",
+            search_sibling: true,
+            user_bin_directories: &[".local", "bin"],
         },
         candidates: &[ResolutionCandidate {
-            source: InstallSource::ModelDownload(ModelDownloadSource {
-                repository: "ggerganov/whisper.cpp",
-                revision: "fb5ed9369c26eaf08392504d8446da431e0fffb9",
-                filename: "ggml-small.bin",
-                sha256_hex: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
-            }),
-            capability: ResolutionCapability::NemoInstallable,
-            prerequisites: &[DependencyId::WhisperCli, DependencyId::Curl],
+            source: InstallSource::UserProvided {
+                reason: "aucune release officielle du bundle n’est encore disponible ; installe le worker qualifié et rends son launcher accessible à Nemo (ou définis NEMO_FASTER_WHISPER_WORKER_BIN)",
+            },
+            capability: ResolutionCapability::UserOnly,
+            prerequisites: &[],
         }],
-        verification_args: &[],
+        verification_args: &["--version"],
     },
     DependencySpec {
         id: DependencyId::Tesseract,
@@ -1183,11 +1189,13 @@ mod tests {
                     && user_bin_directories.iter().all(|part| !part.is_empty())
                     && !spec.verification_args.is_empty()
             }
-            VerificationProbe::ModelFile { config_key, override_env } => {
-                spec.id == DependencyId::WhisperModelSmall
-                    && !config_key.is_empty()
+            VerificationProbe::FasterWhisperWorker { name, override_env, user_bin_directories, .. } => {
+                spec.id == DependencyId::NemoFasterWhisperWorker
+                    && !name.is_empty()
                     && !override_env.is_empty()
-                    && spec.verification_args.is_empty()
+                    && !user_bin_directories.is_empty()
+                    && user_bin_directories.iter().all(|part| !part.is_empty())
+                    && !spec.verification_args.is_empty()
             }
         }));
     }
@@ -1207,17 +1215,6 @@ mod tests {
         assert_eq!(
             compiler.verification.primary_executable_on(Platform::Windows),
             Some("Visual Studio Build Tools (C++ x64)")
-        );
-    }
-
-    #[test]
-    fn whisper_model_is_checked_as_a_catalogued_model_file() {
-        assert_eq!(
-            find_dependency(DependencyId::WhisperModelSmall).map(|spec| spec.verification),
-            Some(VerificationProbe::ModelFile {
-                config_key: "transcription.model",
-                override_env: "NEMO_WHISPER_MODEL",
-            })
         );
     }
 
@@ -1291,11 +1288,15 @@ mod tests {
     }
 
     #[test]
-    fn every_conditional_dependency_is_referenced_as_a_prerequisite() {
+    fn every_conditional_build_dependency_is_referenced_as_a_prerequisite() {
+        // Conditional build tools are prerequisites of another installable feature.
         assert!(
             DEPENDENCY_CATALOG
                 .iter()
-                .filter(|spec| spec.importance == Importance::Conditional)
+                .filter(|spec| {
+                    spec.feature == Feature::BuildTools
+                        && spec.importance == Importance::Conditional
+                })
                 .all(|conditional| {
                     DEPENDENCY_CATALOG
                         .iter()
@@ -1354,31 +1355,6 @@ mod tests {
     }
 
     #[test]
-    fn resolution_orders_prerequisites_before_whisper_and_model() {
-        let context = ResolutionContext {
-            platform: Platform::Linux,
-            architecture: Architecture::X86_64,
-            package_manager: Some(PackageManager::Apt),
-        };
-        let Ok(plan) = resolve_plan(DependencyId::WhisperModelSmall, context) else {
-            panic!("le plan Whisper doit être résoluble");
-        };
-        let resolved = plan.iter().map(|step| step.dependency.id).collect::<Vec<_>>();
-        assert_eq!(
-            resolved,
-            [
-                DependencyId::Git,
-                DependencyId::Cmake,
-                DependencyId::CPlusPlus,
-                DependencyId::Make,
-                DependencyId::WhisperCli,
-                DependencyId::Curl,
-                DependencyId::WhisperModelSmall,
-            ]
-        );
-    }
-
-    #[test]
     fn whisper_build_plan_excludes_make_on_windows() {
         let context = ResolutionContext {
             platform: Platform::Windows,
@@ -1423,22 +1399,6 @@ mod tests {
         };
         assert!(matches!(plan[0].candidate.source, InstallSource::UserProvided { .. }));
     }
-    #[test]
-    fn model_download_is_immutable_and_has_a_sha256_digest() {
-        let Some(model) = find_dependency(DependencyId::WhisperModelSmall).and_then(|spec| {
-            spec.candidates.iter().find_map(|candidate| match candidate.source {
-                InstallSource::ModelDownload(source) => Some(source),
-                _ => None,
-            })
-        }) else {
-            panic!("source de modèle enregistrée");
-        };
-        assert_eq!(model.revision.len(), 40);
-        assert!(model.revision.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        assert_eq!(model.sha256_hex.len(), 64);
-        assert!(model.sha256_hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
-    }
-
     #[test]
     fn detects_linux_package_managers_from_os_release_metadata() {
         assert_eq!(

@@ -1,0 +1,348 @@
+//! Identifiants et préférences canoniques du sous-système ASR.
+//!
+//! Ces types ne dépendent d'aucun moteur concret. Les chemins d'artefacts et
+//! les options techniques détaillées appartiennent à `nemo-asr`.
+
+use std::{collections::BTreeMap, fmt, str::FromStr};
+
+use serde::{Deserialize, Serialize};
+
+/// Moteur ASR logique sélectionnable par l'utilisateur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AsrEngineId {
+    #[serde(rename = "faster-whisper")]
+    FasterWhisper,
+    #[serde(rename = "whisper.cpp")]
+    WhisperCpp,
+}
+
+impl AsrEngineId {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FasterWhisper => "faster-whisper",
+            Self::WhisperCpp => "whisper.cpp",
+        }
+    }
+}
+
+impl fmt::Display for AsrEngineId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for AsrEngineId {
+    type Err = AsrIdentifierError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim() {
+            "faster-whisper" => Ok(Self::FasterWhisper),
+            "whisper.cpp" => Ok(Self::WhisperCpp),
+            other => Err(AsrIdentifierError::UnknownEngine(other.to_owned())),
+        }
+    }
+}
+
+/// Identifiant logique indépendant des formats et quantifications upstream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AsrModelId {
+    Tiny,
+    Base,
+    Small,
+    Medium,
+    #[serde(rename = "large-v3")]
+    LargeV3,
+    #[serde(rename = "large-v3-turbo")]
+    LargeV3Turbo,
+}
+
+impl AsrModelId {
+    pub const ALL: [Self; 6] = [
+        Self::Tiny,
+        Self::Base,
+        Self::Small,
+        Self::Medium,
+        Self::LargeV3,
+        Self::LargeV3Turbo,
+    ];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tiny => "tiny",
+            Self::Base => "base",
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::LargeV3 => "large-v3",
+            Self::LargeV3Turbo => "large-v3-turbo",
+        }
+    }
+}
+
+impl fmt::Display for AsrModelId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for AsrModelId {
+    type Err = AsrIdentifierError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim() {
+            "tiny" => Ok(Self::Tiny),
+            "base" => Ok(Self::Base),
+            "small" => Ok(Self::Small),
+            "medium" => Ok(Self::Medium),
+            "large-v3" => Ok(Self::LargeV3),
+            "large-v3-turbo" => Ok(Self::LargeV3Turbo),
+            other => Err(AsrIdentifierError::UnknownModel(other.to_owned())),
+        }
+    }
+}
+
+/// Format physique d'un artefact de modèle résolu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelArtifactFormat {
+    Ctranslate2Directory,
+    GgmlFile,
+}
+
+/// Résolution locale vers un fichier unique ou un répertoire multi-fichiers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedModelArtifact {
+    File { path: std::path::PathBuf, format: ModelArtifactFormat },
+    Directory { path: std::path::PathBuf, format: ModelArtifactFormat },
+}
+
+/// Valeurs globales non spécifiques à un moteur.
+///
+/// Les paramètres de décodage et les threads ne figurent volontairement pas
+/// ici : ils ont leur source persistante unique dans un Transcribe Set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AsrPreferences {
+    pub default_engine: AsrEngineId,
+    pub default_model: AsrModelId,
+    pub default_transcribe_set: String,
+    pub language: String,
+    pub timeout_seconds: u64,
+    /// Exécutable whisper.cpp conservé pour les installations ayant un override historique.
+    pub whisper_cpp_program: String,
+}
+
+impl AsrPreferences {
+    /// Résout les préférences depuis les defaults livrés par Nemo puis les
+    /// surcharges utilisateur. Les valeurs applicatives ne sont jamais dupliquées
+    /// dans ce crate ; un ancien fichier utilisateur peut simplement ne rien
+    /// contenir pour les nouvelles clés `asr.*`.
+    pub fn from_layers(
+        builtin_defaults: &BTreeMap<String, String>,
+        user_overrides: &BTreeMap<String, String>,
+    ) -> Result<Self, AsrIdentifierError> {
+        let preferences = Self {
+            default_engine: AsrEngineId::from_str(required_asr_value(
+                user_overrides,
+                builtin_defaults,
+                "asr.default_engine",
+            )?)?,
+            default_model: AsrModelId::from_str(required_asr_value(
+                user_overrides,
+                builtin_defaults,
+                "asr.default_model",
+            )?)?,
+            default_transcribe_set: required_asr_value(
+                user_overrides,
+                builtin_defaults,
+                "asr.default_transcribe_set",
+            )?
+            .trim()
+            .to_owned(),
+            language: required_asr_value(user_overrides, builtin_defaults, "asr.language")?
+                .trim()
+                .to_owned(),
+            timeout_seconds: required_asr_value(
+                user_overrides,
+                builtin_defaults,
+                "asr.timeout_seconds",
+            )?
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| {
+                AsrIdentifierError::InvalidPreferences(
+                    "asr.timeout_seconds doit être un entier".to_owned(),
+                )
+            })?,
+            whisper_cpp_program: required_asr_value(
+                user_overrides,
+                builtin_defaults,
+                "asr.whisper_cpp_program",
+            )?
+            .trim()
+            .to_owned(),
+        };
+        preferences.validate()?;
+        Ok(preferences)
+    }
+
+    /// Valide les préférences indépendamment de leur stockage utilisateur.
+    pub fn validate(&self) -> Result<(), AsrIdentifierError> {
+        validate_profile_id(&self.default_transcribe_set)?;
+        validate_language(&self.language)?;
+        if self.whisper_cpp_program.trim().is_empty()
+            || self.whisper_cpp_program.chars().count() > 2_048
+            || self.whisper_cpp_program.chars().any(char::is_control)
+        {
+            return Err(AsrIdentifierError::InvalidPreferences(
+                "asr.whisper_cpp_program doit être un nom ou chemin d’exécutable valide".to_owned(),
+            ));
+        }
+        if !(1..=86_400).contains(&self.timeout_seconds) {
+            return Err(AsrIdentifierError::InvalidPreferences(
+                "asr.timeout_seconds doit être compris entre 1 et 86400".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn required_asr_value<'a>(
+    user_overrides: &'a BTreeMap<String, String>,
+    builtin_defaults: &'a BTreeMap<String, String>,
+    key: &'static str,
+) -> Result<&'a str, AsrIdentifierError> {
+    user_overrides
+        .get(key)
+        .or_else(|| builtin_defaults.get(key))
+        .map(String::as_str)
+        .ok_or_else(|| AsrIdentifierError::MissingPreference(key.to_owned()))
+}
+
+/// Erreurs de parsing/validation des identifiants et préférences ASR.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AsrIdentifierError {
+    #[error("moteur ASR inconnu : `{0}` (attendu : faster-whisper ou whisper.cpp)")]
+    UnknownEngine(String),
+    #[error("modèle ASR inconnu : `{0}` (attendu : tiny, base, small, medium, large-v3 ou large-v3-turbo)")]
+    UnknownModel(String),
+    #[error("identifiant Transcribe Set invalide : `{0}`")]
+    InvalidProfileId(String),
+    #[error("code de langue ASR invalide : `{0}`")]
+    InvalidLanguage(String),
+    #[error("préférence ASR absente des defaults intégrés : `{0}`")]
+    MissingPreference(String),
+    #[error("préférences ASR invalides : {0}")]
+    InvalidPreferences(String),
+}
+
+/// Vérifie un identifiant stable et sûr pour un nom de fichier.
+pub fn validate_profile_id(value: &str) -> Result<(), AsrIdentifierError> {
+    let valid = !value.is_empty()
+        && value.len() <= 48
+        && value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && value.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric);
+    if valid {
+        Ok(())
+    } else {
+        Err(AsrIdentifierError::InvalidProfileId(value.to_owned()))
+    }
+}
+
+/// Accepte `auto` ou un code ISO de deux ou trois lettres, conforme au contrat TranscriptionOptions.
+pub fn validate_language(value: &str) -> Result<(), AsrIdentifierError> {
+    let normalized = value.trim();
+    let valid = normalized == "auto"
+        || ((2..=3).contains(&normalized.len())
+            && normalized.bytes().all(|byte| byte.is_ascii_alphabetic()));
+    if valid {
+        Ok(())
+    } else {
+        Err(AsrIdentifierError::InvalidLanguage(value.to_owned()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use super::{AsrEngineId, AsrModelId, AsrPreferences, ModelArtifactFormat};
+
+    #[test]
+    fn logical_model_ids_are_canonical_and_round_trip() {
+        for model in AsrModelId::ALL {
+            assert_eq!(AsrModelId::from_str(model.as_str()), Ok(model));
+        }
+        assert_eq!(AsrModelId::LargeV3Turbo.as_str(), "large-v3-turbo");
+    }
+
+    #[test]
+    fn engine_ids_are_unambiguous() {
+        assert_eq!(AsrEngineId::from_str("faster-whisper"), Ok(AsrEngineId::FasterWhisper));
+        assert_eq!(AsrEngineId::from_str("whisper.cpp"), Ok(AsrEngineId::WhisperCpp));
+        assert!(AsrEngineId::from_str("whisper").is_err());
+    }
+
+    #[test]
+    fn preferences_merge_overrides_and_keep_defaults_for_older_configs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::collections::BTreeMap;
+
+        let builtins = BTreeMap::from([
+            ("asr.default_engine".to_owned(), "faster-whisper".to_owned()),
+            ("asr.default_model".to_owned(), "small".to_owned()),
+            ("asr.default_transcribe_set".to_owned(), "standard".to_owned()),
+            ("asr.language".to_owned(), "auto".to_owned()),
+            ("asr.timeout_seconds".to_owned(), "21600".to_owned()),
+            ("asr.whisper_cpp_program".to_owned(), "whisper-cli".to_owned()),
+        ]);
+        let empty_overrides = BTreeMap::new();
+        let defaults = AsrPreferences::from_layers(&builtins, &empty_overrides)?;
+        assert_eq!(defaults.default_model, AsrModelId::Small);
+        assert_eq!(defaults.default_engine, AsrEngineId::FasterWhisper);
+
+        let overrides = BTreeMap::from([
+            ("asr.default_engine".to_owned(), "whisper.cpp".to_owned()),
+            ("asr.default_model".to_owned(), "large-v3-turbo".to_owned()),
+            ("asr.default_transcribe_set".to_owned(), "standard-cpu".to_owned()),
+            ("asr.language".to_owned(), "fr".to_owned()),
+            ("asr.timeout_seconds".to_owned(), "7200".to_owned()),
+        ]);
+        let preferences = AsrPreferences::from_layers(&builtins, &overrides)?;
+        assert_eq!(preferences.default_engine, AsrEngineId::WhisperCpp);
+        assert_eq!(preferences.default_model, AsrModelId::LargeV3Turbo);
+        assert_eq!(preferences.default_transcribe_set, "standard-cpu");
+        assert_eq!(preferences.language, "fr");
+        Ok(())
+    }
+
+    #[test]
+    fn missing_builtin_asr_values_are_not_silently_replaced() {
+        use std::collections::BTreeMap;
+
+        assert!(AsrPreferences::from_layers(&BTreeMap::new(), &BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn language_validation_matches_the_shared_transcription_contract() {
+        use super::validate_language;
+
+        assert!(validate_language("auto").is_ok());
+        assert!(validate_language("fr").is_ok());
+        assert!(validate_language("eng").is_ok());
+        assert!(validate_language("fr-CA").is_err());
+        assert!(validate_language("français").is_err());
+    }
+
+    #[test]
+    fn artifact_formats_serialize_with_stable_names() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = serde_json::to_string(&ModelArtifactFormat::Ctranslate2Directory)?;
+        let file = serde_json::to_string(&ModelArtifactFormat::GgmlFile)?;
+        assert_eq!(directory, "\"ctranslate2_directory\"");
+        assert_eq!(file, "\"ggml_file\"");
+        Ok(())
+    }
+}

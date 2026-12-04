@@ -1155,8 +1155,9 @@ fn defaults_validate_known_option_values() -> Result<(), Box<dyn std::error::Err
     assert!(super::validate_default_value("extract.ocr", "true", &registry).is_ok());
     assert!(super::validate_default_value("extract.ocr", "yes", &registry).is_err());
     assert!(super::validate_default_value("extract.ocr_languages", "fra+eng", &registry).is_ok());
-    assert!(super::validate_default_value("transcription.threads", "64", &registry).is_ok());
-    assert!(super::validate_default_value("transcription.threads", "65", &registry).is_err());
+    assert!(super::validate_default_value("transcription.threads", "64", &registry).is_err());
+    assert!(super::validate_default_value("asr.whisper_cpp_program", "whisper-cli", &registry).is_ok());
+    assert!(super::validate_default_value("asr.whisper_cpp_program", "", &registry).is_err());
     assert!(super::validate_default_value("digest.temperature", "0.7", &registry).is_ok());
     assert!(super::validate_default_value("digest.temperature", "2.1", &registry).is_err());
     assert!(super::validate_default_value("digest.max_output_tokens", "8192", &registry).is_err());
@@ -3004,7 +3005,7 @@ fn jobs_subcommands_parse_contract_options() -> Result<(), Box<dyn std::error::E
         "transcribe",
         "01a1b163fd385b85",
         "--model",
-        "/models/ggml-small-q5_1.bin",
+        "small",
         "--language",
         "fr",
         "--threads",
@@ -3017,6 +3018,7 @@ fn jobs_subcommands_parse_contract_options() -> Result<(), Box<dyn std::error::E
     let super::Command::Transcribe(args) = transcribe.command else {
         return Err("commande transcribe attendue".into());
     };
+    assert_eq!(args.model.as_deref(), Some("small"));
     assert_eq!(args.prompt.as_deref(), Some("Cours de sécurité réseau"));
     assert_eq!(args.lexicon, Some(std::path::PathBuf::from("/tmp/nemo-lexicon.txt")));
 

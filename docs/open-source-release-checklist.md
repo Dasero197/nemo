@@ -24,7 +24,9 @@ Cette liste distingue les éléments déjà présents dans le dépôt de ceux qu
 - [ ] Faire vérifier par un juriste les modalités de licence commerciale et les droits sur les contributions avant de proposer des exceptions propriétaires. L'AGPL n'impose pas de redevance automatique sur les usages commerciaux conformes.
 - [ ] Activer GitHub Private Vulnerability Reporting / Security Advisories ou publier une adresse de contact sécurité dédiée dans `SECURITY.md`.
 - [ ] Définir les responsables/mainteneurs et le processus de revue des pull requests.
-- [ ] Vérifier les notices et obligations de licence des dépendances Rust, des outils externes documentés (FFmpeg, Poppler, Tesseract, Typst, whisper.cpp) et des modèles Whisper ; distinguer code, binaires et poids téléchargés.
+- [ ] Vérifier les notices et obligations de licence des dépendances Rust, des outils externes documentés (FFmpeg, Poppler, Tesseract, Typst, whisper.cpp) et des modèles ASR ; distinguer code, binaires et poids téléchargés. Si le worker faster-whisper est distribué, joindre aussi les licences transitives Python/native, le SBOM et les notices du bundle.
+- [ ] Avant d'activer le téléchargement automatique des modèles ASR, publier des manifestes immuables exhaustifs (révision, taille et SHA-256 de chaque fichier) et valider les opérations de staging, reprise, activation et rollback.
+- [ ] Avant d'annoncer faster-whisper comme disponible sur les quatre plateformes, qualifier son dépôt de release séparé, ses archives autonomes et sa CI Linux/Windows/macOS Intel/macOS ARM64 ; les tests du dépôt Nemo ne couvrent pas ce worker externe.
 - [ ] Vérifier les contenus de prompts, fixtures et captures d'exemple : aucun cours réel, secret, identifiant privé, chemin utilisateur ou donnée personnelle.
 - [ ] Examiner l'historique Git, pas seulement la dernière version des fichiers : supprimer un fichier dans un commit ultérieur ne retire pas les anciennes copies de l'historique public.
 - [ ] Exécuter et valider les workflows CI et release sur GitHub pour les plateformes déclarées; vérifier la disponibilité effective des runners et la création/téléchargement des assets d'une release.

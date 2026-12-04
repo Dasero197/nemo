@@ -229,7 +229,7 @@ impl Default for DefaultsRegistry {
 }
 
 impl DefaultsRegistry {
-    pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+    pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
     /// Clés actuellement appliquées par la CLI. La liste s'étend avec les fonctionnalités.
     pub const SUPPORTED_KEYS: &'static [&'static str] = &[
@@ -243,9 +243,13 @@ impl DefaultsRegistry {
         "question_generation.max_questions",
         "quiz.count",
         "quiz.repeat_after_days",
-        "transcription.model",
-        "transcription.language",
-        "transcription.threads",
+        "asr.default_engine",
+        "asr.default_model",
+        "asr.default_transcribe_set",
+        "asr.language",
+        "asr.timeout_seconds",
+        "asr.whisper_cpp_program",
+        "asr.legacy_model_reference",
         "extract.ocr",
         "extract.ocr_languages",
         "update.check",
@@ -364,29 +368,71 @@ impl DefaultsRegistry {
                         )
                     })?;
                 }
-                "transcription.threads" => {
-                    let threads = value.parse::<usize>().map_err(|_| {
-                        ProviderConfigError::Invalid(
-                            "transcription.threads doit être un entier".to_owned(),
-                        )
-                    })?;
-                    if !(1..=64).contains(&threads) {
+                "asr.default_engine" if !matches!(value.as_str(), "faster-whisper" | "whisper.cpp") => {
+                    return Err(ProviderConfigError::Invalid(
+                        "asr.default_engine doit valoir faster-whisper ou whisper.cpp".to_owned(),
+                    ));
+                }
+                "asr.default_model"
+                    if !matches!(
+                        value.as_str(),
+                        "tiny" | "base" | "small" | "medium" | "large-v3" | "large-v3-turbo"
+                    ) =>
+                {
+                    return Err(ProviderConfigError::Invalid(
+                        "asr.default_model doit être un ID du catalogue ASR".to_owned(),
+                    ));
+                }
+                "asr.default_transcribe_set" => {
+                    let valid = !value.is_empty()
+                        && value.len() <= 48
+                        && value.bytes().all(|byte| {
+                            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                        })
+                        && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                        && value.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric);
+                    if !valid {
                         return Err(ProviderConfigError::Invalid(
-                            "transcription.threads doit être compris entre 1 et 64".to_owned(),
+                            "asr.default_transcribe_set doit être un identifiant slug valide".to_owned(),
                         ));
                     }
                 }
-                "transcription.language"
+                "asr.language"
                     if value != "auto"
-                        && (value.len() < 2
-                            || value.len() > 16
-                            || !value
-                                .bytes()
-                                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')) =>
+                        && (!(2..=3).contains(&value.len())
+                            || !value.bytes().all(|byte| byte.is_ascii_alphabetic())) =>
                 {
                     return Err(ProviderConfigError::Invalid(
-                        "transcription.language doit être auto ou un code de langue court"
-                            .to_owned(),
+                        "asr.language doit être auto ou un code alphanumérique court".to_owned(),
+                    ));
+                }
+                "asr.timeout_seconds" => {
+                    let seconds = value.trim().parse::<u64>().map_err(|_| {
+                        ProviderConfigError::Invalid("asr.timeout_seconds doit être un entier".to_owned())
+                    })?;
+                    if !(1..=86_400).contains(&seconds) {
+                        return Err(ProviderConfigError::Invalid(
+                            "asr.timeout_seconds doit être compris entre 1 et 86400".to_owned(),
+                        ));
+                    }
+                }
+                "asr.whisper_cpp_program" => {
+                    if value.trim().is_empty()
+                        || value.chars().count() > 2_048
+                        || value.chars().any(char::is_control)
+                    {
+                        return Err(ProviderConfigError::Invalid(
+                            "asr.whisper_cpp_program doit être un nom ou chemin d’exécutable valide".to_owned(),
+                        ));
+                    }
+                }
+                "asr.legacy_model_reference"
+                    if value.trim().is_empty()
+                        || value.chars().count() > 2_048
+                        || value.chars().any(char::is_control) =>
+                {
+                    return Err(ProviderConfigError::Invalid(
+                        "asr.legacy_model_reference est invalide".to_owned(),
                     ));
                 }
                 _ => {}

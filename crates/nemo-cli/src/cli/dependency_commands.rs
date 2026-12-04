@@ -1,16 +1,17 @@
 use super::*;
 use anyhow::{Context, bail};
+use nemo_asr::artifact_for;
+use nemo_core::{AsrEngineId, AsrPreferences};
 use nemo_deps::{
     Architecture, BuildSource, CatalogError, DEPENDENCY_CATALOG, DependencyId, DependencySpec,
-    GithubReleaseSource, Importance, InstallSource, ModelDownloadSource, PackageManager,
+    DependencyContext, GithubReleaseSource, Importance, InstallSource, PackageManager,
     PackageSource, Platform, ResolutionCapability, ResolutionContext, VerificationProbe,
-    candidates_for, find_dependency, find_executable, resolve_plan,
+    candidates_for, effective_importance, find_dependency, find_executable, resolve_plan,
 };
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
-    io::{IsTerminal, Read},
+    io::IsTerminal,
     path::{Path, PathBuf},
     process::{Command as ProcessCommand, Stdio},
 };
@@ -31,6 +32,29 @@ struct PlannedPackage {
 struct PlannedGithubRelease {
     spec: &'static DependencySpec,
     source: GithubReleaseSource,
+}
+
+/// Résout le moteur ASR sans faire dépendre `nemo-deps` du stockage utilisateur.
+/// Les valeurs persistées priment sur le default livré par Nemo ; l'absence
+/// d'une surcharge conserve la valeur embarquée, sans dupliquer un défaut ici.
+fn configured_dependency_context() -> Result<DependencyContext> {
+    let defaults = load_defaults(&defaults_config_path()?)?;
+    let configured = defaults
+        .values
+        .get("asr.default_engine")
+        .map(|value| value.parse::<AsrEngineId>())
+        .transpose()
+        .context("asr.default_engine invalide dans les préférences utilisateur")?;
+    let builtin = nemo_config::defaults()
+        .user_defaults
+        .get("asr.default_engine")
+        .map(|value| value.parse::<AsrEngineId>())
+        .transpose()
+        .context("asr.default_engine invalide dans les defaults Nemo")?
+        .context("asr.default_engine absent des defaults Nemo intégrés")?;
+    Ok(DependencyContext {
+        default_asr_engine: configured.unwrap_or(builtin),
+    })
 }
 
 pub(super) fn run(
@@ -63,7 +87,10 @@ pub(super) fn run(
 /// manquante nécessite réellement leur installation.
 pub(super) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
     let Some(platform) = Platform::current() else {
-        return Ok(vec![unsupported_dependency_target_check("plateforme inconnue")]);
+        return Ok(vec![
+            unsupported_dependency_target_check("plateforme inconnue"),
+            asr_model_doctor_check()?,
+        ]);
     };
     let architecture = Architecture::current();
     let context = ResolutionContext {
@@ -71,7 +98,8 @@ pub(super) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
         architecture,
         package_manager: detect_package_manager(platform),
     };
-    let root_specs = doctor_root_specs().collect::<Vec<_>>();
+    let asr_context = configured_dependency_context()?;
+    let root_specs = doctor_root_specs(asr_context).collect::<Vec<_>>();
     let root_ids = root_specs.iter().map(|spec| spec.id).collect::<HashSet<_>>();
     let mut checks = Vec::with_capacity(root_specs.len() + 1);
     let mut missing_roots = Vec::new();
@@ -80,13 +108,14 @@ pub(super) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
     }
 
     for spec in root_specs {
+        let importance = effective_importance(spec.id, asr_context).unwrap_or(spec.importance);
         let (check, available, should_resolve) =
-            dependency_doctor_check(spec, platform, context, spec.importance, None);
+            dependency_doctor_check(spec, platform, context, importance, None);
         if !available && should_resolve {
             match candidates_for(spec.id, context) {
                 Ok(_) => missing_roots.push(spec),
                 Err(error) => {
-                    checks.push(no_compatible_source_check(spec, platform, architecture, error));
+                    checks.push(no_compatible_source_check(spec, platform, architecture, importance, error));
                     continue;
                 }
             }
@@ -103,7 +132,7 @@ pub(super) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
         if let Err(error) = collect_missing_prerequisites(
             root.id,
             context,
-            root.importance == Importance::Required,
+            effective_importance(root.id, asr_context).unwrap_or(root.importance) == Importance::Required,
             root.id.display_name(),
             &mut visiting,
             &mut prerequisites,
@@ -136,11 +165,16 @@ pub(super) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
         checks.push(check);
     }
 
+    // Les modèles sont diagnostiqués séparément des dépendances système.
+    checks.push(asr_model_doctor_check()?);
     Ok(checks)
 }
 
-fn doctor_root_specs() -> impl Iterator<Item = &'static DependencySpec> {
-    DEPENDENCY_CATALOG.iter().filter(|spec| spec.importance != Importance::Conditional)
+fn doctor_root_specs(asr_context: DependencyContext) -> impl Iterator<Item = &'static DependencySpec> {
+    DEPENDENCY_CATALOG.iter().filter(move |spec| {
+        effective_importance(spec.id, asr_context)
+            .is_some_and(|importance| importance != Importance::Conditional)
+    })
 }
 
 #[derive(Default)]
@@ -153,11 +187,12 @@ fn no_compatible_source_check(
     spec: &'static DependencySpec,
     platform: Platform,
     architecture: Architecture,
+    recommendation_importance: Importance,
     error: CatalogError,
 ) -> nemo_app::DoctorCheck {
     nemo_app::DoctorCheck {
         name: spec.id.as_str().to_owned(),
-        status: if spec.importance == Importance::Optional {
+        status: if recommendation_importance == Importance::Optional {
             nemo_app::CheckStatus::OptionalMissing
         } else {
             nemo_app::CheckStatus::Warning
@@ -266,7 +301,7 @@ fn dependency_doctor_check(
         } else {
             nemo_app::CheckStatus::Warning
         };
-        let required_label = match spec.importance {
+        let required_label = match recommendation_importance {
             Importance::Required => format!("requise pour {}", spec.feature.display_name()),
             Importance::Optional => format!("optionnelle pour {}", spec.feature.display_name()),
             Importance::Conditional => "prérequis conditionnel".to_owned(),
@@ -282,13 +317,7 @@ fn dependency_doctor_check(
         let source_hint = selected_install_hint(spec.id, context)
             .map(|hint| format!(" ; résolution déclarée : {hint}"))
             .unwrap_or_default();
-        let missing_label = if matches!(spec.verification, VerificationProbe::ModelFile { .. })
-            && !observation.is_empty()
-        {
-            format!("{} : {observation}", spec.id.display_name())
-        } else {
-            format!("{} absent", spec.id.display_name())
-        };
+        let missing_label = format!("{} absent", spec.id.display_name());
         (
             status,
             format!(
@@ -304,45 +333,52 @@ fn dependency_doctor_check(
     )
 }
 
+fn asr_model_doctor_check() -> Result<nemo_app::DoctorCheck> {
+    let defaults = load_defaults(&defaults_config_path()?)?;
+    let preferences = AsrPreferences::from_layers(
+        &nemo_config::defaults().user_defaults,
+        &defaults.values,
+    )
+    .context("résolution des préférences ASR pour le diagnostic")?;
+    let descriptor = artifact_for(preferences.default_engine, preferences.default_model)
+        .context("artefact du modèle ASR par défaut absent du catalogue")?;
+    let cache_root = nemo_config::user_cache_directory()?.join("models").join("asr");
+    let path = match descriptor.resolve_path(&cache_root) {
+        nemo_core::ResolvedModelArtifact::File { path, .. }
+        | nemo_core::ResolvedModelArtifact::Directory { path, .. } => path,
+    };
+    let legacy_note = defaults
+        .values
+        .get("asr.legacy_model_reference")
+        .map(|_| "; une ancienne référence de chemin est conservée mais inactive")
+        .unwrap_or_default();
+    let detail = match descriptor.validate_local_structure(&cache_root) {
+        Ok(()) => format!(
+            "{} / {} présent structurellement dans {} ; provenance et intégrité cryptographique non vérifiées tant que le manifeste n'est pas qualifié{legacy_note}",
+            preferences.default_engine,
+            preferences.default_model,
+            path.display(),
+        ),
+        Err(error) => format!(
+            "modèle par défaut {} / {} absent ou invalide : {error} ; le téléchargement reste désactivé tant que le manifeste complet n'est pas qualifié. Consulte `nemo config asr model show {}`{legacy_note}",
+            preferences.default_engine,
+            preferences.default_model,
+            preferences.default_model,
+        ),
+    };
+    Ok(nemo_app::DoctorCheck {
+        name: "asr_default_model".to_owned(),
+        // Le diagnostic de modèle ne doit pas empêcher d'utiliser les autres fonctions
+        // de Nemo ni déclencher implicitement un téléchargement.
+        status: nemo_app::CheckStatus::Warning,
+        detail,
+    })
+}
+
 fn inspect_dependency_for_doctor(
     spec: &'static DependencySpec,
-    platform: Platform,
+    _platform: Platform,
 ) -> std::result::Result<(bool, String), String> {
-    if matches!(spec.verification, VerificationProbe::ModelFile { .. }) {
-        let path = preferred_model_path(platform).map_err(|error| error.to_string())?;
-        let source = whisper_model_source().map_err(|error| error.to_string())?;
-        return match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                Err(format!("le chemin du modèle est symbolique : {}", path.display()))
-            }
-            Ok(metadata) if !metadata.is_file() || metadata.len() == 0 => Ok((
-                false,
-                format!("le chemin n'est pas un fichier régulier non vide : {}", path.display()),
-            )),
-            Ok(_) => {
-                let actual_sha256 =
-                    sha256_file(&path).map_err(|error| format!("{} : {error}", path.display()))?;
-                if actual_sha256.eq_ignore_ascii_case(source.sha256_hex) {
-                    Ok((true, format!("{} (SHA-256 vérifié)", path.display())))
-                } else {
-                    Ok((
-                        false,
-                        format!(
-                            "SHA-256 incorrect pour {} (attendu {}, obtenu {})",
-                            path.display(),
-                            source.sha256_hex,
-                            actual_sha256
-                        ),
-                    ))
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok((false, format!("fichier modèle absent : {}", path.display())))
-            }
-            Err(error) => Err(format!("{} : {error}", path.display())),
-        };
-    }
-
     let available = dependency_available(spec.id);
     Ok((available, spec.id.display_name().to_owned()))
 }
@@ -367,16 +403,23 @@ fn selected_install_hint(id: DependencyId, context: ResolutionContext) -> Option
     })
 }
 
-fn dependency_is_relevant(target: DependencyId, context: ResolutionContext) -> bool {
-    if find_dependency(target).is_some_and(|spec| spec.importance != Importance::Conditional) {
+fn dependency_is_relevant(
+    target: DependencyId,
+    context: ResolutionContext,
+    asr_context: DependencyContext,
+) -> bool {
+    if effective_importance(target, asr_context)
+        .is_some_and(|importance| importance != Importance::Conditional)
+    {
         return true;
     }
-    DEPENDENCY_CATALOG.iter().filter(|spec| spec.importance != Importance::Conditional).any(
-        |root| {
+    DEPENDENCY_CATALOG.iter().filter(|spec| {
+        effective_importance(spec.id, asr_context)
+            .is_some_and(|importance| importance != Importance::Conditional)
+    }).any(|root| {
             resolve_plan(root.id, context)
                 .is_ok_and(|plan| plan.iter().any(|step| step.dependency.id == target))
-        },
-    )
+        })
 }
 
 fn candidate_supported_in_context(
@@ -392,6 +435,7 @@ fn candidate_supported_in_context(
 }
 
 fn list_dependencies(json: bool) -> Result<()> {
+    let asr_context = configured_dependency_context()?;
     let platform = Platform::current();
     let context = platform.map(|platform| ResolutionContext {
         platform,
@@ -402,13 +446,14 @@ fn list_dependencies(json: bool) -> Result<()> {
     let rows = DEPENDENCY_CATALOG
         .iter()
         .map(|spec| {
-            let relevant = context.is_none_or(|context| dependency_is_relevant(spec.id, context));
+            let relevant = context.is_none_or(|context| dependency_is_relevant(spec.id, context, asr_context));
             let detected = relevant && dependency_available(spec.id);
             let executable = platform
                 .and_then(|platform| spec.verification.primary_executable_on(platform))
                 .or_else(|| spec.verification.primary_executable())
                 .unwrap_or("fichier modèle");
-            let importance = match spec.importance {
+            let effective_role = effective_importance(spec.id, asr_context).unwrap_or(spec.importance);
+            let importance = match effective_role {
                 Importance::Required => "requise par fonctionnalité",
                 Importance::Optional => "optionnelle",
                 Importance::Conditional => "prérequis conditionnel",
@@ -479,6 +524,7 @@ fn install_dependencies(
     no_interactive: bool,
     yes: bool,
 ) -> Result<()> {
+    let asr_context = configured_dependency_context()?;
     let platform = Platform::current().context("plateforme non prise en charge par Nemo deps")?;
     let architecture = Architecture::current();
     let manager = detect_package_manager(platform);
@@ -489,44 +535,39 @@ fn install_dependencies(
     let include_optional = selection == Selection::All;
     let selected_specs = DEPENDENCY_CATALOG
         .iter()
-        .filter(|spec| match spec.importance {
+        .filter(|spec| match effective_importance(spec.id, asr_context).unwrap_or(spec.importance) {
             Importance::Required => true,
             Importance::Optional => include_optional,
             Importance::Conditional => false,
         })
         .collect::<Vec<_>>();
 
-    let whisper_build = whisper_build_source(platform)?;
-    let model_source = whisper_model_source()?;
-    let whisper_plan = resolve_plan(DependencyId::WhisperCli, context)
-        .context("résolution des prérequis de whisper-cli")?;
-    let whisper_prerequisites = whisper_plan
+    let whisper_selected = selected_specs
         .iter()
-        .filter(|step| step.dependency.id != DependencyId::WhisperCli)
-        .map(|step| step.dependency.id)
-        .collect::<Vec<_>>();
-    let whisper_available = dependency_available(DependencyId::WhisperCli);
-    let model_path = configured_model_path(platform)?;
-    let model_path_exists = path_entry_exists(&model_path)?;
-    let model_available = model_file_matches_source(&model_path, &model_source)?;
+        .any(|spec| spec.id == DependencyId::WhisperCli);
+    let whisper_build = whisper_selected.then(|| whisper_build_source(platform)).transpose()?;
+    let whisper_prerequisites = if whisper_selected {
+        resolve_plan(DependencyId::WhisperCli, context)
+            .context("résolution des prérequis de whisper-cli")?
+            .into_iter()
+            .filter(|step| step.dependency.id != DependencyId::WhisperCli)
+            .map(|step| step.dependency.id)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let whisper_available = whisper_selected && dependency_available(DependencyId::WhisperCli);
     let mut package_plan = Vec::new();
     let mut github_release_plan = Vec::new();
     let mut manual = Vec::new();
     let mut install_whisper_cli = false;
-    let mut install_model = false;
     for spec in &selected_specs {
         let plan = resolve_plan(spec.id, context)
             .with_context(|| format!("résolution de {}", spec.id.display_name()))?;
         for step in plan {
             let dependency = step.dependency;
             if (whisper_available && whisper_prerequisites.contains(&dependency.id))
-                || (model_available && dependency.id == DependencyId::Curl)
-            {
-                continue;
-            }
-            if (dependency.id == DependencyId::WhisperModelSmall && model_available)
-                || (dependency.id != DependencyId::WhisperModelSmall
-                    && dependency_available(dependency.id))
+                || dependency_available(dependency.id)
             {
                 continue;
             }
@@ -543,11 +584,6 @@ fn install_dependencies(
                 }
                 InstallSource::Build(_) if dependency.id == DependencyId::WhisperCli => {
                     install_whisper_cli = true;
-                }
-                InstallSource::ModelDownload(_)
-                    if dependency.id == DependencyId::WhisperModelSmall =>
-                {
-                    install_model = true;
                 }
                 InstallSource::Package(package) => manual.push(format!(
                     "{} : installer le paquet {} avec {:?}",
@@ -641,22 +677,6 @@ fn install_dependencies(
             DependencyId::WhisperCli.display_name()
         ));
     }
-    if install_model && model_path_exists && !model_available {
-        install_model = false;
-        manual.push(format!(
-            "{} : le chemin existe déjà mais le fichier ne correspond pas au modèle catalogué (SHA-256 attendu {}). Nemo ne l'écrase pas ; déplace ou supprime manuellement ce fichier, puis relance `nemo deps install --needed`",
-            DependencyId::WhisperModelSmall.display_name(),
-            model_source.sha256_hex
-        ));
-    }
-    let whisper_will_be_available = whisper_available || install_whisper_cli;
-    if install_model && !whisper_will_be_available {
-        install_model = false;
-        manual.push(
-            "modèle Whisper : installation reportée jusqu'à ce que whisper-cli soit disponible"
-                .to_owned(),
-        );
-    }
     let mut seen_manual = HashSet::new();
     manual.retain(|item| seen_manual.insert(item.clone()));
 
@@ -681,10 +701,10 @@ fn install_dependencies(
         )
     }));
     if install_whisper_cli {
-        actions.push(format!("compiler {}@{}", whisper_build.repository, whisper_build.pinned_tag));
-    }
-    if install_model && !model_available {
-        actions.push(format!("télécharger le modèle Whisper small vers {}", model_path.display()));
+        let source = whisper_build
+            .as_ref()
+            .context("source de compilation whisper.cpp non résolue")?;
+        actions.push(format!("compiler {}@{}", source.repository, source.pinned_tag));
     }
 
     let plan_data = serde_json::json!({
@@ -694,7 +714,6 @@ fn install_dependencies(
         "package_manager": manager,
         "actions": &actions,
         "manual_or_unavailable": &manual,
-        "model_path": model_path.display().to_string(),
     });
     let mut plan_view = presentation_from_data("Plan d'installation des dépendances", &plan_data)?;
     if actions.is_empty() {
@@ -764,21 +783,18 @@ fn install_dependencies(
                 );
             }
         }
-        install_whisper(platform, &whisper_build)?;
-    }
-    if install_model && !model_available {
-        install_whisper_model(platform, &model_path, &model_source)?;
+        let source = whisper_build
+            .as_ref()
+            .context("source de compilation whisper.cpp non résolue")?;
+        install_whisper(platform, source)?;
     }
 
     let mut remaining = Vec::new();
-    for spec in selected_specs.iter().filter(|spec| spec.importance == Importance::Required) {
-        let available = match spec.id {
-            DependencyId::WhisperModelSmall => {
-                model_file_matches_source(&model_path, &model_source)?
-            }
-            id => dependency_available(id),
-        };
-        if !available {
+    for spec in selected_specs.iter().filter(|spec| {
+        effective_importance(spec.id, asr_context).unwrap_or(spec.importance)
+            == Importance::Required
+    }) {
+        if !dependency_available(spec.id) {
             remaining.push(spec.id.display_name());
         }
     }
@@ -821,18 +837,6 @@ fn whisper_build_source(platform: Platform) -> Result<BuildSource> {
         })
 }
 
-fn whisper_model_source() -> Result<ModelDownloadSource> {
-    find_dependency(DependencyId::WhisperModelSmall)
-        .context("modèle Whisper absent du catalogue")?
-        .candidates
-        .iter()
-        .find_map(|candidate| match candidate.source {
-            InstallSource::ModelDownload(source) => Some(source),
-            _ => None,
-        })
-        .context("source de téléchargement du modèle absente du catalogue")
-}
-
 fn dependency_available(id: DependencyId) -> bool {
     let Some(spec) = find_dependency(id) else {
         return false;
@@ -871,12 +875,8 @@ fn dependency_available(id: DependencyId) -> bool {
         }
         VerificationProbe::WhisperCli { .. } => whisper_cli_program()
             .is_some_and(|program| program_available_os(&program, spec.verification_args)),
-        VerificationProbe::ModelFile { .. } => Platform::current()
-            .and_then(|platform| preferred_model_path(platform).ok())
-            .and_then(|path| whisper_model_source().ok().map(|source| (path, source)))
-            .is_some_and(|(path, source)| {
-                model_file_matches_source(&path, &source).unwrap_or(false)
-            }),
+        VerificationProbe::FasterWhisperWorker { .. } => faster_whisper_worker_program()
+            .is_some_and(|program| faster_whisper_worker_is_healthy(&program)),
     }
 }
 
@@ -900,6 +900,112 @@ fn whisper_cli_program() -> Option<OsString> {
     program_available_os(OsStr::new(name), spec.verification_args).then(|| OsString::from(name))
 }
 
+fn faster_whisper_worker_program() -> Option<OsString> {
+    let spec = find_dependency(DependencyId::NemoFasterWhisperWorker)?;
+    let VerificationProbe::FasterWhisperWorker { name, .. } = spec.verification else {
+        return None;
+    };
+
+    nemo_asr::discover_faster_whisper_worker().or_else(|| {
+        program_available_os(OsStr::new(name), spec.verification_args).then(|| OsString::from(name))
+    })
+}
+
+fn worker_command_json(program: &OsStr, arguments: &[&str]) -> Option<serde_json::Value> {
+    let output = ProcessCommand::new(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+fn normalize_worker_architecture(architecture: &str) -> &str {
+    match architecture {
+        "aarch64" | "arm64" => "arm64",
+        "amd64" | "x86_64" => "x86_64",
+        other => other,
+    }
+}
+
+fn worker_runtime_is_compatible(
+    capabilities: &serde_json::Value,
+    diagnostics: &serde_json::Value,
+) -> bool {
+    let target_matches = capabilities.get("target").is_some_and(|target| {
+        let operating_system_matches =
+            target.get("os").and_then(serde_json::Value::as_str) == Some(std::env::consts::OS);
+        let architecture_matches = target
+            .get("architecture")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|architecture| {
+                normalize_worker_architecture(architecture)
+                    == normalize_worker_architecture(std::env::consts::ARCH)
+            });
+        let libc_matches = !cfg!(target_os = "linux")
+            || target.get("libc").and_then(serde_json::Value::as_str) == Some("glibc");
+        operating_system_matches && architecture_matches && libc_matches
+    });
+    let version_is_present = capabilities
+        .get("worker_version")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|version| !version.trim().is_empty());
+    let capabilities_are_valid = capabilities.get("component").and_then(serde_json::Value::as_str)
+        == Some("nemo-faster-whisper-worker")
+        && capabilities.get("manifest_schema_version").and_then(serde_json::Value::as_u64)
+            == Some(1)
+        && capabilities.get("supported_protocol_versions")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|versions| versions.iter().any(|version| version.as_u64() == Some(1)))
+        && version_is_present
+        && target_matches;
+    if !capabilities_are_valid || diagnostics.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return false;
+    }
+    if diagnostics.get("capabilities") != Some(capabilities) {
+        return false;
+    }
+    let Some(imports) = diagnostics.get("imports").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    ["faster_whisper", "ctranslate2", "av", "orjson", "pydantic"]
+        .iter()
+        .all(|name| imports.get(*name).is_some_and(|status| {
+            status.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
+        }))
+}
+
+fn faster_whisper_worker_is_healthy(program: &OsStr) -> bool {
+    let version = ProcessCommand::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output();
+    let Ok(version) = version else {
+        return false;
+    };
+    if !version.status.success() {
+        return false;
+    }
+    let version_text = String::from_utf8_lossy(&version.stdout);
+    let Some(version_line) = version_text.lines().next().map(str::trim).filter(|line| !line.is_empty()) else {
+        return false;
+    };
+    let Some(capabilities) = worker_command_json(program, &["--capabilities", "--json"]) else {
+        return false;
+    };
+    if capabilities.get("worker_version").and_then(serde_json::Value::as_str) != Some(version_line) {
+        return false;
+    }
+    let Some(diagnostics) = worker_command_json(program, &["--diagnostics", "--json"]) else {
+        return false;
+    };
+    worker_runtime_is_compatible(&capabilities, &diagnostics)
+}
 fn whisper_sibling_path() -> Option<PathBuf> {
     let spec = find_dependency(DependencyId::WhisperCli)?;
     let VerificationProbe::WhisperCli { name, user_bin_directories, .. } = spec.verification else {
@@ -932,38 +1038,6 @@ fn regular_nonempty_file(path: &Path) -> Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error).with_context(|| format!("inspection de {}", path.display())),
     }
-}
-
-fn path_entry_exists(path: &Path) -> Result<bool> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error).with_context(|| format!("inspection de {}", path.display())),
-    }
-}
-
-fn sha256_file(path: &Path) -> Result<String> {
-    let mut file = std::fs::File::open(path)
-        .with_context(|| format!("ouverture de {} pour vérification SHA-256", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 1024 * 1024];
-    loop {
-        let bytes_read = file
-            .read(&mut buffer)
-            .with_context(|| format!("lecture de {} pour vérification SHA-256", path.display()))?;
-        if bytes_read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..bytes_read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
-}
-
-fn model_file_matches_source(path: &Path, source: &ModelDownloadSource) -> Result<bool> {
-    if !regular_nonempty_file(path)? {
-        return Ok(false);
-    }
-    Ok(sha256_file(path)?.eq_ignore_ascii_case(source.sha256_hex))
 }
 
 fn program_available(program: &str) -> bool {
@@ -1264,62 +1338,6 @@ fn preferred_whisper_cli_path(platform: Platform) -> Result<PathBuf> {
     }
 }
 
-fn install_whisper_model(
-    platform: Platform,
-    model_path: &Path,
-    source: &ModelDownloadSource,
-) -> Result<()> {
-    let script = support_script("download-whisper-model.sh", "download-whisper-model.ps1")?;
-    let model = source
-        .filename
-        .strip_prefix("ggml-")
-        .and_then(|filename| filename.strip_suffix(".bin"))
-        .context("nom de fichier du modèle absent de la source déclarée")?;
-    let status = match platform {
-        Platform::Windows => run_process(
-            "powershell.exe",
-            &[
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                script.to_str().context("chemin du script PowerShell non UTF-8")?,
-                "-Model",
-                model,
-                "-Filename",
-                source.filename,
-                "-Repository",
-                source.repository,
-                "-Revision",
-                source.revision,
-                "-Sha256",
-                source.sha256_hex,
-                "-DestinationPath",
-                model_path.to_str().context("chemin du modèle non UTF-8")?,
-            ],
-        )?,
-        Platform::Linux | Platform::Macos => ProcessCommand::new("sh")
-            .arg(&script)
-            .arg(model)
-            .env("NEMO_WHISPER_MODEL_FILENAME", source.filename)
-            .env("NEMO_WHISPER_MODEL_REPOSITORY", source.repository)
-            .env("NEMO_WHISPER_MODEL_REVISION", source.revision)
-            .env("NEMO_WHISPER_MODEL_SHA256", source.sha256_hex)
-            .env("NEMO_WHISPER_MODEL_PATH", model_path)
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .status()
-            .context("exécution du script de téléchargement Whisper")?,
-    };
-    if !status.success() || !model_file_matches_source(model_path, source)? {
-        bail!(
-            "téléchargement du modèle Whisper incomplet ou SHA-256 invalide ; vérifie le réseau, l'espace disque et le fichier cible"
-        );
-    }
-    Ok(())
-}
-
 fn support_script(unix_name: &str, windows_name: &str) -> Result<PathBuf> {
     let filename = if cfg!(windows) { windows_name } else { unix_name };
     if let Some(directories) = directories::ProjectDirs::from("org", "Nemo", "Nemo") {
@@ -1333,57 +1351,6 @@ fn support_script(unix_name: &str, windows_name: &str) -> Result<PathBuf> {
         return Ok(source_tree);
     }
     bail!("script de dépendance absent ({filename}); réinstalle Nemo depuis une archive officielle")
-}
-
-fn default_model_path(platform: Platform) -> Result<PathBuf> {
-    let filename = whisper_model_source()?.filename;
-    let root = match platform {
-        Platform::Windows => std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .context("LOCALAPPDATA n'est pas défini")?
-            .join("Nemo")
-            .join("Nemo")
-            .join("cache"),
-        Platform::Linux | Platform::Macos => std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-            .context("HOME ou XDG_CACHE_HOME n'est pas défini")?
-            .join("nemo"),
-    };
-    Ok(root.join("models").join("whisper").join(filename))
-}
-
-fn configured_model_path(platform: Platform) -> Result<PathBuf> {
-    preferred_model_path(platform)
-}
-
-fn preferred_model_path(platform: Platform) -> Result<PathBuf> {
-    let spec = find_dependency(DependencyId::WhisperModelSmall)
-        .context("modèle Whisper absent du catalogue")?;
-    let VerificationProbe::ModelFile { config_key, override_env } = spec.verification else {
-        bail!("contrat de vérification du modèle Whisper invalide dans le catalogue");
-    };
-    let path = defaults_config_path()?;
-    let defaults = load_defaults(&path)?;
-    let configured = defaults
-        .values
-        .get(config_key)
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os(override_env).map(PathBuf::from));
-    let model_path = match configured {
-        Some(path) => path,
-        None => default_model_path(platform)?,
-    };
-    if model_path.as_os_str().is_empty() || model_path.file_name().is_none() {
-        bail!("le chemin du modèle Whisper doit désigner un fichier");
-    }
-    if is_symlink(&model_path)? {
-        bail!(
-            "le chemin du modèle Whisper est symbolique et ne sera pas utilisé : {}",
-            model_path.display()
-        );
-    }
-    Ok(model_path)
 }
 
 fn is_symlink(path: &Path) -> Result<bool> {
@@ -1431,57 +1398,117 @@ mod tests {
         let macos = context(Platform::Macos, Architecture::Aarch64, Some(PackageManager::Homebrew));
         let windows =
             context(Platform::Windows, Architecture::X86_64, Some(PackageManager::Winget));
+        let asr_context = DependencyContext { default_asr_engine: AsrEngineId::WhisperCpp };
 
-        assert!(dependency_is_relevant(DependencyId::Homebrew, macos));
-        assert!(!dependency_is_relevant(DependencyId::Homebrew, windows));
-        assert!(dependency_is_relevant(DependencyId::Winget, windows));
-        assert!(!dependency_is_relevant(DependencyId::Winget, macos));
-        assert!(dependency_is_relevant(DependencyId::Git, apt));
-        assert!(dependency_is_relevant(DependencyId::Git, macos));
-        assert!(dependency_is_relevant(DependencyId::Git, windows));
-        assert!(dependency_is_relevant(DependencyId::Make, apt));
-        assert!(dependency_is_relevant(DependencyId::Make, macos));
-        assert!(!dependency_is_relevant(DependencyId::Make, windows));
+        assert!(dependency_is_relevant(DependencyId::Homebrew, macos, asr_context));
+        assert!(!dependency_is_relevant(DependencyId::Homebrew, windows, asr_context));
+        assert!(dependency_is_relevant(DependencyId::Winget, windows, asr_context));
+        assert!(!dependency_is_relevant(DependencyId::Winget, macos, asr_context));
+        assert!(dependency_is_relevant(DependencyId::Git, apt, asr_context));
+        assert!(dependency_is_relevant(DependencyId::Git, macos, asr_context));
+        assert!(dependency_is_relevant(DependencyId::Git, windows, asr_context));
+        assert!(dependency_is_relevant(DependencyId::Make, apt, asr_context));
+        assert!(dependency_is_relevant(DependencyId::Make, macos, asr_context));
+        assert!(!dependency_is_relevant(DependencyId::Make, windows, asr_context));
 
         // Typst est installé depuis l'archive officielle sur APT/DNF : tar et
         // xz sont donc conditionnels sur ces distributions, mais pas sur Arch,
         // où le candidat Pacman installe directement Typst.
-        assert!(dependency_is_relevant(DependencyId::Tar, apt));
-        assert!(dependency_is_relevant(DependencyId::Xz, apt));
-        assert!(dependency_is_relevant(DependencyId::Tar, dnf));
-        assert!(dependency_is_relevant(DependencyId::Xz, dnf));
-        assert!(!dependency_is_relevant(DependencyId::Tar, arch));
-        assert!(!dependency_is_relevant(DependencyId::Xz, arch));
+        assert!(dependency_is_relevant(DependencyId::Tar, apt, asr_context));
+        assert!(dependency_is_relevant(DependencyId::Xz, apt, asr_context));
+        assert!(dependency_is_relevant(DependencyId::Tar, dnf, asr_context));
+        assert!(dependency_is_relevant(DependencyId::Xz, dnf, asr_context));
+        assert!(!dependency_is_relevant(DependencyId::Tar, arch, asr_context));
+        assert!(!dependency_is_relevant(DependencyId::Xz, arch, asr_context));
     }
 
     #[test]
-    fn doctor_roots_are_driven_by_catalogue_importance() {
-        let roots = doctor_root_specs().collect::<Vec<_>>();
+    fn doctor_roots_are_driven_by_catalogue_importance_and_selected_engine() {
+        let faster_whisper = DependencyContext { default_asr_engine: AsrEngineId::FasterWhisper };
+        let roots = doctor_root_specs(faster_whisper).collect::<Vec<_>>();
         assert!(!roots.is_empty());
-        assert!(roots.iter().all(|spec| spec.importance != Importance::Conditional));
+        assert!(roots.iter().all(|spec| {
+            effective_importance(spec.id, faster_whisper)
+                .is_some_and(|importance| importance != Importance::Conditional)
+        }));
         assert!(roots.iter().any(|spec| spec.id == DependencyId::Ffmpeg));
         assert!(roots.iter().any(|spec| spec.id == DependencyId::Tesseract));
         assert!(!roots.iter().any(|spec| spec.id == DependencyId::Git));
+        assert!(roots.iter().any(|spec| spec.id == DependencyId::NemoFasterWhisperWorker));
+        assert!(roots.iter().any(|spec| spec.id == DependencyId::WhisperCli));
+        assert_eq!(
+            effective_importance(DependencyId::NemoFasterWhisperWorker, faster_whisper),
+            Some(Importance::Required)
+        );
+        assert_eq!(
+            effective_importance(DependencyId::WhisperCli, faster_whisper),
+            Some(Importance::Optional)
+        );
+
+        let whisper_cpp = DependencyContext { default_asr_engine: AsrEngineId::WhisperCpp };
+        let roots = doctor_root_specs(whisper_cpp).collect::<Vec<_>>();
+        assert!(roots.iter().any(|spec| spec.id == DependencyId::WhisperCli));
+        assert!(roots.iter().any(|spec| spec.id == DependencyId::NemoFasterWhisperWorker));
+        assert_eq!(
+            effective_importance(DependencyId::WhisperCli, whisper_cpp),
+            Some(Importance::Required)
+        );
+        assert_eq!(
+            effective_importance(DependencyId::NemoFasterWhisperWorker, whisper_cpp),
+            Some(Importance::Optional)
+        );
     }
 
     #[test]
-    fn model_file_verification_checks_the_catalogued_sha256() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("model.bin");
-        std::fs::write(&path, b"valid test model")?;
-        let source = ModelDownloadSource {
-            repository: "example/model",
-            revision: "0123456789012345678901234567890123456789",
-            filename: "model.bin",
-            sha256_hex: "b840f64998c8b9d880efc7a36e329ccd759baf1b17b65a07ff091dfb2da0b4ab",
-        };
-
-        assert!(model_file_matches_source(&path, &source)?);
-        let invalid_source = ModelDownloadSource {
-            sha256_hex: "0000000000000000000000000000000000000000000000000000000000000000",
-            ..source
-        };
-        assert!(!model_file_matches_source(&path, &invalid_source)?);
-        Ok(())
+    fn worker_architecture_names_match_across_rust_and_python_platforms() {
+        assert_eq!(normalize_worker_architecture("aarch64"), "arm64");
+        assert_eq!(normalize_worker_architecture("arm64"), "arm64");
+        assert_eq!(normalize_worker_architecture("amd64"), "x86_64");
+        assert_eq!(normalize_worker_architecture("x86_64"), "x86_64");
     }
+
+    #[test]
+    fn worker_health_requires_protocol_v1_and_successful_native_imports() {
+        let worker_architecture = match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            "x86_64" => "x86_64",
+            other => other,
+        };
+        let capabilities = serde_json::json!({
+            "manifest_schema_version": 1,
+            "component": "nemo-faster-whisper-worker",
+            "worker_version": "1.0.0",
+            "supported_protocol_versions": [1],
+            "target": {"os": std::env::consts::OS, "architecture": worker_architecture, "libc": "glibc"}
+        });
+        let diagnostics = serde_json::json!({
+            "ok": true,
+            "capabilities": capabilities,
+            "imports": {
+                "faster_whisper": {"ok": true},
+                "ctranslate2": {"ok": true},
+                "av": {"ok": true},
+                "orjson": {"ok": true},
+                "pydantic": {"ok": true}
+            }
+        });
+        assert!(worker_runtime_is_compatible(&diagnostics["capabilities"], &diagnostics));
+
+        let unsupported = serde_json::json!({
+            "manifest_schema_version": 1,
+            "component": "nemo-faster-whisper-worker",
+            "worker_version": "1.0.0",
+            "supported_protocol_versions": [2],
+            "target": {"os": std::env::consts::OS, "architecture": worker_architecture, "libc": "glibc"}
+        });
+        assert!(!worker_runtime_is_compatible(&unsupported, &diagnostics));
+        let failed_import = serde_json::json!({
+            "ok": true,
+            "capabilities": diagnostics["capabilities"],
+            "imports": {"ctranslate2": {"ok": false}}
+        });
+        assert!(!worker_runtime_is_compatible(&diagnostics["capabilities"], &failed_import));
+    }
+
+
 }

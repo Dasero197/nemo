@@ -138,6 +138,8 @@ for task in "${TASKS[@]}"; do
       ./scripts/check-cli-renderer.sh
       section "Contrat d'observabilité applicative"
       ./scripts/check-observability.sh
+      section "Développement local du worker faster-whisper"
+      ./scripts/test-worker-source.sh
       ;;
     lab)
       section "Laboratoire Docker multi-distribution"

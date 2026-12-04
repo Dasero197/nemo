@@ -16,12 +16,12 @@ plateformes et les prérequis de chaque candidat de résolution. `nemo doctor`,
 |---|---|---|
 | Audio | FFmpeg et FFprobe | Requises pour les fonctions audio qui les utilisent |
 | Extraction PDF | Poppler : `pdftotext`, `pdfimages`, `pdftoppm` | Requis pour l'extraction PDF |
-| Reconnaissance vocale | `whisper-cli` et modèle Whisper `small` | Requis pour la transcription ASR |
+| Reconnaissance vocale | Worker faster-whisper ou `whisper-cli` selon le moteur ASR sélectionné | Le moteur sélectionné est requis ; l'autre reste optionnel |
+| Modèles de transcription | Catalogue logique `nemo-asr` (`tiny` à `large-v3-turbo`) | Gérés séparément sous `nemo config asr model`, jamais par `nemo-deps` |
 | OCR | Tesseract | Optionnel ; OCR complémentaire des PDF image |
 | Export PDF | Typst | Optionnel ; compilation des supports |
 | LLM local | Ollama et `llama-cli` (llama.cpp) | Optionnels ; les runtimes se configurent séparément |
 | Construction de whisper.cpp | Git, CMake, compilateur C++, Make selon la plateforme | Conditionnels : nécessaires seulement si Nemo doit compiler whisper.cpp |
-| Téléchargement du modèle | `curl`/`wget`/`wget2` sur Unix ou PowerShell sur Windows | Conditionnel au téléchargement du modèle ; progression visible pendant le transfert |
 | Gestionnaire de paquets | APT, DNF, Pacman, Homebrew ou WinGet selon la cible | Conditionnel à la source de paquet retenue |
 
 ## Installation de Typst selon la distribution
@@ -144,7 +144,7 @@ installation s'appuie sur eux.
 Une dépendance requise absente déclenche un avertissement associé à sa
 fonctionnalité ; une dépendance optionnelle absente est signalée comme telle.
 Un contrôle de `doctor` ne modifie jamais l'environnement et ne télécharge pas
-le modèle Whisper.
+aucun modèle ASR.
 
 `nemo deps install --needed` sélectionne les entrées `Required`, puis résout
 leurs prérequis. `--all` inclut également les entrées `Optional`. Nemo affiche
@@ -197,8 +197,8 @@ Chaque `DependencySpec` de `DEPENDENCY_CATALOG` déclare notamment :
 - `feature` : la fonctionnalité Nemo concernée ;
 - `importance` : `Required`, `Optional` ou `Conditional` ;
 - `verification` : la stratégie de détection adaptée (exécutable unique,
-  ensemble d'exécutables, outil natif, compilateur, téléchargeur HTTP, binaire
-  Whisper ou fichier modèle) ;
+  ensemble d'exécutables, outil natif, compilateur, téléchargeur HTTP ou worker
+  ASR ; les modèles sont inspectés séparément par le catalogue `nemo-asr`) ;
 - `verification_args` : les arguments utilisés pour tester les exécutables
   concernés ;
 - `candidates` : les sources et plateformes possibles, avec la capacité
@@ -207,9 +207,12 @@ Chaque `DependencySpec` de `DEPENDENCY_CATALOG` déclare notamment :
 Les vérifications spécialisées ne se réduisent pas toutes à `--version` :
 Poppler exige les trois exécutables déclarés ; un compilateur est recherché
 selon l'OS ; macOS tient compte des outils Xcode ; Windows vérifie les outils
-C++ de Visual Studio ; Whisper respecte `NEMO_WHISPER_CLI_BIN`, le binaire
-voisin de Nemo et les emplacements utilisateur déclarés. Le modèle est validé
-par empreinte SHA-256.
+C++ de Visual Studio ; whisper.cpp respecte `NEMO_WHISPER_CLI_BIN`, le binaire
+voisin de Nemo et les emplacements utilisateur déclarés. Le worker faster-whisper
+est contrôlé par sa version, son manifeste et son protocole. Les modèles ne sont
+pas des dépendances `nemo-deps` : le catalogue `nemo-asr` vérifie leur structure
+locale, sans vérification cryptographique tant que les manifestes ne sont pas
+qualifiés.
 
 Ajouter une entrée `Required` ou `Optional` au catalogue la rend
 automatiquement éligible au diagnostic `doctor`. Les outils conditionnels sont
@@ -232,25 +235,44 @@ sous-modules puis compile la cible `whisper-cli`.
 | macOS | Git, CMake, Make et compilateur C++ | Les Xcode Command Line Tools fournissent la toolchain native ; Homebrew peut installer les paquets déclarés |
 | Windows | Git, CMake et compilateur C++ | Visual Studio Build Tools avec les composants C++ x64 ; Make n'est pas un prérequis Windows |
 
-Le téléchargement du modèle utilise `curl`, `wget` ou `wget2` sur Linux/macOS
-et `Invoke-WebRequest` fourni par PowerShell sur Windows. Le catalogue peut
-installer `curl` via un gestionnaire pris en charge ; les autres cas peuvent
-nécessiter une action manuelle.
+Les utilitaires HTTP ci-dessus restent utilisés par les autres installations
+cataloguées. Les téléchargements de modèles ASR suivent un contrat séparé et ne
+réutilisent pas ces mécanismes tant que leurs manifestes ne sont pas qualifiés.
 
-## Modèle Whisper et intégrité
+## Modèles ASR et intégrité
 
-Le modèle `small` est téléchargé depuis le dépôt `ggerganov/whisper.cpp` à une
-révision Git immuable, avec le nom `ggml-small.bin` et une empreinte SHA-256
-fixée dans le catalogue. Le chemin effectif suit la configuration
-`transcription.model` et la surcharge `NEMO_WHISPER_MODEL`.
+Les modèles ne sont plus des dépendances génériques : leur identité logique et
+leurs artefacts par moteur sont centralisés dans le catalogue `nemo-asr`. Les
+commandes `nemo config asr model list|show|verify|download|remove` inspectent ou
+gèrent ces artefacts dans le cache dédié. `nemo doctor` signale séparément la
+présence structurelle du modèle par défaut ; il ne télécharge rien.
 
-Le téléchargement est réalisé dans un fichier temporaire, vérifié, puis publié
-atomiquement. Un fichier déjà présent n'est jamais écrasé. `nemo doctor`
-recalcule son SHA-256 ; un fichier invalide est signalé comme non conforme.
-`nemo deps install` préserve ce fichier et demande à l'utilisateur de le
-déplacer ou de le supprimer explicitement avant un nouvel essai. Le modèle
-occupe plusieurs centaines de mégaoctets : il n'est jamais téléchargé par
-`nemo doctor` ou `nemo deps list`.
+Les entrées actuelles du catalogue restent en état `catalogued_only` tant que
+la révision immuable, la taille totale et l'empreinte SHA-256 exhaustive de tous
+les fichiers ne sont pas publiées et qualifiées. En conséquence, `nemo config
+asr model download` refuse explicitement le transfert et `verify` ne revendique
+qu'une vérification structurelle locale, jamais une provenance ou une intégrité
+cryptographique. Un fichier ou répertoire existant n'est ni écrasé ni réparé
+implicitement.
+
+Le worker `nemo-faster-whisper-worker` est détecté et contrôlé par `nemo doctor`,
+mais son candidat est actuellement `UserProvided` : le catalogue ne déclare ni
+source GitHub Releases, ni tag, ni assets téléchargeables. `nemo deps install`
+ne peut donc pas installer ce worker automatiquement. Lorsqu'un worker qualifié
+est fourni à part, son chemin peut être précisé par
+`NEMO_FASTER_WHISPER_WORKER_BIN`. Sa présence seule ne remplace pas le contrôle
+de version, de manifeste et de protocole effectué par l'adaptateur.
+
+Pour `whisper.cpp`, le catalogue conserve une stratégie de build/installation
+séparée. Sélectionner ce moteur ne lève pas le blocage du catalogue de modèles :
+le fichier GGML doit déjà être présent et correspondre à l'ID logique sélectionné.
+
+Les anciennes clés `transcription.model` et la variable
+`NEMO_WHISPER_MODEL` ne sélectionnent plus le modèle actif. Une ancienne valeur
+logique reconnue est migrée vers `asr.default_model`. Un ancien chemin arbitraire
+reste disponible à titre de référence inactive dans `asr.legacy_model_reference` ;
+il ne sera pas chargé. Sélectionne un ID catalogue avec
+`nemo config asr model set-default`.
 
 ## Désinstallation
 
@@ -276,7 +298,10 @@ cargo deny check licenses
 ```
 
 Ce contrôle ne remplace pas l'examen des licences des outils externes, des
-modèles, des données de test ou des autres ressources. Les licences et
-conditions d'utilisation de FFmpeg, Poppler, Tesseract, Typst, whisper.cpp,
-Ollama, llama.cpp et du modèle Whisper restent propres à chacun de ces projets.
-Nemo ne les redistribue pas dans les archives binaires.
+modèles, des données de test ou des autres ressources. Les licences et conditions
+d'utilisation de FFmpeg, Poppler, Tesseract, Typst, whisper.cpp, Ollama, llama.cpp,
+faster-whisper, CTranslate2, PyAV et des modèles restent propres à chacun de ces
+projets. Le worker et les poids ne sont pas
+redistribués dans les archives Nemo actuelles. Toute future redistribution devra
+inclure les notices requises, l'inventaire SBOM et les licences transitives du
+bundle ; `cargo deny` ne couvre pas les dépendances Python ou les poids ASR.

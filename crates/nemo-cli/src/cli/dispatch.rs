@@ -173,6 +173,9 @@ pub(super) fn run() -> Result<ExitCode> {
             }
             emit(cli.json, &question_input_examples())?;
         }
+        Command::Config { command: ConfigCommand::Asr { command } } => {
+            run_asr_config(command, cli.json, cli.no_interactive, cli.yes)?;
+        }
         Command::Config { command: ConfigCommand::Providers { command } } => {
             run_provider_config(command, cli.json)?;
         }

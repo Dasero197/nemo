@@ -1,0 +1,299 @@
+{
+  "$defs": {
+    "FasterWhisperOptionsV1": {
+      "additionalProperties": false,
+      "description": "Versioned set of decoding options accepted by the v1 start request.",
+      "properties": {
+        "compute_type": {
+          "default": "int8",
+          "enum": [
+            "int8",
+            "int8_float32",
+            "int16",
+            "float16",
+            "float32",
+            "bfloat16"
+          ],
+          "title": "Compute Type",
+          "type": "string"
+        },
+        "beam_size": {
+          "default": 5,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Beam Size",
+          "type": "integer"
+        },
+        "best_of": {
+          "anyOf": [
+            {
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Best Of"
+        },
+        "patience": {
+          "default": 1.0,
+          "title": "Patience",
+          "type": "number"
+        },
+        "length_penalty": {
+          "default": 1.0,
+          "title": "Length Penalty",
+          "type": "number"
+        },
+        "repetition_penalty": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "title": "Repetition Penalty",
+          "type": "number"
+        },
+        "no_repeat_ngram_size": {
+          "default": 0,
+          "maximum": 20,
+          "minimum": 0,
+          "title": "No Repeat Ngram Size",
+          "type": "integer"
+        },
+        "temperature": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            }
+          ],
+          "default": [
+            0.0,
+            0.2,
+            0.4,
+            0.6
+          ],
+          "title": "Temperature"
+        },
+        "compression_ratio_threshold": {
+          "default": 2.4,
+          "title": "Compression Ratio Threshold",
+          "type": "number"
+        },
+        "log_prob_threshold": {
+          "default": -1.0,
+          "title": "Log Prob Threshold",
+          "type": "number"
+        },
+        "no_speech_threshold": {
+          "default": 0.6,
+          "title": "No Speech Threshold",
+          "type": "number"
+        },
+        "condition_on_previous_text": {
+          "default": false,
+          "title": "Condition On Previous Text",
+          "type": "boolean"
+        },
+        "prompt_reset_on_temperature": {
+          "default": 0.5,
+          "title": "Prompt Reset On Temperature",
+          "type": "number"
+        },
+        "suppress_blank": {
+          "default": true,
+          "title": "Suppress Blank",
+          "type": "boolean"
+        },
+        "suppress_tokens": {
+          "default": [
+            -1
+          ],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Suppress Tokens",
+          "type": "array"
+        },
+        "word_timestamps": {
+          "default": false,
+          "title": "Word Timestamps",
+          "type": "boolean"
+        },
+        "vad_filter": {
+          "default": false,
+          "title": "Vad Filter",
+          "type": "boolean"
+        },
+        "vad_parameters": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Vad Parameters"
+        },
+        "max_new_tokens": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max New Tokens"
+        },
+        "chunk_length": {
+          "anyOf": [
+            {
+              "maximum": 30,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chunk Length"
+        },
+        "hallucination_silence_threshold": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hallucination Silence Threshold"
+        },
+        "hotwords": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hotwords"
+        },
+        "language_detection_threshold": {
+          "default": 0.5,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Language Detection Threshold",
+          "type": "number"
+        },
+        "language_detection_segments": {
+          "default": 1,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Language Detection Segments",
+          "type": "integer"
+        }
+      },
+      "title": "FasterWhisperOptionsV1",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "protocol_version": {
+      "const": 1,
+      "title": "Protocol Version",
+      "type": "integer"
+    },
+    "request_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Request Id",
+      "type": "string"
+    },
+    "audio_path": {
+      "maxLength": 32768,
+      "minLength": 1,
+      "title": "Audio Path",
+      "type": "string",
+      "pattern": "^(?!\\s*$)(?!.*\\u0000).+$"
+    },
+    "model_path": {
+      "maxLength": 32768,
+      "minLength": 1,
+      "title": "Model Path",
+      "type": "string",
+      "pattern": "^(?!\\s*$)(?!.*\\u0000).+$"
+    },
+    "output_prefix": {
+      "maxLength": 32768,
+      "minLength": 1,
+      "title": "Output Prefix",
+      "type": "string",
+      "pattern": "^(?!\\s*$)(?!.*\\u0000).+$"
+    },
+    "threads": {
+      "maximum": 64,
+      "minimum": 1,
+      "title": "Threads",
+      "type": "integer"
+    },
+    "language": {
+      "maxLength": 16,
+      "minLength": 2,
+      "title": "Language",
+      "type": "string",
+      "pattern": "^(auto|[A-Za-z]{2,3})$"
+    },
+    "initial_prompt": {
+      "anyOf": [
+        {
+          "maxLength": 4000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Initial Prompt"
+    },
+    "options": {
+      "$ref": "#/$defs/FasterWhisperOptionsV1"
+    },
+    "emit_progress": {
+      "default": false,
+      "title": "Emit Progress",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "protocol_version",
+    "request_id",
+    "audio_path",
+    "model_path",
+    "output_prefix",
+    "threads",
+    "language"
+  ],
+  "title": "WorkerRequestV1",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nemo.invalid/protocols/v1/request.schema.json"
+}

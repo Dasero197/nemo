@@ -1,0 +1,117 @@
+{
+  "$defs": {
+    "OffsetPairV1": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "minimum": 0,
+          "title": "From",
+          "type": "integer"
+        },
+        "to": {
+          "exclusiveMinimum": 0,
+          "title": "To",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "OffsetPairV1",
+      "type": "object"
+    },
+    "TimestampPairV1": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "title": "From",
+          "type": "string"
+        },
+        "to": {
+          "title": "To",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "TimestampPairV1",
+      "type": "object"
+    },
+    "TranscriptionMetadataV1": {
+      "additionalProperties": false,
+      "properties": {
+        "language": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Language",
+          "pattern": "^[A-Za-z]{2,3}$"
+        }
+      },
+      "required": [
+        "language"
+      ],
+      "title": "TranscriptionMetadataV1",
+      "type": "object"
+    },
+    "TranscriptionSegmentV1": {
+      "additionalProperties": false,
+      "properties": {
+        "timestamps": {
+          "$ref": "#/$defs/TimestampPairV1"
+        },
+        "offsets": {
+          "$ref": "#/$defs/OffsetPairV1"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "timestamps",
+        "offsets",
+        "text"
+      ],
+      "title": "TranscriptionSegmentV1",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "protocol_version": {
+      "const": 1,
+      "title": "Protocol Version",
+      "type": "integer"
+    },
+    "result": {
+      "$ref": "#/$defs/TranscriptionMetadataV1"
+    },
+    "transcription": {
+      "items": {
+        "$ref": "#/$defs/TranscriptionSegmentV1"
+      },
+      "maxItems": 250000,
+      "title": "Transcription",
+      "type": "array"
+    }
+  },
+  "required": [
+    "protocol_version",
+    "result",
+    "transcription"
+  ],
+  "title": "TranscriptionResultV1",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nemo.invalid/protocols/v1/result.schema.json"
+}

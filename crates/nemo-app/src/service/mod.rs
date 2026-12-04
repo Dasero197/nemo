@@ -5,14 +5,17 @@ use std::{
     path::{Path, PathBuf},
     str::FromStr,
     sync::Arc,
+    time::Duration,
 };
 
 use fs2::FileExt;
 
 use chrono::{DateTime, NaiveDate, Utc};
+use nemo_asr::{AsrEngineFactory, AsrModelLock, TranscribeSet, TranscribeSetStore, artifact_for};
+#[cfg(test)]
 use nemo_asr::WhisperCliEngine;
 use nemo_core::{
-    ApplicationResult, AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult,
+    ApplicationResult, AsrEngineId, AsrModelId, AsrPreferences, AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult,
     AudioCaptureSession, AudioEngine, AudioInputDevice, AudioInspection, AudioNormalizationOptions,
     AudioNormalizationResult, AudioToolchainVersion, CoreError, CurrentContext, ExecutionProgress,
     MaterialRegistration, NemoRepository, ProgressCallback, SelectedReference,
@@ -454,6 +457,38 @@ pub struct TranscriptionOutcome {
     pub model_size_bytes: u64,
     pub audio_duration_ms: u64,
     pub transcription: TranscriptionOutput,
+}
+
+/// Configuration ASR résolue et validée avant toute normalisation audio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AsrPreflight {
+    preferences: AsrPreferences,
+    transcribe_set: TranscribeSet,
+    engine_options: serde_json::Value,
+    model_path: PathBuf,
+    /// Empreinte de l'artefact complet calculée avant toute normalisation audio.
+    model_sha256: String,
+    model_size_bytes: u64,
+    engine_version: String,
+    /// Jeton privé liant le snapshot à l'instance NemoApp qui l'a prévalidé.
+    /// Il n'est pas sérialisé : un snapshot recréé depuis du JSON ne peut pas être rejoué.
+    #[serde(skip)]
+    preflight_token: Uuid,
+}
+
+impl AsrPreflight {
+    /// Préférences moteur effectivement retenues lors de la prévalidation.
+    #[must_use]
+    pub const fn preferences(&self) -> &AsrPreferences {
+        &self.preferences
+    }
+
+    /// Transcribe Set chargé et validé avant toute transformation audio.
+    #[must_use]
+    pub const fn transcribe_set(&self) -> &TranscribeSet {
+        &self.transcribe_set
+    }
 }
 
 /// Segment éditable. L'utilisateur peut corriger les horodatages, supprimer un bloc
@@ -934,7 +969,15 @@ pub struct NemoApp {
     search_repository: Arc<dyn SearchRepository>,
     audio_engine: Arc<dyn AudioEngine>,
     audio_capture_engine: Arc<dyn AudioCaptureEngine>,
+    /// Instance unique du moteur sélectionné au chargement des préférences.
+    /// La prévalidation et l'inférence utilisent exactement le même adaptateur et le même
+    /// chemin d'exécutable ; les tests peuvent injecter un faux moteur.
     transcription_engine: Arc<dyn TranscriptionEngine>,
+    asr_preferences: AsrPreferences,
+    asr_model_cache_root: PathBuf,
+    transcribe_set_store: TranscribeSetStore,
+    /// Empêche le rejeu ou la fabrication d'un snapshot ASR depuis une autre instance.
+    asr_preflight_token: Uuid,
 }
 
 const DIGEST_CALIBRATION_SCHEMA_VERSION: u32 = 1;

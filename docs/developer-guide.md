@@ -27,11 +27,11 @@ Bienvenue ! Ce guide t'aide à configurer ton environnement et à contribuer eff
 | ALSA (Linux) | En-têtes requis pour compiler la capture audio CPAL | Paquet de développement de la distribution (par ex. `libasound2-dev` sur Debian/Ubuntu ou `alsa-lib-devel` sur Fedora) |
 | FFmpeg / FFprobe | Runtime audio | Après compilation, `cargo run --bin nemo -- deps install --needed` ou `nemo deps install --needed` |
 | Poppler | Extraction PDF | Même commande `nemo deps install --needed` |
-| whisper.cpp et modèle small | Tests réels ASR | Même commande ; le catalogue décrit les prérequis conditionnels de compilation et de téléchargement |
+| Worker faster-whisper ou `whisper-cli` et modèle ASR local | Tests réels ASR | Voir [`asr.md`](./asr.md) ; le worker faster-whisper est fourni manuellement et les téléchargements de modèles Nemo restent bloqués avant qualification des manifestes |
 | Tesseract / Typst / runtimes LLM locaux | Fonctionnalités optionnelles | `nemo deps install --all` |
 | Git, CMake, Make et compilateur C++ | Construction de whisper.cpp | Prérequis conditionnels décrits par `nemo-deps` ; Windows utilise les composants C++ x64 de Visual Studio Build Tools, pas GNU Make |
 
-Les dépendances externes de runtime sont décrites dans [`dependencies.md`](./dependencies.md).
+Les dépendances externes de runtime sont décrites dans [`dependencies.md`](./dependencies.md). Le guide [`asr.md`](./asr.md) distingue l'état des moteurs, des modèles et des profils techniques, y compris les composants qui ne sont pas encore publiés comme bundles automatisables.
 Une fois le binaire compilé, utilise `nemo doctor` (ou `cargo run --bin nemo -- doctor`)
 pour inspecter l'environnement, puis `nemo deps install --needed` pour préparer
 les outils requis. Les tests d'installation réelle doivent être réalisés sur
@@ -69,6 +69,52 @@ cargo run --bin nemo -- --help
 cargo run --bin nemo -- discover
 cargo run --bin nemo -- discover --json
 ```
+
+### Développer Nemo avec le worker faster-whisper depuis son dépôt séparé
+
+Le worker reste un projet indépendant. Pour lancer Nemo depuis ce checkout en
+utilisant directement le code du worker (sans créer une release ou copier un
+bundle), prépare son environnement une première fois puis lance :
+
+```bash
+./scripts/start-from-source.sh \
+  --worker-source ../nemo-faster-whisper-worker \
+  --setup-worker \
+  -- doctor
+
+# Aux lancements suivants, si l'environnement .venv existe déjà :
+./scripts/start-from-source.sh \
+  --worker-source ../nemo-faster-whisper-worker \
+  -- transcribe <material-ref>
+```
+
+Le script valide `--version`, `--capabilities --json` et `--diagnostics --json`,
+puis définit `NEMO_FASTER_WHISPER_WORKER_BIN` uniquement pour le processus Nemo
+qu'il lance. Le projet worker est installé en mode éditable dans son `.venv` par
+`uv sync`, donc les modifications Python du checkout sont visibles dès le
+lancement suivant de Nemo. Une modification des dépendances ou du lockfile exige
+à nouveau `--setup-worker`. Le script PowerShell équivalent est
+`scripts/start-from-source.ps1`.
+
+Pour installer Nemo en release depuis les sources tout en reliant un checkout
+worker à l'installation utilisateur :
+
+```bash
+./scripts/install-from-source.sh \
+  --worker-source ../nemo-faster-whisper-worker \
+  --setup-worker
+```
+
+Cette option installe un petit launcher géré dans `~/.local/bin` qui délègue au
+point d'entrée de la `.venv` du worker. Le code Python reste dans son dépôt et
+n'est pas copié dans Nemo. L'installation refuse d'écraser un exécutable worker
+existant qui n'a pas été créé par ce mécanisme. Pour supprimer le lien de
+développement, supprime uniquement le fichier géré
+`~/.local/bin/nemo-faster-whisper-worker` après avoir vérifié son marqueur.
+
+Ce launcher global est une commodité de développement : il ne démarre aucun
+serveur ni service réseau. En production, Nemo privilégie son runtime privé et
+versionné ; le launcher utilisateur n'est utilisé qu'en absence de ce runtime.
 
 ---
 

@@ -46,9 +46,22 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
       - name: Test workspace
-        run: cargo test --workspace --all-features
+        run: cargo test --locked --workspace --all-features
       - name: Build release CLI
         run: cargo build --release --locked -p nemo-cli --bin nemo
+      - name: Smoke-test ASR CLI and discovery
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            binary="target/release/nemo.exe"
+          else
+            binary="target/release/nemo"
+          fi
+          "$binary" config asr --help >/dev/null
+          "$binary" config asr engine --help >/dev/null
+          "$binary" config asr model --help >/dev/null
+          "$binary" config asr transcribe-set --help >/dev/null
+          "$binary" discover --json --command config.asr >/dev/null
 
   quality:
     name: Quality checks

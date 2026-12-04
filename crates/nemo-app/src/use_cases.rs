@@ -847,12 +847,13 @@ pub struct NormalizeAudioInput {
     pub options: nemo_core::AudioNormalizationOptions,
 }
 
-/// Entrée de transcription ASR. Le chemin du modèle est fourni par l'adaptateur hôte.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Entrée de transcription ASR. Le plan complet est résolu avant toute normalisation audio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TranscribeAudioInput {
     pub material_reference: String,
-    pub model_path: PathBuf,
+    /// Snapshot prévalidé du moteur, du modèle et du Transcribe Set retenus.
+    pub preflight: crate::AsrPreflight,
     pub options: nemo_core::TranscriptionOptions,
     /// Run FFmpeg préparé et validé avant l'inférence, si la CLI a proposé un aperçu.
     #[serde(default)]

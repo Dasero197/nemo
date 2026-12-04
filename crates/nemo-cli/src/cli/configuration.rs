@@ -6,6 +6,7 @@ use super::*;
 
 pub(crate) const MAX_PROVIDER_CONFIG_BYTES: u64 = 1024 * 1024;
 
+mod asr;
 mod defaults;
 mod paths;
 mod pdf_themes;
@@ -13,6 +14,7 @@ mod provider_commands;
 mod providers;
 mod setup;
 
+pub(crate) use asr::*;
 pub(crate) use defaults::*;
 pub(crate) use paths::*;
 pub(crate) use pdf_themes::*;

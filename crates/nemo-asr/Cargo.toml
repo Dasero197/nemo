@@ -7,8 +7,12 @@ rust-version.workspace = true
 
 [dependencies]
 nemo-config.workspace = true
+fs2.workspace = true
 nemo-core = { path = "../nemo-core" }
+serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

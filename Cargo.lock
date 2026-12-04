@@ -1849,10 +1849,14 @@ dependencies = [
 name = "nemo-asr"
 version = "0.4.0"
 dependencies = [
+ "fs2",
  "nemo-config",
  "nemo-core",
+ "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]
@@ -1866,6 +1870,7 @@ dependencies = [
  "directories",
  "hex",
  "nemo-app",
+ "nemo-asr",
  "nemo-config",
  "nemo-core",
  "nemo-deps",
@@ -1895,6 +1900,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]
@@ -1915,6 +1921,7 @@ dependencies = [
 name = "nemo-deps"
 version = "0.4.0"
 dependencies = [
+ "nemo-core",
  "serde",
  "thiserror 2.0.21",
 ]

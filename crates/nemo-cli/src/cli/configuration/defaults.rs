@@ -1,6 +1,10 @@
 use super::*;
 
 pub(crate) fn load_defaults(path: &Path) -> Result<DefaultsRegistry> {
+    if let Some(config_directory) = path.parent() {
+        nemo_asr::migrate_legacy_configuration(config_directory, path)
+            .with_context(|| format!("migration ASR du fichier {}", path.display()))?;
+    }
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -215,11 +219,6 @@ pub(crate) fn validate_default_value(
                 bail!("quiz.repeat_after_days doit être compris entre 0 et 365");
             }
         }
-        "transcription.model" => {
-            if value.trim().is_empty() || value.chars().any(char::is_control) {
-                bail!("la référence de modèle est invalide");
-            }
-        }
         "digest.temperature" => {
             let temperature =
                 value.parse::<f32>().context("digest.temperature doit être un nombre")?;
@@ -239,22 +238,11 @@ pub(crate) fn validate_default_value(
                 bail!("digest.timeout_seconds doit être compris entre 1 et 600");
             }
         }
-        "transcription.language" => {
-            let normalized = value.trim();
-            if normalized != "auto"
-                && (normalized.len() < 2
-                    || normalized.len() > 16
-                    || !normalized.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
-            {
-                bail!("langue invalide ; utilise auto, fr, en, pt ou un code de langue court");
-            }
-        }
-        "transcription.threads" => {
-            let threads =
-                value.parse::<usize>().context("transcription.threads doit être un entier")?;
-            if !(1..=64).contains(&threads) {
-                bail!("transcription.threads doit être compris entre 1 et 64");
-            }
+        "transcription.model" | "transcription.language" | "transcription.threads"
+        | "transcription.timeout_seconds" | "transcription.program" => {
+            bail!(
+                "`{key}` appartient à l’ancienne configuration de transcription ; elle est migrée automatiquement vers `nemo config asr`. Les nouveaux réglages sont gérés par `nemo config asr engine`, `model` et `transcribe-set`."
+            );
         }
         "extract.ocr" => {
             if !matches!(value, "true" | "false") {
@@ -268,6 +256,52 @@ pub(crate) fn validate_default_value(
         }
         "extract.ocr_languages" => {
             validate_ocr_languages(value)?;
+        }
+        "asr.default_engine" => {
+            if !matches!(value, "faster-whisper" | "whisper.cpp") {
+                bail!("asr.default_engine doit valoir faster-whisper ou whisper.cpp");
+            }
+        }
+        "asr.default_model" => {
+            if !matches!(value, "tiny" | "base" | "small" | "medium" | "large-v3" | "large-v3-turbo") {
+                bail!("asr.default_model doit être un ID du catalogue ASR");
+            }
+        }
+        "asr.default_transcribe_set" => {
+            let valid = !value.is_empty()
+                && value.len() <= 48
+                && value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+                && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                && value.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric);
+            if !valid {
+                bail!("asr.default_transcribe_set doit être un identifiant slug valide");
+            }
+        }
+        "asr.language" => {
+            let normalized = value.trim();
+            if normalized != "auto"
+                && (!(2..=3).contains(&normalized.len())
+                    || !normalized.bytes().all(|byte| byte.is_ascii_alphabetic()))
+            {
+                bail!("asr.language doit être auto ou un code alphanumérique court");
+            }
+        }
+        "asr.timeout_seconds" => {
+            let seconds = value.trim().parse::<u64>().context("asr.timeout_seconds doit être un entier")?;
+            if !(1..=86_400).contains(&seconds) {
+                bail!("asr.timeout_seconds doit être compris entre 1 et 86400");
+            }
+        }
+        "asr.whisper_cpp_program" => {
+            if value.trim().is_empty()
+                || value.chars().count() > 2_048
+                || value.chars().any(char::is_control)
+            {
+                bail!("asr.whisper_cpp_program doit être un nom ou chemin d’exécutable valide");
+            }
+        }
+        "asr.legacy_model_reference" => {
+            bail!("asr.legacy_model_reference est réservé à la migration ; utilise `nemo config asr model set-default` après avoir choisi un modèle du catalogue");
         }
         _ => bail!("clé de default non prise en charge : {key}"),
     }
@@ -320,9 +354,13 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
             {"key":"question_generation.max_questions","type":"entier","accepted":"1 à 500"},
             {"key":"quiz.count","type":"entier","accepted":"1 à 100"},
             {"key":"quiz.repeat_after_days","type":"entier","accepted":"0 à 365"},
-            {"key":"transcription.model","type":"texte","accepted":"référence non vide sans caractère de contrôle"},
-            {"key":"transcription.language","type":"code de langue","accepted":"auto ou code alphanumérique de 2 à 16 caractères avec tirets"},
-            {"key":"transcription.threads","type":"entier","accepted":"1 à 64"},
+            {"key":"asr.default_engine","type":"enum","accepted":["faster-whisper","whisper.cpp"]},
+            {"key":"asr.default_model","type":"enum","accepted":["tiny","base","small","medium","large-v3","large-v3-turbo"]},
+            {"key":"asr.default_transcribe_set","type":"identifiant","accepted":"slug de 1 à 48 caractères"},
+            {"key":"asr.language","type":"code de langue","accepted":"auto ou code ISO de deux ou trois lettres"},
+            {"key":"asr.timeout_seconds","type":"entier","accepted":"1 à 86400"},
+            {"key":"asr.whisper_cpp_program","type":"exécutable","accepted":"nom ou chemin d’exécutable sans caractère de contrôle"},
+            {"key":"asr.legacy_model_reference","type":"référence historique","accepted":"réservée à la migration, non utilisée"},
             {"key":"extract.ocr","type":"booléen","accepted":["true","false"]},
             {"key":"extract.ocr_languages","type":"enum","accepted":["fra","eng","fra+eng"]},
             {"key":"update.check","type":"booléen","accepted":["true","false"]},
@@ -391,6 +429,23 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
             let quiz_count = effective_default_value(&defaults, "quiz.count")?;
             let quiz_repeat_after_days =
                 effective_default_value(&defaults, "quiz.repeat_after_days")?;
+            let asr_preferences = nemo_core::AsrPreferences::from_layers(
+                &nemo_config::defaults().user_defaults,
+                &defaults.values,
+            )
+            .context("résolution des préférences ASR effectives")?;
+            let transcribe_set_store = nemo_asr::TranscribeSetStore::new(
+                nemo_config::user_config_directory()?.join("transcribe-sets"),
+            );
+            let asr_threads = match transcribe_set_store.load(&asr_preferences.default_transcribe_set) {
+                Ok(set) => set.common.execution.threads.to_string(),
+                Err(error) => format!("indisponible ({error})"),
+            };
+            let legacy_model_reference = defaults
+                .values
+                .get("asr.legacy_model_reference")
+                .cloned()
+                .unwrap_or_else(|| "aucune".to_owned());
             let available =
                 registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
             let effective_provider = if available.is_empty() {
@@ -424,9 +479,14 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     "question_generation.max_questions": question_generation_max_questions,
                     "quiz.count": quiz_count,
                     "quiz.repeat_after_days": quiz_repeat_after_days,
-                    "transcription.model": defaults.values.get("transcription.model").cloned().or_else(|| std::env::var("NEMO_WHISPER_MODEL").ok()).unwrap_or_else(|| "non configuré".to_owned()),
-                    "transcription.language": defaults.values.get("transcription.language").cloned().unwrap_or_else(|| nemo_config::defaults().transcription.language.clone()),
-                    "transcription.threads": defaults.values.get("transcription.threads").cloned().unwrap_or_else(|| nemo_config::defaults().transcription.threads.to_string()),
+                    "asr.default_engine": asr_preferences.default_engine.as_str(),
+                    "asr.default_model": asr_preferences.default_model.as_str(),
+                    "asr.default_transcribe_set": asr_preferences.default_transcribe_set,
+                    "asr.language": asr_preferences.language,
+                    "asr.timeout_seconds": asr_preferences.timeout_seconds.to_string(),
+                    "asr.whisper_cpp_program": asr_preferences.whisper_cpp_program,
+                    "asr.threads": asr_threads,
+                    "asr.legacy_model_reference": legacy_model_reference,
                     "extract.ocr": defaults.values.get("extract.ocr").cloned().unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr.to_string()),
                     "extract.ocr_languages": defaults.values.get("extract.ocr_languages").cloned().unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr_languages.clone()),
                     "update.check": defaults.values.get("update.check").cloned().unwrap_or_else(|| "true".to_owned()),
@@ -501,13 +561,20 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     )
                 );
                 crate::nemo_println!(
-                    "Transcription : modèle {} · {} threads · langue {}",
-                    result["effective"]["transcription.model"].as_str().unwrap_or("—"),
-                    result["effective"]["transcription.threads"].as_str().unwrap_or("—"),
-                    result["effective"]["transcription.language"]
-                        .as_str()
-                        .unwrap_or(nemo_config::defaults().transcription.language.as_str())
+                    "ASR : {} · modèle {} · set {} · {} threads · langue {} · timeout {} s",
+                    result["effective"]["asr.default_engine"].as_str().unwrap_or("—"),
+                    result["effective"]["asr.default_model"].as_str().unwrap_or("—"),
+                    result["effective"]["asr.default_transcribe_set"].as_str().unwrap_or("—"),
+                    result["effective"]["asr.threads"].as_str().unwrap_or("—"),
+                    result["effective"]["asr.language"].as_str().unwrap_or("—"),
+                    result["effective"]["asr.timeout_seconds"].as_str().unwrap_or("—")
                 );
+                if result["effective"]["asr.legacy_model_reference"] != "aucune" {
+                    crate::nemo_println!(
+                        "Ancienne référence de modèle inactive : {} (choisis un modèle du catalogue avec `nemo config asr model set-default`).",
+                        result["effective"]["asr.legacy_model_reference"].as_str().unwrap_or("—")
+                    );
+                }
                 crate::nemo_println!(
                     "OCR : {} · langues : {}",
                     result["effective"]["extract.ocr"].as_str().unwrap_or("—"),

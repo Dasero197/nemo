@@ -54,6 +54,23 @@
 - `nemo transcript show <ressource>` affiche la transcription la plus récente.
 - `nemo transcript edit <ressource>` ouvre un brouillon dans l'éditeur configuré ; texte, horodatages, intervenants et confiance sont modifiables, avec ajout, suppression, fusion, division et réordonnancement avant validation d'une nouvelle révision approuvée.
 
+## Configuration ASR
+
+L'administration du moteur, des modèles et des profils techniques est centralisée sous `nemo config asr`. `nemo transcribe <ressource>` reste la commande d'exécution ; elle ne sert pas à administrer le catalogue.
+
+- `nemo config asr show` affiche les préférences effectives, le modèle actif, le chemin de cache et la validité du Transcribe Set sélectionné.
+- `nemo config asr engine show` affiche le moteur actif ; `nemo config asr engine set faster-whisper|whisper.cpp` change le moteur après validation de la compatibilité du Transcribe Set par défaut.
+- `nemo config asr model list [--engine <engine>]` et `show <model> [--engine <engine>]` exposent le catalogue logique, le format physique, la quantification, le chemin et l'état local.
+- `nemo config asr model verify <model> [--engine <engine>]` contrôle la structure requise du fichier GGML ou du répertoire CTranslate2. Tant qu'aucun manifeste n'est qualifié, cette vérification ne certifie pas la provenance ni les checksums.
+- `nemo config asr model set-default <model>` met à jour l'ID logique global. Le modèle peut être sélectionné avant son installation ; le préflight de transcription signalera alors son absence.
+- `nemo config asr model remove <model> [--engine <engine>]` demande une confirmation et refuse la suppression si une transcription détient le verrou d'utilisation du modèle. En non-interactif ou avec `--json`, passe `--yes` après avoir vérifié le chemin.
+- `nemo config asr model download <model> [--engine <engine>]` est exposée dans l'aide et la découverte, mais refuse actuellement les artefacts sans révision immuable, taille qualifiée et SHA-256 exhaustif. Aucun téléchargement n'est tenté sur la base d'une branche ou d'une URL mutable.
+- `nemo config asr transcribe-set list|show <id>` consulte les profils intégrés et personnalisés ; `clone <source> <id>` crée une copie éditable.
+- `nemo config asr transcribe-set validate <id> [--engine <engine>]` vérifie le schéma et les capacités du moteur actif (ou explicitement choisi) ; `set-default <id>` refuse un profil incompatible.
+- `nemo config asr transcribe-set import <fichier.toml>` importe sans écraser un profil existant ; `export <id> <fichier.toml>` exporte vers un nouveau fichier.
+
+Les préférences `asr.*` sont persistées dans `defaults.toml`, les Transcribe Sets personnalisés dans le répertoire utilisateur `transcribe-sets/` et les modèles sous le cache `models/asr/`. La sortie `--json` et `nemo discover --command config.asr` décrivent les mêmes commandes réellement exposées par Clap.
+
 ## Comparaison des ressources
 
 - `nemo questions compare [--course <référence>] [--limit <nombre>]` signale les doublons normalisés et similitudes.
@@ -76,8 +93,11 @@ résolution sur la plateforme courante. Il reste en lecture seule.
   demander confirmation. `--yes` confirme explicitement le plan ; cette option
   est nécessaire lorsque le mode interactif n'est pas disponible ou est
   désactivé.
-- `nemo doctor` et `nemo deps list` n'installent rien et ne téléchargent pas le
-  modèle Whisper. L'installation du modèle est réservée à `nemo deps install`.
+- `nemo doctor` et `nemo deps list` sont en lecture seule. Les modèles sont
+  administrés sous `nemo config asr model` et non par `nemo deps install`.
+  Le téléchargement `model download` reste bloqué tant que le manifeste complet
+  (révision immuable, taille et SHA-256 de tous les fichiers) n'est pas qualifié ;
+  `model verify` contrôle uniquement la structure locale.
 
 ### `nemo deps`
 
@@ -1106,13 +1126,13 @@ Arguments:
   <REFERENCE>  Référence de la ressource audio importée
 
 Options:
-      --model <MODEL>        Fichier modèle GGML ; à défaut, default `transcription.model` ou NEMO_WHISPER_MODEL
+      --model <MODEL_ID>     ID logique du catalogue pour cette exécution ; sinon modèle configuré sous `nemo config asr model`
       --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json                 Produit une sortie JSON destinée aux scripts
       --language <LANGUAGE>  Langue prioritaire unique de cette exécution ; sinon profil du cours puis défaut global
       --quiet           Masque les progressions et notifications non essentielles via le renderer
       --info            Enregistre les événements INFO dans les journaux
-      --threads <THREADS>    Nombre de threads CPU (1 à 64) ; sinon default puis 4
+      --threads <THREADS>    Nombre de threads CPU ponctuel (1 à 64) ; sinon valeur du Transcribe Set actif
       --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
       --prompt <PROMPT>      Contexte initial complémentaire au profil du cours
       --lexicon <LEXICON>    Fichier UTF-8 contenant un terme du lexique par ligne

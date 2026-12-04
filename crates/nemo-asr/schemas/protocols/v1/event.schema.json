@@ -1,0 +1,454 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nemo.invalid/protocols/v1/event.schema.json",
+  "title": "Nemo worker event protocol v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "request_id",
+    "sequence",
+    "event",
+    "timestamp_monotonic_ms",
+    "payload"
+  ],
+  "properties": {
+    "protocol_version": {
+      "const": 1
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "event": {
+      "enum": [
+        "started",
+        "model_loading",
+        "result_writing",
+        "model_loaded",
+        "transcription_started",
+        "segment_processed",
+        "warning",
+        "diagnostic",
+        "completed",
+        "failed"
+      ]
+    },
+    "timestamp_monotonic_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "$defs": {
+    "empty": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "EmptyPayloadV1",
+      "type": "object"
+    },
+    "model_loaded": {
+      "additionalProperties": false,
+      "properties": {
+        "model_load_seconds": {
+          "minimum": 0,
+          "title": "Model Load Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "model_load_seconds"
+      ],
+      "title": "ModelLoadedPayloadV1",
+      "type": "object"
+    },
+    "transcription_started": {
+      "additionalProperties": false,
+      "properties": {
+        "audio_duration_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audio Duration Seconds"
+        },
+        "language": {
+          "maxLength": 16,
+          "minLength": 2,
+          "title": "Language",
+          "type": "string"
+        },
+        "threads": {
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Threads",
+          "type": "integer"
+        },
+        "compute_type": {
+          "maxLength": 32,
+          "minLength": 1,
+          "title": "Compute Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "language",
+        "threads",
+        "compute_type"
+      ],
+      "title": "TranscriptionStartedPayloadV1",
+      "type": "object"
+    },
+    "message": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "message": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "title": "MessagePayloadV1",
+      "type": "object"
+    },
+    "segment_processed": {
+      "additionalProperties": false,
+      "properties": {
+        "segments_processed": {
+          "minimum": 1,
+          "title": "Segments Processed",
+          "type": "integer"
+        },
+        "audio_position_seconds": {
+          "minimum": 0,
+          "title": "Audio Position Seconds",
+          "type": "number"
+        },
+        "audio_duration_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audio Duration Seconds"
+        },
+        "percent": {
+          "anyOf": [
+            {
+              "maximum": 99,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Percent"
+        }
+      },
+      "required": [
+        "segments_processed",
+        "audio_position_seconds"
+      ],
+      "title": "SegmentProcessedPayloadV1",
+      "type": "object"
+    },
+    "completed": {
+      "additionalProperties": false,
+      "properties": {
+        "output_path": {
+          "minLength": 1,
+          "title": "Output Path",
+          "type": "string"
+        },
+        "segments_processed": {
+          "minimum": 0,
+          "title": "Segments Processed",
+          "type": "integer"
+        },
+        "model_load_seconds": {
+          "minimum": 0,
+          "title": "Model Load Seconds",
+          "type": "number"
+        },
+        "transcription_seconds": {
+          "minimum": 0,
+          "title": "Transcription Seconds",
+          "type": "number"
+        },
+        "audio_duration_seconds": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audio Duration Seconds"
+        }
+      },
+      "required": [
+        "output_path",
+        "segments_processed",
+        "model_load_seconds",
+        "transcription_seconds"
+      ],
+      "title": "CompletedPayloadV1",
+      "type": "object"
+    },
+    "failed": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "title": "FailedPayloadV1",
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "started"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/empty"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "model_loading"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/empty"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "result_writing"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/empty"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "model_loaded"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/model_loaded"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "transcription_started"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/transcription_started"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "segment_processed"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/segment_processed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "warning"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/message"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "diagnostic"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/message"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "completed"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/completed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "failed"
+          }
+        },
+        "required": [
+          "event"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/failed"
+          }
+        }
+      }
+    }
+  ]
+}

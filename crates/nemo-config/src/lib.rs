@@ -597,6 +597,143 @@ impl DefaultsFile {
 }
 
 /// Initialise et valide les defaults avant de démarrer les commandes de l'application.
+/// Renvoie le répertoire de configuration utilisateur commun aux commandes CLI et à l'application.
+///
+/// `XDG_CONFIG_HOME` est honoré sur toutes les plateformes où il est défini ; à défaut,
+/// le chemin natif de `ProjectDirs` est utilisé. Le répertoire n'est pas créé par cette fonction.
+pub fn user_config_directory() -> Result<PathBuf, DefaultsError> {
+    if let Some(value) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
+        let root = PathBuf::from(value);
+        if !root.is_absolute() {
+            return Err(DefaultsError::Invalid(
+                "XDG_CONFIG_HOME doit être un chemin absolu".to_owned(),
+            ));
+        }
+        return Ok(root.join("nemo"));
+    }
+    ProjectDirs::from("org", "Nemo", "Nemo")
+        .map(|directories| directories.config_dir().to_path_buf())
+        .ok_or_else(|| DefaultsError::Invalid(
+            "impossible de déterminer le répertoire de configuration utilisateur".to_owned(),
+        ))
+}
+
+/// Renvoie le répertoire de données utilisateur de Nemo.
+///
+/// `XDG_DATA_HOME` est honoré lorsqu'il est défini et absolu ; à défaut, le
+/// répertoire natif fourni par `ProjectDirs` est utilisé. Les runtimes privés,
+/// les defaults installés et les autres données applicatives partagent cette racine.
+pub fn user_data_directory() -> Result<PathBuf, DefaultsError> {
+    if let Some(value) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+        let root = PathBuf::from(value);
+        if !root.is_absolute() {
+            return Err(DefaultsError::Invalid(
+                "XDG_DATA_HOME doit être un chemin absolu".to_owned(),
+            ));
+        }
+        return Ok(root.join("nemo"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
+            DefaultsError::Invalid("HOME doit être défini pour déterminer les données Nemo".to_owned())
+        })?;
+        if !home.is_absolute() {
+            Err(DefaultsError::Invalid("HOME doit être un chemin absolu".to_owned()))
+        } else {
+            Ok(home.join(".local").join("share").join("nemo"))
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        ProjectDirs::from("org", "Nemo", "Nemo")
+            .map(|directories| directories.data_dir().to_path_buf())
+            .ok_or_else(|| DefaultsError::Invalid(
+                "impossible de déterminer le répertoire de données utilisateur".to_owned(),
+            ))
+    }
+}
+
+/// Renvoie le répertoire de cache utilisateur commun au catalogue des modèles ASR.
+pub fn user_cache_directory() -> Result<PathBuf, DefaultsError> {
+    if let Some(value) = std::env::var_os("XDG_CACHE_HOME").filter(|value| !value.is_empty()) {
+        let root = PathBuf::from(value);
+        if !root.is_absolute() {
+            return Err(DefaultsError::Invalid(
+                "XDG_CACHE_HOME doit être un chemin absolu".to_owned(),
+            ));
+        }
+        return Ok(root.join("nemo"));
+    }
+    ProjectDirs::from("org", "Nemo", "Nemo")
+        .map(|directories| directories.cache_dir().to_path_buf())
+        .ok_or_else(|| DefaultsError::Invalid(
+            "impossible de déterminer le répertoire de cache utilisateur".to_owned(),
+        ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UserDefaultsFile {
+    schema_version: u32,
+    #[serde(default)]
+    values: BTreeMap<String, String>,
+}
+
+/// Charge les surcharges non secrètes du fichier `defaults.toml`.
+///
+/// La configuration est lue sans dépendance au crate CLI afin que l'application puisse
+/// résoudre le même moteur/modèle/set que `nemo config defaults`. Les clés autres que
+/// `asr.*` sont conservées mais ignorées par `AsrPreferences`.
+pub fn load_user_default_overrides() -> Result<BTreeMap<String, String>, DefaultsError> {
+    let path = user_config_directory()?.join("defaults.toml");
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(BTreeMap::new());
+        }
+        Err(source) => return Err(DefaultsError::Read { path, source }),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(DefaultsError::Invalid(format!(
+            "les defaults utilisateur doivent être un fichier régulier non symbolique : {}",
+            path.display()
+        )));
+    }
+    if metadata.len() > MAX_DEFAULTS_BYTES {
+        return Err(DefaultsError::Invalid(format!(
+            "le fichier defaults utilisateur dépasse {MAX_DEFAULTS_BYTES} octets"
+        )));
+    }
+    let raw = fs::read_to_string(&path).map_err(|source| DefaultsError::Read {
+        path: path.clone(),
+        source,
+    })?;
+    let parsed: UserDefaultsFile = toml::from_str(&raw).map_err(|error| {
+        DefaultsError::Invalid(format!("analyse des defaults utilisateur {} : {error}", path.display()))
+    })?;
+    if parsed.schema_version != 2 {
+        return Err(DefaultsError::Invalid(format!(
+            "version des defaults utilisateur {} non prise en charge (attendue 2) ; relance Nemo pour appliquer la migration ASR si ce fichier provient d’une ancienne version",
+            parsed.schema_version
+        )));
+    }
+    if parsed.values.len() > 256
+        || parsed.values.iter().any(|(key, value)| {
+            key.trim().is_empty()
+                || key.len() > 128
+                || value.trim().is_empty()
+                || value.len() > 2_048
+                || value.chars().any(char::is_control)
+        })
+    {
+        return Err(DefaultsError::Invalid(
+            "les valeurs des defaults utilisateur sont vides, trop longues ou invalides".to_owned(),
+        ));
+    }
+    Ok(parsed.values)
+}
+
 /// L'analyse et les éventuelles lectures disque ne se produisent qu'une seule fois.
 pub fn initialize() -> Result<&'static DefaultsFile, DefaultsError> {
     let result = DEFAULTS.get_or_init(load_defaults);
@@ -638,14 +775,29 @@ pub fn load_from_path(path: &Path) -> Result<DefaultsFile, DefaultsError> {
     DefaultsFile::parse(&raw)
 }
 
+fn merge_embedded_user_defaults(installed: &mut DefaultsFile) -> Result<(), String> {
+    let embedded = DefaultsFile::parse(EMBEDDED_DEFAULTS).map_err(|error| error.to_string())?;
+    for (key, value) in embedded.user_defaults {
+        installed.user_defaults.entry(key).or_insert(value);
+    }
+    installed.validate().map_err(|error| error.to_string())
+}
+
 fn load_defaults() -> Result<DefaultsFile, String> {
     if let Some(path) = std::env::var_os("NEMO_DEFAULTS_PATH") {
-        return load_from_path(Path::new(&path)).map_err(|error| error.to_string());
+        let mut installed = load_from_path(Path::new(&path)).map_err(|error| error.to_string())?;
+        merge_embedded_user_defaults(&mut installed)?;
+        return Ok(installed);
     }
     if let Some(project_dirs) = ProjectDirs::from("org", "Nemo", "Nemo") {
         let installed_path = project_dirs.data_dir().join("defaults.json");
         match fs::symlink_metadata(&installed_path) {
-            Ok(_) => return load_from_path(&installed_path).map_err(|error| error.to_string()),
+            Ok(_) => {
+                let mut installed =
+                    load_from_path(&installed_path).map_err(|error| error.to_string())?;
+                merge_embedded_user_defaults(&mut installed)?;
+                return Ok(installed);
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(format!("inspection de {} : {error}", installed_path.display()));
@@ -678,5 +830,36 @@ mod tests {
     fn invalid_default_limits_are_rejected() {
         let invalid = EMBEDDED_DEFAULTS.replace("\"find_limit\": 10", "\"find_limit\": 0");
         assert!(DefaultsFile::parse(&invalid).is_err());
+    }
+
+    #[test]
+    fn older_installed_defaults_receive_new_asr_keys_without_overwriting_existing_values()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut older_source = EMBEDDED_DEFAULTS.to_owned();
+        for key in [
+            "asr.default_engine",
+            "asr.default_model",
+            "asr.default_transcribe_set",
+            "asr.language",
+            "asr.timeout_seconds",
+            "asr.whisper_cpp_program",
+        ] {
+            let line = older_source
+                .lines()
+                .find(|line| line.trim_start().starts_with(&format!("\"{key}\"")))
+                .map(str::to_owned);
+            if let Some(line) = line {
+                older_source = older_source.replace(&format!("{line}\n"), "");
+            }
+        }
+        older_source = older_source.replace(",\n  }", "\n  }");
+        let mut older = DefaultsFile::parse(&older_source)?;
+        older.user_defaults.insert("asr.default_model".to_owned(), "tiny".to_owned());
+        merge_embedded_user_defaults(&mut older).map_err(std::io::Error::other)?;
+        assert_eq!(older.user_defaults.get("asr.default_engine").map(String::as_str), Some("faster-whisper"));
+        assert_eq!(older.user_defaults.get("asr.default_model").map(String::as_str), Some("tiny"));
+        assert_eq!(older.user_defaults.get("asr.default_transcribe_set").map(String::as_str), Some("standard"));
+        assert_eq!(older.user_defaults.get("asr.whisper_cpp_program").map(String::as_str), Some("whisper-cli"));
+        Ok(())
     }
 }

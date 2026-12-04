@@ -357,6 +357,35 @@ pub trait TranscriptionEngine: Send + Sync {
         progress(ExecutionProgress::activity("Transcription terminée"));
         Ok(result)
     }
+
+    /// Transcrit avec les options propres au moteur, déjà validées par le Transcribe Set.
+    ///
+    /// Le JSON reste opaque pour le domaine : seul l'adaptateur du moteur sélectionné
+    /// interprète ses clés. L'implémentation par défaut préserve les adaptateurs tiers
+    /// existants ; les moteurs Nemo natifs remplacent cette méthode pour appliquer le profil.
+    fn transcribe_with_engine_options(
+        &self,
+        input_audio: &Path,
+        model_path: &Path,
+        output_json: &Path,
+        options: TranscriptionOptions,
+        _engine_options: &serde_json::Value,
+    ) -> CoreResult<TranscriptionOutput> {
+        self.transcribe(input_audio, model_path, output_json, options)
+    }
+
+    /// Variante observable de [`Self::transcribe_with_engine_options`].
+    fn transcribe_with_engine_options_and_progress(
+        &self,
+        input_audio: &Path,
+        model_path: &Path,
+        output_json: &Path,
+        options: TranscriptionOptions,
+        _engine_options: &serde_json::Value,
+        progress: &mut ProgressCallback<'_>,
+    ) -> CoreResult<TranscriptionOutput> {
+        self.transcribe_with_progress(input_audio, model_path, output_json, options, progress)
+    }
 }
 
 #[cfg(test)]

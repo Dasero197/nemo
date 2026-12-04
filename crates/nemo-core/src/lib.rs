@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod application;
+mod asr;
 mod audio;
 mod audio_capture;
 mod error;
@@ -11,6 +12,10 @@ pub mod presentation;
 mod progress;
 mod transcription;
 
+pub use asr::{
+    AsrEngineId, AsrIdentifierError, AsrModelId, AsrPreferences, ModelArtifactFormat,
+    ResolvedModelArtifact, validate_language, validate_profile_id,
+};
 pub use application::{
     ApplicationFailure, ApplicationResult, CommandSuggestion,
     DEFAULT_OPERATION_JOURNAL_EVENTS_PER_OPERATION, DEFAULT_OPERATION_JOURNAL_MAX_OPERATIONS,

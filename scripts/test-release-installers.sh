@@ -20,6 +20,11 @@ for support_script in \
     || fail "script de dépendance absent du packaging release : $support_script"
 done
 
+grep -Fq 'cp LICENSE package/nemo/LICENSE' "$ROOT_DIR/.github/workflows/release.yml" \
+  || fail "la licence AGPL n'est pas incluse dans le paquet Unix"
+grep -Fq 'Copy-Item LICENSE package/nemo/LICENSE' "$ROOT_DIR/.github/workflows/release.yml" \
+  || fail "la licence AGPL n'est pas incluse dans le paquet Windows"
+
 grep -Fq -- '--progress-bar' "$ROOT_DIR/scripts/install.sh" \
   || fail "l'installateur Unix n'affiche pas la progression du téléchargement"
 grep -Fq 'Write-Progress -Activity $Activity' "$ROOT_DIR/scripts/install.ps1" \

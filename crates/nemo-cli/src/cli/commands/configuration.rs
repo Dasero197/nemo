@@ -1,9 +1,15 @@
 use super::system::StatusArgs;
 use clap::{Args, Subcommand};
+use std::path::PathBuf;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum ConfigCommand {
     Show,
+    /// Configure le moteur local, le modèle et les profils techniques de transcription.
+    Asr {
+        #[command(subcommand)]
+        command: AsrConfigCommand,
+    },
     /// Consulte et modifie les choix par défaut, séparés du contexte courant.
     Defaults {
         #[command(subcommand)]
@@ -14,6 +20,96 @@ pub(crate) enum ConfigCommand {
         #[command(subcommand)]
         command: ProviderConfigCommand,
     },
+}
+
+#[derive(Debug, Subcommand)]
+#[command(rename_all = "kebab-case")]
+pub(crate) enum AsrConfigCommand {
+    /// Affiche la configuration ASR effective et l'état des ressources locales.
+    Show,
+    /// Choisit le moteur de transcription par défaut.
+    Engine {
+        #[command(subcommand)]
+        command: AsrEngineCommand,
+    },
+    /// Consulte et gère les modèles ASR du catalogue.
+    Model {
+        #[command(subcommand)]
+        command: AsrModelCommand,
+    },
+    /// Gère les profils techniques versionnés de transcription.
+    TranscribeSet {
+        #[command(subcommand)]
+        command: TranscribeSetCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+#[command(rename_all = "kebab-case")]
+pub(crate) enum AsrEngineCommand {
+    /// Affiche le moteur par défaut et sa compatibilité avec le set actif.
+    Show,
+    /// Sélectionne faster-whisper ou whisper.cpp.
+    Set { engine: String },
+}
+
+#[derive(Debug, Subcommand)]
+#[command(rename_all = "kebab-case")]
+pub(crate) enum AsrModelCommand {
+    /// Liste les modèles logiques et l'état de leurs artefacts pour un moteur.
+    List {
+        #[arg(long)]
+        engine: Option<String>,
+    },
+    /// Affiche les métadonnées et le chemin résolu d'un modèle.
+    Show {
+        model: String,
+        #[arg(long)]
+        engine: Option<String>,
+    },
+    /// Télécharge un artefact uniquement lorsque son manifeste est intégralement qualifié.
+    Download {
+        model: String,
+        #[arg(long)]
+        engine: Option<String>,
+    },
+    /// Vérifie la structure locale de l'artefact sans prétendre vérifier sa provenance.
+    Verify {
+        model: String,
+        #[arg(long)]
+        engine: Option<String>,
+    },
+    /// Supprime un artefact du cache ASR après confirmation.
+    Remove {
+        model: String,
+        #[arg(long)]
+        engine: Option<String>,
+    },
+    /// Définit l'identifiant logique du modèle par défaut.
+    SetDefault { model: String },
+}
+
+#[derive(Debug, Subcommand)]
+#[command(rename_all = "kebab-case")]
+pub(crate) enum TranscribeSetCommand {
+    /// Liste le profil intégré et les profils personnalisés.
+    List,
+    /// Affiche un profil complet.
+    Show { id: String },
+    /// Clone un profil existant vers un nouvel identifiant utilisateur.
+    Clone { source: String, id: String },
+    /// Valide un profil et sa compatibilité avec le moteur demandé ou actif.
+    Validate {
+        id: String,
+        #[arg(long)]
+        engine: Option<String>,
+    },
+    /// Sélectionne le profil technique par défaut.
+    SetDefault { id: String },
+    /// Exporte un profil vers un nouveau fichier TOML.
+    Export { id: String, output: PathBuf },
+    /// Importe un profil TOML sans écraser un profil existant.
+    Import { input: PathBuf },
 }
 
 #[derive(Debug, Subcommand)]

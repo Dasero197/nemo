@@ -1,0 +1,7 @@
+{"protocol_version":1,"request_id":"contract-fixture","sequence":1,"event":"started","timestamp_monotonic_ms":0,"payload":{}}
+{"protocol_version":1,"request_id":"contract-fixture","sequence":2,"event":"model_loading","timestamp_monotonic_ms":1,"payload":{}}
+{"protocol_version":1,"request_id":"contract-fixture","sequence":3,"event":"model_loaded","timestamp_monotonic_ms":100,"payload":{"model_load_seconds":0.099}}
+{"protocol_version":1,"request_id":"contract-fixture","sequence":4,"event":"transcription_started","timestamp_monotonic_ms":101,"payload":{"audio_duration_seconds":10.0,"language":"fr","threads":4,"compute_type":"int8"}}
+{"protocol_version":1,"request_id":"contract-fixture","sequence":5,"event":"segment_processed","timestamp_monotonic_ms":200,"payload":{"segments_processed":1,"audio_position_seconds":1.0,"audio_duration_seconds":10.0,"percent":10}}
+{"protocol_version":1,"request_id":"contract-fixture","sequence":6,"event":"result_writing","timestamp_monotonic_ms":201,"payload":{}}
+{"protocol_version":1,"request_id":"contract-fixture","sequence":7,"event":"completed","timestamp_monotonic_ms":202,"payload":{"output_path":"/tmp/transcription.json","segments_processed":1,"model_load_seconds":0.099,"transcription_seconds":0.1,"audio_duration_seconds":10.0}}

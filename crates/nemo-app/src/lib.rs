@@ -49,6 +49,7 @@ pub use operations::{
 };
 pub use service::{
     AccumulatedQuestionEntry, AccumulatedQuestionsOutcome, AccumulatedTopicEntry,
+    AsrPreflight,
     AccumulatedTopicsOutcome, ActiveAudioCapture, AnkiExportCard, AudioCaptureOutcome,
     AudioCaptureRecoveryCandidate, AudioCaptureRecoveryIssue, AudioCaptureRecoveryOutcome,
     AudioCaptureRecoveryReport, AudioCaptureStarted, AudioInspectOutcome,

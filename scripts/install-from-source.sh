@@ -4,6 +4,10 @@ set -Eeuo pipefail
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALL_DIR="${HOME:?HOME doit être défini}/.local/bin"
 NO_PATH=false
+WORKER_SOURCE=""
+SETUP_WORKER=false
+WORKER_EXECUTABLE=""
+WORKER_LAUNCHER="$INSTALL_DIR/nemo-faster-whisper-worker"
 TEMP_FILES=()
 
 fail() {
@@ -18,14 +22,18 @@ warn() {
 usage() {
   cat <<'EOF'
 Usage: scripts/install-from-source.sh [--no-path]
+       scripts/install-from-source.sh --worker-source DIR [--setup-worker] [--no-path]
 
-Construit nemo en mode release depuis ce checkout et l'installe dans
-~/.local/bin/nemo. Par défaut, ajoute ~/.local/bin au démarrage du shell
-utilisateur afin que la commande soit disponible dans les nouveaux terminaux.
+Construit Nemo en mode release depuis ce checkout et l'installe dans
+~/.local/bin/nemo. Un dépôt worker facultatif peut être utilisé pour installer
+un launcher de développement global qui pointe vers son environnement .venv.
+Le runtime privé Nemo reste prioritaire sur ce launcher utilisateur.
 
 Options:
-  --no-path  Ne modifie pas les fichiers de démarrage du shell.
-  -h, --help Affiche cette aide.
+  --worker-source DIR  Dépôt source faster-whisper à utiliser pour le développement.
+  --setup-worker       Exécute scripts/setup-dev.sh dans le dépôt worker.
+  --no-path            Ne modifie pas les fichiers de démarrage du shell.
+  -h, --help           Affiche cette aide.
 EOF
 }
 
@@ -41,6 +49,14 @@ while (($#)); do
   case "$1" in
     --no-path)
       NO_PATH=true
+      ;;
+    --worker-source)
+      (($# >= 2)) || fail "--worker-source exige un chemin"
+      WORKER_SOURCE="$2"
+      shift
+      ;;
+    --setup-worker)
+      SETUP_WORKER=true
       ;;
     -h|--help)
       usage
@@ -58,6 +74,38 @@ done
 for command_name in cargo rustc install mktemp cp mv grep dirname mkdir chmod rm cat; do
   command -v "$command_name" >/dev/null 2>&1 || fail "commande requise absente : $command_name"
 done
+
+[[ -n "$WORKER_SOURCE" || "$SETUP_WORKER" == false ]] \
+  || fail "--setup-worker nécessite --worker-source"
+if [[ -n "$WORKER_SOURCE" ]]; then
+  [[ -d "$WORKER_SOURCE" ]] || fail "dépôt worker introuvable : $WORKER_SOURCE"
+  WORKER_SOURCE="$(cd -- "$WORKER_SOURCE" && pwd -P)"
+  [[ -f "$WORKER_SOURCE/pyproject.toml" ]] || fail "pyproject.toml absent du dépôt worker"
+  if [[ "$SETUP_WORKER" != true ]]; then
+    [[ -s "$WORKER_SOURCE/uv.lock" ]] || fail "uv.lock absent ; utilise --setup-worker pour initialiser le dépôt worker"
+  fi
+  if [[ "$SETUP_WORKER" == true ]]; then
+    [[ -x "$WORKER_SOURCE/scripts/setup-dev.sh" ]] \
+      || fail "scripts/setup-dev.sh absent ; applique d'abord les outils de développement du worker"
+    "$WORKER_SOURCE/scripts/setup-dev.sh"
+    [[ -s "$WORKER_SOURCE/uv.lock" ]] || fail "scripts/setup-dev.sh n'a pas produit un uv.lock valide"
+  fi
+  WORKER_EXECUTABLE="$WORKER_SOURCE/.venv/bin/nemo-faster-whisper-worker"
+  [[ -f "$WORKER_EXECUTABLE" && -x "$WORKER_EXECUTABLE" && ! -L "$WORKER_EXECUTABLE" ]] \
+    || fail "worker de développement absent ou invalide : $WORKER_EXECUTABLE (utilise --setup-worker)"
+  "$WORKER_EXECUTABLE" --version >/dev/null \
+    || fail "le worker source ne répond pas à --version"
+  "$WORKER_EXECUTABLE" --capabilities --json >/dev/null \
+    || fail "le worker source ne répond pas à --capabilities --json"
+  "$WORKER_EXECUTABLE" --diagnostics --json >/dev/null \
+    || fail "les diagnostics du worker source signalent un runtime incomplet"
+  if [[ -e "$WORKER_LAUNCHER" || -L "$WORKER_LAUNCHER" ]]; then
+    [[ ! -L "$WORKER_LAUNCHER" && -f "$WORKER_LAUNCHER" ]] \
+      || fail "refus de remplacer le worker global non régulier ou symbolique : $WORKER_LAUNCHER"
+    grep -Fq '# Managed by Nemo source installer.' "$WORKER_LAUNCHER" \
+      || fail "un worker existe déjà à $WORKER_LAUNCHER ; refuse de l'écraser"
+  fi
+fi
 
 cd "$ROOT_DIR"
 [[ -f Cargo.lock ]] || fail "Cargo.lock absent ; exécute d'abord cargo generate-lockfile"
@@ -87,6 +135,25 @@ INSTALL_TMP="$(mktemp "$INSTALL_DIR/.nemo.XXXXXX")"
 TEMP_FILES+=("$INSTALL_TMP")
 install -m 0755 "$BUILT_BINARY" "$INSTALL_TMP"
 mv -f -- "$INSTALL_TMP" "$INSTALLED_BINARY"
+
+if [[ -n "$WORKER_EXECUTABLE" ]]; then
+  WORKER_TMP="$(mktemp "$INSTALL_DIR/.nemo-faster-whisper-worker.XXXXXX")"
+  TEMP_FILES+=("$WORKER_TMP")
+  printf '#!/usr/bin/env bash\n# Managed by Nemo source installer.\nset -Eeuo pipefail\n' > "$WORKER_TMP"
+  printf 'WORKER_BIN=%q\n' "$WORKER_EXECUTABLE" >> "$WORKER_TMP"
+  cat >> "$WORKER_TMP" <<'EOF'
+if [[ ! -x "$WORKER_BIN" ]]; then
+  printf 'ERREUR: worker de développement absent : %s\n' "$WORKER_BIN" >&2
+  printf 'Relance scripts/install-from-source.sh --worker-source <repo> --setup-worker.\n' >&2
+  exit 127
+fi
+exec "$WORKER_BIN" "$@"
+EOF
+  chmod 0755 "$WORKER_TMP"
+  mv -f -- "$WORKER_TMP" "$WORKER_LAUNCHER"
+  "$WORKER_LAUNCHER" --version >/dev/null
+  printf 'Worker source relié à Nemo : %s -> %s\n' "$WORKER_LAUNCHER" "$WORKER_EXECUTABLE"
+fi
 
 # The runtime reads this file once per process. Keep the installed copy aligned
 # with the binary; the embedded copy remains a safe fallback for portable use.
