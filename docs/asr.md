@@ -181,9 +181,37 @@ Le workflow applicatif :
 2. Charge et valide le Transcribe Set pour le moteur sélectionné.
 3. Prévalide le worker/exécutable, le modèle local et les options effectives.
 4. Crée la dérivation audio normalisée seulement après le succès du préflight.
-5. Exécute le moteur dans un job/run ASR distinct.
-6. Valide et persiste le résultat complet, en conservant le JSON brut.
-7. Autorise consultation, récupération et corrections humaines sous forme de révisions immuables.
+5. Exécute le moteur dans un job/run ASR distinct ; l'adaptateur écrit la sortie
+   brute à l'emplacement fourni et ne décide pas de sa récupération.
+6. `nemo-app` valide le résultat. Si l'exécution échoue mais qu'une sortie brute
+   régulière existe, il tente automatiquement une récupération sans relancer
+   l'inférence.
+7. Conserve le JSON brut et le job source, puis crée si possible un nouveau run
+   de récupération avec les segments exploitables et les diagnostics.
+8. Autorise consultation, récupération explicite et corrections humaines sous
+   forme de révisions immuables.
+
+La récupération est postérieure à l'exécution : Nemo ne demande pas aux moteurs de
+publier des checkpoints segmentaires et ne reprend pas une inférence au milieu.
+Il inspecte uniquement les artefacts que le moteur a effectivement écrits à
+l'emplacement convenu. Si aucun résultat exploitable n'a été écrit, une nouvelle
+transcription complète est nécessaire.
+
+Les événements JSONL de progression du worker faster-whisper sont des métadonnées
+de suivi, distinctes du JSON de transcription. Si une position de progression
+dépasse la durée audio annoncée, Nemo émet un avertissement, ignore cette mesure
+et son pourcentage associé, puis continue à superviser le worker. Cette anomalie
+ne suffit pas à interrompre l'inférence ni à rejeter le transcript. Les timestamps
+des segments du résultat final restent soumis aux validations applicatives de
+`nemo-app` et, lorsqu'ils sont invalides ou hors durée, suivent les règles de
+quarantaine et de réconciliation. Les erreurs de séquence, de corrélation, de
+structure JSONL ou les événements terminaux incohérents restent des erreurs de
+protocole bloquantes.
+
+Quand des segments sont isolés, `transcript-quarantine.json` est créé à côté de
+`transcript.json`. Il conserve les objets source encore lisibles, les diagnostics
+structurés et l'état de chaque bloc. Le transcript principal reste utilisable sans
+obliger l'utilisateur à corriger la quarantaine.
 
 Chaque run conserve un snapshot des préférences résolues, du moteur, de la
 version détectée, du modèle, du Transcribe Set, des paramètres et des empreintes.

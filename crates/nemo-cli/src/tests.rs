@@ -3038,6 +3038,23 @@ fn jobs_subcommands_parse_contract_options() -> Result<(), Box<dyn std::error::E
     assert_eq!(args.reference, "01a1b163fd385b85");
     assert_eq!(args.legacy_run_reference.as_deref(), Some("01a1b163fd385b86"));
     assert_eq!(args.editor, Some(std::path::PathBuf::from("/usr/bin/nano")));
+    assert!(args.editor_args.is_empty());
+    assert!(!args.quarantine);
+    let with_editor_args = Cli::try_parse_from([
+        "nemo", "transcript", "edit", "01a1b163fd385b85", "--editor", "code",
+        "--editor-arg=--wait", "--quarantine",
+    ])?;
+    let super::Command::Transcript { command: super::TranscriptCommand::Edit(args) } = with_editor_args.command else {
+        return Err("commande transcript edit avec options d'éditeur attendue".into());
+    };
+    assert_eq!(args.editor_args, vec!["--wait".to_owned()]);
+    assert!(args.quarantine);
+    let path = Cli::try_parse_from(["nemo", "transcript", "path", "01a1b163fd385b85", "--quarantine"])?;
+    assert!(matches!(path.command, super::Command::Transcript { command: super::TranscriptCommand::Path(_) }));
+    let validate = Cli::try_parse_from(["nemo", "transcript", "validate", "01a1b163fd385b85", "--document", "draft.json"])?;
+    assert!(matches!(validate.command, super::Command::Transcript { command: super::TranscriptCommand::Validate(_) }));
+    let reconcile = Cli::try_parse_from(["nemo", "transcript", "reconcile", "01a1b163fd385b85"])?;
+    assert!(matches!(reconcile.command, super::Command::Transcript { command: super::TranscriptCommand::Reconcile(_) }));
     let by_material = Cli::try_parse_from([
         "nemo",
         "transcript",

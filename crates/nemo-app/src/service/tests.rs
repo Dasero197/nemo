@@ -1461,7 +1461,7 @@ fn audio_normalization_is_traced_and_keeps_the_original_immutable()
 }
 
 #[test]
-fn failed_whisper_json_is_recovered_without_running_the_engine_again()
+fn failed_whisper_json_is_automatically_recovered_without_running_the_engine_again()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
@@ -1478,15 +1478,13 @@ fn failed_whisper_json_is_recovered_without_running_the_engine_again()
     let model = dir.path().join("ggml-test.bin");
     std::fs::write(&model, b"test model bytes")?;
 
-    assert!(
-        app.transcribe_audio(
-            &imported.material.id.short_ref(),
-            &model,
-            TranscriptionOptions::default(),
-        )
-        .is_err()
-    );
+    let recovered = app.transcribe_audio(
+        &imported.material.id.short_ref(),
+        &model,
+        TranscriptionOptions::default(),
+    )?;
     assert_eq!(invocation_count.load(Ordering::SeqCst), 1);
+    assert_eq!(recovered.run.engine, "nemo-asr-recovery");
 
     let failed_job = app
         .list_processing_jobs(Some(nemo_domain::JobState::Failed), 20)?
@@ -1512,14 +1510,10 @@ fn failed_whisper_json_is_recovered_without_running_the_engine_again()
     let raw_absolute = app.vault().resolve_relative(&raw_relative)?;
     let raw_before = std::fs::read(&raw_absolute)?;
 
-    let recovered = {
-        let mut progress = |_event| {};
-        app.recover_transcription_from_failed_job(&failed_job.id.short_ref(), &mut progress)?
-    };
     assert_eq!(
         invocation_count.load(Ordering::SeqCst),
         1,
-        "la récupération ne doit pas rappeler Whisper"
+        "la récupération automatique ne doit pas rappeler Whisper"
     );
     assert_eq!(recovered.job.state, nemo_domain::JobState::Succeeded);
     assert_eq!(recovered.run.state, nemo_domain::ProcessingRunState::Succeeded);

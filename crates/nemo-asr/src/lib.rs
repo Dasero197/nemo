@@ -160,12 +160,9 @@ impl WhisperCliEngine {
         if let Some(callback) = progress.as_mut() {
             callback(ExecutionProgress::activity("Démarrage de Whisper et chargement du modèle"));
         }
-        if let Err(error) =
-            run_command_with_progress(command, self.timeout, "transcribe", progress.as_deref_mut())
-        {
-            let _remove_partial_result = fs::remove_file(output_json);
-            return Err(error);
-        }
+        // Le résultat peut être partiel mais récupérable par nemo-app.
+        // L'adaptateur ne décide jamais de sa suppression.
+        run_command_with_progress(command, self.timeout, "transcribe", progress.as_deref_mut())?;
         if let Some(callback) = progress.as_mut() {
             callback(ExecutionProgress::activity(
                 "Whisper a terminé ; lecture et validation du résultat JSON",
@@ -185,14 +182,12 @@ impl WhisperCliEngine {
             }
         };
         if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() == 0 {
-            let _remove_invalid_result = fs::remove_file(output_json);
             return Err(external_error(
                 "parse_output",
                 "la sortie JSON de whisper-cli n'est pas un fichier régulier non vide",
             ));
         }
         if metadata.len() > MAX_JSON_BYTES {
-            let _remove_oversized_result = fs::remove_file(output_json);
             return Err(external_error(
                 "parse_output",
                 format!("la sortie JSON dépasse la limite de {MAX_JSON_BYTES} octets"),
@@ -203,7 +198,6 @@ impl WhisperCliEngine {
         // Limiter aussi la lecture elle-même évite qu'une course ou un fichier local
         // inattendu fasse allouer plus que la borne annoncée.
         let file = fs::File::open(output_json).map_err(|error| {
-            let _remove_unreadable_result = fs::remove_file(output_json);
             external_error(
                 "read_output",
                 format!("ouverture de {} : {error}", output_json.display()),
@@ -211,14 +205,12 @@ impl WhisperCliEngine {
         })?;
         let mut bytes = Vec::with_capacity(metadata.len().min(MAX_JSON_BYTES) as usize);
         if let Err(error) = file.take(MAX_JSON_BYTES + 1).read_to_end(&mut bytes) {
-            let _remove_unreadable_result = fs::remove_file(output_json);
             return Err(external_error(
                 "read_output",
                 format!("lecture de {} : {error}", output_json.display()),
             ));
         }
         if bytes.len() as u64 > MAX_JSON_BYTES {
-            let _remove_oversized_result = fs::remove_file(output_json);
             return Err(external_error(
                 "parse_output",
                 format!("la sortie JSON dépasse la limite de {MAX_JSON_BYTES} octets"),
@@ -1279,6 +1271,48 @@ mod tests {
         assert!(releaser.join().is_ok(), "le thread de libération du fichier doit se terminer");
 
         assert_eq!(version?, "whisper-cli retry 1.0");
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_partial_json_when_whisper_process_fails()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("audio.wav");
+        let model = dir.path().join("model.bin");
+        let output_json = dir.path().join("transcript.json");
+        let executable = dir.path().join("fake-whisper-failure");
+        fs::write(&input, b"RIFF test WAV")?;
+        fs::write(&model, b"model fixture")?;
+        write_executable(
+            &executable,
+            r#"#!/bin/sh
+out=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output-file) out="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '%s' '{"transcription":[{"offsets":{"from":0,"to":1000},"text":"Bonjour"},{' > "${out}.json"
+exit 17
+"#,
+        )?;
+        let engine =
+            WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(3));
+
+        let result = engine.transcribe(
+            &input,
+            &model,
+            &output_json,
+            TranscriptionOptions::default(),
+        );
+
+        assert!(result.is_err());
+        assert!(output_json.is_file());
+        let preserved = fs::read_to_string(output_json)?;
+        assert!(preserved.contains("Bonjour"));
+        assert!(preserved.ends_with("{"));
         Ok(())
     }
 

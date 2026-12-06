@@ -964,6 +964,15 @@ pub struct SaveTranscriptionRevisionInput {
     pub edits: Vec<crate::TranscriptionSegmentEdit>,
 }
 
+/// Entrée de réconciliation d'un document de quarantaine de transcription édité.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReconcileTranscriptionQuarantineInput {
+    pub draft: crate::TranscriptionEditDraft,
+    pub main_segments: Vec<crate::TranscriptionSegmentEdit>,
+    pub quarantine: serde_json::Value,
+}
+
 /// Entrée de diagnostic de planification d'un export Digest PDF.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

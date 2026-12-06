@@ -2,6 +2,16 @@
 
 use super::*;
 
+struct TranscriptionProcessingArtifacts {
+    transcription: TranscriptionOutput,
+    transcript_sha256: String,
+    transcript_size_bytes: u64,
+    raw_output_sha256: String,
+    raw_output_size_bytes: u64,
+    quarantine_path: Option<String>,
+    automatic_repairs: Vec<TranscriptionAutomaticRepair>,
+}
+
 impl NemoApp {
     /// Inspecte les métadonnées techniques d'une ressource audio importée.
     pub fn inspect_audio(&self, reference: &str) -> Result<AudioInspectOutcome, AppError> {
@@ -769,17 +779,18 @@ impl NemoApp {
         // Conserver le nom historique garantit la récupération des runs déjà persistés.
         let raw_output_relative = run_directory.join("whisper-output.json");
         let transcript_relative = run_directory.join("transcript.json");
+        let quarantine_relative = run_directory.join("transcript-quarantine.json");
         let raw_output_path = raw_output_relative.to_string_lossy().replace('\\', "/");
         let transcript_path = transcript_relative.to_string_lossy().replace('\\', "/");
 
         let processing_result =
-            (|| -> Result<(TranscriptionOutput, String, u64, String, u64), AppError> {
+            (|| -> Result<TranscriptionProcessingArtifacts, AppError> {
                 self.vault.ensure_directory(&run_directory)?;
                 self.update_processing_progress(&job_reference, ProcessingStage::Transcribe, 0.10)?;
                 let raw_output_absolute = self.vault.resolve_relative(&raw_output_relative)?;
                 let mut progress_error = None;
                 let mut last_percent = 0_u8;
-                let transcription = {
+                let mut transcription = {
                     let mut report_asr_progress = |event: ExecutionProgress| {
                         if let Some(percent) = event.percent {
                             if percent > last_percent {
@@ -813,7 +824,6 @@ impl NemoApp {
                         truncate_failure_message(&error),
                     )));
                 }
-                transcription.validate()?;
                 let normalized_after = Vault::fingerprint_file(&normalized_audio_absolute)?;
                 if normalized_after.sha256 != normalized_fingerprint.sha256
                     || normalized_after.size_bytes != normalized_fingerprint.size_bytes
@@ -842,7 +852,35 @@ impl NemoApp {
                     )
                     .into());
                 }
+                let automatic_repairs = apply_transcription_audio_bounds(
+                    &mut transcription,
+                    &raw_output_bytes,
+                    normalized.audio.duration_ms,
+                );
+                transcription.validate()?;
                 let raw_output_sha256 = format!("{:x}", Sha256::digest(&raw_output_bytes));
+                let quarantine_path = if let Some(quarantine) =
+                    build_transcription_quarantine_artifact(
+                        &raw_output_bytes,
+                        &transcription,
+                        &raw_output_path,
+                        &raw_output_sha256,
+                        normalized.audio.duration_ms,
+                    )
+                {
+                    let quarantine_bytes = serde_json::to_vec_pretty(&quarantine).map_err(|error| {
+                        CoreError::Persistence(format!("sérialisation de la quarantaine : {error}"))
+                    })?;
+                    if quarantine_bytes.len() as u64 > MAX_TRANSCRIPTION_ARTIFACT_BYTES {
+                        return Err(CoreError::Conflict(
+                            "le document de quarantaine dépasse la limite de 64 Mio".to_owned(),
+                        ).into());
+                    }
+                    self.vault.write_atomic(&quarantine_relative, &quarantine_bytes)?;
+                    Some(quarantine_relative.to_string_lossy().replace('\\', "/"))
+                } else {
+                    None
+                };
                 let raw_output_size_bytes =
                     u64::try_from(raw_output_bytes.len()).map_err(|error| {
                         CoreError::Persistence(format!(
@@ -886,6 +924,8 @@ impl NemoApp {
                     "audio_duration_ms": normalized.audio.duration_ms,
                     "detected_language": transcription.detected_language,
                     "review_state": if transcription.diagnostics.is_empty() { "pending_approval" } else { "needs_review" },
+                    "quarantine_path": quarantine_path,
+                    "automatic_repairs": automatic_repairs,
                     "diagnostics": transcription.diagnostics,
                     "segments": transcription.segments,
                 });
@@ -938,36 +978,70 @@ impl NemoApp {
                     &search_content,
                 )?;
 
-                Ok((
+                Ok(TranscriptionProcessingArtifacts {
                     transcription,
                     transcript_sha256,
                     transcript_size_bytes,
                     raw_output_sha256,
                     raw_output_size_bytes,
-                ))
+                    quarantine_path,
+                    automatic_repairs,
+                })
             })();
 
-        let (
+        let TranscriptionProcessingArtifacts {
             transcription,
             transcript_sha256,
             transcript_size_bytes,
             raw_output_sha256,
             raw_output_size_bytes,
-        ) = match processing_result {
+            quarantine_path,
+            automatic_repairs,
+        } = match processing_result {
             Ok(result) => result,
             Err(error) => {
                 let _remove_transcript = self.vault.remove_file(&transcript_relative);
+                let _remove_quarantine = self.vault.remove_file(&quarantine_relative);
                 let mut failure_message = truncate_failure_message(&error.to_string());
                 let raw_output_exists = self
                     .vault
                     .resolve_relative(&raw_output_relative)
-                    .is_ok_and(|path| path.is_file());
+                    .is_ok_and(|path| safe_regular_file_exists(&path));
                 if raw_output_exists {
                     failure_message.push_str(&format!(
-                        " ; JSON ASR brut conservé pour diagnostic : {raw_output_path}"
+                        " ; JSON ASR brut conservé pour récupération : {raw_output_path}"
                     ));
                 }
                 self.fail_processing_job(&job_reference, "transcription_failed", &failure_message)?;
+                if raw_output_exists {
+                    progress(ExecutionProgress::activity(
+                        "Le moteur ASR a échoué ; inspection de sa sortie brute par Nemo",
+                    ));
+                    match self.recover_transcription_from_failed_job(&job_reference, progress) {
+                        Ok(recovered) => {
+                            let coverage = recovered
+                                .recovery_report
+                                .as_ref()
+                                .map(|report| format!("{:.1} % de couverture temporelle cumulée", report.covered_timeline_percent))
+                                .unwrap_or_else(|| "couverture temporelle indisponible".to_owned());
+                            progress(ExecutionProgress::warning(format!(
+                                "Une sortie exploitable a été récupérée sans relancer le moteur : {coverage}. Le job ASR d'origine reste marqué en échec et son JSON brut est conservé."
+                            )));
+                            return Ok(recovered);
+                        }
+                        Err(recovery_error) => {
+                            progress(ExecutionProgress::warning(format!(
+                                "La récupération automatique n'a pas abouti : {}. Le JSON brut reste conservé. Tu peux inspecter ce fichier et tenter `nemo transcript recover {}` ; si sa structure n'est pas récupérable, une nouvelle transcription complète sera nécessaire.",
+                                truncate_failure_message(&recovery_error.to_string()),
+                                job_reference,
+                            )));
+                        }
+                    }
+                } else {
+                    progress(ExecutionProgress::warning(
+                        "Aucun fichier JSON ASR exploitable n'a été écrit à l'emplacement attendu. Nemo ne peut pas reconstruire les segments absents ; une nouvelle transcription complète est nécessaire.",
+                    ));
+                }
                 return Err(error);
             }
         };
@@ -993,6 +1067,7 @@ impl NemoApp {
             normalized_audio_path: normalized.output_path,
             raw_output_path,
             transcript_path,
+            quarantine_path,
             transcript_sha256,
             transcript_size_bytes,
             raw_output_sha256,
@@ -1001,6 +1076,8 @@ impl NemoApp {
             model_size_bytes: model_fingerprint.size_bytes,
             audio_duration_ms: normalized.audio.duration_ms,
             transcription,
+            automatic_repairs,
+            recovery_report: None,
         })
     }
 
@@ -1097,7 +1174,8 @@ impl NemoApp {
         progress(ExecutionProgress::activity(
             "Récupération des segments exploitables depuis le JSON brut",
         ));
-        let transcription = nemo_asr::parse_whisper_json_for_recovery(&raw_bytes)?;
+        let (mut transcription, source_json_truncated, discarded_terminal_segment_index) =
+            parse_asr_output_for_recovery(&raw_bytes)?;
 
         let normalization_run_reference = source_run
             .options
@@ -1121,6 +1199,18 @@ impl NemoApp {
             )
             .into());
         }
+        let automatic_repairs = apply_transcription_audio_bounds(
+            &mut transcription,
+            &raw_bytes,
+            normalized.audio.duration_ms,
+        );
+        transcription.validate()?;
+        let recovery_report = build_transcription_recovery_report(
+            &transcription,
+            source_json_truncated,
+            discarded_terminal_segment_index,
+            normalized.audio.duration_ms,
+        );
         let model_sha256 = source_run
             .options
             .get("model_sha256")
@@ -1153,7 +1243,9 @@ impl NemoApp {
             "raw_output_sha256": parsed_sha256,
             "normalization_run_id": normalized.run.id.to_string(),
             "normalized_audio_sha256": normalized.output_sha256,
-            "recovery_policy": "quarantine-invalid-segments-preserve-diagnostics-v1",
+            "recovery_policy": "app-layer-safe-prefix-recovery-v2",
+            "recovery_report": recovery_report.clone(),
+            "automatic_repairs": automatic_repairs,
         });
         let metadata = RunMetadata::new(
             "nemo-asr-recovery",
@@ -1176,15 +1268,41 @@ impl NemoApp {
             .join("transcripts")
             .join(format!("run-{}", recovery_run.id.short_ref()));
         let transcript_relative = recovery_run_directory.join("transcript.json");
+        let quarantine_relative = recovery_run_directory.join("transcript-quarantine.json");
         let transcript_path = transcript_relative.to_string_lossy().replace('\\', "/");
 
-        let processing_result = (|| -> Result<(String, u64), AppError> {
+        let processing_result = (|| -> Result<(
+            String,
+            u64,
+            Option<String>,
+            Vec<TranscriptionAutomaticRepair>,
+        ), AppError> {
             self.vault.ensure_directory(&recovery_run_directory)?;
             self.update_processing_progress(
                 &recovery_job_reference,
                 ProcessingStage::Validate,
                 0.25,
             )?;
+            let quarantine_path = if let Some(quarantine) = build_transcription_quarantine_artifact(
+                &raw_bytes,
+                &transcription,
+                &raw_output_path,
+                &parsed_sha256,
+                normalized.audio.duration_ms,
+            ) {
+                let quarantine_bytes = serde_json::to_vec_pretty(&quarantine).map_err(|error| {
+                    CoreError::Persistence(format!("sérialisation de la quarantaine : {error}"))
+                })?;
+                if quarantine_bytes.len() as u64 > MAX_TRANSCRIPTION_ARTIFACT_BYTES {
+                    return Err(CoreError::Conflict(
+                        "le document de quarantaine dépasse la limite de 64 Mio".to_owned(),
+                    ).into());
+                }
+                self.vault.write_atomic(&quarantine_relative, &quarantine_bytes)?;
+                Some(quarantine_relative.to_string_lossy().replace('\\', "/"))
+            } else {
+                None
+            };
             let artifact = serde_json::json!({
                 "schema_version": 1,
                 "artifact_kind": "transcription",
@@ -1216,6 +1334,9 @@ impl NemoApp {
                 "raw_output_sha256": parsed_sha256,
                 "raw_output_size_bytes": raw_output_size_bytes,
                 "audio_duration_ms": normalized.audio.duration_ms,
+                "recovery_report": recovery_report.clone(),
+                "quarantine_path": quarantine_path,
+                "automatic_repairs": automatic_repairs,
                 "detected_language": transcription.detected_language,
                 "review_state": "needs_review",
                 "diagnostics": transcription.diagnostics,
@@ -1260,13 +1381,15 @@ impl NemoApp {
                 &transcript_title,
                 &search_content,
             )?;
-            Ok((transcript_sha256, transcript_size_bytes))
+            Ok((transcript_sha256, transcript_size_bytes, quarantine_path, automatic_repairs))
         })();
 
-        let (transcript_sha256, transcript_size_bytes) = match processing_result {
+        let (transcript_sha256, transcript_size_bytes, quarantine_path, automatic_repairs) =
+            match processing_result {
             Ok(result) => result,
             Err(error) => {
                 let _remove_transcript = self.vault.remove_file(&transcript_relative);
+                let _remove_quarantine = self.vault.remove_file(&quarantine_relative);
                 self.fail_processing_job(
                     &recovery_job_reference,
                     "transcription_recovery_failed",
@@ -1298,12 +1421,15 @@ impl NemoApp {
             raw_output_sha256: parsed_sha256,
             raw_output_size_bytes,
             transcript_path,
+            quarantine_path,
             transcript_sha256,
             transcript_size_bytes,
             model_sha256,
             model_size_bytes,
             audio_duration_ms: normalized.audio.duration_ms,
             transcription,
+            automatic_repairs,
+            recovery_report: Some(recovery_report),
         })
     }
 
@@ -1706,6 +1832,217 @@ impl NemoApp {
     ) -> Result<ApplicationResult<TranscriptionEditDraft>, AppError> {
         self.load_transcription_edit_draft(&input.job_reference, &input.run_reference)
             .map(ApplicationResult::ok)
+    }
+
+    /// Réévalue une quarantaine éditée et intègre uniquement les corrections valides.
+    /// Cette opération ne crée aucune révision approuvée : l'appelant doit ensuite
+    /// demander explicitement `save_transcription_revision_use_case`.
+    pub fn reconcile_transcription_quarantine(
+        &self,
+        draft: &crate::TranscriptionEditDraft,
+        main_segments: Vec<crate::TranscriptionSegmentEdit>,
+        mut quarantine: serde_json::Value,
+    ) -> Result<crate::TranscriptionQuarantineReconciliationOutcome, AppError> {
+        let current = self.load_transcription_edit_draft(
+            &draft.job_reference,
+            &draft.run_reference,
+        )?;
+        ensure_transcription_edit_draft_is_current(draft, &current)?;
+
+        if quarantine.get("schema_version").and_then(serde_json::Value::as_u64) != Some(1)
+            || quarantine.get("artifact_kind").and_then(serde_json::Value::as_str)
+                != Some("transcription_quarantine")
+        {
+            return Err(CoreError::Conflict(
+                "document de quarantaine absent, invalide ou de version non prise en charge".to_owned(),
+            )
+            .into());
+        }
+        if !quarantine.is_object() {
+            return Err(CoreError::Conflict("la racine du document de quarantaine doit être un objet".to_owned()).into());
+        }
+        let mut resolved = quarantine
+            .get("resolved_entries")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let entries = quarantine
+            .get_mut("entries")
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or_else(|| CoreError::Conflict("le document de quarantaine doit contenir un tableau `entries`".to_owned()))?;
+        if entries.len() > 250_000 {
+            return Err(CoreError::Conflict(
+                "le document de quarantaine contient trop d'entrées".to_owned(),
+            )
+            .into());
+        }
+        let source_entries = std::mem::take(entries);
+
+        let mut accepted = main_segments;
+        let mut remaining = Vec::with_capacity(source_entries.len());
+        let mut imported_count = 0_usize;
+        let mut discarded_count = 0_usize;
+        let mut automatic_repairs = Vec::new();
+
+        for mut entry in source_entries {
+            if entry.get("decision").and_then(serde_json::Value::as_str) == Some("discard") {
+                discarded_count = discarded_count.saturating_add(1);
+                let mut record = entry;
+                if let Some(object) = record.as_object_mut() {
+                    object.insert("status".to_owned(), serde_json::Value::String("discarded".to_owned()));
+                }
+                resolved.push(record);
+                continue;
+            }
+
+            let candidate = entry
+                .get("correction")
+                .cloned()
+                .ok_or_else(|| CoreError::Conflict("correction absente".to_owned()))
+                .and_then(|value| {
+                    serde_json::from_value::<crate::TranscriptionSegmentEdit>(value).map_err(
+                        |error| CoreError::Conflict(format!("correction invalide : {error}")),
+                    )
+                });
+            let validation_error = match candidate {
+                Err(error) => Some(error.to_string()),
+                Ok(mut candidate) => {
+                    let source_segment_index = entry
+                        .get("source_segment_index")
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|value| usize::try_from(value).ok())
+                        .unwrap_or(0);
+                    let mut candidate_repairs = Vec::new();
+                    let duration_error = if let Some(duration) = draft.audio_duration_ms {
+                        if candidate.start_ms >= duration {
+                            Some(format!("le début corrigé est hors de l'audio ({duration} ms)"))
+                        } else if candidate.end_ms > duration {
+                            let overshoot = candidate.end_ms.saturating_sub(duration);
+                            if overshoot <= 1 {
+                                let original_end = candidate.end_ms;
+                                candidate.end_ms = duration;
+                                candidate_repairs.push(TranscriptionAutomaticRepair {
+                                    source_segment_index,
+                                    field: "end_ms".to_owned(),
+                                    original_value_ms: original_end,
+                                    repaired_value_ms: duration,
+                                    reason: "dépassement d'au plus 1 ms, compatible avec un arrondi de conversion ; borne ajustée à la durée audio exacte".to_owned(),
+                                });
+                                None
+                            } else {
+                                Some(format!("le segment corrigé dépasse la durée audio ({duration} ms) de {overshoot} ms"))
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let canonical = TranscriptionSegment {
+                        start_ms: candidate.start_ms,
+                        end_ms: candidate.end_ms,
+                        text: candidate.text.clone(),
+                        speaker_label: candidate.speaker_label.clone(),
+                        confidence: candidate.confidence,
+                    };
+                    let single = TranscriptionOutput {
+                        detected_language: None,
+                        diagnostics: Vec::new(),
+                        segments: vec![canonical],
+                    };
+                    let single_error = single.validate().err().map(|error| error.to_string());
+                    if let Some(error) = single_error.or(duration_error) {
+                        Some(error)
+                    } else {
+                        let mut proposed = accepted.clone();
+                        proposed.push(candidate.clone());
+                        // L'ordre est recalculé par timestamp avant la validation globale.
+                        proposed.sort_by_key(|segment| segment.start_ms);
+                        let canonical_segments = proposed
+                            .iter()
+                            .map(|segment| TranscriptionSegment {
+                                start_ms: segment.start_ms,
+                                end_ms: segment.end_ms,
+                                text: segment.text.clone(),
+                                speaker_label: segment.speaker_label.clone(),
+                                confidence: segment.confidence,
+                            })
+                            .collect();
+                        let whole = TranscriptionOutput {
+                            detected_language: draft.detected_language.clone(),
+                            diagnostics: Vec::new(),
+                            segments: canonical_segments,
+                        };
+                        match whole.validate() {
+                            Ok(()) => {
+                                accepted = proposed;
+                                imported_count = imported_count.saturating_add(1);
+                                automatic_repairs.extend(candidate_repairs.iter().cloned());
+                                if let Some(object) = entry.as_object_mut() {
+                                    object.insert("status".to_owned(), serde_json::Value::String("reintegrated".to_owned()));
+                                    object.insert("correction".to_owned(), serde_json::to_value(&candidate).unwrap_or(serde_json::Value::Null));
+                                    if !candidate_repairs.is_empty() {
+                                        object.insert("automatic_repairs".to_owned(), serde_json::to_value(&candidate_repairs).unwrap_or(serde_json::Value::Array(Vec::new())));
+                                    }
+                                }
+                                resolved.push(entry.clone());
+                                None
+                            }
+                            Err(error) => Some(error.to_string()),
+                        }
+                    }
+                }
+            };
+
+            if let Some(message) = validation_error {
+                if let Some(object) = entry.as_object_mut() {
+                    object.insert("status".to_owned(), serde_json::Value::String("needs_correction".to_owned()));
+                    object.insert(
+                        "validation_issues".to_owned(),
+                        serde_json::Value::Array(vec![serde_json::Value::String(message)]),
+                    );
+                }
+                remaining.push(entry);
+            }
+        }
+
+        accepted.sort_by_key(|segment| segment.start_ms);
+        let remaining_count = remaining.len();
+        if let Some(object) = quarantine.as_object_mut() {
+            object.insert("entries".to_owned(), serde_json::Value::Array(remaining));
+            object.insert("resolved_entries".to_owned(), serde_json::Value::Array(resolved));
+            object.insert(
+                "status".to_owned(),
+                serde_json::Value::String(if remaining_count == 0 {
+                    "reconciled".to_owned()
+                } else {
+                    "pending_review".to_owned()
+                }),
+            );
+        }
+
+        Ok(crate::TranscriptionQuarantineReconciliationOutcome {
+            segments: accepted,
+            quarantine,
+            imported_count,
+            discarded_count,
+            remaining_count,
+            automatic_repairs,
+        })
+    }
+
+    /// Cas d'usage typé de réconciliation d'une quarantaine éditée.
+    #[tracing::instrument(skip_all, fields(operation = "audio.reconcile_transcription_quarantine"))]
+    pub fn reconcile_transcription_quarantine_use_case(
+        &self,
+        input: &crate::ReconcileTranscriptionQuarantineInput,
+    ) -> Result<ApplicationResult<crate::TranscriptionQuarantineReconciliationOutcome>, AppError> {
+        self.reconcile_transcription_quarantine(
+            &input.draft,
+            input.main_segments.clone(),
+            input.quarantine.clone(),
+        )
+        .map(ApplicationResult::ok)
     }
 
     /// Cas d'usage typé de persistance d'une révision de transcription.

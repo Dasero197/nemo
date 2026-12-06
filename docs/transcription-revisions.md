@@ -1,11 +1,125 @@
 # Révisions de transcription
 
-Ce guide décrit le contrat de `nemo transcript edit`, les règles appliquées par
-l'application et la manière de récupérer un passage mis en quarantaine. Le
-transcript brut Whisper reste une preuve immuable ; une correction humaine
-produit une nouvelle révision approuvée.
+Ce guide décrit le cycle de travail des transcriptions, les documents modifiables,
+la validation explicite et la réconciliation de la quarantaine. Le principe est
+commun à tous les moteurs ASR : **enregistrer ou fermer un éditeur ne valide
+jamais un transcript**. Seule la commande `nemo transcript validate` crée une
+nouvelle révision approuvée. Le transcript brut du moteur et les révisions
+précédentes restent immuables.
 
-## Ouvrir un brouillon
+## Cycle édition / validation
+
+Nemo conserve un document de travail JSON sous `.nemo/transcript-workspaces/`
+dans le vault. Ce fichier persiste entre les commandes ; il n'est plus un
+temporaire supprimé à la fermeture de l'éditeur. La fermeture de Nano, VS Code,
+Zed ou de tout autre éditeur ne déclenche aucune validation.
+
+```bash
+# Préparer et ouvrir le document principal
+nemo transcript edit <RESOURCE>
+
+# Obtenir son chemin absolu sans lancer d'éditeur
+nemo transcript path <RESOURCE>
+
+# Valider explicitement le document après édition
+nemo transcript validate <RESOURCE>
+```
+
+`edit` ouvre l'éditeur configuré lorsqu'il en existe un. Sinon, dans un terminal
+interactif, Nemo demande au système d'ouvrir le fichier avec l'application
+associée ; en mode non interactif, il affiche simplement le chemin. `path`
+prépare le document s'il n'existe pas, puis affiche son chemin absolu.
+
+La validation relit le fichier sur disque, vérifie son format, ses métadonnées
+de provenance, le job/run, l'empreinte du transcript source et la révision
+parente. Elle applique ensuite les invariants métier de la transcription. Un
+document obsolète, déplacé vers un autre run ou mal formé est refusé. Une
+validation réussie crée une nouvelle révision immuable. Elle ne réécrit ni le
+JSON brut ASR ni les révisions précédentes.
+
+## Choix de l'éditeur et compatibilité multiplateforme
+
+Nemo n'impose pas Nano et n'exige pas une interface terminal. L'éditeur peut
+être choisi avec cette priorité : option `--editor`, variable `NEMO_EDITOR`,
+variable `VISUAL`, variable `EDITOR`, puis application système associée.
+
+```bash
+# Linux / macOS : éditeurs qui attendent la fermeture du document
+export NEMO_EDITOR='code --wait'
+export NEMO_EDITOR='zed --wait'
+export NEMO_EDITOR='nano'
+
+nemo transcript edit <RESOURCE>
+
+# Éditeur et arguments explicites
+nemo transcript edit <RESOURCE> --editor code --editor-arg=--wait
+
+# Ouvrir la quarantaine dans le même éditeur
+nemo transcript edit <RESOURCE> --quarantine
+```
+
+Exemples Windows PowerShell :
+
+```powershell
+$env:NEMO_EDITOR = '"C:\Users\Public\Programs\Microsoft VS Code\Code.exe" --wait'
+nemo transcript edit <RESOURCE>
+
+# Avec le Bloc-notes Windows
+nemo transcript edit <RESOURCE> --editor notepad.exe
+```
+
+Exemples macOS :
+
+```bash
+export NEMO_EDITOR='code --wait'
+# L'application TextEdit peut également être lancée via l'association système
+nemo transcript edit <RESOURCE>
+```
+
+Exemples d'éditeurs utilisables lorsqu'ils sont installés :
+
+- **Linux** : Nano, Vim, Neovim, Emacs, VS Code (`code --wait`), VSCodium,
+  Zed (`zed --wait`), Sublime Text (`subl --wait`), Kate, Gedit et tout éditeur
+  exécutable disponible dans le `PATH`.
+- **Windows** : Bloc-notes (`notepad.exe`), Notepad++ (`notepad++.exe`),
+  VS Code, VSCodium, Zed, Sublime Text, Vim/Neovim et les exécutables accessibles
+  dans le `PATH` ou via un chemin complet.
+- **macOS** : TextEdit via l'application système, VS Code, VSCodium, Zed,
+  Sublime Text, Vim/Neovim, Emacs et les exécutables accessibles dans le `PATH`.
+
+Sans éditeur explicite, Nemo peut ouvrir le document avec l'application associée
+au type JSON : `xdg-open` sous Linux, `open` / Launch Services sous macOS et
+l'association Windows via l'Explorateur. Cette ouverture par association est un
+confort ; elle ne signifie pas que le processus éditeur reste attaché au terminal.
+Pour les éditeurs graphiques qui rendent immédiatement la main, configure leur
+option d'attente lorsqu'elle existe (`--wait` pour VS Code, Zed ou Sublime Text).
+La validation demeure toujours séparée, même si l'éditeur ferme ou détache son
+processus.
+
+`NEMO_EDITOR`, `VISUAL` et `EDITOR` sont analysées en arguments, sans exécuter
+une commande via un shell. Les chemins contenant des espaces doivent être
+protégés par des guillemets. Pour les éditeurs graphiques qui rendent la main
+avant la fin de l'édition, configure leur option d'attente (`--wait` lorsqu'elle
+est disponible) ; dans tous les cas la validation reste une commande séparée.
+
+`--editor` accepte le chemin de l'exécutable, tandis que chaque
+`--editor-arg` ajoute un argument. L'option peut être répétée. Exemple Windows
+avec un chemin contenant des espaces :
+
+```powershell
+nemo transcript edit <RESOURCE> `
+  --editor 'C:\Program Files\Microsoft VS Code\Code.exe' `
+  --editor-arg=--wait
+```
+
+Les commandes d'éditeur ne sont jamais exécutées par un shell. Les variables
+`NEMO_EDITOR`, `VISUAL` et `EDITOR` sont découpées en exécutable et arguments ;
+protège les chemins contenant des espaces avec des guillemets. Les éditeurs
+qui n'offrent pas de mode d'attente peuvent être ouverts par association système
+ou lancés directement ; dans ces cas, Nemo ne déduit jamais que l'édition est
+terminée et la commande de validation reste une action distincte.
+
+## Document principal de travail
 
 ```bash
 # Éditer la transcription la plus récente de la ressource
@@ -18,11 +132,8 @@ nemo transcript edit <JOB_REF> <RUN_REF>
 nemo transcript edit <RESOURCE> --editor /usr/bin/nano
 ```
 
-Nemo utilise `VISUAL`, puis `EDITOR`, si `--editor` n'est pas fourni. La
-commande requiert un terminal interactif. Le document temporaire est créé avec
-des permissions privées sous Unix, puis supprimé après l'édition. Le chemin de
-l'éditeur est exécuté sans shell ; `VISUAL` et `EDITOR` sont découpés en
-exécutable et arguments séparés par des espaces.
+Le document de travail est persistant dans le vault. L'éditeur est lancé sans
+shell ; aucun enregistrement ni aucune fermeture ne déclenche la validation.
 
 Le document transmis à l'éditeur est un objet JSON contenant :
 
@@ -132,7 +243,7 @@ d'un segment sont limités à 2 000 caractères.
 
 ## Persistance, historique et recherche
 
-À l'enregistrement, Nemo :
+Lors de la validation explicite, Nemo :
 
 1. Recharge le run, le transcript source et la dernière révision.
 2. Vérifie l'identité du run, l'empreinte SHA-256 du transcript, le matériel, la
@@ -159,6 +270,45 @@ transcriptions approuvées. La suppression de segments dans une révision ne
 supprime pas leur texte du JSON brut ; elle signifie uniquement que l'utilisateur
 ne souhaite pas les conserver dans la version approuvée.
 
+## Éditer et réconcilier la quarantaine
+
+Lorsqu'un fichier `transcript-quarantine.json` existe, il peut être ouvert comme
+un document de travail indépendant :
+
+```bash
+nemo transcript path <RESOURCE> --quarantine
+nemo transcript edit <RESOURCE> --quarantine
+```
+
+Chaque entrée contient le bloc source, ses diagnostics et un objet `correction`
+modifiable (`start_ms`, `end_ms`, `text`, `speaker_label`, `confidence`). Les
+champs d'identité, l'objet `original` et les motifs `issues` restent en lecture
+seule : Nemo les compare au sidecar canonique. Seules les valeurs de `correction`,
+la décision `discard` ou la suppression d'une entrée peuvent être modifiées.
+L'utilisateur peut corriger ces valeurs, indiquer `"decision": "discard"`, ou
+supprimer une entrée du tableau `entries` pour ne pas la proposer à la
+réintégration. Les suppressions sont transformées en décisions `discard` et
+conservées dans l'historique `resolved_entries`. Nemo ne considère pas la
+sauvegarde de ce JSON comme une réconciliation.
+
+Après l'édition, demander explicitement :
+
+```bash
+nemo transcript reconcile <RESOURCE>
+```
+
+Nemo revalide chaque correction indépendamment. Les entrées valides sont
+réintégrées au document principal dans l'ordre temporel ; les entrées encore
+invalides restent dans la quarantaine avec `validation_issues`. Les décisions
+de réintégration et de suppression sont conservées dans `resolved_entries`.
+Cette commande ne crée pas de révision approuvée. Il faut ensuite examiner le
+document principal et lancer `nemo transcript validate <RESOURCE>`. La
+réconciliation peut être répétée tant qu'il reste des entrées à corriger.
+
+L'utilisateur peut aussi valider le transcript principal sans traiter la
+quarantaine : les segments exclus restent exclus de la révision approuvée, et
+les artefacts source restent disponibles.
+
 ## Récupérer une sortie Whisper échouée
 
 Quand Whisper a écrit `whisper-output.json` mais qu'un segment localement invalide
@@ -178,10 +328,27 @@ Les segments ayant des offsets absents, une durée nulle ou négative, un ordre
 invalide, un texte absent/non textuel ou un caractère de contrôle interdit sont
 isolés dans les diagnostics lorsque les voisins restent exploitables. Leur texte
 est préservé lorsqu'il était une chaîne. Les segments répétés sont signalés,
-mais jamais supprimés automatiquement. Une sortie JSON globale illisible ou
-tronquée ne peut pas être reconstruite automatiquement : le JSON brut reste
-disponible pour inspection.
+mais jamais supprimés automatiquement. Si le JSON est tronqué dans le tableau
+`transcription`, Nemo peut récupérer les objets de segments complets situés avant
+la coupure. Le dernier objet incomplet est entièrement abandonné ; Nemo n'invente
+ni champ ni texte pour le fermer. Il ajoute seulement les fermetures `]}` requises
+par le schéma, ou `}` si le tableau était déjà complet. Aucun préfixe n'est adopté
+si aucun objet complet n'a été trouvé ou si la structure est ambiguë.
 
-Après récupération, écoute le passage et ajoute manuellement les blocs dont le
-texte et les positions temporelles peuvent être confirmés. N'invente pas un
-horodatage pour un segment dont la position n'est pas connue.
+La récupération automatique après échec suit les mêmes règles et peut être
+retentée explicitement avec `nemo transcript recover <JOB_REF>`. Son rapport
+indique la dernière position audio représentée et la couverture temporelle
+cumulée des intervalles conservés. Cette couverture n'est pas une mesure du taux
+de parole reconnue. Après récupération, écoute le passage et ajoute manuellement
+les blocs dont le texte et les positions temporelles peuvent être confirmés.
+N'invente pas un horodatage pour un segment dont la position n'est pas connue.
+
+
+## Reprise d'une réconciliation interrompue
+
+La réconciliation prépare d'abord un journal versionné dans l'espace de travail,
+puis remplace atomiquement le brouillon principal et les documents de quarantaine.
+Si Nemo s'interrompt entre ces remplacements, la prochaine commande qui ouvre ou
+expose les documents de ce run rejoue le journal et termine la mise à jour. Le
+journal n'approuve jamais la transcription et ne remplace pas `nemo transcript
+validate`.

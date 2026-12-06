@@ -335,10 +335,44 @@ fn transcription_summary_presentation_model(
         .add("Anomalies ASR", outcome.transcription.diagnostics.len().to_string())
         .add("Intervenants", transcription_speaker_count(&outcome.transcription).to_string())
         .add("Durée audio", format_duration_ms(outcome.audio_duration_ms))
+        .add("Corrections automatiques", outcome.automatic_repairs.len().to_string())
         .add("Transcript", outcome.transcript_path.clone())
         .add("JSON Whisper brut", outcome.raw_output_path.clone());
+    if let Some(path) = &outcome.quarantine_path {
+        details.add("Quarantaine", path.clone());
+    }
     if let Some(confidence) = transcription_confidence_summary(&outcome.transcription) {
         details.add("Confiance ASR", confidence);
+    }
+    if !outcome.automatic_repairs.is_empty() {
+        model.add_heading("Corrections automatiques déterministes");
+        model.add_list(PresentationList::bullet(outcome.automatic_repairs.iter().map(|repair| {
+            format!(
+                "segment {} · {} : {} ms → {} ms · {}",
+                repair.source_segment_index,
+                repair.field,
+                repair.original_value_ms,
+                repair.repaired_value_ms,
+                repair.reason,
+            )
+        })));
+    }
+    if let Some(report) = &outcome.recovery_report {
+        details
+            .add("JSON tronqué", if report.source_json_truncated { "oui" } else { "non" })
+            .add("Segments conservés", report.retained_segment_count.to_string())
+            .add("Dernière position", report.latest_segment_end_ms.map_or_else(|| "inconnue".to_owned(), format_duration_ms))
+            .add("Couverture temporelle", format!("{:.1} %", report.covered_timeline_percent));
+        if let Some(index) = report.discarded_terminal_segment_index {
+            details.add("Bloc terminal écarté", format!("segment {index}"));
+        }
+        model.add_heading("Étendue de la récupération");
+        model.add_paragraph(format!(
+            "Les intervalles des segments récupérés couvrent {} sur {} d'audio ({:.1} %). Cette mesure décrit la couverture temporelle des segments, pas la proportion de paroles reconnues correctement.",
+            format_duration_ms(report.covered_timeline_ms),
+            format_duration_ms(report.audio_duration_ms),
+            report.covered_timeline_percent,
+        ));
     }
     model.add_key_values(details);
     if !outcome.transcription.diagnostics.is_empty() {
@@ -610,12 +644,15 @@ mod presentation_tests {
             raw_output_sha256: "raw-sha256".to_owned(),
             raw_output_size_bytes: 128,
             transcript_path: "transcripts/current.json".to_owned(),
+            quarantine_path: None,
             transcript_sha256: "transcript-sha256".to_owned(),
             transcript_size_bytes: 256,
             model_sha256: "model-sha256".to_owned(),
             model_size_bytes: 512,
             audio_duration_ms: 6_000,
             transcription: sample_transcription(),
+            automatic_repairs: Vec::new(),
+            recovery_report: None,
         };
         let model = super::transcription_summary_presentation_model(&outcome)?;
 

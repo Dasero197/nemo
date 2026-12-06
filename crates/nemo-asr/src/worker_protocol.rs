@@ -69,6 +69,8 @@ pub struct WorkerProtocolEvent {
     pub name: String,
     pub payload: Value,
     pub percent: Option<u8>,
+    /// Avertissement non bloquant lié à une métadonnée de progression incohérente.
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +81,7 @@ pub struct WorkerEventValidator {
     last_segment_count: u64,
     last_audio_position: f64,
     last_percent: u8,
+    audio_position_warning_emitted: bool,
     terminal: bool,
     successful: bool,
 }
@@ -93,6 +96,7 @@ impl WorkerEventValidator {
             last_segment_count: 0,
             last_audio_position: 0.0,
             last_percent: 0,
+            audio_position_warning_emitted: false,
             terminal: false,
             successful: false,
         }
@@ -161,6 +165,7 @@ impl WorkerEventValidator {
         }
 
         let mut percent = None;
+        let mut warning = None;
         match event {
             "started" | "model_loading" | "result_writing" => {
                 if !payload.as_object().is_some_and(|object| object.is_empty()) {
@@ -180,15 +185,25 @@ impl WorkerEventValidator {
                 let duration = payload
                     .get("audio_duration_seconds")
                     .ok_or_else(|| protocol_error("audio_duration_seconds absent"))?;
-                if !duration.is_null() {
+                let position_is_usable = if duration.is_null() {
+                    true
+                } else {
                     let duration = duration
                         .as_f64()
                         .filter(|value| value.is_finite() && *value > 0.0)
                         .ok_or_else(|| protocol_error("audio_duration_seconds invalide"))?;
                     if position > duration + 0.001 {
-                        return Err(protocol_error("position audio supérieure à la durée"));
+                        if !self.audio_position_warning_emitted {
+                            warning = Some(format!(
+                                "La position audio de progression ({position:.3} s) dépasse la durée annoncée ({duration:.3} s) ; cette mesure est ignorée et la transcription continue."
+                            ));
+                            self.audio_position_warning_emitted = true;
+                        }
+                        false
+                    } else {
+                        true
                     }
-                }
+                };
                 if let Some(raw_percent) = payload.get("percent") {
                     if !raw_percent.is_null() {
                         let value = raw_percent
@@ -199,12 +214,19 @@ impl WorkerEventValidator {
                         if value < self.last_percent {
                             return Err(protocol_error("pourcentage worker revenu en arrière"));
                         }
-                        self.last_percent = value;
-                        percent = Some(value);
+                        if position_is_usable {
+                            self.last_percent = value;
+                            percent = Some(value);
+                        }
                     }
                 }
                 self.last_segment_count = count;
-                self.last_audio_position = position;
+                // Une position hors plage est une métadonnée de progression invalide,
+                // pas une preuve que le résultat ASR est inutilisable. Ne pas la
+                // mémoriser comme borne monotone ni l'utiliser pour afficher un %.
+                if position_is_usable {
+                    self.last_audio_position = position;
+                }
             }
             "model_loaded" => {
                 require_finite_non_negative(
@@ -263,7 +285,7 @@ impl WorkerEventValidator {
             _ => {}
         }
 
-        Ok(Some(WorkerProtocolEvent { name: event.to_owned(), payload, percent }))
+        Ok(Some(WorkerProtocolEvent { name: event.to_owned(), payload, percent, warning }))
     }
 
     #[must_use]
@@ -389,6 +411,75 @@ mod tests {
         ));
         assert!(complete.is_ok());
         assert!(validator.completed());
+    }
+
+    #[test]
+    fn out_of_range_audio_progress_is_non_fatal_and_does_not_poison_later_progress()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut validator = WorkerEventValidator::new("request-1");
+        let first = validator
+            .parse_line(&line(
+                1,
+                "segment_processed",
+                json!({
+                    "segments_processed": 1,
+                    "audio_position_seconds": 1.0,
+                    "audio_duration_seconds": 10.0,
+                    "percent": 20
+                }),
+            ))
+            .ok()
+            .flatten();
+        assert_eq!(first.as_ref().and_then(|event| event.percent), Some(20));
+        assert!(first.as_ref().and_then(|event| event.warning.as_deref()).is_none());
+
+        let out_of_range = validator
+            .parse_line(&line(
+                2,
+                "segment_processed",
+                json!({
+                    "segments_processed": 2,
+                    "audio_position_seconds": 10.5,
+                    "audio_duration_seconds": 10.0,
+                    "percent": 90
+                }),
+            ))
+            .ok()
+            .flatten();
+        let out_of_range = out_of_range
+            .ok_or_else(|| std::io::Error::other("known event should be returned"))?;
+        assert_eq!(out_of_range.percent, None);
+        assert!(out_of_range
+            .warning
+            .as_deref()
+            .is_some_and(|message| message.contains("dépasse la durée")));
+
+        let later = validator
+            .parse_line(&line(
+                3,
+                "segment_processed",
+                json!({
+                    "segments_processed": 3,
+                    "audio_position_seconds": 2.0,
+                    "audio_duration_seconds": 10.0,
+                    "percent": 30
+                }),
+            ))
+            .ok()
+            .flatten();
+        assert_eq!(later.as_ref().and_then(|event| event.percent), Some(30));
+        assert!(later.as_ref().and_then(|event| event.warning.as_deref()).is_none());
+        assert_eq!(validator.segment_count(), 3);
+
+        assert!(validator
+            .parse_line(&line(
+                4,
+                "completed",
+                json!({"output_path":"/tmp/result.json","segments_processed":3,"model_load_seconds":0.2,"transcription_seconds":1.5}),
+            ))
+            .is_ok());
+        assert!(validator.completed());
+        Ok(())
     }
 
     #[test]

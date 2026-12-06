@@ -193,13 +193,17 @@ Les révisions humaines sont immuables : chaque correction crée une nouvelle r�
 
 ### Corriger et récupérer une transcription
 
-Après une transcription, `nemo transcript edit <ressource>` ouvre un brouillon
-JSON dans `VISUAL` ou `EDITOR` (ou dans le chemin donné avec `--editor`). Tu peux
-corriger les textes et les horodatages, renseigner l'intervenant et la confiance,
-ajouter ou retirer des blocs, fusionner plusieurs segments ou en diviser un.
-Une phrase vide ou l'omission d'un bloc signifie sa suppression. Nemo vérifie
-l'ordre chronologique, les durées, la durée connue de l'audio, les caractères de
-contrôle et les valeurs de confiance avant de créer une nouvelle révision.
+Après une transcription, `nemo transcript edit <ressource>` ouvre un document
+JSON de travail persistant avec l'éditeur configuré (`NEMO_EDITOR`, `VISUAL`,
+`EDITOR` ou application système). Tu peux aussi demander son chemin avec
+`nemo transcript path <ressource>` et l'ouvrir dans n'importe quel éditeur.
+
+L'enregistrement ou la fermeture de l'éditeur ne valide jamais le transcript.
+Après tes modifications, lance explicitement `nemo transcript validate <ressource>`.
+Nemo relit le fichier, vérifie sa provenance et les segments, puis crée une
+nouvelle révision immuable. Pour la quarantaine, utilise `edit --quarantine`,
+puis `nemo transcript reconcile <ressource>` ; la réconciliation réintègre les
+blocs valides mais ne valide pas la transcription principale.
 
 Si un run Whisper a échoué après avoir conservé son JSON brut, tu peux essayer
 `nemo transcript recover <JOB_REF>`. Cette commande analyse le fichier déjà

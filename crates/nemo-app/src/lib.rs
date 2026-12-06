@@ -62,7 +62,9 @@ pub use service::{
     IngestOutcome, MAX_FORCED_DIGEST_JOB_ATTEMPTS, NemoApp, PdfExtractionOutcome,
     ProcessingJobDetails, QuestionDetails, QuestionDraftGenerationOutcome, QuestionListEntry,
     QuizStatistics, TodaySummary, TopicSuggestionRunOutcome, TranscriptionEditDraft,
-    TranscriptionOutcome, TranscriptionRevisionOutcome, TranscriptionSegmentEdit, default_timezone,
+    TranscriptionAutomaticRepair, TranscriptionOutcome, TranscriptionRecoveryReport,
+    TranscriptionRevisionOutcome, TranscriptionQuarantineReconciliationOutcome,
+    TranscriptionSegmentEdit, default_timezone,
 };
 pub use use_cases::{
     // Quiz — mutations
@@ -160,6 +162,7 @@ pub use use_cases::{
     ResolveCourseForContextInput,
     ResolveSessionForContextInput,
     ResolveTranscriptionForMaterialInput,
+    ReconcileTranscriptionQuarantineInput,
     RespondReviewItemInput,
     RestoreBackupInput,
     ResumeDigestRunInput,

@@ -7,9 +7,15 @@ pub(crate) struct TranscriptEditArgs {
     pub(crate) reference: String,
     /// Référence courte ou complète du run Whisper (ancienne syntaxe job run).
     pub(crate) legacy_run_reference: Option<String>,
-    /// Exécutable de l'éditeur ; sinon VISUAL puis EDITOR sont consultés.
+    /// Exécutable de l'éditeur ; sinon NEMO_EDITOR, VISUAL, EDITOR puis l'application système sont consultés.
     #[arg(long)]
     pub(crate) editor: Option<PathBuf>,
+    /// Argument répété transmis à l'éditeur (par exemple --editor-arg=--wait pour VS Code/Zed).
+    #[arg(long = "editor-arg", action = clap::ArgAction::Append, allow_hyphen_values = true)]
+    pub(crate) editor_args: Vec<String>,
+    /// Ouvre le document de quarantaine au lieu du brouillon principal.
+    #[arg(long)]
+    pub(crate) quarantine: bool,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -58,13 +64,49 @@ pub(crate) struct TranscriptRecoverArgs {
     pub(crate) job_reference: String,
 }
 
+
+#[derive(Debug, Args)]
+pub(crate) struct TranscriptPathArgs {
+    /// Référence du matériau audio ; pour compatibilité, le job peut précéder le run.
+    pub(crate) reference: String,
+    /// Référence courte ou complète du run Whisper (ancienne syntaxe job run).
+    pub(crate) legacy_run_reference: Option<String>,
+    /// Retourne le chemin du fichier de quarantaine plutôt que celui du brouillon principal.
+    #[arg(long)]
+    pub(crate) quarantine: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct TranscriptValidateArgs {
+    /// Référence du matériau audio ; pour compatibilité, le job peut précéder le run.
+    pub(crate) reference: String,
+    /// Référence courte ou complète du run Whisper (ancienne syntaxe job run).
+    pub(crate) legacy_run_reference: Option<String>,
+    /// Document édité ; par défaut, le brouillon Nemo associé au run.
+    #[arg(long)]
+    pub(crate) document: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct TranscriptReconcileArgs {
+    /// Référence du matériau audio ; pour compatibilité, le job peut précéder le run.
+    pub(crate) reference: String,
+    /// Référence courte ou complète du run Whisper (ancienne syntaxe job run).
+    pub(crate) legacy_run_reference: Option<String>,
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum TranscriptCommand {
     /// Récupère le JSON Whisper brut d'un job échoué sans relancer l'inférence.
     Recover(TranscriptRecoverArgs),
     /// Affiche ou exporte la dernière version approuvée (ou le brut si aucune révision n'existe).
     Show(TranscriptShowArgs),
-    /// Corrige le texte, les horodatages et les métadonnées ; permet ajout, suppression,
-    /// fusion, division et réordonnancement avant d'approuver une nouvelle révision.
+    /// Prépare ou ouvre un document de travail ; enregistrer/fermer ne valide jamais.
     Edit(TranscriptEditArgs),
+    /// Affiche le chemin absolu d'un document de travail, sans ouvrir d'éditeur.
+    Path(TranscriptPathArgs),
+    /// Valide explicitement le brouillon et crée une nouvelle révision approuvée.
+    Validate(TranscriptValidateArgs),
+    /// Réévalue la quarantaine et ajoute les blocs valides au brouillon principal sans l'approuver.
+    Reconcile(TranscriptReconcileArgs),
 }

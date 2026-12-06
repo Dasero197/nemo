@@ -52,7 +52,7 @@
 - `nemo transcribe <ressource> [--language <code>] [--prompt <texte>] [--lexicon <fichier>] [--replace-prompt] [--replace-lexicon] [--enhance minimal|speech|lecture-room]` utilise le profil du cours propriétaire puis les options explicites de l'exécution. En mode interactif, l'audio est préparé et présenté à l'écoute avant le lancement de Whisper.
 - `nemo transcript recover <job>` crée une récupération locale depuis le JSON brut d'un job Whisper échoué/interrompu, sans relancer l'inférence. Le job historique et le JSON brut restent intacts.
 - `nemo transcript show <ressource>` affiche la transcription la plus récente.
-- `nemo transcript edit <ressource>` ouvre un brouillon dans l'éditeur configuré ; texte, horodatages, intervenants et confiance sont modifiables, avec ajout, suppression, fusion, division et réordonnancement avant validation d'une nouvelle révision approuvée.
+- `nemo transcript edit <ressource>` prépare/ouvre un document de travail persistant ; enregistrer ou fermer un éditeur ne valide jamais. `path` affiche son chemin, `validate` approuve explicitement une nouvelle révision et `reconcile` réévalue la quarantaine sans valider le transcript principal.
 
 ## Configuration ASR
 
@@ -2521,9 +2521,12 @@ Consulte, récupère et corrige les transcriptions
 Usage: nemo transcript [OPTIONS] <COMMAND>
 
 Commands:
-  recover  Récupère le JSON Whisper brut d'un job échoué sans relancer l'inférence
-  show     Affiche ou exporte la dernière version approuvée (ou le brut si aucune révision n'existe)
-  edit     Corrige le texte, les timestamps, les intervenants et la confiance ; permet ajout, suppression, fusion, division et réordonnancement avant une révision approuvée
+  recover    Récupère les données déjà écrites par un job ASR échoué sans relancer l'inférence
+  show       Affiche ou exporte la dernière version approuvée (ou le brut si aucune révision n'existe)
+  edit       Prépare ou ouvre un document de travail ; enregistrer/fermer ne valide jamais
+  path       Affiche le chemin absolu d'un document de travail
+  validate   Valide explicitement le document principal et crée une révision approuvée
+  reconcile  Réévalue la quarantaine et réintègre les corrections valides sans approuver le principal
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2612,7 +2615,7 @@ Options:
 ## `nemo transcript edit`
 
 ```text
-Corrige le texte, les horodatages, les intervenants et la confiance ; permet ajout, suppression, fusion, division et réordonnancement avant une révision approuvée
+Prépare ou ouvre un document de travail ; enregistrer/fermer ne valide jamais
 
 Usage: nemo transcript edit [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
 
@@ -2621,24 +2624,67 @@ Arguments:
   [LEGACY_RUN_REFERENCE]  Référence courte ou complète du run Whisper (ancienne syntaxe job run)
 
 Options:
-      --editor <EDITOR>  Exécutable de l'éditeur ; sinon VISUAL puis EDITOR sont consultés
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
+      --editor <EDITOR>      Exécutable de l'éditeur ; sinon NEMO_EDITOR, VISUAL, EDITOR puis l'application système sont consultés
+      --editor-arg <EDITOR_ARG>  Argument répété transmis à l'éditeur (par ex. --wait)
+      --quarantine           Ouvre le document de quarantaine plutôt que le document principal
+      --vault <VAULT>        Chemin du vault Nemo
+      --json                 Produit une sortie JSON destinée aux scripts
+      --quiet                Masque les progressions et notifications non essentielles via le renderer
+      --info                 Enregistre les événements INFO dans les journaux
+      --no-interactive       Interdit les questions interactives
+      --yes                  Confirme les opérations qui affichent un aperçu
+  -h, --help                 Print help
 ```
 
-Le document JSON accepte l'édition des textes, timestamps, libellés d'intervenant
-et confiances. Les blocs peuvent être ajoutés, supprimés, fusionnés, divisés et
-réordonnés. Un texte vide ou l'omission d'un bloc signifie sa suppression. Les
-intervalles doivent être positifs, les débuts chronologiques et les fins rester
-dans la durée audio connue ; les chevauchements sont permis. La sauvegarde crée
-une nouvelle révision immuable. Le document retourné par l'éditeur est limité à
-64 Mio et les champs de segment inconnus sont refusés. Voir
-[Révisions de transcription](./transcription-revisions.md) pour le contrat complet.
+Le document de travail persiste sous `.nemo/transcript-workspaces/` dans le
+vault. Sa sauvegarde ou la fermeture de l'éditeur ne crée aucune révision.
+Nemo accepte un éditeur explicite, `NEMO_EDITOR`, `VISUAL`, `EDITOR` ou
+l'application système associée. `--editor` choisit l'exécutable et
+`--editor-arg` peut être répété pour transmettre ses arguments.
+
+## `nemo transcript path`
+
+```text
+Affiche le chemin absolu d'un document de travail, sans ouvrir d'éditeur
+
+Usage: nemo transcript path [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
+
+Options:
+      --quarantine  Retourne le document de quarantaine plutôt que le principal
+```
+
+Le document est préparé s'il n'existe pas. Le chemin affiché peut être ouvert
+manuellement dans n'importe quel éditeur compatible.
+
+## `nemo transcript validate`
+
+```text
+Vérifie et approuve explicitement le document principal, puis crée une nouvelle révision
+
+Usage: nemo transcript validate [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
+
+Options:
+      --document <DOCUMENT>  Document édité ; par défaut le brouillon Nemo du run
+```
+
+La commande relit le document depuis le disque, vérifie sa provenance et les
+invariants de transcription. Seule cette opération crée une révision approuvée.
+
+## `nemo transcript reconcile`
+
+```text
+Réévalue la quarantaine et réintègre les blocs valides sans approuver le transcript principal
+
+Usage: nemo transcript reconcile <REFERENCE> [LEGACY_RUN_REFERENCE]
+
+Options: (aucune)
+```
+
+La commande utilise le document de quarantaine persistant fourni par
+`nemo transcript path <RESOURCE> --quarantine`. Les corrections valides
+rejoignent le document principal, les corrections invalides restent en
+quarantaine. Une commande `validate` séparée est nécessaire pour approuver le
+résultat principal.
 
 ## `nemo build`
 

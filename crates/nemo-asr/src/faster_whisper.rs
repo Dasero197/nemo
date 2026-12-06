@@ -130,7 +130,8 @@ impl FasterWhisperEngine {
         ) {
             Ok(run) => run,
             Err(error) => {
-                let _remove_partial = fs::remove_file(output_json);
+                // La sortie peut contenir un préfixe JSON exploitable ; Nemo décide
+                // de la récupérer ou non. L'adaptateur préserve donc l'artefact.
                 return Err(error);
             }
         };
@@ -140,14 +141,12 @@ impl FasterWhisperEngine {
             format!("le worker n'a pas créé le JSON attendu {} : {error}", output_json.display()),
         ))?;
         if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() == 0 {
-            let _remove_invalid = fs::remove_file(output_json);
             return Err(external_error(
                 "parse_output",
                 "le résultat worker doit être un fichier régulier non vide",
             ));
         }
         if metadata.len() > MAX_TRANSCRIPTION_JSON_BYTES {
-            let _remove_large = fs::remove_file(output_json);
             return Err(external_error("parse_output", "le JSON worker dépasse 64 Mio"));
         }
         let file = fs::File::open(output_json).map_err(|error| external_error(
@@ -836,6 +835,9 @@ fn spawn_stderr_reader<R: Read + Send + 'static>(mut stderr: R, sender: SyncSend
 }
 
 fn emit_worker_progress(callback: &mut ProgressCallback<'_>, event: &WorkerProtocolEvent) {
+    if let Some(warning) = event.warning.as_deref() {
+        callback(ExecutionProgress::warning(warning.to_owned()));
+    }
     let message = match event.name.as_str() {
         "started" => "Worker faster-whisper démarré".to_owned(),
         "model_loading" => "Chargement du modèle faster-whisper".to_owned(),
@@ -1045,6 +1047,42 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn preserves_partial_json_when_worker_exits_with_an_error()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+        use std::time::Duration;
+
+        let directory = tempfile::tempdir()?;
+        let input = directory.path().join("audio.wav");
+        let model = directory.path().join("model");
+        let output = directory.path().join("transcript.json");
+        fs::write(&input, b"RIFF fixture")?;
+        fs::create_dir_all(&model)?;
+        fs::write(model.join("config.json"), b"{}")?;
+        fs::write(model.join("model.bin"), b"model")?;
+        let output_path = output.display().to_string();
+        let body = format!(
+            "cat >/dev/null\nprintf '%s' '{{\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":1000}},\"text\":\"Bonjour\"}},{{' > '{output_path}'\nexit 17"
+        );
+        let (_worker_directory, worker) = executable_script(&body)?;
+        let engine = FasterWhisperEngine::with_program(worker.into_os_string(), Duration::from_secs(3));
+
+        let result = engine.transcribe(
+            &input,
+            &model,
+            &output,
+            nemo_core::TranscriptionOptions::default(),
+        );
+
+        assert!(result.is_err());
+        let preserved = fs::read_to_string(output)?;
+        assert!(preserved.contains("Bonjour"));
+        assert!(preserved.ends_with("{"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn version_probe_is_bounded_by_the_configured_timeout()
     -> Result<(), Box<dyn std::error::Error>> {
         use std::time::{Duration, Instant};
@@ -1098,6 +1136,48 @@ mod tests {
         assert_eq!(run.observed_segment_count, 1);
         assert!(run.completed_payload.is_some());
         assert!(received.iter().any(|event| event.percent == Some(50)));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_runner_continues_when_progress_position_exceeds_audio_duration()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::run_worker_process;
+        use serde_json::json;
+        use std::{process::Command, time::Duration};
+
+        let events = [
+            json!({"protocol_version":1,"request_id":"request-1","sequence":1,"event":"started","timestamp_monotonic_ms":0,"payload":{}}),
+            json!({"protocol_version":1,"request_id":"request-1","sequence":2,"event":"transcription_started","timestamp_monotonic_ms":1,"payload":{"language":"fr","threads":2,"compute_type":"int8","audio_duration_seconds":2.0}}),
+            json!({"protocol_version":1,"request_id":"request-1","sequence":3,"event":"segment_processed","timestamp_monotonic_ms":2,"payload":{"segments_processed":1,"audio_position_seconds":2.5,"audio_duration_seconds":2.0,"percent":99}}),
+            json!({"protocol_version":1,"request_id":"request-1","sequence":4,"event":"completed","timestamp_monotonic_ms":3,"payload":{"output_path":"/tmp/result.json","segments_processed":1,"model_load_seconds":0.1,"transcription_seconds":0.2,"audio_duration_seconds":2.0}}),
+        ];
+        let output = events
+            .iter()
+            .map(|event| format!("printf '%s\\n' '{}';\n", event))
+            .collect::<String>();
+        let (_directory, script) = executable_script(&format!("cat >/dev/null\n{output}"))?;
+        let command = Command::new(script);
+        let mut received = Vec::new();
+        let run = {
+            let mut callback = |event: nemo_core::ExecutionProgress| received.push(event);
+            run_worker_process(
+                command,
+                br#"{"request":"payload"}"#,
+                Duration::from_secs(5),
+                "request-1",
+                Some(&mut callback),
+            )?
+        };
+
+        assert_eq!(run.observed_segment_count, 1);
+        assert!(run.completed_payload.is_some());
+        assert!(received.iter().any(|event| {
+            event.kind == nemo_core::ExecutionProgressKind::Warning
+                && event.message.contains("dépasse la durée")
+        }));
+        assert!(!received.iter().any(|event| event.percent == Some(99)));
         Ok(())
     }
 

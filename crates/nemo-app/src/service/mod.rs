@@ -107,8 +107,11 @@ mod resource_helpers;
 mod transcription_revision;
 
 use audio_recovery::{
-    capture_process_is_running_nemo, find_matching_audio_capture_run, inspect_recovery_pcm16_wav,
-    safe_regular_file_exists, validate_pcm_capture_wav,
+    apply_transcription_audio_bounds, build_transcription_quarantine_artifact,
+    build_transcription_recovery_report,
+    capture_process_is_running_nemo, find_matching_audio_capture_run,
+    inspect_recovery_pcm16_wav, parse_asr_output_for_recovery, safe_regular_file_exists,
+    validate_pcm_capture_wav,
 };
 use diagnostic_helpers::{error_check, ok_check};
 #[cfg(test)]
@@ -442,6 +445,40 @@ pub struct PdfExtractionOutcome {
 
 /// Résultat d'une transcription reliée à son job, son run et ses sources.
 #[derive(Debug, Clone, Serialize)]
+pub struct TranscriptionRecoveryReport {
+    /// Indique que le document brut n'était pas un JSON complet à sa lecture.
+    pub source_json_truncated: bool,
+    /// Index (base 1) du dernier bloc incomplet écarté, si un bloc avait commencé.
+    pub discarded_terminal_segment_index: Option<usize>,
+    /// Nombre de segments canoniques retenus après validation structurelle.
+    pub retained_segment_count: usize,
+    /// Durée de l'audio source utilisée pour les mesures de couverture.
+    pub audio_duration_ms: u64,
+    /// Fin maximale des segments conservés, bornée par la durée audio.
+    pub latest_segment_end_ms: Option<u64>,
+    /// Union temporelle des intervalles couverts par les segments conservés.
+    pub covered_timeline_ms: u64,
+    /// Pourcentage de durée audio couvert par ces intervalles ; ce n'est pas une
+    /// mesure de complétude linguistique ni de qualité de reconnaissance.
+    pub covered_timeline_percent: f64,
+}
+
+/// Correction déterministe appliquée par Nemo après l'exécution du moteur ASR.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TranscriptionAutomaticRepair {
+    /// Index source du segment dans le JSON moteur, ou 0 si la correspondance est inconnue.
+    pub source_segment_index: usize,
+    /// Champ modifié dans le résultat canonique.
+    pub field: String,
+    /// Valeur originale en millisecondes.
+    pub original_value_ms: u64,
+    /// Valeur corrigée en millisecondes.
+    pub repaired_value_ms: u64,
+    /// Justification de la règle déterministe.
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct TranscriptionOutcome {
     pub material_id: MaterialId,
     pub job: ProcessingJob,
@@ -451,12 +488,18 @@ pub struct TranscriptionOutcome {
     pub raw_output_sha256: String,
     pub raw_output_size_bytes: u64,
     pub transcript_path: String,
+    /// Artefact indépendant contenant les segments problématiques, absent si la quarantaine est vide.
+    pub quarantine_path: Option<String>,
     pub transcript_sha256: String,
     pub transcript_size_bytes: u64,
     pub model_sha256: String,
     pub model_size_bytes: u64,
     pub audio_duration_ms: u64,
     pub transcription: TranscriptionOutput,
+    /// Corrections déterministes appliquées par la couche applicative Nemo.
+    pub automatic_repairs: Vec<TranscriptionAutomaticRepair>,
+    /// Présent lorsque Nemo a reconstruit un résultat depuis un job ASR en échec.
+    pub recovery_report: Option<TranscriptionRecoveryReport>,
 }
 
 /// Configuration ASR résolue et validée avant toute normalisation audio.
@@ -521,6 +564,19 @@ pub struct TranscriptionEditDraft {
     #[serde(default)]
     pub diagnostics: Vec<TranscriptionDiagnostic>,
     pub segments: Vec<TranscriptionSegmentEdit>,
+}
+
+/// Résultat de la réévaluation d'un document de quarantaine édité par l'utilisateur.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TranscriptionQuarantineReconciliationOutcome {
+    /// Segments principaux après insertion des seuls candidats valides.
+    pub segments: Vec<TranscriptionSegmentEdit>,
+    /// Document de quarantaine réécrit avec les entrées encore non résolues.
+    pub quarantine: serde_json::Value,
+    pub imported_count: usize,
+    pub discarded_count: usize,
+    pub remaining_count: usize,
+    pub automatic_repairs: Vec<TranscriptionAutomaticRepair>,
 }
 
 /// Résultat de la création d'une révision de transcription immuable.

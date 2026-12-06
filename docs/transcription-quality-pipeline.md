@@ -106,44 +106,103 @@ caractère de contrôle interdit) sont placés dans les diagnostics avec leur te
 d'origine lorsqu'il est disponible, sans bloquer les segments voisins. Les
 segments au-delà de 250 000 sont signalés et ne sont pas adoptés. Les séquences
 de phrases répétées sont signalées mais ne sont pas supprimées automatiquement.
+Nemo vérifie aussi les bornes temporelles par rapport à la durée du WAV
+normalisé : un dépassement de fin d'au plus 1 ms est ramené à la durée exacte
+comme correction d'arrondi déterministe et consigné dans `automatic_repairs` ;
+un dépassement plus important, ou un début situé après la fin de l'audio, est
+isolé en quarantaine sans troncature automatique.
 
-Le fichier `whisper-output.json` reste la sortie brute de l'engine. Le fichier
-`transcript.json` contient les segments exploitables et les diagnostics.
-`nemo transcript edit` permet de corriger le texte, les timestamps, les
-intervenants et la confiance, d'ajouter ou de supprimer des blocs (objet omis ou
-texte vide), de fusionner, diviser et réordonner les segments. Nemo exige des
-intervalles positifs, un ordre croissant des débuts, une fin dans la durée de
-l'audio source lorsqu'elle est connue, un texte non vide pour chaque bloc
-conservé, l'absence de caractères de contrôle non blancs dans le texte,
-l'absence de tout caractère de contrôle dans le libellé d'intervenant et une
-confiance finie comprise entre 0 et 1. Les chevauchements restent possibles. Une liste vide est
-une décision utilisateur valide. La validation crée une nouvelle révision
-approuvée, sans modifier le JSON brut ni les révisions précédentes. Les accès
-concurrents à la même révision sont sérialisés et un brouillon obsolète est
-refusé. Les JSON bruts, les révisions et les retours éditeur sont limités à
-64 Mio ; Digest utilise une limite spécifique de 32 Mio pour un transcript
-source inclus dans son paquet de contexte. Voir
-[Révisions de transcription](./transcription-revisions.md) pour
-le contrat complet.
+Le fichier `whisper-output.json` reste la sortie brute du moteur. Le fichier
+`transcript.json` contient uniquement les segments structurellement exploitables
+et les métadonnées de validation. Quand des anomalies localisées sont présentes,
+`transcript-quarantine.json` est créé séparément : chaque entrée porte son index
+source, l'objet brut d'origine lorsqu'il est encore lisible (sinon `null`, jamais
+reconstruit à partir d'un diagnostic), tous les motifs associés, son statut et un
+emplacement réservé à la correction. Les anomalies globales restent dans
+`global_issues`. Les identifiants, objets d'origine et diagnostics sont en lecture
+seule ; seules les corrections, décisions de rejet et suppressions d'entrées sont
+éditables. Le chemin de quarantaine est référencé
+depuis `transcript.json` et dans le résultat CLI. Un fichier de quarantaine n'est
+pas créé lorsqu'aucun segment n'a été isolé. Les corrections automatiques
+appliquées par Nemo sont conservées dans le transcript, le run et le résumé CLI.
+`nemo transcript edit` prépare un document de travail persistant et peut l'ouvrir
+dans l'éditeur choisi. `nemo transcript path` affiche son chemin absolu sans
+lancer d'éditeur. Les documents peuvent être modifiés dans Nano, Vim, Emacs,
+VS Code, Zed, Sublime Text, Notepad/Notepad++ ou tout autre éditeur externe ;
+Nemo ne dépend d'aucun éditeur particulier. `NEMO_EDITOR` est prioritaire sur
+`VISUAL` et `EDITOR`, puis l'application système associée est utilisée si
+aucun exécutable explicite n'est configuré.
 
-Un JSON globalement illisible, tronqué ou sans tableau `transcription` ne peut
-pas être reconstruit automatiquement ; le JSON brut reste disponible pour
-inspection. Les anomalies localisées au niveau des segments sont, elles,
-récupérées sans relancer l'inférence, tant que le JSON brut, le manifeste de
-normalisation et le WAV associé sont présents et vérifiables :
+L'enregistrement ou la fermeture d'un éditeur ne valide rien.
+`nemo transcript validate` relit le fichier sur disque, vérifie son identité
+(job, run, matériel, hash source et révision parente), puis applique les
+invariants : intervalles positifs, débuts chronologiques, fin dans la durée
+audio connue, texte non vide, caractères de contrôle et confiance finie entre
+0 et 1. Les chevauchements restent permis. Une liste vide est une décision
+utilisateur valide. Seule cette validation crée une nouvelle révision
+approuvée, sans modifier le JSON brut ni les révisions précédentes.
+
+La quarantaine dispose d'un document éditable indépendant (`edit --quarantine`).
+`nemo transcript reconcile` revalide chaque correction, réintègre uniquement
+les blocs valides et conserve les autres avec leurs erreurs. Les identifiants et
+métadonnées sources sont vérifiés contre le sidecar canonique. Un journal permet
+de terminer les remplacements atomiques si la réconciliation est interrompue.
+Elle ne crée pas de révision approuvée ; la validation explicite du document
+principal reste nécessaire. L'utilisateur peut aussi approuver le principal
+avec des exclusions sans traiter les blocs restants. Les brouillons obsolètes
+sont refusés et les accès concurrents aux révisions sont sérialisés. Les
+documents édités sont limités à 64 Mio. Voir
+[Révisions de transcription](./transcription-revisions.md) pour les contrats
+détaillés.
+
+Les adaptateurs `whisper-cli` et faster-whisper ne suppriment plus leur fichier
+brut lorsqu'une exécution, une lecture ou une validation échoue. Ils préservent
+l'artefact qu'ils ont effectivement écrit ; la politique d'inspection et de
+récupération appartient à `nemo-app`, indépendamment du moteur choisi.
+
+Après un échec ASR, `nemo-app` inspecte automatiquement le chemin de sortie prévu.
+Si un fichier régulier non vide existe, Nemo tente de le parser et, si nécessaire,
+de récupérer un préfixe JSON sûr. Une récupération réussie crée un nouveau
+job/run `nemo-asr-recovery` sans nouvelle inférence. Le job échoué, son run et le
+JSON brut restent conservés. Si l'inspection échoue, Nemo garde le fichier et
+signale que la commande explicite `nemo transcript recover JOB_REF` peut être
+retentée après inspection.
+
+Pour un JSON tronqué dans le tableau `transcription`, Nemo ne fabrique jamais le
+contenu d'un segment. Il remonte jusqu'au dernier objet de segment complet et
+individuellement analysable, abandonne le bloc terminal incomplet ainsi que son
+suffixe, puis ajoute uniquement les fermetures de conteneurs prescrites par le
+schéma (`]}` lorsque le tableau et l'objet racine sont ouverts, ou `}` lorsque
+le tableau est déjà fermé). Si aucun objet complet n'existe, si la structure
+contient une fermeture incohérente ou si un suffixe inattendu empêche de garantir
+le préfixe, la récupération est refusée et le JSON brut reste disponible.
+
+Le rapport de récupération expose le nombre de segments retenus, l'index du bloc
+terminal écarté lorsqu'il avait commencé, la dernière position représentée et
+l'union des intervalles temporels couverts par les segments. Le pourcentage est
+une mesure de couverture temporelle des segments, pas une estimation de la
+proportion de parole reconnue ni de l'exactitude linguistique. Les segments aux
+timestamps ou textes localement incohérents restent signalés dans les diagnostics.
+
+Le protocole JSONL du worker faster-whisper valide également les événements de
+progression. Si un événement `segment_processed` annonce une position audio
+supérieure à la durée déclarée au-delà de la tolérance du protocole, le validateur
+`nemo-asr` signale une erreur de protocole et le superviseur peut arrêter le
+worker. Cette erreur concerne les métadonnées de progression ; elle ne prouve pas
+que les segments déjà produits sont eux-mêmes incorrects. Après l'échec, la couche
+applicative inspecte le fichier de résultat attendu : elle récupère ce qui est
+réellement présent et structurellement exploitable. Si le worker n'a pas encore
+écrit de fichier, aucun segment ne peut être reconstitué et une nouvelle
+transcription complète est nécessaire. Cette inspection ne crée aucun checkpoint
+et ne reprend pas l'inférence à l'intérieur du moteur.
 
 ```bash
-# Crée un nouveau job à partir du JSON brut d'un job échoué
+# Après un échec non récupéré automatiquement, inspecter/reprendre le JSON brut
 nemo transcript recover JOB_REF
 
-# Ouvre ensuite la transcription récupérée dans l'éditeur configuré
+# Ouvrir ensuite le brouillon récupéré pour révision
 nemo transcript edit RESOURCE
 ```
 
-La récupération crée un nouveau job/run `nemo-asr-recovery`, conserve le job
-historique et le JSON Whisper original, puis écrit un brouillon avec les segments
-valides et les diagnostics. Les segments invalides restent disponibles dans
-`diagnostics` pour être replacés ou supprimés par l'utilisateur. Une sortie JSON
-complètement illisible ou tronquée ne peut pas être récupérée automatiquement :
-le JSON brut reste conservé pour inspection. `jobs retry` reste une relance du
-traitement, pas une récupération de la sortie brute.
+`jobs retry` reste une nouvelle exécution du traitement ; `transcript recover`
+réutilise uniquement les artefacts déjà écrits.
