@@ -1306,11 +1306,11 @@ mod tests {
         write_executable(
             &executable,
             &format!(
-                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'whisper-cli test 1.0'; exit 0; fi\nout=\nprint_progress=0\nno_prints=0\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --output-file) out=\"$2\"; shift 2 ;;\n    --print-progress) print_progress=1; shift ;;\n    --no-prints) no_prints=1; shift ;;\n    *) shift ;;\n  esac\ndone\n[ \"$print_progress\" -eq 1 ] || exit 8\n[ \"$no_prints\" -eq 1 ] || exit 9\nprintf 'whisper_print_progress_callback: progress =  25%%\n' >&2\nsleep 1.2\nprintf 'whisper_print_progress_callback: progress =  75%%\n' >&2\ncat > \"${{out}}.json\" <<'JSON'\n{WHISPER_JSON}\nJSON\n"
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'whisper-cli test 1.0'; exit 0; fi\nout=\nprint_progress=0\nno_prints=0\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --output-file) out=\"$2\"; shift 2 ;;\n    --print-progress) print_progress=1; shift ;;\n    --no-prints) no_prints=1; shift ;;\n    *) shift ;;\n  esac\ndone\n[ \"$print_progress\" -eq 1 ] || exit 8\n[ \"$no_prints\" -eq 1 ] || exit 9\nprintf 'whisper_print_progress_callback: progress =  25%%\n' >&2\nsleep 2.5\nprintf 'whisper_print_progress_callback: progress =  75%%\n' >&2\ncat > \"${{out}}.json\" <<'JSON'\n{WHISPER_JSON}\nJSON\n"
             ),
         )?;
         let engine =
-            WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(5));
+            WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(8));
         let mut events: Vec<ExecutionProgress> = Vec::new();
         let output = {
             let mut callback = |event| events.push(event);
