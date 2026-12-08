@@ -33,6 +33,8 @@ pub struct DigestMapExecution {
 struct MapPromptPayload<'a> {
     session_title: &'a str,
     detail_level: DigestDetailLevel,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_instructions: Option<&'a str>,
     lexicon_terms: &'a [String],
     work_unit: MapPromptWorkUnit<'a>,
     input_chunks: Vec<MapPromptChunk>,
@@ -77,6 +79,8 @@ struct MapPromptSegment {
 #[derive(Debug, Deserialize)]
 struct PersistedMapPromptPayload {
     session_title: String,
+    #[serde(default)]
+    user_instructions: Option<String>,
     lexicon_terms: Vec<String>,
     work_unit: PersistedMapPromptWorkUnit,
     input_chunks: Vec<MapPromptChunk>,
@@ -132,6 +136,24 @@ pub(crate) fn build_digest_map_request_with_output_budget_and_detail_level(
     provider_profile: &ProviderProfile,
     max_output_tokens: u32,
     detail_level: DigestDetailLevel,
+) -> Result<StructuredRequest, LlmError> {
+    build_digest_map_request_with_output_budget_detail_and_instructions(
+        packet,
+        work_unit,
+        provider_profile,
+        max_output_tokens,
+        detail_level,
+        None,
+    )
+}
+
+pub(crate) fn build_digest_map_request_with_output_budget_detail_and_instructions(
+    packet: &DigestPreparedPacket,
+    work_unit: &DigestWorkUnit,
+    provider_profile: &ProviderProfile,
+    max_output_tokens: u32,
+    detail_level: DigestDetailLevel,
+    user_instructions: Option<&str>,
 ) -> Result<StructuredRequest, LlmError> {
     provider_profile.validate().map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
     let output_capacity = provider_profile.max_supported_output_tokens.ok_or_else(|| {
@@ -225,6 +247,7 @@ pub(crate) fn build_digest_map_request_with_output_budget_and_detail_level(
     let payload = MapPromptPayload {
         session_title: &packet.session_title,
         detail_level,
+        user_instructions,
         lexicon_terms: &packet.lexicon_terms,
         work_unit: MapPromptWorkUnit {
             work_unit_id: &work_unit.work_unit_id,
@@ -245,7 +268,7 @@ pub(crate) fn build_digest_map_request_with_output_budget_and_detail_level(
     let request = StructuredRequest {
         model: provider_profile.model.clone(),
         prompt_version: DIGEST_FRAGMENT_PROMPT_VERSION.to_owned(),
-        system_prompt: include_str!("../../../../prompts/digest-map-fragment-v2.md").to_owned(),
+        system_prompt: include_str!("../../../../prompts/digest-map-fragment-v4.md").to_owned(),
         user_prompt,
         response_schema: digest_fragment_schema()?,
         temperature: provider_profile.temperature,
@@ -310,6 +333,7 @@ pub(crate) struct DigestMapExecutionOptions<'a> {
     pub recorded_at: &'a str,
     pub max_output_tokens: u32,
     pub detail_level: DigestDetailLevel,
+    pub user_instructions: Option<&'a str>,
 }
 
 pub(crate) fn execute_digest_map_unit_with_output_budget(
@@ -331,6 +355,7 @@ pub(crate) fn execute_digest_map_unit_with_output_budget(
             recorded_at,
             max_output_tokens,
             detail_level: DigestDetailLevel::Detailed,
+            user_instructions: None,
         },
         |_| Ok(()),
         |_, _| Ok(()),
@@ -353,8 +378,13 @@ where
     F: FnOnce(&StructuredRequest) -> Result<(), String>,
     G: FnOnce(&StructuredRequest, &StructuredResponse) -> Result<(), String>,
 {
-    let DigestMapExecutionOptions { attempt, recorded_at, max_output_tokens, detail_level } =
-        options;
+    let DigestMapExecutionOptions {
+        attempt,
+        recorded_at,
+        max_output_tokens,
+        detail_level,
+        user_instructions,
+    } = options;
     provider_profile.validate().map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
     if provider.id() != provider_profile.kind.as_str() {
         return Err(LlmError::InvalidRequest(
@@ -367,12 +397,13 @@ where
         ));
     }
 
-    let request = build_digest_map_request_with_output_budget_and_detail_level(
+    let request = build_digest_map_request_with_output_budget_detail_and_instructions(
         packet,
         work_unit,
         provider_profile,
         max_output_tokens,
         detail_level,
+        user_instructions,
     )?;
     let (safe, accounting, budgets) =
         BudgetEngine::safe_structured_request(provider_profile, &request)
@@ -433,6 +464,9 @@ where
 }
 
 fn classify_map_response_error(error: LlmError, max_output_tokens: u32) -> LlmError {
+    if error.is_model_outcome_issue() {
+        return error;
+    }
     let message = error.to_string();
     let normalized = message.to_ascii_lowercase();
     if normalized.contains("eof while parsing")
@@ -491,7 +525,10 @@ pub(crate) fn normalize_optional_map_evidence_excerpts(
     packet: &DigestPreparedPacket,
     work_unit: &DigestWorkUnit,
 ) -> Result<String, LlmError> {
-    let mut payload: serde_json::Value = serde_json::from_str(raw_json).map_err(|error| {
+    let allowed_input_refs = work_unit.input_chunk_ids();
+    let unwrapped = nemo_llm::unwrap_model_outcome(raw_json, &allowed_input_refs)?
+        .unwrap_or_else(|| raw_json.to_owned());
+    let mut payload: serde_json::Value = serde_json::from_str(&unwrapped).map_err(|error| {
         LlmError::InvalidResponse(format!("JSON de fragment Map illisible : {error}"))
     })?;
     let Some(items) = payload.get_mut("items").and_then(serde_json::Value::as_array_mut) else {
@@ -640,6 +677,13 @@ pub(crate) fn validate_map_fragment_evidence_against_request(
     let expected_chunk_ids = work_unit.input_chunk_ids();
     if payload.session_title != packet.session_title
         || payload.lexicon_terms != packet.lexicon_terms
+        || payload.user_instructions.as_ref().is_some_and(|instructions| {
+            instructions.trim().is_empty()
+                || instructions.len() > crate::MAX_DIGEST_USER_INSTRUCTIONS_BYTES
+                || instructions.chars().any(|character| {
+                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+                })
+        })
     {
         return Err(LlmError::InvalidResponse(format!(
             "les métadonnées du paquet dans le contexte Map persisté ne correspondent plus pour `{}`",
@@ -800,15 +844,17 @@ mod tests {
 
     use super::{
         build_digest_map_request, build_digest_map_request_with_detail_level,
-        execute_digest_map_unit, validate_map_fragment_evidence,
+        classify_map_response_error, execute_digest_map_unit,
+        normalize_optional_map_evidence_excerpts, validate_map_fragment_evidence,
         validate_map_fragment_evidence_against_request,
     };
     use crate::digest::DigestDetailLevel;
     use crate::service::{DigestContextChunk, DigestPreparedPacket};
     use crate::{DigestWorkUnit, DigestWorkUnitInput};
     use nemo_llm::{
-        DigestFragment, LlmError, LlmProvider, ProviderCapabilities, ProviderKind, ProviderProfile,
-        StructuredRequest, StructuredResponse, TokenUsage,
+        DigestFragment, LlmError, LlmProvider, ModelOutcomeIssue, ModelOutcomeIssueKind,
+        ProviderCapabilities, ProviderKind, ProviderProfile, StructuredRequest, StructuredResponse,
+        TokenUsage,
     };
 
     struct StaticFragmentProvider {
@@ -924,13 +970,14 @@ mod tests {
 
     fn fragment_json() -> String {
         serde_json::json!({
-            "schema_version": 1,
+            "schema_version": 2,
             "fragment_id": "fragment-map-000001",
             "work_unit_id": "map-000001",
             "input_chunk_ids": ["chunk-1"],
             "items": [{
                 "id": "definition-1",
                 "kind": "definition",
+                "subtype": null,
                 "content": "Une notion étayée par l'extrait.",
                 "topic_ids": [],
                 "evidence": [{
@@ -941,10 +988,74 @@ mod tests {
                 "explanation": null,
                 "purposes": ["understand"],
                 "importance": "important",
-                "presentation": {"compact": null, "detailed": null}
+                "presentation": {"compact": null, "detailed": null},
+                "origin": {
+                    "type": "source_extracted",
+                    "derived_from_item_ids": [],
+                    "instruction_ref": null
+                }
             }]
         })
         .to_string()
+    }
+
+    #[test]
+    fn map_normalization_unwraps_success_and_preserves_a_typed_blocking_issue() {
+        let source_packet = packet();
+        let work_unit = unit();
+        let success = serde_json::json!({
+            "schema_version": 1,
+            "outcome": "success",
+            "result": {
+                "schema_version": 2,
+                "fragment_id": "fragment-map-000001",
+                "work_unit_id": "map-000001",
+                "input_chunk_ids": ["chunk-1"],
+                "items": []
+            },
+            "issue": null
+        });
+        let normalized = normalize_optional_map_evidence_excerpts(
+            &success.to_string(),
+            &source_packet,
+            &work_unit,
+        )
+        .expect("payload Map déballé");
+        let normalized: serde_json::Value =
+            serde_json::from_str(&normalized).expect("JSON normalisé");
+        assert_eq!(normalized["schema_version"], 2);
+        assert!(normalized.get("outcome").is_none());
+
+        let blocked = serde_json::json!({
+            "schema_version": 1,
+            "outcome": "blocked",
+            "result": null,
+            "issue": {
+                "kind": "unusable_or_incomplete_input",
+                "summary": "Le fragment est incomplet.",
+                "affected_input_refs": ["chunk-1"],
+                "suggested_actions": ["Vérifier puis retranscrire le segment."]
+            }
+        });
+        let error = normalize_optional_map_evidence_excerpts(
+            &blocked.to_string(),
+            &source_packet,
+            &work_unit,
+        )
+        .expect_err("le blocage doit rester typé");
+        assert!(error.is_model_outcome_issue());
+        assert!(!error.is_retryable());
+    }
+
+    #[test]
+    fn model_blocking_summary_cannot_be_reclassified_as_map_truncation() {
+        let error = LlmError::ModelOutcomeIssue(ModelOutcomeIssue {
+            kind: ModelOutcomeIssueKind::UnusableOrIncompleteInput,
+            summary: "EOF while parsing near the useful source content.".to_owned(),
+            affected_input_refs: vec!["chunk-1".to_owned()],
+            suggested_actions: vec!["Vérifier la source puis réessayer.".to_owned()],
+        });
+        assert!(matches!(classify_map_response_error(error, 1024), LlmError::ModelOutcomeIssue(_)));
     }
 
     #[test]
@@ -1023,7 +1134,7 @@ mod tests {
     fn map_request_contains_only_selected_ranges_and_preserves_chunk_provenance() {
         let request =
             build_digest_map_request(&packet(), &unit(), &profile()).expect("requête Map");
-        assert_eq!(request.prompt_version, "digest-map-fragment-v2");
+        assert_eq!(request.prompt_version, "digest-map-fragment-v4");
         assert!(request.system_prompt.contains("expected_input_chunk_ids"));
         let payload: serde_json::Value =
             serde_json::from_str(&request.user_prompt).expect("payload JSON");

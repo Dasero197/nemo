@@ -570,6 +570,7 @@ impl NemoApp {
             provider_profile,
             provider,
             detail_level,
+            None,
             Some(resume_context),
             progress,
         )

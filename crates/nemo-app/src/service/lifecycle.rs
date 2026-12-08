@@ -107,11 +107,9 @@ impl NemoApp {
         // change le Transcribe Set actif et rend les tests dépendants de l'environnement.
         // La migration réelle est couverte séparément dans nemo-asr::migration.
         let builtin_defaults = nemo_config::initialize()?;
-        let mut preferences = AsrPreferences::from_layers(
-            &builtin_defaults.user_defaults,
-            &BTreeMap::new(),
-        )
-        .map_err(|error| CoreError::Conflict(error.to_string()))?;
+        let mut preferences =
+            AsrPreferences::from_layers(&builtin_defaults.user_defaults, &BTreeMap::new())
+                .map_err(|error| CoreError::Conflict(error.to_string()))?;
         // L'adaptateur injecté remplace le binaire externe, sans modifier les contrats
         // de modèle, de set ou de persistance du moteur choisi par le test.
         preferences.default_engine = engine_id;
@@ -132,9 +130,7 @@ impl NemoApp {
         asr_preferences: AsrPreferences,
     ) -> Result<Self, AppError> {
         nemo_config::initialize()?;
-        asr_preferences
-            .validate()
-            .map_err(|error| CoreError::Conflict(error.to_string()))?;
+        asr_preferences.validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
         let transcription_engine = transcription_engine.unwrap_or_else(|| {
             AsrEngineFactory::create(
                 asr_preferences.default_engine,
@@ -146,9 +142,8 @@ impl NemoApp {
         let repository: Arc<dyn NemoRepository> = store.clone();
         let search_repository: Arc<dyn SearchRepository> = store.clone();
         let asr_model_cache_root = nemo_config::user_cache_directory()?.join("models").join("asr");
-        let transcribe_set_store = TranscribeSetStore::new(
-            nemo_config::user_config_directory()?.join("transcribe-sets"),
-        );
+        let transcribe_set_store =
+            TranscribeSetStore::new(nemo_config::user_config_directory()?.join("transcribe-sets"));
         let asr_preflight_token = Uuid::now_v7();
         Ok(Self {
             vault,
@@ -180,12 +175,13 @@ impl NemoApp {
 
     /// Résout un ID logique du catalogue vers le fichier GGML ou le répertoire CTranslate2 attendu.
     pub fn resolve_asr_model_path(&self, model: AsrModelId) -> Result<PathBuf, AppError> {
-        let descriptor = artifact_for(self.asr_preferences.default_engine, model).ok_or_else(|| {
-            CoreError::Conflict(format!(
-                "aucun artefact n'est catalogué pour {} / {model}",
-                self.asr_preferences.default_engine,
-            ))
-        })?;
+        let descriptor =
+            artifact_for(self.asr_preferences.default_engine, model).ok_or_else(|| {
+                CoreError::Conflict(format!(
+                    "aucun artefact n'est catalogué pour {} / {model}",
+                    self.asr_preferences.default_engine,
+                ))
+            })?;
         let path = match descriptor.resolve_path(&self.asr_model_cache_root) {
             nemo_core::ResolvedModelArtifact::File { path, .. }
             | nemo_core::ResolvedModelArtifact::Directory { path, .. } => path,
@@ -225,15 +221,14 @@ impl NemoApp {
         progress: &mut ProgressCallback<'_>,
     ) -> Result<AsrPreflight, AppError> {
         let model = self.asr_preferences.default_model;
-        let descriptor = artifact_for(self.asr_preferences.default_engine, model).ok_or_else(|| {
-            CoreError::Conflict(format!(
-                "aucun artefact n'est catalogué pour {} / {model}",
-                self.asr_preferences.default_engine,
-            ))
-        })?;
-        descriptor
-            .validate_path(path)
-            .map_err(|error| CoreError::Conflict(error.to_string()))?;
+        let descriptor =
+            artifact_for(self.asr_preferences.default_engine, model).ok_or_else(|| {
+                CoreError::Conflict(format!(
+                    "aucun artefact n'est catalogué pour {} / {model}",
+                    self.asr_preferences.default_engine,
+                ))
+            })?;
+        descriptor.validate_path(path).map_err(|error| CoreError::Conflict(error.to_string()))?;
         self.preflight_transcription_with_resolved_model(model, path.to_path_buf(), progress)
     }
 
@@ -257,9 +252,7 @@ impl NemoApp {
         let model_fingerprint = super::audio::fingerprint_model_artifact(&model_path)?;
         progress(ExecutionProgress::activity(format!(
             "Prévalidation terminée : {} · modèle {} · set {}",
-            self.asr_preferences.default_engine,
-            model,
-            transcribe_set.id,
+            self.asr_preferences.default_engine, model, transcribe_set.id,
         )));
         let mut effective_preferences = self.asr_preferences.clone();
         effective_preferences.default_model = model;

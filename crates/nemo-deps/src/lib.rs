@@ -244,7 +244,9 @@ impl VerificationProbe {
     #[must_use]
     pub fn primary_executable_on(self, platform: Platform) -> Option<&'static str> {
         match self {
-            Self::Executable { name } | Self::WhisperCli { name, .. } | Self::FasterWhisperWorker { name, .. } => Some(name),
+            Self::Executable { name }
+            | Self::WhisperCli { name, .. }
+            | Self::FasterWhisperWorker { name, .. } => Some(name),
             Self::AnyExecutable { names } | Self::AllExecutables { names } => {
                 names.first().copied()
             }
@@ -268,7 +270,9 @@ impl VerificationProbe {
     #[must_use]
     pub fn contains_executable(self, executable: &str) -> bool {
         match self {
-            Self::Executable { name } | Self::WhisperCli { name, .. } | Self::FasterWhisperWorker { name, .. } => name == executable,
+            Self::Executable { name }
+            | Self::WhisperCli { name, .. }
+            | Self::FasterWhisperWorker { name, .. } => name == executable,
             Self::AnyExecutable { names } | Self::AllExecutables { names } => {
                 names.contains(&executable)
             }
@@ -1189,7 +1193,12 @@ mod tests {
                     && user_bin_directories.iter().all(|part| !part.is_empty())
                     && !spec.verification_args.is_empty()
             }
-            VerificationProbe::FasterWhisperWorker { name, override_env, user_bin_directories, .. } => {
+            VerificationProbe::FasterWhisperWorker {
+                name,
+                override_env,
+                user_bin_directories,
+                ..
+            } => {
                 spec.id == DependencyId::NemoFasterWhisperWorker
                     && !name.is_empty()
                     && !override_env.is_empty()

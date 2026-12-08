@@ -1208,7 +1208,6 @@ impl NemoApp {
             }
             let audio_duration_ms =
                 artifact.get("audio_duration_ms").and_then(serde_json::Value::as_u64);
-            validate_stored_transcription_revision(&revision, audio_duration_ms)?;
             let mut terms = Vec::new();
             if let Some(values) = artifact
                 .get("options")
@@ -1234,13 +1233,18 @@ impl NemoApp {
                 DateTime::parse_from_rfc3339(&revision.created_at).map_err(|error| {
                     CoreError::Persistence(format!("date de révision invalide : {error}"))
                 })?;
-            let candidate = ApprovedTranscriptContext { revision, lexicon_terms: terms };
+            let candidate =
+                ApprovedTranscriptContext { revision, lexicon_terms: terms, audio_duration_ms };
             if latest.as_ref().is_none_or(|(current, _)| {
                 created_at.timestamp_millis() > current.timestamp_millis()
             }) {
                 latest = Some((created_at, candidate));
             }
         }
-        Ok(latest.map(|(_, context)| context))
+        let Some((_, context)) = latest else {
+            return Ok(None);
+        };
+        validate_stored_transcription_revision(&context.revision, context.audio_duration_ms)?;
+        Ok(Some(context))
     }
 }

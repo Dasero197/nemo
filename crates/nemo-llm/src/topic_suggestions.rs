@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::contracts::MAX_DIGEST_RESPONSE_BYTES;
+use crate::outcome::unwrap_model_outcome;
 use crate::provenance::{
     DigestEvidence, DigestEvidenceSource, build_source_map, validate_evidence,
 };
@@ -50,6 +51,10 @@ impl TopicSuggestionDraft {
                 "réponse de suggestions supérieure à la limite autorisée".to_owned(),
             ));
         }
+        let allowed_input_refs =
+            sources.iter().map(|source| source.resource_id.clone()).collect::<Vec<_>>();
+        let unwrapped = unwrap_model_outcome(raw_json, &allowed_input_refs)?;
+        let raw_json = unwrapped.as_deref().unwrap_or(raw_json);
         let draft: Self = serde_json::from_str(raw_json).map_err(|error| {
             LlmError::InvalidResponse(format!("JSON de suggestions non conforme : {error}"))
         })?;

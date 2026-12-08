@@ -148,7 +148,9 @@ pub(super) fn add_question_versions(
         let mut metadata = presentation::KeyValueGroup::new();
         metadata
             .add("État", version.state.to_string())
-            .add("Créée le", version.created_at.to_string());
+            .add("Créée le", version.created_at.to_string())
+            .add("Origine", version.payload.origin.as_str())
+            .add("Réponse", version.payload.answer_status.as_str());
         if let Some(approved_at) = version.approved_at.as_ref() {
             metadata.add("Approuvée le", approved_at.to_string());
         }
@@ -158,13 +160,23 @@ pub(super) fn add_question_versions(
         if !version.payload.options.is_empty() {
             model.add_heading("Options de réponse");
             for option in &version.payload.options {
-                let correction = if option.is_correct { " · correcte" } else { "" };
+                let correction = match option.is_correct {
+                    Some(true) => " · correcte",
+                    Some(false) => " · incorrecte",
+                    None => "",
+                };
                 model.add_paragraph(format!("{}{} — {}", option.key, correction, option.text));
             }
         }
 
         model.add_heading("Explication");
-        model.add_paragraph(version.payload.explanation.clone());
+        model.add_paragraph(
+            version.payload.explanation.as_deref().unwrap_or("Aucune explication source."),
+        );
+        if let Some(expected_answer) = version.payload.expected_answer.as_deref() {
+            model.add_heading("Réponse attendue présente dans la source");
+            model.add_paragraph(expected_answer);
+        }
         model.add_heading("Notions");
         model.add_paragraph(
             version

@@ -74,6 +74,7 @@ fn create_test_quiz_with_type(
             nemo_app::QuestionOption::new("true", "Vrai", true)?,
             nemo_app::QuestionOption::new("false", "Faux", false)?,
         ],
+        QuestionType::OpenQuestion => Vec::new(),
     };
     let payload = nemo_app::QuestionPayload::new(
         question_type,
@@ -483,6 +484,7 @@ fn quiz_view_hides_answer_keys_for_all_question_types() -> Result<(), Box<dyn Er
                 "Pénaliser les coefficients élevés"
             }
             QuestionType::TrueFalse => "Vrai",
+            QuestionType::OpenQuestion => "",
         };
         assert!(serialized.contains(expected_visible_option));
         assert!(!serialized.contains("correct_option_ids"));

@@ -142,9 +142,11 @@ fn normalized_openai_schema_inlines_refs_and_makes_every_property_required()
 -> Result<(), Box<dyn Error>> {
     let schema = crate::digest_schema()?;
     let normalized = normalized_provider_schema(&schema, false)?;
-    let item = &normalized["properties"]["items"]["items"];
+    let result = &normalized["properties"]["result"];
+    let item = &result["properties"]["items"]["items"];
     let evidence = &item["properties"]["evidence"]["items"];
     assert_eq!(normalized["properties"]["schema_version"]["type"], "integer");
+    assert_eq!(normalized["properties"]["outcome"]["enum"], json!(["success", "blocked"]));
     assert!(item["required"].as_array().is_some_and(|required| {
         required.iter().any(|value| value.as_str() == Some("latex"))
             && required.iter().any(|value| value.as_str() == Some("explanation"))
@@ -169,10 +171,12 @@ fn normalized_gemini_schema_uses_json_schema_types_and_nullable_type_arrays()
 -> Result<(), Box<dyn Error>> {
     let schema = crate::digest_schema()?;
     let normalized = normalized_provider_schema(&schema, true)?;
-    let item = &normalized["properties"]["items"]["items"];
+    let result = &normalized["properties"]["result"];
+    let item = &result["properties"]["items"]["items"];
     let evidence = &item["properties"]["evidence"]["items"];
     assert_eq!(normalized["type"], "object");
     assert_eq!(normalized["properties"]["schema_version"]["type"], "integer");
+    assert_eq!(normalized["properties"]["result"]["type"], json!(["object", "null"]));
     assert_eq!(item["properties"]["content"]["type"], "string");
     assert_eq!(item["properties"]["latex"]["type"], json!(["string", "null"]));
     assert_eq!(

@@ -35,6 +35,27 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
             presentation::KeyValuePair::new("État", label.0)
                 .with_badge(presentation::PresentationBadge::new(label.0, label.1)),
         );
+        let origin_type = entry.item.effective_origin_type();
+        metadata.add(
+            "Origine",
+            match origin_type {
+                nemo_llm::DigestOriginType::SourceExtracted => "Extrait des sources",
+                nemo_llm::DigestOriginType::SourceSynthesized => "Synthèse des sources",
+                nemo_llm::DigestOriginType::AiEnriched => {
+                    "Complément généré par Nemo — non présent dans les sources"
+                }
+                nemo_llm::DigestOriginType::LegacyUnknown => "Provenance historique inconnue",
+            },
+        );
+        if let Some(subtype) = entry.item.subtype.as_deref() {
+            metadata.add("Sous-type", subtype);
+        }
+        if origin_type == nemo_llm::DigestOriginType::AiEnriched
+            && let Some(origin) = entry.item.origin.as_ref()
+            && !origin.derived_from_item_ids.is_empty()
+        {
+            metadata.add("Éléments sources liés", origin.derived_from_item_ids.join(", "));
+        }
         if let Some(importance) = entry.item.importance {
             metadata.add(
                 "Importance",

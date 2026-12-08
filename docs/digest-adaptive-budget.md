@@ -104,18 +104,45 @@ checkpoints ni les requêtes historiques.
 ## Diagnostic avant génération
 
 ```bash
-nemo digest estimate <session-ou-paquet> [--provider <profile-id>] [--packet <packet-ref>]
-nemo digest plan <session-ou-paquet> --explain [--provider <profile-id>] [--packet <packet-ref>]
+nemo digest estimate <session-ou-paquet> [--provider <profile-id>] [--packet <packet-ref>] \
+  [--instructions <texte> | --instructions-file <fichier>]
+nemo digest plan <session-ou-paquet> --explain [--provider <profile-id>] [--packet <packet-ref>] \
+  [--instructions <texte> | --instructions-file <fichier>]
+nemo digest run [<session>] [--instructions <texte> | --instructions-file <fichier>]
 nemo digest runs list [--limit <1..100>]
 nemo digest runs show <run-ref> --budget
 nemo digest usage <run-ref>
 ```
 
+`--instructions` et `--instructions-file` sont mutuellement exclusifs. Le
+fichier doit être un fichier régulier UTF-8 sans lien symbolique et ne peut
+dépasser 16 KiB. La consigne complète le prompt Nemo : elle ne remplace ni les
+règles de provenance, ni les preuves, ni les contraintes de validation.
+
 Les rapports indiquent les composants comptés, précision/incertitude, marges,
-budget effectif, mode retenu, unités Map et regroupements Reduce. Les sorties
-`--json` sont destinées aux scripts. La liste exhaustive des arguments de la
-CLI est maintenue à partir du `--help` Clap dans
+budget effectif, mode retenu, unités Map et regroupements Reduce ; le coût
+estimé de la consigne est présenté séparément. La consigne exacte d'un run est
+conservée avec son empreinte et sa taille dans les artefacts immuables du run.
+Une reprise utilise ce snapshot et ne permet pas de substituer silencieusement
+une autre consigne. Les sorties `--json` sont destinées aux scripts. La liste
+exhaustive des arguments de la CLI est maintenue dans
 [Référence CLI](./cli-reference.md).
+
+## Questions sources et compléments pédagogiques
+
+Chaque run inspecte aussi les segments sources avec une requête dédiée et
+budgetée pour repérer les questions et exercices déjà présents. Les
+propositions valides sont créées dans la banque en brouillon, avec leurs
+preuves et le lien au run ; une formulation sans réponse dans la source reste
+sans corrigé. Elles ne deviennent jamais utilisables par un quiz sans revue et
+approbation via `nemo iter start questions --course <course-ref>`.
+
+Une seconde passe est lancée uniquement si la consigne demande explicitement
+un complément hors des sources. Elle reçoit son propre contrôle de budget et
+conserve les requêtes, réponses brutes et résultats validés dans les artefacts
+du run. Chaque complément est lié à un ou plusieurs éléments sources, sans
+preuve documentaire, reste à relire et est étiqueté comme contenu généré non
+présent dans les sources. Sans demande explicite, cette passe n'est pas appelée.
 
 ## Progression `run` et `resume`
 

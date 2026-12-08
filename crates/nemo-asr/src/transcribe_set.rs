@@ -89,10 +89,8 @@ impl TranscribeSet {
                 "le Transcribe Set dépasse {MAX_TRANSCRIBE_SET_BYTES} octets"
             )));
         }
-        let set: Self = toml::from_str(source).map_err(|source| TranscribeSetError::Parse {
-            path: "<mémoire>".into(),
-            source,
-        })?;
+        let set: Self = toml::from_str(source)
+            .map_err(|source| TranscribeSetError::Parse { path: "<mémoire>".into(), source })?;
         set.validate()?;
         Ok(set)
     }
@@ -142,10 +140,7 @@ impl TranscribeSet {
         if supported {
             Ok(())
         } else {
-            Err(TranscribeSetError::UnsupportedEngine {
-                set_id: self.id.clone(),
-                engine,
-            })
+            Err(TranscribeSetError::UnsupportedEngine { set_id: self.id.clone(), engine })
         }
     }
 
@@ -158,10 +153,7 @@ impl TranscribeSet {
         let options = match engine {
             AsrEngineId::FasterWhisper => {
                 let options = self.engines.faster_whisper.as_ref().ok_or_else(|| {
-                    TranscribeSetError::UnsupportedEngine {
-                        set_id: self.id.clone(),
-                        engine,
-                    }
+                    TranscribeSetError::UnsupportedEngine { set_id: self.id.clone(), engine }
                 })?;
                 json!({
                     "compute_type": options.compute_type,
@@ -176,10 +168,7 @@ impl TranscribeSet {
             }
             AsrEngineId::WhisperCpp => {
                 let options = self.engines.whisper_cpp.as_ref().ok_or_else(|| {
-                    TranscribeSetError::UnsupportedEngine {
-                        set_id: self.id.clone(),
-                        engine,
-                    }
+                    TranscribeSetError::UnsupportedEngine { set_id: self.id.clone(), engine }
                 })?;
                 json!({
                     "beam_size": self.common.decoding.beam_size,
@@ -223,7 +212,8 @@ fn validate_faster_whisper_options(
     }
     if options.temperature.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)) {
         return Err(TranscribeSetError::Invalid(
-            "les températures faster-whisper doivent être finies et comprises entre 0 et 1".to_owned(),
+            "les températures faster-whisper doivent être finies et comprises entre 0 et 1"
+                .to_owned(),
         ));
     }
     if !options.compression_ratio_threshold.is_finite()
@@ -234,9 +224,7 @@ fn validate_faster_whisper_options(
         || !options.no_speech_threshold.is_finite()
         || !(0.0..=1.0).contains(&options.no_speech_threshold)
     {
-        return Err(TranscribeSetError::Invalid(
-            "seuil faster-whisper hors limites".to_owned(),
-        ));
+        return Err(TranscribeSetError::Invalid("seuil faster-whisper hors limites".to_owned()));
     }
     Ok(())
 }
@@ -251,14 +239,16 @@ fn validate_whisper_cpp_options(
         || !options.no_speech_threshold.is_finite()
         || !(0.0..=1.0).contains(&options.no_speech_threshold)
     {
-        return Err(TranscribeSetError::Invalid(
-            "options whisper.cpp hors limites".to_owned(),
-        ));
+        return Err(TranscribeSetError::Invalid("options whisper.cpp hors limites".to_owned()));
     }
     Ok(())
 }
 
-fn validate_display_text(value: &str, field: &str, maximum: usize) -> Result<(), TranscribeSetError> {
+fn validate_display_text(
+    value: &str,
+    field: &str,
+    maximum: usize,
+) -> Result<(), TranscribeSetError> {
     let trimmed = value.trim();
     if trimmed.is_empty()
         || trimmed.chars().count() > maximum
@@ -341,19 +331,24 @@ impl TranscribeSetStore {
                 continue;
             }
             let file_stem = path.file_stem().and_then(|value| value.to_str()).ok_or_else(|| {
-                TranscribeSetError::Invalid(format!("nom de fichier Transcribe Set non UTF-8 : {}", path.display()))
+                TranscribeSetError::Invalid(format!(
+                    "nom de fichier Transcribe Set non UTF-8 : {}",
+                    path.display()
+                ))
             })?;
             validate_profile_id(file_stem).map_err(TranscribeSetError::Identifier)?;
             if file_stem == BUILTIN_STANDARD_ID {
                 return Err(TranscribeSetError::Invalid(
-                    "un fichier utilisateur ne peut pas remplacer le set intégré `standard`".to_owned(),
+                    "un fichier utilisateur ne peut pas remplacer le set intégré `standard`"
+                        .to_owned(),
                 ));
             }
             let set = read_set_file(&path)?;
             if set.id != file_stem {
                 return Err(TranscribeSetError::Invalid(format!(
                     "l'ID `{}` ne correspond pas au nom de fichier {}",
-                    set.id, path.display()
+                    set.id,
+                    path.display()
                 )));
             }
             custom.push(summary_from_set(&set, false));
@@ -376,7 +371,11 @@ impl TranscribeSetStore {
     }
 
     /// Clone un set intégré ou personnalisé vers un nouvel ID utilisateur.
-    pub fn clone_set(&self, source_id: &str, new_id: &str) -> Result<TranscribeSet, TranscribeSetError> {
+    pub fn clone_set(
+        &self,
+        source_id: &str,
+        new_id: &str,
+    ) -> Result<TranscribeSet, TranscribeSetError> {
         validate_profile_id(new_id).map_err(TranscribeSetError::Identifier)?;
         if new_id == BUILTIN_STANDARD_ID {
             return Err(TranscribeSetError::Invalid(
@@ -399,7 +398,8 @@ impl TranscribeSetStore {
         let set = read_set_file(source)?;
         if set.id == BUILTIN_STANDARD_ID {
             return Err(TranscribeSetError::Invalid(
-                "l'ID `standard` est réservé au profil intégré ; importe-le sous un nouvel ID".to_owned(),
+                "l'ID `standard` est réservé au profil intégré ; importe-le sous un nouvel ID"
+                    .to_owned(),
             ));
         }
         self.save_new(&set)?;
@@ -458,7 +458,8 @@ impl TranscribeSetStore {
     }
 
     fn validate_existing_root(&self) -> Result<(), TranscribeSetError> {
-        let metadata = fs::symlink_metadata(&self.root).map_err(|source| io_error(&self.root, source))?;
+        let metadata =
+            fs::symlink_metadata(&self.root).map_err(|source| io_error(&self.root, source))?;
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
             return Err(TranscribeSetError::Invalid(format!(
                 "le répertoire de sets doit être un dossier réel, non symbolique : {}",
@@ -506,11 +507,13 @@ fn read_set_file(path: &Path) -> Result<TranscribeSet, TranscribeSetError> {
         )));
     }
     let source = std::str::from_utf8(&bytes).map_err(|error| {
-        TranscribeSetError::Invalid(format!("le Transcribe Set {} n'est pas UTF-8 : {error}", path.display()))
+        TranscribeSetError::Invalid(format!(
+            "le Transcribe Set {} n'est pas UTF-8 : {error}",
+            path.display()
+        ))
     })?;
-    let set: TranscribeSet = toml::from_str(source).map_err(|source| {
-        TranscribeSetError::Parse { path: path.to_path_buf(), source }
-    })?;
+    let set: TranscribeSet = toml::from_str(source)
+        .map_err(|source| TranscribeSetError::Parse { path: path.to_path_buf(), source })?;
     set.validate()?;
     Ok(set)
 }
@@ -521,8 +524,10 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), TranscribeSetError> {
             "le fichier Transcribe Set dépasse {MAX_TRANSCRIBE_SET_BYTES} octets"
         )));
     }
-    let parent = path.parent().filter(|value| !value.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let parent_metadata = fs::symlink_metadata(parent).map_err(|source| io_error(parent, source))?;
+    let parent =
+        path.parent().filter(|value| !value.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent_metadata =
+        fs::symlink_metadata(parent).map_err(|source| io_error(parent, source))?;
     if parent_metadata.file_type().is_symlink() || !parent_metadata.is_dir() {
         return Err(TranscribeSetError::Invalid(format!(
             "le dossier parent doit être un répertoire réel, non symbolique : {}",
@@ -534,14 +539,15 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), TranscribeSetError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(source) => return Err(io_error(path, source)),
     }
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|source| {
-        TranscribeSetError::Invalid(format!("horloge système indisponible : {source}"))
-    })?.as_nanos();
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|source| {
+            TranscribeSetError::Invalid(format!("horloge système indisponible : {source}"))
+        })?
+        .as_nanos();
     let sequence = TEMPORARY_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let temporary = parent.join(format!(
-        ".transcribe-set-{}-{nonce}-{sequence}.partial",
-        std::process::id()
-    ));
+    let temporary =
+        parent.join(format!(".transcribe-set-{}-{nonce}-{sequence}.partial", std::process::id()));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -589,9 +595,17 @@ pub enum TranscribeSetError {
     #[error(transparent)]
     Identifier(#[from] AsrIdentifierError),
     #[error("impossible d'accéder à {path} : {source}")]
-    Io { path: PathBuf, #[source] source: io::Error },
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("TOML invalide dans {path} : {source}")]
-    Parse { path: PathBuf, #[source] source: toml::de::Error },
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
     #[error("sérialisation TOML impossible : {0}")]
     Serialize(#[from] toml::ser::Error),
     #[error("le fichier existe déjà : {0}")]
@@ -624,13 +638,15 @@ mod tests {
         let source = include_str!("../profiles/standard.toml");
         let invalid_compute = source.replace("compute_type = \"int8\"", "compute_type = \"int4\"");
         assert!(TranscribeSet::parse(&invalid_compute).is_err());
-        let invalid_temperature = source.replace("temperature_increment = 0.2", "temperature_increment = 4.0");
+        let invalid_temperature =
+            source.replace("temperature_increment = 0.2", "temperature_increment = 4.0");
         assert!(TranscribeSet::parse(&invalid_temperature).is_err());
         Ok(())
     }
 
     #[test]
-    fn engine_options_are_projected_from_the_selected_engine_section() -> Result<(), Box<dyn std::error::Error>> {
+    fn engine_options_are_projected_from_the_selected_engine_section()
+    -> Result<(), Box<dyn std::error::Error>> {
         let set = TranscribeSet::builtin_standard()?;
         let faster = set.engine_options(AsrEngineId::FasterWhisper)?;
         assert_eq!(faster["compute_type"].as_str(), Some("int8"));
@@ -642,18 +658,23 @@ mod tests {
         let whisper_cpp = set.engine_options(AsrEngineId::WhisperCpp)?;
         assert_eq!(whisper_cpp["beam_size"].as_u64(), Some(5));
         assert_eq!(whisper_cpp["condition_on_previous_text"].as_bool(), Some(false));
-        assert!(whisper_cpp["temperature_increment"]
-            .as_f64()
-            .is_some_and(|value| (value - 0.2).abs() < 0.0001));
-        assert!(whisper_cpp["no_speech_threshold"]
-            .as_f64()
-            .is_some_and(|value| (value - 0.6).abs() < 0.0001));
+        assert!(
+            whisper_cpp["temperature_increment"]
+                .as_f64()
+                .is_some_and(|value| (value - 0.2).abs() < 0.0001)
+        );
+        assert!(
+            whisper_cpp["no_speech_threshold"]
+                .as_f64()
+                .is_some_and(|value| (value - 0.6).abs() < 0.0001)
+        );
         assert!(whisper_cpp.get("compute_type").is_none());
         Ok(())
     }
 
     #[test]
-    fn a_set_without_the_selected_engine_section_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_set_without_the_selected_engine_section_is_rejected()
+    -> Result<(), Box<dyn std::error::Error>> {
         let source = r#"
 schema_version = 1
 id = "cpu-only"
@@ -695,7 +716,8 @@ vad_filter = false
     }
 
     #[test]
-    fn clone_and_import_create_custom_files_without_overwriting() -> Result<(), Box<dyn std::error::Error>> {
+    fn clone_and_import_create_custom_files_without_overwriting()
+    -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let store = TranscribeSetStore::new(root.path().join("transcribe-sets"));
         let clone = store.clone_set(BUILTIN_STANDARD_ID, "standard-cpu")?;
@@ -728,7 +750,8 @@ vad_filter = false
     }
 
     #[test]
-    fn load_rejects_a_file_whose_internal_id_does_not_match_its_name() -> Result<(), Box<dyn std::error::Error>> {
+    fn load_rejects_a_file_whose_internal_id_does_not_match_its_name()
+    -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let sets = root.path().join("transcribe-sets");
         fs::create_dir_all(&sets)?;
@@ -759,9 +782,8 @@ vad_filter = false
     #[test]
     fn ids_cannot_escape_the_profile_directory() {
         for id in ["../escape", "Upper", ".hidden", "a/../b", "", "a--"] {
-            let source = format!(
-                "schema_version = 1\nid = {id:?}\nname = \"Bad\"\ndescription = \"Bad\"\n"
-            );
+            let source =
+                format!("schema_version = 1\nid = {id:?}\nname = \"Bad\"\ndescription = \"Bad\"\n");
             assert!(TranscribeSet::parse(&source).is_err());
         }
     }

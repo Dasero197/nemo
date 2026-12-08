@@ -148,7 +148,10 @@ fn open_lock_file(cache_root: &Path, engine: AsrEngineId, model: AsrModelId) -> 
         CoreError::Persistence(format!("ouverture du verrou ASR {} : {source}", path.display()))
     })?;
     let path_metadata = fs::symlink_metadata(&path).map_err(|source| {
-        CoreError::Persistence(format!("inspection du chemin de verrou ASR {} : {source}", path.display()))
+        CoreError::Persistence(format!(
+            "inspection du chemin de verrou ASR {} : {source}",
+            path.display()
+        ))
     })?;
     if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
         return Err(CoreError::Conflict(format!(
@@ -187,7 +190,8 @@ mod tests {
         let temporary = tempfile::tempdir()?;
         let cache = temporary.path().join("models").join("asr");
         fs::create_dir_all(&cache)?;
-        let lock = AsrModelLock::lock_shared(&cache, AsrEngineId::FasterWhisper, AsrModelId::Small)?;
+        let lock =
+            AsrModelLock::lock_shared(&cache, AsrEngineId::FasterWhisper, AsrModelId::Small)?;
         let lock_path = cache.join(".locks/faster-whisper-small.lock");
         assert!(lock_path.is_file());
         #[cfg(unix)]
@@ -201,14 +205,22 @@ mod tests {
     }
 
     #[test]
-    fn exclusive_model_lease_cannot_be_acquired_while_shared_lease_is_held() -> Result<(), Box<dyn std::error::Error>> {
+    fn exclusive_model_lease_cannot_be_acquired_while_shared_lease_is_held()
+    -> Result<(), Box<dyn std::error::Error>> {
         let temporary = tempfile::tempdir()?;
         let cache = temporary.path().join("models").join("asr");
         fs::create_dir_all(&cache)?;
-        let shared = AsrModelLock::lock_shared(&cache, AsrEngineId::FasterWhisper, AsrModelId::Small)?;
-        assert!(AsrModelLock::try_lock_exclusive(&cache, AsrEngineId::FasterWhisper, AsrModelId::Small).is_err());
+        let shared =
+            AsrModelLock::lock_shared(&cache, AsrEngineId::FasterWhisper, AsrModelId::Small)?;
+        assert!(
+            AsrModelLock::try_lock_exclusive(&cache, AsrEngineId::FasterWhisper, AsrModelId::Small)
+                .is_err()
+        );
         drop(shared);
-        assert!(AsrModelLock::try_lock_exclusive(&cache, AsrEngineId::FasterWhisper, AsrModelId::Small).is_ok());
+        assert!(
+            AsrModelLock::try_lock_exclusive(&cache, AsrEngineId::FasterWhisper, AsrModelId::Small)
+                .is_ok()
+        );
         Ok(())
     }
 
@@ -222,7 +234,9 @@ mod tests {
         fs::create_dir_all(&cache)?;
         fs::create_dir_all(&outside)?;
         symlink(&outside, cache.join(".locks"))?;
-        assert!(AsrModelLock::lock_shared(&cache, AsrEngineId::WhisperCpp, AsrModelId::Base).is_err());
+        assert!(
+            AsrModelLock::lock_shared(&cache, AsrEngineId::WhisperCpp, AsrModelId::Base).is_err()
+        );
         Ok(())
     }
 }

@@ -95,9 +95,8 @@ pub(super) fn dispatch(
                     cli.json,
                     |progress| app.preflight_transcription(args.model.as_deref(), progress),
                 )?;
-                let threads = args
-                    .threads
-                    .unwrap_or(preflight.transcribe_set().common.execution.threads);
+                let threads =
+                    args.threads.unwrap_or(preflight.transcribe_set().common.execution.threads);
                 if !(1..=64).contains(&threads) {
                     anyhow::bail!("le nombre de threads doit être compris entre 1 et 64");
                 }

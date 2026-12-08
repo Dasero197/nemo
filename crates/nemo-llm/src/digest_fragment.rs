@@ -8,18 +8,35 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::outcome::unwrap_model_outcome;
 use crate::{
-    DigestImportance, DigestItemKind, DigestItemPresentation, DigestPurpose, LlmError, TokenUsage,
+    DigestImportance, DigestItemKind, DigestItemOrigin, DigestItemPresentation, DigestOriginType,
+    DigestPurpose, LlmError, TokenUsage, digest::validate_optional_short_label,
+    model_outcome_schema,
 };
 
-pub const DIGEST_FRAGMENT_SCHEMA_VERSION: u32 = 1;
+pub const DIGEST_FRAGMENT_LEGACY_SCHEMA_VERSION: u32 = 1;
+pub const DIGEST_FRAGMENT_SCHEMA_VERSION: u32 = 2;
 pub const DIGEST_FRAGMENT_ARTIFACT_SCHEMA_VERSION: u32 = 1;
 pub const DIGEST_FRAGMENT_LEGACY_PROMPT_VERSION: &str = "digest-map-fragment-v1";
-pub const DIGEST_FRAGMENT_PROMPT_VERSION: &str = "digest-map-fragment-v2";
+pub const DIGEST_FRAGMENT_V2_PROMPT_VERSION: &str = "digest-map-fragment-v2";
+pub const DIGEST_FRAGMENT_V3_PROMPT_VERSION: &str = "digest-map-fragment-v3";
+pub const DIGEST_FRAGMENT_PROMPT_VERSION: &str = "digest-map-fragment-v4";
+
+#[must_use]
+pub const fn supports_digest_fragment_schema_version(version: u32) -> bool {
+    matches!(version, DIGEST_FRAGMENT_LEGACY_SCHEMA_VERSION | DIGEST_FRAGMENT_SCHEMA_VERSION)
+}
 
 #[must_use]
 pub fn supports_digest_fragment_prompt_version(version: &str) -> bool {
-    matches!(version, DIGEST_FRAGMENT_LEGACY_PROMPT_VERSION | DIGEST_FRAGMENT_PROMPT_VERSION)
+    matches!(
+        version,
+        DIGEST_FRAGMENT_LEGACY_PROMPT_VERSION
+            | DIGEST_FRAGMENT_V2_PROMPT_VERSION
+            | DIGEST_FRAGMENT_V3_PROMPT_VERSION
+            | DIGEST_FRAGMENT_PROMPT_VERSION
+    )
 }
 
 const MAX_DIGEST_FRAGMENT_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -75,6 +92,8 @@ where
 pub struct DigestFragmentItem {
     pub id: String,
     pub kind: DigestItemKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtype: Option<String>,
     pub content: String,
     pub topic_ids: Vec<String>,
     pub evidence: Vec<DigestFragmentEvidence>,
@@ -88,6 +107,8 @@ pub struct DigestFragmentItem {
     pub importance: Option<DigestImportance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<DigestItemPresentation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<DigestItemOrigin>,
 }
 
 /// Sortie structurée d'une unité Map.
@@ -120,6 +141,8 @@ impl DigestFragment {
                 "le fragment dépasse la limite de {MAX_DIGEST_FRAGMENT_RESPONSE_BYTES} octets"
             )));
         }
+        let unwrapped = unwrap_model_outcome(raw_json, expected_input_chunk_ids)?;
+        let raw_json = unwrapped.as_deref().unwrap_or(raw_json);
         let fragment: Self = serde_json::from_str(raw_json).map_err(|error| {
             LlmError::InvalidResponse(format!("JSON de fragment non conforme au contrat : {error}"))
         })?;
@@ -134,10 +157,12 @@ impl DigestFragment {
         expected_work_unit_id: &str,
         expected_input_chunk_ids: &[String],
     ) -> Result<(), LlmError> {
-        if self.schema_version != DIGEST_FRAGMENT_SCHEMA_VERSION {
+        if !supports_digest_fragment_schema_version(self.schema_version) {
             return Err(LlmError::InvalidResponse(format!(
-                "schema_version de fragment {} non prise en charge (version attendue : {})",
-                self.schema_version, DIGEST_FRAGMENT_SCHEMA_VERSION
+                "schema_version de fragment {} non prise en charge (versions attendues : {}, {})",
+                self.schema_version,
+                DIGEST_FRAGMENT_LEGACY_SCHEMA_VERSION,
+                DIGEST_FRAGMENT_SCHEMA_VERSION
             )));
         }
         if expected_fragment_id.trim().is_empty()
@@ -182,7 +207,7 @@ impl DigestFragment {
 
         let mut item_ids = HashSet::with_capacity(self.items.len());
         for item in &self.items {
-            validate_fragment_item(item, &expected_ids, &mut item_ids)?;
+            validate_fragment_item(item, self.schema_version, &expected_ids, &mut item_ids)?;
         }
         Ok(())
     }
@@ -256,11 +281,12 @@ impl DigestFragmentArtifact {
 
 /// Schéma JSON utilisé pour demander un fragment au fournisseur LLM.
 pub fn digest_fragment_schema() -> Result<serde_json::Value, LlmError> {
-    serde_json::from_str(include_str!("../../../schemas/digest-fragment.schema.json")).map_err(
-        |error| {
-            LlmError::InvalidResponse(format!("schéma de fragment embarqué invalide : {error}"))
-        },
-    )
+    let schema =
+        serde_json::from_str(include_str!("../../../schemas/digest-fragment-v2.schema.json"))
+            .map_err(|error| {
+                LlmError::InvalidResponse(format!("schéma de fragment embarqué invalide : {error}"))
+            })?;
+    model_outcome_schema(&schema)
 }
 
 /// Schéma JSON de l'artefact persisté avec ses métadonnées d'exécution.
@@ -275,6 +301,7 @@ pub fn digest_fragment_artifact_schema() -> Result<serde_json::Value, LlmError> 
 
 fn validate_fragment_item(
     item: &DigestFragmentItem,
+    schema_version: u32,
     input_chunk_ids: &HashSet<&str>,
     item_ids: &mut HashSet<String>,
 ) -> Result<(), LlmError> {
@@ -418,6 +445,37 @@ fn validate_fragment_item(
             )));
         }
     }
+    if let Some(subtype) = item.subtype.as_deref() {
+        validate_optional_short_label(subtype, 64, "subtype", &item.id)?;
+    }
+    if schema_version == DIGEST_FRAGMENT_SCHEMA_VERSION {
+        let origin = item.origin.as_ref().ok_or_else(|| {
+            LlmError::InvalidDigest(format!("objet origin absent pour l'élément `{}`", item.id))
+        })?;
+        if !matches!(
+            origin.origin_type,
+            DigestOriginType::SourceExtracted | DigestOriginType::SourceSynthesized
+        ) {
+            return Err(LlmError::InvalidDigest(format!(
+                "un fragment Map/Reduce ne peut contenir que des éléments source_extracted ou source_synthesized (`{}`)",
+                item.id
+            )));
+        }
+        if !origin.derived_from_item_ids.is_empty() {
+            return Err(LlmError::InvalidDigest(format!(
+                "un fragment Map/Reduce ne doit pas référencer derived_from_item_ids (`{}`)",
+                item.id
+            )));
+        }
+        if let Some(instruction_ref) = origin.instruction_ref.as_deref() {
+            validate_optional_short_label(
+                instruction_ref,
+                MAX_FRAGMENT_ITEM_ID_CHARS,
+                "instruction_ref",
+                &item.id,
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -429,13 +487,15 @@ mod tests {
         MAX_FRAGMENT_QUOTE_CHARS, digest_fragment_artifact_schema, digest_fragment_schema,
     };
     use crate::{
-        DigestImportance, DigestItemKind, DigestItemPresentation, DigestPurpose, TokenUsage,
+        DigestImportance, DigestItemKind, DigestItemOrigin, DigestItemPresentation,
+        DigestOriginType, DigestPurpose, TokenUsage,
     };
 
     fn item() -> DigestFragmentItem {
         DigestFragmentItem {
             id: "item-1".to_owned(),
             kind: DigestItemKind::Definition,
+            subtype: None,
             content: "Une définition pédagogique".to_owned(),
             topic_ids: vec!["topic-1".to_owned()],
             evidence: vec![DigestFragmentEvidence {
@@ -449,6 +509,11 @@ mod tests {
             presentation: Some(DigestItemPresentation {
                 compact: Some("Définition".to_owned()),
                 detailed: None,
+            }),
+            origin: Some(DigestItemOrigin {
+                origin_type: DigestOriginType::SourceExtracted,
+                derived_from_item_ids: Vec::new(),
+                instruction_ref: None,
             }),
         }
     }
@@ -630,10 +695,12 @@ mod tests {
                 "explanation": null,
                 "purposes": ["understand"],
                 "importance": "important",
-                "presentation": {"compact": null, "detailed": null}
+                "presentation": {"compact": null, "detailed": null},
+                "origin": {"type": "source_extracted", "derived_from_item_ids": [], "instruction_ref": null}
             }]
         })
-        .to_string();
+        .to_string()
+        .replacen("\"schema_version\":1", "\"schema_version\":2", 1);
         let parsed_result = DigestFragment::parse_and_validate(
             &json,
             "fragment-map-000001",

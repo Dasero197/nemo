@@ -64,7 +64,6 @@ pub(crate) struct TranscriptRecoverArgs {
     pub(crate) job_reference: String,
 }
 
-
 #[derive(Debug, Args)]
 pub(crate) struct TranscriptPathArgs {
     /// Référence du matériau audio ; pour compatibilité, le job peut précéder le run.

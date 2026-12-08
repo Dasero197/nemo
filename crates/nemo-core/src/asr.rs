@@ -57,13 +57,7 @@ pub enum AsrModelId {
 }
 
 impl AsrModelId {
-    pub const ALL: [Self; 5] = [
-        Self::Tiny,
-        Self::Base,
-        Self::Small,
-        Self::Medium,
-        Self::LargeV3,
-    ];
+    pub const ALL: [Self; 5] = [Self::Tiny, Self::Base, Self::Small, Self::Medium, Self::LargeV3];
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -237,14 +231,12 @@ pub enum AsrIdentifierError {
 pub fn validate_profile_id(value: &str) -> Result<(), AsrIdentifierError> {
     let valid = !value.is_empty()
         && value.len() <= 48
-        && value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
         && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         && value.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric);
-    if valid {
-        Ok(())
-    } else {
-        Err(AsrIdentifierError::InvalidProfileId(value.to_owned()))
-    }
+    if valid { Ok(()) } else { Err(AsrIdentifierError::InvalidProfileId(value.to_owned())) }
 }
 
 /// Accepte `auto` ou un code ISO de deux ou trois lettres, conforme au contrat TranscriptionOptions.
@@ -253,11 +245,7 @@ pub fn validate_language(value: &str) -> Result<(), AsrIdentifierError> {
     let valid = normalized == "auto"
         || ((2..=3).contains(&normalized.len())
             && normalized.bytes().all(|byte| byte.is_ascii_alphabetic()));
-    if valid {
-        Ok(())
-    } else {
-        Err(AsrIdentifierError::InvalidLanguage(value.to_owned()))
-    }
+    if valid { Ok(()) } else { Err(AsrIdentifierError::InvalidLanguage(value.to_owned())) }
 }
 
 #[cfg(test)]

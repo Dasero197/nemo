@@ -14,14 +14,10 @@ use nemo_core::{
     AsrEngineId, AsrModelId, CoreError, CoreResult, ModelArtifactFormat, ResolvedModelArtifact,
 };
 
-const CT2_REQUIRED_FILES: &[&str] = &["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"];
-const CT2_LARGE_V3_REQUIRED_FILES: &[&str] = &[
-    "config.json",
-    "model.bin",
-    "preprocessor_config.json",
-    "tokenizer.json",
-    "vocabulary.json",
-];
+const CT2_REQUIRED_FILES: &[&str] =
+    &["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"];
+const CT2_LARGE_V3_REQUIRED_FILES: &[&str] =
+    &["config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json"];
 const NO_REQUIRED_CHILD_FILES: &[&str] = &[];
 const WHISPER_CPP_REVISION: &str = "5359861c739e955e79d9a303bcbc70fb988958b1";
 
@@ -137,7 +133,10 @@ impl ModelArtifactDescriptor {
                 self.required_files.contains(&"config.json")
                     && self.required_files.contains(&"model.bin")
                     && self.required_files.contains(&"tokenizer.json")
-                    && self.required_files.iter().all(|name| !name.contains('/') && !name.contains('\\'))
+                    && self
+                        .required_files
+                        .iter()
+                        .all(|name| !name.contains('/') && !name.contains('\\'))
             }
             ModelArtifactFormat::GgmlFile => {
                 self.artifact_name.starts_with("ggml-") && self.artifact_name.ends_with(".bin")
@@ -192,7 +191,11 @@ const fn ctranslate2(
     }
 }
 
-const fn ggml(model: AsrModelId, filename: &'static str, quantization: &'static str) -> ModelArtifactDescriptor {
+const fn ggml(
+    model: AsrModelId,
+    filename: &'static str,
+    quantization: &'static str,
+) -> ModelArtifactDescriptor {
     ModelArtifactDescriptor {
         engine: AsrEngineId::WhisperCpp,
         model,
@@ -268,7 +271,10 @@ pub const MODEL_ARTIFACTS: [ModelArtifactDescriptor; 10] = [
 /// Renvoie le descriptor exact ; aucun fallback de moteur n'est effectué.
 #[must_use]
 pub fn artifact_for(engine: AsrEngineId, model: AsrModelId) -> Option<ModelArtifactDescriptor> {
-    MODEL_ARTIFACTS.iter().copied().find(|artifact| artifact.engine == engine && artifact.model == model)
+    MODEL_ARTIFACTS
+        .iter()
+        .copied()
+        .find(|artifact| artifact.engine == engine && artifact.model == model)
 }
 
 /// Liste stable des modèles logiques, indépendamment des formats supportés.
@@ -312,21 +318,26 @@ mod tests {
         assert_eq!(MODEL_ARTIFACTS.len(), 10);
         assert!(MODEL_ARTIFACTS.iter().all(|item| item.require_download_ready().is_ok()));
         for model in logical_models() {
-            assert!(artifact_for(AsrEngineId::FasterWhisper, model).is_some_and(|item| {
-                item.format == ModelArtifactFormat::Ctranslate2Directory
-            }));
-            assert!(artifact_for(AsrEngineId::WhisperCpp, model).is_some_and(|item| {
-                item.format == ModelArtifactFormat::GgmlFile
-            }));
+            assert!(
+                artifact_for(AsrEngineId::FasterWhisper, model).is_some_and(|item| {
+                    item.format == ModelArtifactFormat::Ctranslate2Directory
+                })
+            );
+            assert!(
+                artifact_for(AsrEngineId::WhisperCpp, model)
+                    .is_some_and(|item| { item.format == ModelArtifactFormat::GgmlFile })
+            );
         }
     }
 
     #[test]
-    fn local_ct2_structure_requires_regular_config_and_weights() -> Result<(), Box<dyn std::error::Error>> {
+    fn local_ct2_structure_requires_regular_config_and_weights()
+    -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
         let descriptor = artifact_for(AsrEngineId::FasterWhisper, AsrModelId::Small)
             .ok_or("descriptor small/faster-whisper absent")?;
-        let ResolvedModelArtifact::Directory { path, .. } = descriptor.resolve_path(temp.path()) else {
+        let ResolvedModelArtifact::Directory { path, .. } = descriptor.resolve_path(temp.path())
+        else {
             return Err("format CTranslate2 attendu".into());
         };
         fs::create_dir_all(&path)?;

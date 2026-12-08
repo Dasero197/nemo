@@ -23,6 +23,69 @@ impl NemoApp {
         )
     }
 
+    fn resolve_digest_user_instructions(
+        vault: &Vault,
+        supplied: Option<&str>,
+        resume_context: Option<&DigestResumeContext>,
+    ) -> Result<Option<String>, AppError> {
+        let instructions = if let Some(resume) = resume_context {
+            let expected_hash = resume
+                .expected_options
+                .get("user_instructions_sha256")
+                .and_then(serde_json::Value::as_str);
+            match expected_hash {
+                Some(expected_hash) => {
+                    let expected_bytes = resume
+                        .expected_options
+                        .get("user_instructions_bytes")
+                        .and_then(serde_json::Value::as_u64)
+                        .ok_or_else(|| {
+                            CoreError::Conflict(
+                                "la taille de la consigne est absente des options du run source"
+                                    .to_owned(),
+                            )
+                        })?;
+                    let path = resume.source_run_directory.join("user-instructions.txt");
+                    let absolute = vault.resolve_relative(&path)?;
+                    let bytes = read_regular_file_limited(
+                        &absolute,
+                        crate::MAX_DIGEST_USER_INSTRUCTIONS_BYTES as u64,
+                    )?;
+                    let actual_hash = hex::encode(Sha256::digest(&bytes));
+                    if actual_hash != expected_hash
+                        || u64::try_from(bytes.len()).unwrap_or(u64::MAX) != expected_bytes
+                    {
+                        return Err(CoreError::Conflict(
+                            "la consigne sauvegardée du run source ne correspond plus à son empreinte"
+                                .to_owned(),
+                        )
+                        .into());
+                    }
+                    Some(String::from_utf8(bytes).map_err(|error| {
+                        CoreError::Persistence(format!(
+                            "la consigne sauvegardée n'est plus du texte UTF-8 : {error}"
+                        ))
+                    })?)
+                }
+                None => {
+                    if resume.expected_options.get("user_instructions_sha256").is_some()
+                        || resume.expected_options.get("user_instructions_bytes").is_some()
+                    {
+                        return Err(CoreError::Conflict(
+                            "les métadonnées de consigne du run source sont invalides".to_owned(),
+                        )
+                        .into());
+                    }
+                    None
+                }
+            }
+        } else {
+            supplied.map(str::to_owned)
+        };
+        validate_digest_user_instructions(instructions.as_deref())?;
+        Ok(instructions)
+    }
+
     /// Cas d'usage typé de génération Digest avec fournisseur et progression injectés.
     #[tracing::instrument(skip_all, fields(operation = "digest.run", run_id = tracing::field::Empty, ai_operation_id = tracing::field::Empty))]
     pub fn run_digest_use_case(
@@ -32,15 +95,8 @@ impl NemoApp {
         provider: &dyn LlmProvider,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ApplicationResult<DigestRunOutcome>, AppError> {
-        self.run_digest_with_detail_level_and_progress(
-            &input.session_reference,
-            input.packet_reference.as_deref(),
-            provider_profile,
-            provider,
-            input.detail_level,
-            progress,
-        )
-        .map(ApplicationResult::ok)
+        self.run_digest_with_detail_level_and_progress(input, provider_profile, provider, progress)
+            .map(ApplicationResult::ok)
     }
 
     /// Génère un digest en publiant les étapes longues à l'appelant.
@@ -53,30 +109,32 @@ impl NemoApp {
         progress: &mut ProgressCallback<'_>,
     ) -> Result<DigestRunOutcome, AppError> {
         self.run_digest_with_detail_level_and_progress(
-            session_reference,
-            packet_reference,
+            &crate::RunDigestInput {
+                session_reference: session_reference.to_owned(),
+                packet_reference: packet_reference.map(str::to_owned),
+                detail_level: DigestDetailLevel::Detailed,
+                user_instructions: None,
+            },
             provider_profile,
             provider,
-            DigestDetailLevel::Detailed,
             progress,
         )
     }
 
     pub fn run_digest_with_detail_level_and_progress(
         &self,
-        session_reference: &str,
-        packet_reference: Option<&str>,
+        input: &crate::RunDigestInput,
         provider_profile: &ProviderProfile,
         provider: &dyn LlmProvider,
-        detail_level: DigestDetailLevel,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<DigestRunOutcome, AppError> {
         self.run_digest_internal(
-            session_reference,
-            packet_reference,
+            &input.session_reference,
+            input.packet_reference.as_deref(),
             provider_profile,
             provider,
-            detail_level,
+            input.detail_level,
+            input.user_instructions.as_deref(),
             None,
             progress,
         )
@@ -90,6 +148,7 @@ impl NemoApp {
         provider_profile: &ProviderProfile,
         provider: &dyn LlmProvider,
         detail_level: DigestDetailLevel,
+        user_instructions: Option<&str>,
         resume_context: Option<DigestResumeContext>,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<DigestRunOutcome, AppError> {
@@ -161,6 +220,11 @@ impl NemoApp {
             .into());
         }
         let evidence_sources = digest_evidence_sources(&packet)?;
+        let user_instructions = Self::resolve_digest_user_instructions(
+            &self.vault,
+            user_instructions,
+            resume_context.as_ref(),
+        )?;
         progress(ExecutionProgress::activity(
             "Comptabilisation locale du prompt et planification adaptative",
         ));
@@ -176,19 +240,35 @@ impl NemoApp {
             overlap_tokens: budgets.map_overlap_tokens,
             token_estimator: token_estimator.clone(),
         };
-        let mut generation_plan = build_digest_generation_plan_for_safe_requests(
-            &packet,
-            &packet_sha256,
-            plan_configuration,
-            provider_profile,
-        )
-        .map_err(|error| {
+        let plan_result = match user_instructions.as_deref() {
+            Some(instructions) => build_digest_generation_plan_for_safe_requests_with_instructions(
+                &packet,
+                &packet_sha256,
+                plan_configuration,
+                provider_profile,
+                Some(instructions),
+            ),
+            None => build_digest_generation_plan_for_safe_requests(
+                &packet,
+                &packet_sha256,
+                plan_configuration,
+                provider_profile,
+            ),
+        };
+        let mut generation_plan = plan_result.map_err(|error| {
             CoreError::Conflict(format!("planification du digest impossible : {error}"))
         })?;
-        let single_shot_user_prompt =
-            build_digest_user_prompt_with_detail_level(&packet, detail_level)?;
+        let user_instructions_sha256 = user_instructions
+            .as_deref()
+            .map(|instructions| hex::encode(Sha256::digest(instructions.as_bytes())));
+        let user_instructions_bytes = user_instructions.as_ref().map_or(0, String::len);
+        let single_shot_user_prompt = build_digest_user_prompt_with_instructions(
+            &packet,
+            detail_level,
+            user_instructions.as_deref(),
+        )?;
         let single_shot_system_prompt = digest_system_prompt().to_owned();
-        let single_shot_response_schema = digest_schema()?;
+        let single_shot_response_schema = digest_generation_schema()?;
         // Estime l'ensemble du contexte transmis : consignes système, message
         // utilisateur et schéma JSON. Le mode one-shot/Map-Reduce ne doit pas
         // ignorer le coût du schéma ou des instructions provider.
@@ -340,6 +420,11 @@ impl NemoApp {
             "map_work_unit_count": generation_plan.work_units.len(),
             "source_ids": evidence_sources.iter().map(|source| source.resource_id.clone()).collect::<Vec<_>>(),
         });
+        if let Some(instructions_sha256) = user_instructions_sha256.as_deref() {
+            run_options["user_instructions_sha256"] =
+                serde_json::Value::String(instructions_sha256.to_owned());
+            run_options["user_instructions_bytes"] = serde_json::json!(user_instructions_bytes);
+        }
         let mut options_for_comparison = run_options.clone();
         if resume_context
             .as_ref()
@@ -480,6 +565,19 @@ impl NemoApp {
                 let _ = self.fail_processing_job(
                     &job_reference,
                     "digest_pipeline_restore_failed",
+                    &truncate_failure_message(&error.to_string()),
+                );
+                return Err(error);
+            }
+        }
+        if let Some(instructions) = user_instructions.as_deref() {
+            let instructions_path = run_directory.join("user-instructions.txt");
+            if let Err(error) =
+                self.write_new_digest_artifact(&instructions_path, instructions.as_bytes())
+            {
+                let _ = self.fail_processing_job(
+                    &job_reference,
+                    "digest_instruction_snapshot_failed",
                     &truncate_failure_message(&error.to_string()),
                 );
                 return Err(error);
@@ -675,7 +773,7 @@ impl NemoApp {
                                             ))
                                         })?,
                                     )?;
-                                    if !is_digest_output_truncation(&error) {
+                                    if !is_output_budget_retry_candidate(&error) {
                                         return Err(error.into());
                                     }
                                     let next_budget = output_budget
@@ -737,10 +835,13 @@ impl NemoApp {
                                 )?;
                                 return Err(error.into());
                             }
-                            let draft = match DigestDraft::parse_and_validate(
+                            let draft = match resolve_digest_chunk_evidence(
                                 &response.output_text,
-                                &evidence_sources,
-                            ) {
+                                &packet,
+                            )
+                            .and_then(|resolved| {
+                                DigestDraft::parse_and_validate(&resolved, &evidence_sources)
+                            }) {
                                 Ok(draft) => draft,
                                 Err(error) => {
                                     self.record_ai_operation_error(
@@ -748,7 +849,12 @@ impl NemoApp {
                                         AiOperationState::ValidationFailed,
                                         AiOperationError {
                                             step: "draft_validation".to_owned(),
-                                            kind: "validation_error".to_owned(),
+                                            kind: if error.is_model_outcome_issue() {
+                                                "model_outcome_blocked"
+                                            } else {
+                                                "validation_error"
+                                            }
+                                            .to_owned(),
                                             message: nemo_core::redact_secrets(&error.to_string()),
                                             fields: Vec::new(),
                                         },
@@ -766,7 +872,7 @@ impl NemoApp {
                                             ))
                                         })?,
                                     )?;
-                                    if !is_digest_output_truncation(&error) {
+                                    if !is_output_budget_retry_candidate(&error) {
                                         return Err(error.into());
                                     }
                                     let next_budget = output_budget
@@ -849,6 +955,7 @@ impl NemoApp {
                             ProcessingStage::Generate,
                             0.25,
                         )?;
+                        let mut model_outcome_issue = None;
                         let pipeline = execute_digest_map_reduce(DigestMapReduceInput {
                             vault: &self.vault,
                             run_directory: &run_directory,
@@ -861,12 +968,19 @@ impl NemoApp {
                             budgets,
                             reduce_configuration: reduce_configuration.clone(),
                             detail_level,
+                            user_instructions: user_instructions.as_deref(),
                             progress,
+                            model_outcome_issue: &mut model_outcome_issue,
                         })
                         .map_err(|error| {
-                            CoreError::Conflict(format!(
-                                "exécution du pipeline Map-Reduce : {error}"
-                            ))
+                            if let Some(issue) = model_outcome_issue {
+                                AppError::Llm(nemo_llm::LlmError::ModelOutcomeIssue(issue))
+                            } else {
+                                CoreError::Conflict(format!(
+                                    "exécution du pipeline Map-Reduce : {error}"
+                                ))
+                                .into()
+                            }
                         })?;
                         self.write_new_digest_artifact(
                             &request_relative,
@@ -915,32 +1029,37 @@ impl NemoApp {
             Ok((draft, token_usage, map_unit_count, reduce_level_count, provider_profiles_used))
         })();
 
-        let (draft, token_usage, map_unit_count, reduce_level_count, provider_profiles_used) =
-            match generation {
-                Ok(result) => result,
-                Err(error) => {
-                    let partial_usage = match generation_mode {
-                        DigestGenerationMode::SingleShot if !single_shot_usage_paths.is_empty() => {
-                            Some(collect_digest_usage_records(
-                                &self.vault,
-                                generation_mode,
-                                &raw_response_relative,
-                                &single_shot_usage_paths,
-                            ))
-                        }
-                        DigestGenerationMode::MapReduce
-                            if run_directory_absolute.join("raw-response.json").is_file() =>
-                        {
-                            Some(collect_digest_usage_records(
-                                &self.vault,
-                                generation_mode,
-                                &raw_response_relative,
-                                &single_shot_usage_paths,
-                            ))
-                        }
-                        _ => None,
-                    };
-                    let error = match partial_usage {
+        let (
+            mut draft,
+            token_usage,
+            map_unit_count,
+            reduce_level_count,
+            mut provider_profiles_used,
+        ) = match generation {
+            Ok(result) => result,
+            Err(error) => {
+                let partial_usage = match generation_mode {
+                    DigestGenerationMode::SingleShot if !single_shot_usage_paths.is_empty() => {
+                        Some(collect_digest_usage_records(
+                            &self.vault,
+                            generation_mode,
+                            &raw_response_relative,
+                            &single_shot_usage_paths,
+                        ))
+                    }
+                    DigestGenerationMode::MapReduce
+                        if run_directory_absolute.join("raw-response.json").is_file() =>
+                    {
+                        Some(collect_digest_usage_records(
+                            &self.vault,
+                            generation_mode,
+                            &raw_response_relative,
+                            &single_shot_usage_paths,
+                        ))
+                    }
+                    _ => None,
+                };
+                let error = match partial_usage {
                         Some(Ok(records)) => match persist_digest_calibration_records(&self.vault, &records) {
                             Ok(()) => error,
                             Err(calibration_error) => CoreError::Persistence(format!(
@@ -954,53 +1073,187 @@ impl NemoApp {
                         .into(),
                         None => error,
                     };
-                    let failure_manifest = serde_json::json!({
-                        "schema_version": 1,
-                        "artifact_kind": "digest_run_manifest",
-                        "run_id": run_id,
-                        "ai_operation_id": single_shot_operation_id,
-                        "job_id": job.id.to_string(),
-                        "packet_id": packet.packet_id,
-                        "packet_path": packet_path,
-                        "packet_sha256": packet_sha256,
-                        "provider_profile_id": provider_profile.id,
-                        "provider_kind": provider_profile.kind.as_str(),
-                        "model": provider_profile.model,
-                        "prompt_version": prompt_version,
-                        "generation_mode": generation_mode.as_str(),
-                        "retry_stats": provider.retry_stats(),
-                        "provider_profiles_used": provider.provider_profiles_used(),
-                        "pipeline_manifest_path": if run_directory_absolute.join("pipeline/manifest.json").is_file() {
-                            Some(run_directory.join("pipeline/manifest.json").to_string_lossy().replace('\\', "/"))
-                        } else {
-                            None
-                        },
-                        "status": "failed",
-                        "failure": truncate_failure_message(&error.to_string()),
-                        "created_at": created_at,
-                        "request_path": if run_directory_absolute.join("request.json").is_file() {
-                            Some(request_path)
-                        } else {
-                            None
-                        },
-                        "raw_response_path": if run_directory_absolute.join("raw-response.json").is_file() {
-                            Some(raw_response_path)
-                        } else {
-                            None
-                        },
-                    });
-                    if let Ok(bytes) = serde_json::to_vec_pretty(&failure_manifest) {
-                        let _ = self.write_new_digest_artifact(&manifest_relative, &bytes);
-                    }
-                    let failure_message = truncate_failure_message(&error.to_string());
-                    let _ = self.fail_processing_job(
-                        &job_reference,
-                        "digest_generation_failed",
-                        &failure_message,
-                    );
-                    return Err(error);
+                let failure_manifest = serde_json::json!({
+                    "schema_version": 1,
+                    "artifact_kind": "digest_run_manifest",
+                    "run_id": run_id,
+                    "ai_operation_id": single_shot_operation_id,
+                    "job_id": job.id.to_string(),
+                    "packet_id": packet.packet_id,
+                    "packet_path": packet_path,
+                    "packet_sha256": packet_sha256,
+                    "provider_profile_id": provider_profile.id,
+                    "provider_kind": provider_profile.kind.as_str(),
+                    "model": provider_profile.model,
+                    "prompt_version": prompt_version,
+                    "generation_mode": generation_mode.as_str(),
+                    "retry_stats": provider.retry_stats(),
+                    "provider_profiles_used": provider.provider_profiles_used(),
+                    "pipeline_manifest_path": if run_directory_absolute.join("pipeline/manifest.json").is_file() {
+                        Some(run_directory.join("pipeline/manifest.json").to_string_lossy().replace('\\', "/"))
+                    } else {
+                        None
+                    },
+                    "status": "failed",
+                    "failure": truncate_failure_message(&error.to_string()),
+                    "created_at": created_at,
+                    "request_path": if run_directory_absolute.join("request.json").is_file() {
+                        Some(request_path)
+                    } else {
+                        None
+                    },
+                    "raw_response_path": if run_directory_absolute.join("raw-response.json").is_file() {
+                        Some(raw_response_path)
+                    } else {
+                        None
+                    },
+                });
+                if let Ok(bytes) = serde_json::to_vec_pretty(&failure_manifest) {
+                    let _ = self.write_new_digest_artifact(&manifest_relative, &bytes);
                 }
-            };
+                let failure_message = truncate_failure_message(&error.to_string());
+                let _ = self.fail_processing_job(
+                    &job_reference,
+                    "digest_generation_failed",
+                    &failure_message,
+                );
+                return Err(error);
+            }
+        };
+
+        progress(ExecutionProgress::activity(
+            "Extraction des questions présentes dans les sources",
+        ));
+        let source_questions = match self.extract_and_persist_source_questions(
+            &packet,
+            &run_directory,
+            &run_id,
+            provider_profile,
+            provider,
+        ) {
+            Ok(summary) => summary,
+            Err(error) => {
+                let failure_message = truncate_failure_message(&error.to_string());
+                let failure = serde_json::json!({
+                    "schema_version": 1,
+                    "artifact_kind": "digest_source_questions_failure",
+                    "run_id": run_id,
+                    "prompt_version": nemo_llm::SOURCE_QUESTIONS_PROMPT_VERSION,
+                    "failure": failure_message,
+                });
+                self.vault.ensure_directory(run_directory.join("source-questions"))?;
+                self.write_new_digest_artifact(
+                    &run_directory.join("source-questions/failure.json"),
+                    &serde_json::to_vec_pretty(&failure).map_err(|serialization_error| {
+                        CoreError::Persistence(format!(
+                            "sérialisation de l'échec d'extraction des questions : {serialization_error}"
+                        ))
+                    })?,
+                )?;
+                let run_failure_manifest = serde_json::json!({
+                    "schema_version": 1,
+                    "artifact_kind": "digest_run_manifest",
+                    "run_id": run_id,
+                    "status": "failed",
+                    "failure_stage": "source_questions",
+                    "failure": failure_message,
+                    "digest_path": digest_path,
+                    "source_questions_failure_path": run_directory
+                        .join("source-questions/failure.json")
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                });
+                self.write_new_digest_artifact(
+                    &manifest_relative,
+                    &serde_json::to_vec_pretty(&run_failure_manifest).map_err(|serialization_error| {
+                        CoreError::Persistence(format!(
+                            "sérialisation du manifeste d'échec des questions sources : {serialization_error}"
+                        ))
+                    })?,
+                )?;
+                self.fail_processing_job(
+                    &job_reference,
+                    "digest_source_questions_failed",
+                    &failure_message,
+                )?;
+                return Err(error);
+            }
+        };
+        progress(ExecutionProgress::activity("Enrichissement pédagogique explicite"));
+        let enrichment = match self.enrich_digest_if_requested(
+            &mut draft,
+            &run_directory,
+            &run_id,
+            user_instructions.as_deref(),
+            provider_profile,
+            provider,
+            &evidence_sources,
+        ) {
+            Ok(summary) => summary,
+            Err(error) => {
+                let failure_message = truncate_failure_message(&error.to_string());
+                let failure = serde_json::json!({
+                    "schema_version": 1,
+                    "artifact_kind": "digest_enrichment_failure",
+                    "run_id": run_id,
+                    "prompt_version": nemo_llm::DIGEST_ENRICHMENT_PROMPT_VERSION,
+                    "failure": failure_message,
+                });
+                self.vault.ensure_directory(run_directory.join("enrichment"))?;
+                self.write_new_digest_artifact(
+                    &run_directory.join("enrichment/failure.json"),
+                    &serde_json::to_vec_pretty(&failure).map_err(|serialization_error| {
+                        CoreError::Persistence(format!(
+                            "sérialisation de l'échec d'enrichissement : {serialization_error}"
+                        ))
+                    })?,
+                )?;
+                let run_failure_manifest = serde_json::json!({
+                    "schema_version": 1,
+                    "artifact_kind": "digest_run_manifest",
+                    "run_id": run_id,
+                    "status": "failed",
+                    "failure_stage": "enrichment",
+                    "failure": failure_message,
+                    "digest_path": digest_path,
+                    "source_questions_path": run_directory
+                        .join("source-questions/manifest.json")
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    "enrichment_failure_path": run_directory
+                        .join("enrichment/failure.json")
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                });
+                self.write_new_digest_artifact(
+                    &manifest_relative,
+                    &serde_json::to_vec_pretty(&run_failure_manifest).map_err(|serialization_error| {
+                        CoreError::Persistence(format!(
+                            "sérialisation du manifeste d'échec d'enrichissement : {serialization_error}"
+                        ))
+                    })?,
+                )?;
+                self.fail_processing_job(
+                    &job_reference,
+                    "digest_enrichment_failed",
+                    &failure_message,
+                )?;
+                return Err(error);
+            }
+        };
+        for profile_id in provider.provider_profiles_used() {
+            if !provider_profiles_used.contains(&profile_id) {
+                provider_profiles_used.push(profile_id);
+            }
+        }
+        if enrichment.item_count > 0 {
+            self.write_digest_artifact_atomic(
+                &digest_relative,
+                &serde_json::to_vec_pretty(&draft).map_err(|error| {
+                    CoreError::Persistence(format!("sérialisation du digest enrichi : {error}"))
+                })?,
+            )?;
+        }
 
         let finalization = (|| -> Result<(), AppError> {
             progress(ExecutionProgress::activity(
@@ -1123,6 +1376,32 @@ impl NemoApp {
             manifest.insert("digest_sha256".to_owned(), serde_json::json!(digest_sha256));
             manifest.insert("item_count".to_owned(), serde_json::json!(draft.items.len()));
             manifest.insert(
+                "source_questions_created_count".to_owned(),
+                serde_json::json!(source_questions.created_count),
+            );
+            manifest.insert(
+                "source_questions_revised_count".to_owned(),
+                serde_json::json!(source_questions.revised_count),
+            );
+            manifest.insert(
+                "source_questions_duplicate_count".to_owned(),
+                serde_json::json!(source_questions.duplicate_count),
+            );
+            manifest
+                .insert("enriched_item_count".to_owned(), serde_json::json!(enrichment.item_count));
+            manifest.insert(
+                "enrichment_estimated_input_tokens".to_owned(),
+                serde_json::json!(enrichment.estimated_input_tokens),
+            );
+            manifest.insert(
+                "enrichment_reported_input_tokens".to_owned(),
+                serde_json::json!(enrichment.reported_input_tokens),
+            );
+            manifest.insert(
+                "enrichment_reported_output_tokens".to_owned(),
+                serde_json::json!(enrichment.reported_output_tokens),
+            );
+            manifest.insert(
                 "source_ids".to_owned(),
                 serde_json::json!(
                     evidence_sources
@@ -1132,10 +1411,51 @@ impl NemoApp {
                 ),
             );
             manifest.insert("created_at".to_owned(), serde_json::json!(created_at));
+            if let Some(instructions_sha256) = user_instructions_sha256.as_deref() {
+                manifest.insert(
+                    "user_instructions_sha256".to_owned(),
+                    serde_json::json!(instructions_sha256),
+                );
+                manifest.insert(
+                    "user_instructions_bytes".to_owned(),
+                    serde_json::json!(user_instructions_bytes),
+                );
+            }
             let mut files = serde_json::Map::new();
+            if user_instructions_sha256.is_some() {
+                files.insert(
+                    "user_instructions".to_owned(),
+                    serde_json::json!(
+                        run_directory
+                            .join("user-instructions.txt")
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                    ),
+                );
+            }
             files.insert("request".to_owned(), serde_json::json!(request_path));
             files.insert("raw_response".to_owned(), serde_json::json!(raw_response_path));
             files.insert("digest".to_owned(), serde_json::json!(digest_path));
+            files.insert(
+                "source_questions".to_owned(),
+                serde_json::json!(
+                    run_directory
+                        .join("source-questions/manifest.json")
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                ),
+            );
+            if enrichment.item_count > 0 {
+                files.insert(
+                    "enrichment".to_owned(),
+                    serde_json::json!(
+                        run_directory
+                            .join("enrichment/validated.json")
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                    ),
+                );
+            }
             if !single_shot_usage_paths.is_empty() {
                 files.insert(
                     "usage".to_owned(),
@@ -1185,6 +1505,9 @@ impl NemoApp {
             model: provider_profile.model.clone(),
             provider_profiles_used,
             item_count: draft.items.len(),
+            source_questions_created_count: source_questions.created_count,
+            source_questions_revised_count: source_questions.revised_count,
+            enriched_item_count: enrichment.item_count,
             review_state: "needs_review".to_owned(),
             digest_path,
             raw_response_path,
@@ -1316,7 +1639,7 @@ impl NemoApp {
             .join("single-shot-attempts")
             .join(format!("attempt-{:06}", response_attempt.number))
             .join("request.json");
-        let expected_schema = digest_schema()?;
+        let expected_schema = digest_generation_schema()?;
         let _compatible_request = self.validate_ai_operation_request_compatibility(
             &inspection,
             DIGEST_PROMPT_VERSION,
@@ -1355,6 +1678,7 @@ impl NemoApp {
         }
         let evidence_sources = digest_evidence_sources(&packet)?;
         let correction = inspection.correction.as_ref();
+        let parsed_candidate_available = inspection.parsed_result.is_some();
         let candidate = if let Some(parsed) = inspection.parsed_result.as_ref() {
             correction
                 .map_or(parsed.clone(), |value| crate::ai_operations::merge_json(parsed, value))
@@ -1385,9 +1709,12 @@ impl NemoApp {
             CoreError::Persistence(format!("sérialisation du candidat de reprise Digest : {error}"))
         })?;
         self.mark_ai_operation_state(operation_id, AiOperationState::Parsing)?;
-        self.persist_ai_parsed(operation_id, &candidate)?;
-        self.mark_ai_operation_state(operation_id, AiOperationState::Validating)?;
-        let draft = match DigestDraft::parse_and_validate(&candidate_text, &evidence_sources) {
+        let validation_text = if parsed_candidate_available {
+            candidate_text
+        } else {
+            resolve_digest_chunk_evidence(&candidate_text, &packet)?
+        };
+        let draft = match DigestDraft::parse_and_validate(&validation_text, &evidence_sources) {
             Ok(draft) => draft,
             Err(error) => {
                 self.record_ai_operation_error(
@@ -1403,6 +1730,11 @@ impl NemoApp {
                 return Err(error.into());
             }
         };
+        let parsed = serde_json::to_value(&draft).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation du digest revalidé : {error}"))
+        })?;
+        self.persist_ai_parsed(operation_id, &parsed)?;
+        self.mark_ai_operation_state(operation_id, AiOperationState::Validating)?;
         if let Err(error) = validate_digest_topics(&draft) {
             self.record_ai_operation_error(
                 operation_id,

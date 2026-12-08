@@ -238,8 +238,11 @@ pub(crate) fn validate_default_value(
                 bail!("digest.timeout_seconds doit être compris entre 1 et 600");
             }
         }
-        "transcription.model" | "transcription.language" | "transcription.threads"
-        | "transcription.timeout_seconds" | "transcription.program" => {
+        "transcription.model"
+        | "transcription.language"
+        | "transcription.threads"
+        | "transcription.timeout_seconds"
+        | "transcription.program" => {
             bail!(
                 "`{key}` appartient à l’ancienne configuration de transcription ; elle est migrée automatiquement vers `nemo config asr`. Les nouveaux réglages sont gérés par `nemo config asr engine`, `model` et `transcribe-set`."
             );
@@ -270,7 +273,9 @@ pub(crate) fn validate_default_value(
         "asr.default_transcribe_set" => {
             let valid = !value.is_empty()
                 && value.len() <= 48
-                && value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
                 && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
                 && value.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric);
             if !valid {
@@ -287,7 +292,8 @@ pub(crate) fn validate_default_value(
             }
         }
         "asr.timeout_seconds" => {
-            let seconds = value.trim().parse::<u64>().context("asr.timeout_seconds doit être un entier")?;
+            let seconds =
+                value.trim().parse::<u64>().context("asr.timeout_seconds doit être un entier")?;
             if !(1..=86_400).contains(&seconds) {
                 bail!("asr.timeout_seconds doit être compris entre 1 et 86400");
             }
@@ -301,7 +307,9 @@ pub(crate) fn validate_default_value(
             }
         }
         "asr.legacy_model_reference" => {
-            bail!("asr.legacy_model_reference est réservé à la migration ; utilise `nemo config asr model set-default` après avoir choisi un modèle du catalogue");
+            bail!(
+                "asr.legacy_model_reference est réservé à la migration ; utilise `nemo config asr model set-default` après avoir choisi un modèle du catalogue"
+            );
         }
         _ => bail!("clé de default non prise en charge : {key}"),
     }
@@ -437,10 +445,11 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
             let transcribe_set_store = nemo_asr::TranscribeSetStore::new(
                 nemo_config::user_config_directory()?.join("transcribe-sets"),
             );
-            let asr_threads = match transcribe_set_store.load(&asr_preferences.default_transcribe_set) {
-                Ok(set) => set.common.execution.threads.to_string(),
-                Err(error) => format!("indisponible ({error})"),
-            };
+            let asr_threads =
+                match transcribe_set_store.load(&asr_preferences.default_transcribe_set) {
+                    Ok(set) => set.common.execution.threads.to_string(),
+                    Err(error) => format!("indisponible ({error})"),
+                };
             let legacy_model_reference = defaults
                 .values
                 .get("asr.legacy_model_reference")

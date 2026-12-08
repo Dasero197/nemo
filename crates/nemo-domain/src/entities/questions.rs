@@ -7,6 +7,7 @@ pub enum QuestionType {
     SingleChoice,
     MultiSelect,
     TrueFalse,
+    OpenQuestion,
 }
 
 impl QuestionType {
@@ -16,6 +17,7 @@ impl QuestionType {
             Self::SingleChoice => "single_choice",
             Self::MultiSelect => "multi_select",
             Self::TrueFalse => "true_false",
+            Self::OpenQuestion => "open_question",
         }
     }
 }
@@ -34,6 +36,7 @@ impl FromStr for QuestionType {
             "single_choice" => Ok(Self::SingleChoice),
             "multi_select" => Ok(Self::MultiSelect),
             "true_false" => Ok(Self::TrueFalse),
+            "open_question" => Ok(Self::OpenQuestion),
             _ => Err(DomainError::invalid_field("question.type", value)),
         }
     }
@@ -45,7 +48,8 @@ impl FromStr for QuestionType {
 pub struct QuestionOption {
     pub key: String,
     pub text: String,
-    pub is_correct: bool,
+    #[serde(default)]
+    pub is_correct: Option<bool>,
 }
 
 impl QuestionOption {
@@ -64,7 +68,17 @@ impl QuestionOption {
             ));
         }
         let text = non_empty("question.option.text", text.into(), 1_000)?;
-        Ok(Self { key, text, is_correct })
+        Ok(Self { key, text, is_correct: Some(is_correct) })
+    }
+
+    pub fn from_source(
+        key: impl Into<String>,
+        text: impl Into<String>,
+        is_correct: Option<bool>,
+    ) -> Result<Self, DomainError> {
+        let mut option = Self::new(key, text, is_correct.unwrap_or(false))?;
+        option.is_correct = is_correct;
+        Ok(option)
     }
 }
 
@@ -77,6 +91,8 @@ pub struct QuestionEvidence {
     pub start_ms: Option<u64>,
     pub end_ms: Option<u64>,
     pub quote_or_excerpt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_revision_id: Option<String>,
 }
 
 impl QuestionEvidence {
@@ -103,13 +119,86 @@ impl QuestionEvidence {
                 "position temporelle hors des limites de stockage",
             ));
         }
-        if !valid_position {
+        if !valid_position && quote_or_excerpt.is_none() {
             return Err(DomainError::invalid_field(
                 "question.evidence.position",
-                "une page strictement positive ou un intervalle temporel valide est requis",
+                "une page, un intervalle temporel valide ou un extrait exact est requis",
             ));
         }
-        Ok(Self { material_id, page_number, start_ms, end_ms, quote_or_excerpt })
+        Ok(Self {
+            material_id,
+            page_number,
+            start_ms,
+            end_ms,
+            quote_or_excerpt,
+            source_revision_id: None,
+        })
+    }
+
+    pub fn source_extracted(
+        material_id: MaterialId,
+        page_number: Option<u32>,
+        start_ms: Option<u64>,
+        end_ms: Option<u64>,
+        quote_or_excerpt: Option<String>,
+        source_revision_id: Option<String>,
+    ) -> Result<Self, DomainError> {
+        let evidence = Self::new(material_id, page_number, start_ms, end_ms, quote_or_excerpt)?;
+        let has_position = match (page_number, start_ms, end_ms) {
+            (Some(page), None, None) => page > 0,
+            (None, Some(start), Some(end)) => start < end,
+            _ => false,
+        };
+        if !has_position && evidence.quote_or_excerpt.is_none() {
+            return Err(DomainError::invalid_field(
+                "question.evidence",
+                "un extrait exact est requis sans page ni intervalle temporel",
+            ));
+        }
+        let source_revision_id = source_revision_id
+            .map(|value| non_empty("question.evidence.source_revision_id", value, 128))
+            .transpose()?;
+        Ok(Self { source_revision_id, ..evidence })
+    }
+}
+
+/// Origine de la question, distincte de son état de revue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionOrigin {
+    #[default]
+    UserAuthored,
+    GeneratedFromDigest,
+    SourceExtracted,
+}
+
+impl QuestionOrigin {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UserAuthored => "user_authored",
+            Self::GeneratedFromDigest => "generated_from_digest",
+            Self::SourceExtracted => "source_extracted",
+        }
+    }
+}
+
+/// Indique si une réponse exploitable est disponible pour cette version.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionAnswerStatus {
+    #[default]
+    Available,
+    NotInSource,
+}
+
+impl QuestionAnswerStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::NotInSource => "not_in_source",
+        }
     }
 }
 
@@ -121,9 +210,20 @@ pub struct QuestionPayload {
     pub prompt: String,
     pub options: Vec<QuestionOption>,
     pub correct_option_ids: Vec<String>,
-    pub explanation: String,
+    #[serde(default)]
+    pub explanation: Option<String>,
     pub topic_ids: Vec<crate::TopicId>,
     pub evidence: Vec<QuestionEvidence>,
+    #[serde(default)]
+    pub origin: QuestionOrigin,
+    #[serde(default)]
+    pub answer_status: QuestionAnswerStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_run_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fingerprint: Option<String>,
 }
 
 impl QuestionPayload {
@@ -137,65 +237,160 @@ impl QuestionPayload {
     ) -> Result<Self, DomainError> {
         let prompt = non_empty("question.prompt", prompt.into(), 4_000)?;
         let explanation = non_empty("question.explanation", explanation.into(), 4_000)?;
-        if !(2..=8).contains(&options.len()) {
+        let mut payload = Self {
+            question_type,
+            prompt,
+            options,
+            correct_option_ids: Vec::new(),
+            explanation: Some(explanation),
+            topic_ids,
+            evidence,
+            origin: QuestionOrigin::UserAuthored,
+            answer_status: QuestionAnswerStatus::Available,
+            expected_answer: None,
+            source_run_ids: Vec::new(),
+            source_fingerprint: None,
+        };
+        payload.correct_option_ids = payload.derived_correct_option_ids();
+        payload.validate()?;
+        if !payload.is_gradable() {
             return Err(DomainError::invalid_field(
-                "question.options",
-                "deux à huit options sont requises",
+                "question",
+                "une question de quiz doit être corrigible",
             ));
         }
-        let mut option_keys = std::collections::HashSet::with_capacity(options.len());
-        for option in &options {
-            QuestionOption::new(option.key.clone(), option.text.clone(), option.is_correct)?;
-            if !option_keys.insert(option.key.to_ascii_lowercase()) {
+        Ok(payload)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn source_extracted(
+        question_type: QuestionType,
+        prompt: impl Into<String>,
+        options: Vec<QuestionOption>,
+        answer_status: QuestionAnswerStatus,
+        expected_answer: Option<String>,
+        explanation: Option<String>,
+        topic_ids: Vec<crate::TopicId>,
+        evidence: Vec<QuestionEvidence>,
+        source_run_id: impl Into<String>,
+        source_fingerprint: impl Into<String>,
+    ) -> Result<Self, DomainError> {
+        let source_run_id = non_empty("question.source_run_id", source_run_id.into(), 128)?;
+        let source_fingerprint =
+            non_empty("question.source_fingerprint", source_fingerprint.into(), 128)?;
+        let mut payload = Self {
+            question_type,
+            prompt: prompt.into(),
+            options,
+            correct_option_ids: Vec::new(),
+            explanation,
+            topic_ids,
+            evidence,
+            origin: QuestionOrigin::SourceExtracted,
+            answer_status,
+            expected_answer,
+            source_run_ids: vec![source_run_id],
+            source_fingerprint: Some(source_fingerprint),
+        };
+        payload.correct_option_ids = payload.derived_correct_option_ids();
+        payload.validate()?;
+        Ok(payload)
+    }
+
+    pub fn with_origin(mut self, origin: QuestionOrigin) -> Result<Self, DomainError> {
+        self.origin = origin;
+        self.validate()?;
+        Ok(self)
+    }
+
+    fn derived_correct_option_ids(&self) -> Vec<String> {
+        self.options
+            .iter()
+            .filter(|option| option.is_correct == Some(true))
+            .map(|option| option.key.clone())
+            .collect()
+    }
+
+    #[must_use]
+    pub fn is_gradable(&self) -> bool {
+        if self.answer_status != QuestionAnswerStatus::Available {
+            return false;
+        }
+        let correct_count =
+            self.options.iter().filter(|option| option.is_correct == Some(true)).count();
+        match self.question_type {
+            QuestionType::SingleChoice => {
+                (2..=8).contains(&self.options.len())
+                    && self.options.iter().all(|option| option.is_correct.is_some())
+                    && correct_count == 1
+            }
+            QuestionType::MultiSelect => {
+                (2..=8).contains(&self.options.len())
+                    && self.options.iter().all(|option| option.is_correct.is_some())
+                    && correct_count > 0
+            }
+            QuestionType::TrueFalse => {
+                self.options.len() == 2
+                    && self.options.iter().all(|option| option.is_correct.is_some())
+                    && correct_count == 1
+                    && self.options.iter().any(|option| option.key == "true")
+                    && self.options.iter().any(|option| option.key == "false")
+            }
+            QuestionType::OpenQuestion => false,
+        }
+    }
+
+    fn validate_common(&self) -> Result<(), DomainError> {
+        non_empty("question.prompt", self.prompt.clone(), 4_000)?;
+        if self.options.len() > 8 {
+            return Err(DomainError::invalid_field(
+                "question.options",
+                "huit options au maximum sont autorisées",
+            ));
+        }
+        let mut option_keys = std::collections::HashSet::with_capacity(self.options.len());
+        for option in &self.options {
+            let checked = QuestionOption::from_source(
+                option.key.clone(),
+                option.text.clone(),
+                option.is_correct,
+            )?;
+            if checked.key != option.key || !option_keys.insert(option.key.to_ascii_lowercase()) {
                 return Err(DomainError::invalid_field(
                     "question.options",
                     "les clés d'options doivent être uniques",
                 ));
             }
         }
-        let correct_count = options.iter().filter(|option| option.is_correct).count();
-        match question_type {
-            QuestionType::SingleChoice if correct_count != 1 => {
-                return Err(DomainError::invalid_field(
-                    "question.correct_options",
-                    "single_choice exige exactement une bonne réponse",
-                ));
-            }
-            QuestionType::MultiSelect if correct_count == 0 => {
-                return Err(DomainError::invalid_field(
-                    "question.correct_options",
-                    "multi_select exige au moins une bonne réponse",
-                ));
-            }
-            QuestionType::TrueFalse
-                if options.len() != 2
-                    || correct_count != 1
-                    || !option_keys.contains("true")
-                    || !option_keys.contains("false") =>
-            {
-                return Err(DomainError::invalid_field(
-                    "question.true_false",
-                    "true_false exige les clés true et false avec exactement une bonne réponse",
-                ));
-            }
-            _ => {}
+        if let Some(explanation) = &self.explanation {
+            non_empty("question.explanation", explanation.clone(), 4_000)?;
         }
-        if evidence.is_empty() || evidence.len() > 16 {
+        if let Some(answer) = &self.expected_answer {
+            non_empty("question.expected_answer", answer.clone(), 4_000)?;
+        }
+        if self.evidence.is_empty() || self.evidence.len() > 16 {
             return Err(DomainError::invalid_field(
                 "question.evidence",
                 "une à seize preuves sont requises",
             ));
         }
-        let mut evidence_keys = std::collections::HashSet::with_capacity(evidence.len());
-        for proof in &evidence {
-            QuestionEvidence::new(
+        let mut evidence_keys = std::collections::HashSet::with_capacity(self.evidence.len());
+        for proof in &self.evidence {
+            QuestionEvidence::source_extracted(
                 proof.material_id,
                 proof.page_number,
                 proof.start_ms,
                 proof.end_ms,
                 proof.quote_or_excerpt.clone(),
+                proof.source_revision_id.clone(),
             )?;
-            let key = (proof.material_id, proof.page_number, proof.start_ms, proof.end_ms);
+            let key = (
+                proof.material_id,
+                proof.page_number,
+                proof.start_ms,
+                proof.end_ms,
+                proof.quote_or_excerpt.as_deref(),
+            );
             if !evidence_keys.insert(key) {
                 return Err(DomainError::invalid_field(
                     "question.evidence",
@@ -203,46 +398,113 @@ impl QuestionPayload {
                 ));
             }
         }
-        if topic_ids.is_empty() || topic_ids.len() > 64 {
+        if self.topic_ids.len() > 64 {
             return Err(DomainError::invalid_field(
                 "question.topic_ids",
-                "une à 64 notions sont requises",
+                "64 notions au maximum sont autorisées",
             ));
         }
-        let mut unique_topics = std::collections::HashSet::with_capacity(topic_ids.len());
-        if topic_ids.iter().any(|topic_id| !unique_topics.insert(*topic_id)) {
+        let mut unique_topics = std::collections::HashSet::with_capacity(self.topic_ids.len());
+        if self.topic_ids.iter().any(|topic_id| !unique_topics.insert(*topic_id)) {
             return Err(DomainError::invalid_field(
                 "question.topic_ids",
                 "les notions doivent être uniques",
             ));
         }
-        let correct_option_ids = options
-            .iter()
-            .filter(|option| option.is_correct)
-            .map(|option| option.key.clone())
-            .collect();
-        Ok(Self {
-            question_type,
-            prompt,
-            options,
-            correct_option_ids,
-            explanation,
-            topic_ids,
-            evidence,
-        })
+        let mut run_ids = std::collections::HashSet::with_capacity(self.source_run_ids.len());
+        if self.source_run_ids.len() > 16
+            || self.source_run_ids.iter().any(|run_id| {
+                run_id.trim().is_empty() || run_id.len() > 128 || !run_ids.insert(run_id.as_str())
+            })
+        {
+            return Err(DomainError::invalid_field(
+                "question.source_run_ids",
+                "les runs sources doivent être non vides, uniques et limités",
+            ));
+        }
+        Ok(())
     }
 
     /// Revalide aussi les payloads désérialisés, dont les champs publics peuvent avoir contourné `new`.
     pub fn validate(&self) -> Result<(), DomainError> {
-        let rebuilt = Self::new(
-            self.question_type,
-            self.prompt.clone(),
-            self.options.clone(),
-            self.explanation.clone(),
-            self.topic_ids.clone(),
-            self.evidence.clone(),
-        )?;
-        if rebuilt.correct_option_ids != self.correct_option_ids {
+        self.validate_common()?;
+        let has_source_runs = !self.source_run_ids.is_empty();
+        let has_source_fingerprint = self.source_fingerprint.is_some();
+        if has_source_runs != has_source_fingerprint {
+            return Err(DomainError::invalid_field(
+                "question.source",
+                "les références de run et l'empreinte source doivent être présentes ensemble",
+            ));
+        }
+        if self.origin != QuestionOrigin::SourceExtracted {
+            if self.answer_status != QuestionAnswerStatus::Available
+                || !self.is_gradable()
+                || self.topic_ids.is_empty()
+                || self.expected_answer.is_some()
+            {
+                return Err(DomainError::invalid_field(
+                    "question",
+                    "les questions rédigées ou générées doivent rester des QCM corrigibles",
+                ));
+            }
+        } else {
+            if self.source_run_ids.is_empty()
+                || self.source_fingerprint.as_deref().is_none_or(str::is_empty)
+            {
+                return Err(DomainError::invalid_field(
+                    "question.source",
+                    "une question extraite doit référencer un run et une empreinte",
+                ));
+            }
+            match self.question_type {
+                QuestionType::OpenQuestion if !self.options.is_empty() => {
+                    return Err(DomainError::invalid_field(
+                        "question.options",
+                        "une question ouverte ne doit pas contenir d'options",
+                    ));
+                }
+                QuestionType::OpenQuestion => {}
+                _ if !(2..=8).contains(&self.options.len()) => {
+                    return Err(DomainError::invalid_field(
+                        "question.options",
+                        "une question à choix doit contenir de deux à huit options",
+                    ));
+                }
+                _ => {}
+            }
+            match self.answer_status {
+                QuestionAnswerStatus::NotInSource => {
+                    if self.expected_answer.is_some()
+                        || self.explanation.is_some()
+                        || self.options.iter().any(|option| option.is_correct.is_some())
+                        || !self.correct_option_ids.is_empty()
+                    {
+                        return Err(DomainError::invalid_field(
+                            "question.answer_status",
+                            "une réponse absente de la source ne peut avoir de corrigé",
+                        ));
+                    }
+                }
+                QuestionAnswerStatus::Available => match self.question_type {
+                    QuestionType::OpenQuestion if self.expected_answer.is_none() => {
+                        return Err(DomainError::invalid_field(
+                            "question.expected_answer",
+                            "une réponse présente pour une question ouverte doit être conservée",
+                        ));
+                    }
+                    QuestionType::OpenQuestion => {}
+                    _ if !self.is_gradable() => {
+                        return Err(DomainError::invalid_field(
+                            "question.options",
+                            "les réponses des choix doivent être présentes et cohérentes",
+                        ));
+                    }
+                    _ => {}
+                },
+            }
+        }
+        let derived = self.derived_correct_option_ids();
+        if derived != self.correct_option_ids {
             return Err(DomainError::invalid_field(
                 "question.correct_option_ids",
                 "ne correspond pas aux options marquées comme correctes",

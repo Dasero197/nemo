@@ -70,6 +70,12 @@ pub(crate) struct DigestPlanArgs {
     /// Paquet préparé facultatif ; défaut : dernier paquet de la séance.
     #[arg(long)]
     pub(crate) packet: Option<String>,
+    /// Consigne ponctuelle qui complète le prompt Nemo.
+    #[arg(long, conflicts_with = "instructions_file")]
+    pub(crate) instructions: Option<String>,
+    /// Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB).
+    #[arg(long, value_name = "FILE", conflicts_with = "instructions")]
+    pub(crate) instructions_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -80,6 +86,12 @@ pub(crate) struct DigestEstimateArgs {
     pub(crate) provider: Option<String>,
     #[arg(long)]
     pub(crate) packet: Option<String>,
+    /// Consigne ponctuelle qui complète le prompt Nemo.
+    #[arg(long, conflicts_with = "instructions_file")]
+    pub(crate) instructions: Option<String>,
+    /// Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB).
+    #[arg(long, value_name = "FILE", conflicts_with = "instructions")]
+    pub(crate) instructions_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -150,6 +162,12 @@ pub(crate) struct DigestRunArgs {
     /// Référence complète ou courte du paquet préparé ; défaut : dernier paquet préparé.
     #[arg(long = "packet")]
     pub(crate) packet_reference: Option<String>,
+    /// Consigne ponctuelle qui complète le prompt Nemo.
+    #[arg(long, conflicts_with = "instructions_file")]
+    pub(crate) instructions: Option<String>,
+    /// Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB).
+    #[arg(long, value_name = "FILE", conflicts_with = "instructions")]
+    pub(crate) instructions_file: Option<PathBuf>,
     /// Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives.
     #[arg(long = "no-fallback", visible_alias = "primary-only")]
     pub(crate) no_fallback: bool,

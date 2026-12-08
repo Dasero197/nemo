@@ -1156,7 +1156,9 @@ fn defaults_validate_known_option_values() -> Result<(), Box<dyn std::error::Err
     assert!(super::validate_default_value("extract.ocr", "yes", &registry).is_err());
     assert!(super::validate_default_value("extract.ocr_languages", "fra+eng", &registry).is_ok());
     assert!(super::validate_default_value("transcription.threads", "64", &registry).is_err());
-    assert!(super::validate_default_value("asr.whisper_cpp_program", "whisper-cli", &registry).is_ok());
+    assert!(
+        super::validate_default_value("asr.whisper_cpp_program", "whisper-cli", &registry).is_ok()
+    );
     assert!(super::validate_default_value("asr.whisper_cpp_program", "", &registry).is_err());
     assert!(super::validate_default_value("digest.temperature", "0.7", &registry).is_ok());
     assert!(super::validate_default_value("digest.temperature", "2.1", &registry).is_err());
@@ -1882,6 +1884,8 @@ fn digest_run_parses_provider_and_packet_selection() -> Result<(), Box<dyn std::
         "--packet",
         "packet-ref",
         "--no-fallback",
+        "--instructions",
+        "Approfondis la comparaison.",
     ])?;
     let super::Command::Digest { command: super::DigestCommand::Run(args) } = parsed.command else {
         return Err("commande digest run attendue".into());
@@ -1892,6 +1896,7 @@ fn digest_run_parses_provider_and_packet_selection() -> Result<(), Box<dyn std::
     assert_eq!(args.detail_level.as_deref(), Some("concise"));
     assert_eq!(args.packet_reference.as_deref(), Some("packet-ref"));
     assert!(args.no_fallback);
+    assert_eq!(args.instructions.as_deref(), Some("Approfondis la comparaison."));
     let mut defaults = nemo_llm::DefaultsRegistry::default();
     defaults.set("digest.detail_level", "concise")?;
     assert_eq!(
@@ -3041,20 +3046,45 @@ fn jobs_subcommands_parse_contract_options() -> Result<(), Box<dyn std::error::E
     assert!(args.editor_args.is_empty());
     assert!(!args.quarantine);
     let with_editor_args = Cli::try_parse_from([
-        "nemo", "transcript", "edit", "01a1b163fd385b85", "--editor", "code",
-        "--editor-arg=--wait", "--quarantine",
+        "nemo",
+        "transcript",
+        "edit",
+        "01a1b163fd385b85",
+        "--editor",
+        "code",
+        "--editor-arg=--wait",
+        "--quarantine",
     ])?;
-    let super::Command::Transcript { command: super::TranscriptCommand::Edit(args) } = with_editor_args.command else {
+    let super::Command::Transcript { command: super::TranscriptCommand::Edit(args) } =
+        with_editor_args.command
+    else {
         return Err("commande transcript edit avec options d'éditeur attendue".into());
     };
     assert_eq!(args.editor_args, vec!["--wait".to_owned()]);
     assert!(args.quarantine);
-    let path = Cli::try_parse_from(["nemo", "transcript", "path", "01a1b163fd385b85", "--quarantine"])?;
-    assert!(matches!(path.command, super::Command::Transcript { command: super::TranscriptCommand::Path(_) }));
-    let validate = Cli::try_parse_from(["nemo", "transcript", "validate", "01a1b163fd385b85", "--document", "draft.json"])?;
-    assert!(matches!(validate.command, super::Command::Transcript { command: super::TranscriptCommand::Validate(_) }));
+    let path =
+        Cli::try_parse_from(["nemo", "transcript", "path", "01a1b163fd385b85", "--quarantine"])?;
+    assert!(matches!(
+        path.command,
+        super::Command::Transcript { command: super::TranscriptCommand::Path(_) }
+    ));
+    let validate = Cli::try_parse_from([
+        "nemo",
+        "transcript",
+        "validate",
+        "01a1b163fd385b85",
+        "--document",
+        "draft.json",
+    ])?;
+    assert!(matches!(
+        validate.command,
+        super::Command::Transcript { command: super::TranscriptCommand::Validate(_) }
+    ));
     let reconcile = Cli::try_parse_from(["nemo", "transcript", "reconcile", "01a1b163fd385b85"])?;
-    assert!(matches!(reconcile.command, super::Command::Transcript { command: super::TranscriptCommand::Reconcile(_) }));
+    assert!(matches!(
+        reconcile.command,
+        super::Command::Transcript { command: super::TranscriptCommand::Reconcile(_) }
+    ));
     let by_material = Cli::try_parse_from([
         "nemo",
         "transcript",

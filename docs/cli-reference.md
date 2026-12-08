@@ -1296,6 +1296,8 @@ Options:
       --model <MODEL>              Remplace le modèle du profil pour ce run uniquement
       --detail-level <DETAIL_LEVEL> Niveau de détail : concise, standard ou detailed ; défaut global Nemo [possible values: concise, standard, detailed]
       --packet <PACKET_REFERENCE>  Référence complète ou courte du paquet préparé ; défaut : dernier paquet préparé
+      --instructions <INSTRUCTIONS> Consigne ponctuelle qui complète le prompt Nemo
+      --instructions-file <FILE> Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
       --quiet           Masque les progressions et notifications non essentielles via le renderer
       --info            Enregistre les événements INFO dans les journaux
       --no-interactive             Interdit les questions interactives ; les paramètres requis doivent être fournis
@@ -1401,6 +1403,8 @@ Options:
       --json                 Produit une sortie JSON destinée aux scripts
       --provider <PROVIDER>  Profil fournisseur à inspecter ; défaut : fournisseur digest sélectionné
       --packet <PACKET>      Paquet préparé facultatif ; défaut : dernier paquet de la séance
+      --instructions <INSTRUCTIONS> Consigne ponctuelle qui complète le prompt Nemo
+      --instructions-file <FILE> Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
       --quiet           Masque les progressions et notifications non essentielles via le renderer
       --info            Enregistre les événements INFO dans les journaux
       --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
@@ -1423,6 +1427,8 @@ Options:
       --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --json                 Produit une sortie JSON destinée aux scripts
       --packet <PACKET>      
+      --instructions <INSTRUCTIONS> Consigne ponctuelle qui complète le prompt Nemo
+      --instructions-file <FILE> Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
       --quiet           Masque les progressions et notifications non essentielles via le renderer
       --info            Enregistre les événements INFO dans les journaux
       --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis

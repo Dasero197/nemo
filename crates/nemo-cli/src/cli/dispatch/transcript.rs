@@ -256,26 +256,32 @@ pub(super) fn dispatch(
                 .context("le document principal doit être un JSON valide")?;
             verify_transcript_edit_document_source(&main_document, &draft)?;
             let main_segments: Vec<nemo_app::TranscriptionSegmentEdit> = serde_json::from_value(
-                main_document.get("segments").cloned().context("tableau `segments` absent du document principal")?,
-            ).context("segments du document principal invalides")?;
+                main_document
+                    .get("segments")
+                    .cloned()
+                    .context("tableau `segments` absent du document principal")?,
+            )
+            .context("segments du document principal invalides")?;
 
             let quarantine_bytes = read_bounded_transcript_edit_file(&quarantine_path)?;
             let mut quarantine: serde_json::Value = serde_json::from_slice(&quarantine_bytes)
                 .context("le document de quarantaine doit être un JSON valide")?;
             verify_quarantine_edit_document_source(app, &draft, &quarantine)?;
             record_removed_quarantine_entries(app, &draft, &mut quarantine)?;
-            let outcome = app.reconcile_transcription_quarantine_use_case(
-                &nemo_app::ReconcileTranscriptionQuarantineInput {
-                    draft: draft.clone(),
-                    main_segments,
-                    quarantine,
-                },
-            )?.data;
+            let outcome = app
+                .reconcile_transcription_quarantine_use_case(
+                    &nemo_app::ReconcileTranscriptionQuarantineInput {
+                        draft: draft.clone(),
+                        main_segments,
+                        quarantine,
+                    },
+                )?
+                .data;
 
-            main_document.as_object_mut().context("document principal non objet")?.insert(
-                "segments".to_owned(),
-                serde_json::to_value(&outcome.segments)?,
-            );
+            main_document
+                .as_object_mut()
+                .context("document principal non objet")?
+                .insert("segments".to_owned(), serde_json::to_value(&outcome.segments)?);
             ensure_json_document_size(&main_document, MAX_TRANSCRIPT_EDIT_DOCUMENT_BYTES)?;
             ensure_json_document_size(&outcome.quarantine, MAX_TRANSCRIPT_EDIT_DOCUMENT_BYTES)?;
             let journal_path = transcript_reconciliation_journal_path(app, &draft)?;
@@ -390,8 +396,9 @@ fn complete_pending_transcript_reconciliation(
         MAX_TRANSCRIPT_RECONCILIATION_JOURNAL_BYTES,
     )
     .context("lecture du journal de réconciliation interrompue")?;
-    let journal: serde_json::Value = serde_json::from_slice(&journal_bytes)
-        .context("journal de réconciliation corrompu ; les documents de travail n'ont pas été remplacés")?;
+    let journal: serde_json::Value = serde_json::from_slice(&journal_bytes).context(
+        "journal de réconciliation corrompu ; les documents de travail n'ont pas été remplacés",
+    )?;
     if journal.get("schema_version").and_then(serde_json::Value::as_u64) != Some(1)
         || journal.get("artifact_kind").and_then(serde_json::Value::as_str)
             != Some("transcript_reconciliation_commit")
@@ -416,8 +423,9 @@ fn complete_pending_transcript_reconciliation(
     write_json_atomically(&main_path, main_document)?;
     write_json_atomically(&quarantine_path, quarantine_document)?;
     write_json_atomically(&canonical_quarantine_path, quarantine_document)?;
-    fs::remove_file(&journal_path)
-        .with_context(|| format!("suppression du journal de réconciliation terminé {}", journal_path.display()))?;
+    fs::remove_file(&journal_path).with_context(|| {
+        format!("suppression du journal de réconciliation terminé {}", journal_path.display())
+    })?;
     Ok(())
 }
 
@@ -438,8 +446,10 @@ fn ensure_transcript_quarantine_edit_document(
 ) -> Result<PathBuf> {
     complete_pending_transcript_reconciliation(app, draft)?;
     let canonical_path = canonical_transcript_quarantine_path(app, draft)?;
-    let canonical_bytes = read_bounded_transcript_edit_file(&canonical_path)
-        .with_context(|| format!("aucun fichier de quarantaine exploitable : {}", canonical_path.display()))?;
+    let canonical_bytes =
+        read_bounded_transcript_edit_file(&canonical_path).with_context(|| {
+            format!("aucun fichier de quarantaine exploitable : {}", canonical_path.display())
+        })?;
     let canonical: serde_json::Value = serde_json::from_slice(&canonical_bytes)
         .context("le fichier de quarantaine source doit être un JSON valide")?;
     if canonical.get("schema_version").and_then(serde_json::Value::as_u64) != Some(1)
@@ -457,7 +467,10 @@ fn ensure_transcript_quarantine_edit_document(
     match fs::symlink_metadata(&path) {
         Ok(metadata) => {
             if !metadata.is_file() || metadata.file_type().is_symlink() {
-                bail!("le document de quarantaine éditable n'est pas un fichier régulier : {}", path.display());
+                bail!(
+                    "le document de quarantaine éditable n'est pas un fichier régulier : {}",
+                    path.display()
+                );
             }
             Ok(path)
         }
@@ -500,19 +513,15 @@ fn verify_quarantine_document_identity(
     if edited.get("schema_version").and_then(serde_json::Value::as_u64) != Some(1)
         || edited.get("artifact_kind").and_then(serde_json::Value::as_str)
             != Some("transcription_quarantine")
-        || edited.get("source_raw_output_sha256")
-            != canonical.get("source_raw_output_sha256")
+        || edited.get("source_raw_output_sha256") != canonical.get("source_raw_output_sha256")
     {
         bail!("le document édité n'est pas lié à la quarantaine source de ce run");
     }
 
     // Les champs de provenance et de diagnostic sont en lecture seule.
-    for field in [
-        "source_raw_output_path",
-        "source_raw_output_sha256",
-        "audio_duration_ms",
-        "global_issues",
-    ] {
+    for field in
+        ["source_raw_output_path", "source_raw_output_sha256", "audio_duration_ms", "global_issues"]
+    {
         if edited.get(field) != canonical.get(field) {
             bail!("le champ de provenance/historique `{field}` ne peut pas être modifié");
         }
@@ -523,7 +532,8 @@ fn verify_quarantine_document_identity(
 
     let mut source_by_id = std::collections::BTreeMap::new();
     for collection_name in ["entries", "resolved_entries"] {
-        if let Some(entries) = canonical.get(collection_name).and_then(serde_json::Value::as_array) {
+        if let Some(entries) = canonical.get(collection_name).and_then(serde_json::Value::as_array)
+        {
             for entry in entries {
                 let id = entry
                     .get("quarantine_id")
@@ -538,10 +548,10 @@ fn verify_quarantine_document_identity(
 
     let mut seen_ids = std::collections::BTreeSet::new();
     let mut verify_collection = |collection_name: &str| -> Result<()> {
-        let entries = edited
-            .get(collection_name)
-            .and_then(serde_json::Value::as_array)
-            .with_context(|| format!("tableau `{collection_name}` absent du document de quarantaine"))?;
+        let entries =
+            edited.get(collection_name).and_then(serde_json::Value::as_array).with_context(
+                || format!("tableau `{collection_name}` absent du document de quarantaine"),
+            )?;
         for edited_entry in entries {
             let id = edited_entry
                 .get("quarantine_id")
@@ -610,7 +620,8 @@ fn record_removed_quarantine_entries(
         if !edited_ids.contains(id) {
             let mut removed = original.clone();
             if let Some(object) = removed.as_object_mut() {
-                object.insert("decision".to_owned(), serde_json::Value::String("discard".to_owned()));
+                object
+                    .insert("decision".to_owned(), serde_json::Value::String("discard".to_owned()));
             }
             edited_entries.push(removed);
         }
@@ -655,7 +666,10 @@ fn ensure_transcript_edit_document(
     match fs::symlink_metadata(&path) {
         Ok(metadata) => {
             if !metadata.is_file() || metadata.file_type().is_symlink() {
-                bail!("le document de travail existe mais n'est pas un fichier régulier : {}", path.display());
+                bail!(
+                    "le document de travail existe mais n'est pas un fichier régulier : {}",
+                    path.display()
+                );
             }
             Ok(path)
         }
@@ -666,9 +680,8 @@ fn ensure_transcript_edit_document(
             write_new_export(&path, &bytes)?;
             Ok(path)
         }
-        Err(error) => Err(error).with_context(|| {
-            format!("inspection du document de travail {}", path.display())
-        }),
+        Err(error) => Err(error)
+            .with_context(|| format!("inspection du document de travail {}", path.display())),
     }
 }
 
@@ -676,9 +689,7 @@ fn verify_transcript_edit_document_source(
     document: &serde_json::Value,
     draft: &nemo_app::TranscriptionEditDraft,
 ) -> Result<()> {
-    if document.get("document_schema_version").and_then(serde_json::Value::as_u64)
-        != Some(1)
-    {
+    if document.get("document_schema_version").and_then(serde_json::Value::as_u64) != Some(1) {
         bail!("version du document de travail absente ou non prise en charge");
     }
     let source = document
@@ -779,7 +790,10 @@ fn resolve_transcript_editor(
     explicit_arguments: Vec<String>,
 ) -> Result<Option<(OsString, Vec<OsString>)>> {
     if let Some(program) = explicit_program {
-        return Ok(Some((program.into_os_string(), explicit_arguments.into_iter().map(OsString::from).collect())));
+        return Ok(Some((
+            program.into_os_string(),
+            explicit_arguments.into_iter().map(OsString::from).collect(),
+        )));
     }
     let configured = std::env::var("NEMO_EDITOR")
         .or_else(|_| std::env::var("VISUAL"))
@@ -851,7 +865,9 @@ fn write_json_atomically_with_limit(
     serde_json::to_writer_pretty(temporary.as_file_mut(), value)?;
     temporary.as_file_mut().write_all(b"\n")?;
     temporary.as_file().sync_all()?;
-    temporary.persist(path).map_err(|error| error.error)
+    temporary
+        .persist(path)
+        .map_err(|error| error.error)
         .with_context(|| format!("remplacement atomique du document {}", path.display()))?;
     Ok(())
 }
@@ -912,8 +928,10 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn parses_editor_commands_with_quoted_paths_and_wait_arguments() -> Result<(), Box<dyn std::error::Error>> {
-        let parsed = parse_editor_command(r#""C:\Program Files\Microsoft VS Code\Code.exe" --wait"#)?;
+    fn parses_editor_commands_with_quoted_paths_and_wait_arguments()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let parsed =
+            parse_editor_command(r#""C:\Program Files\Microsoft VS Code\Code.exe" --wait"#)?;
         assert_eq!(parsed[0], r#"C:\Program Files\Microsoft VS Code\Code.exe"#);
         assert_eq!(parsed[1], "--wait");
         Ok(())
@@ -921,9 +939,11 @@ mod tests {
 
     #[test]
     fn parses_simple_editor_commands_without_a_shell() -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(parse_editor_command("zed --wait")?, vec!["zed".to_owned(), "--wait".to_owned()]);
+        assert_eq!(
+            parse_editor_command("zed --wait")?,
+            vec!["zed".to_owned(), "--wait".to_owned()]
+        );
         assert_eq!(parse_editor_command("nano")?, vec!["nano".to_owned()]);
         Ok(())
     }
-
 }

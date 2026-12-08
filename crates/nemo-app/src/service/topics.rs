@@ -438,11 +438,24 @@ impl NemoApp {
         ) {
             Ok(draft) => draft,
             Err(error) => {
-                record_operation_error(
-                    AiOperationState::ValidationFailed,
-                    "draft_validation",
-                    &error,
-                )?;
+                if error.is_model_outcome_issue() {
+                    self.record_ai_operation_error(
+                        &ai_operation.operation_id,
+                        AiOperationState::ValidationFailed,
+                        AiOperationError {
+                            step: "draft_validation".to_owned(),
+                            kind: "model_outcome_blocked".to_owned(),
+                            message: nemo_core::redact_secrets(&error.to_string()),
+                            fields: Vec::new(),
+                        },
+                    )?;
+                } else {
+                    record_operation_error(
+                        AiOperationState::ValidationFailed,
+                        "draft_validation",
+                        &error,
+                    )?;
+                }
                 let failure = serde_json::json!({
                     "schema_version": 1, "artifact_kind": "topic_suggestion_run", "run_id": run_id,
                     "ai_operation_id": ai_operation.operation_id,
@@ -969,16 +982,30 @@ impl NemoApp {
                 CoreError::Persistence(format!("sérialisation du type de digest : {error}"))
             })?;
             let kind_label = kind.as_str().unwrap_or("élément");
+            let origin_type = reviewed.item.effective_origin_type();
+            let origin_label = super::digest_origin_label(origin_type);
+            let derived_from_item_ids = reviewed
+                .item
+                .origin
+                .as_ref()
+                .map(|origin| origin.derived_from_item_ids.as_slice())
+                .unwrap_or_default();
             let excerpt = reviewed.item.content.chars().take(220).collect::<String>();
             let summary = format!(
-                "{} · {} preuve(s) · {}",
+                "{} · {} · {} preuve(s) · {}",
                 kind_label,
+                origin_label,
                 reviewed.item.evidence.len(),
                 excerpt
             );
             let details = serde_json::json!({
                 "digest_item_id": reviewed.item.id,
                 "kind": kind,
+                "subtype": reviewed.item.subtype,
+                "origin": {
+                    "type": origin_type,
+                    "derived_from_item_ids": derived_from_item_ids,
+                },
                 "content": reviewed.item.content,
                 "latex": reviewed.item.latex,
                 "explanation": reviewed.item.explanation,

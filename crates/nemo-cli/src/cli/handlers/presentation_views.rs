@@ -350,6 +350,14 @@ fn digest_run_outcome_presentation_model(
             },
         )
         .add("Éléments / état", format!("{} · {}", outcome.item_count, outcome.review_state))
+        .add(
+            "Questions sources",
+            format!(
+                "{} brouillons · {} versions enrichies",
+                outcome.source_questions_created_count, outcome.source_questions_revised_count
+            ),
+        )
+        .add("Compléments IA", outcome.enriched_item_count.to_string())
         .add("Job / run", format!("{} · {}", outcome.job_reference, outcome.run_reference))
         .add("Paquet source", outcome.packet_id.clone())
         .add("Digest", outcome.digest_path.clone())
@@ -896,6 +904,9 @@ mod specialized_output_tests {
             model: "model".to_owned(),
             provider_profiles_used: vec!["provider".to_owned()],
             item_count: 3,
+            source_questions_created_count: 1,
+            source_questions_revised_count: 0,
+            enriched_item_count: 0,
             review_state: "pending".to_owned(),
             digest_path: "digests/run.md".to_owned(),
             raw_response_path: "runs/raw-response.json".to_owned(),
@@ -911,6 +922,8 @@ mod specialized_output_tests {
             "runs/request.json",
             "runs/raw-response.json",
             "runs/manifest.json",
+            "Questions sources",
+            "Compléments IA",
             "nemo review run-ref approve <item-id>",
         ] {
             assert!(pretty.contains(expected), "information Digest absente : {expected}");

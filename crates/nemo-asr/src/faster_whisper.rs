@@ -23,10 +23,10 @@ use nemo_core::{
 };
 use serde_json::Value;
 
-use crate::progress_supervisor::{ProgressHeartbeat, HEARTBEAT_INTERVAL};
+use crate::progress_supervisor::{HEARTBEAT_INTERVAL, ProgressHeartbeat};
 use crate::worker_protocol::{
-    WorkerEventValidator, WorkerProtocolEvent, WorkerRequestV1, MAX_WORKER_EVENT_LINE_BYTES,
-    WORKER_PROTOCOL_VERSION, validate_result_protocol,
+    MAX_WORKER_EVENT_LINE_BYTES, WORKER_PROTOCOL_VERSION, WorkerEventValidator,
+    WorkerProtocolEvent, WorkerRequestV1, validate_result_protocol,
 };
 
 const MAX_WORKER_STDERR_BYTES: usize = 32 * 1024;
@@ -136,10 +136,15 @@ impl FasterWhisperEngine {
             }
         };
 
-        let metadata = fs::symlink_metadata(output_json).map_err(|error| external_error(
-            "read_output",
-            format!("le worker n'a pas créé le JSON attendu {} : {error}", output_json.display()),
-        ))?;
+        let metadata = fs::symlink_metadata(output_json).map_err(|error| {
+            external_error(
+                "read_output",
+                format!(
+                    "le worker n'a pas créé le JSON attendu {} : {error}",
+                    output_json.display()
+                ),
+            )
+        })?;
         if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() == 0 {
             return Err(external_error(
                 "parse_output",
@@ -149,26 +154,20 @@ impl FasterWhisperEngine {
         if metadata.len() > MAX_TRANSCRIPTION_JSON_BYTES {
             return Err(external_error("parse_output", "le JSON worker dépasse 64 Mio"));
         }
-        let file = fs::File::open(output_json).map_err(|error| external_error(
-            "read_output",
-            format!("ouverture du résultat worker : {error}"),
-        ))?;
+        let file = fs::File::open(output_json).map_err(|error| {
+            external_error("read_output", format!("ouverture du résultat worker : {error}"))
+        })?;
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
-        file.take(MAX_TRANSCRIPTION_JSON_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|error| external_error("read_output", format!("lecture du résultat worker : {error}")))?;
+        file.take(MAX_TRANSCRIPTION_JSON_BYTES + 1).read_to_end(&mut bytes).map_err(|error| {
+            external_error("read_output", format!("lecture du résultat worker : {error}"))
+        })?;
         if bytes.len() as u64 > MAX_TRANSCRIPTION_JSON_BYTES {
             return Err(external_error("parse_output", "le JSON worker dépasse 64 Mio"));
         }
 
         validate_result_protocol(&bytes)?;
         if let Some(completed) = run.completed_payload.as_ref() {
-            validate_completed_payload(
-                completed,
-                output_json,
-                &bytes,
-                run.observed_segment_count,
-            )?;
+            validate_completed_payload(completed, output_json, &bytes, run.observed_segment_count)?;
         }
         let output = crate::parse_whisper_json_for_recovery(&bytes)?;
         if let Some(callback) = progress.as_mut() {
@@ -182,9 +181,8 @@ impl FasterWhisperEngine {
         let diagnostics = self.worker_json(&["--diagnostics", "--json"], "diagnostics")?;
         let target = capabilities.get("target").and_then(Value::as_object);
         let actual_os = target.and_then(|target| target.get("os")).and_then(Value::as_str);
-        let actual_arch = target
-            .and_then(|target| target.get("architecture"))
-            .and_then(Value::as_str);
+        let actual_arch =
+            target.and_then(|target| target.get("architecture")).and_then(Value::as_str);
         let actual_libc = target.and_then(|target| target.get("libc")).and_then(Value::as_str);
         let os_matches = match std::env::consts::OS {
             "macos" => actual_os == Some("macos"),
@@ -203,14 +201,9 @@ impl FasterWhisperEngine {
             .is_some_and(|versions| {
                 versions.iter().any(|value| value.as_u64() == Some(WORKER_PROTOCOL_VERSION))
             });
-        let capabilities_valid = capabilities
-            .get("component")
-            .and_then(Value::as_str)
+        let capabilities_valid = capabilities.get("component").and_then(Value::as_str)
             == Some("nemo-faster-whisper-worker")
-            && capabilities
-                .get("manifest_schema_version")
-                .and_then(Value::as_u64)
-                == Some(1)
+            && capabilities.get("manifest_schema_version").and_then(Value::as_u64) == Some(1)
             && capabilities.get("worker_version").and_then(Value::as_str) == Some(version)
             && protocol_supported
             && os_matches
@@ -234,7 +227,12 @@ impl FasterWhisperEngine {
             external_error("preflight", "les diagnostics du worker ne contiennent pas les imports")
         })?;
         for required in ["faster_whisper", "ctranslate2", "av", "orjson", "pydantic"] {
-            if !imports.get(required).and_then(|value| value.get("ok")).and_then(Value::as_bool).unwrap_or(false) {
+            if !imports
+                .get(required)
+                .and_then(|value| value.get("ok"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
                 return Err(external_error(
                     "preflight",
                     format!("dépendance native du worker absente ou inutilisable : {required}"),
@@ -247,19 +245,16 @@ impl FasterWhisperEngine {
     fn worker_json(&self, arguments: &[&str], operation: &'static str) -> CoreResult<Value> {
         let mut command = Command::new(&self.program);
         command.args(arguments);
-        let output = crate::run_command(
-            command,
-            self.timeout.min(Duration::from_secs(15)),
-            operation,
-        )?;
+        let output =
+            crate::run_command(command, self.timeout.min(Duration::from_secs(15)), operation)?;
         if output.stdout.truncated {
-            return Err(external_error(operation, "la réponse JSON du worker dépasse la limite de sortie"));
+            return Err(external_error(
+                operation,
+                "la réponse JSON du worker dépasse la limite de sortie",
+            ));
         }
         serde_json::from_slice(&output.stdout.bytes).map_err(|error| {
-            external_error(
-                operation,
-                format!("réponse JSON du worker invalide : {error}"),
-            )
+            external_error(operation, format!("réponse JSON du worker invalide : {error}"))
         })
     }
 }
@@ -268,13 +263,13 @@ impl TranscriptionEngine for FasterWhisperEngine {
     fn version(&self) -> CoreResult<String> {
         let mut command = Command::new(&self.program);
         command.arg("--version");
-        let output = crate::run_command(
-            command,
-            self.timeout.min(Duration::from_secs(15)),
-            "version",
-        )?;
+        let output =
+            crate::run_command(command, self.timeout.min(Duration::from_secs(15)), "version")?;
         if output.stdout.truncated {
-            return Err(external_error("version", "la réponse --version du worker est trop volumineuse"));
+            return Err(external_error(
+                "version",
+                "la réponse --version du worker est trop volumineuse",
+            ));
         }
         let version = String::from_utf8_lossy(&output.stdout.bytes)
             .lines()
@@ -283,16 +278,23 @@ impl TranscriptionEngine for FasterWhisperEngine {
             .trim()
             .to_owned();
         if version.is_empty() || version.len() > 64 || version.chars().any(char::is_control) {
-            return Err(external_error("version", "le worker n'a pas retourné une version SemVer exploitable"));
+            return Err(external_error(
+                "version",
+                "le worker n'a pas retourné une version SemVer exploitable",
+            ));
         }
         self.validate_runtime(&version)?;
         Ok(format!("nemo-faster-whisper-worker {version}"))
     }
 
     fn version_with_progress(&self, progress: &mut ProgressCallback<'_>) -> CoreResult<String> {
-        progress(ExecutionProgress::activity("Vérification de la version du worker faster-whisper"));
+        progress(ExecutionProgress::activity(
+            "Vérification de la version du worker faster-whisper",
+        ));
         let version = self.version()?;
-        progress(ExecutionProgress::informational(format!("Worker faster-whisper détecté : {version}")));
+        progress(ExecutionProgress::informational(format!(
+            "Worker faster-whisper détecté : {version}"
+        )));
         Ok(version)
     }
 
@@ -304,7 +306,14 @@ impl TranscriptionEngine for FasterWhisperEngine {
         options: TranscriptionOptions,
     ) -> CoreResult<TranscriptionOutput> {
         let options = options.validate()?;
-        self.execute_transcription(input_audio, model_path, output_json, options, Value::Object(Default::default()), None)
+        self.execute_transcription(
+            input_audio,
+            model_path,
+            output_json,
+            options,
+            Value::Object(Default::default()),
+            None,
+        )
     }
 
     fn transcribe_with_progress(
@@ -316,7 +325,14 @@ impl TranscriptionEngine for FasterWhisperEngine {
         progress: &mut ProgressCallback<'_>,
     ) -> CoreResult<TranscriptionOutput> {
         let options = options.validate()?;
-        self.execute_transcription(input_audio, model_path, output_json, options, Value::Object(Default::default()), Some(progress))
+        self.execute_transcription(
+            input_audio,
+            model_path,
+            output_json,
+            options,
+            Value::Object(Default::default()),
+            Some(progress),
+        )
     }
 
     fn transcribe_with_engine_options(
@@ -328,7 +344,14 @@ impl TranscriptionEngine for FasterWhisperEngine {
         engine_options: &Value,
     ) -> CoreResult<TranscriptionOutput> {
         let options = options.validate()?;
-        self.execute_transcription(input_audio, model_path, output_json, options, engine_options.clone(), None)
+        self.execute_transcription(
+            input_audio,
+            model_path,
+            output_json,
+            options,
+            engine_options.clone(),
+            None,
+        )
     }
 
     fn transcribe_with_engine_options_and_progress(
@@ -341,7 +364,14 @@ impl TranscriptionEngine for FasterWhisperEngine {
         progress: &mut ProgressCallback<'_>,
     ) -> CoreResult<TranscriptionOutput> {
         let options = options.validate()?;
-        self.execute_transcription(input_audio, model_path, output_json, options, engine_options.clone(), Some(progress))
+        self.execute_transcription(
+            input_audio,
+            model_path,
+            output_json,
+            options,
+            engine_options.clone(),
+            Some(progress),
+        )
     }
 }
 
@@ -411,11 +441,8 @@ fn private_runtime_worker() -> Option<PathBuf> {
 }
 
 fn private_runtime_worker_in(nemo_data_directory: &Path) -> Option<PathBuf> {
-    let current = nemo_data_directory
-        .join("runtime")
-        .join("asr")
-        .join("faster-whisper")
-        .join("current");
+    let current =
+        nemo_data_directory.join("runtime").join("asr").join("faster-whisper").join("current");
     let candidate = if cfg!(windows) {
         current.join("nemo-faster-whisper-worker.exe")
     } else {
@@ -429,13 +456,9 @@ fn nemo_data_directory() -> Option<PathBuf> {
 }
 
 fn user_bin_worker() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)?;
-    let candidate = home
-        .join(".local")
-        .join("bin")
-        .join(worker_program_name());
+    let home =
+        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)?;
+    let candidate = home.join(".local").join("bin").join(worker_program_name());
     is_regular_non_symlink(&candidate).then_some(candidate)
 }
 
@@ -453,18 +476,16 @@ fn path_to_utf8(path: &Path, label: &str) -> CoreResult<String> {
 }
 
 fn new_request_id() -> String {
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
+    let timestamp =
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_nanos());
     let sequence = REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     format!("{:x}-{:x}-{:x}", timestamp, std::process::id(), sequence)
 }
 
 fn validate_regular_file(path: &Path, label: &str) -> CoreResult<()> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| external_error(
-        "validate_input",
-        format!("accès au {label} {} : {error}", path.display()),
-    ))?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        external_error("validate_input", format!("accès au {label} {} : {error}", path.display()))
+    })?;
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() == 0 {
         return Err(external_error(
             "validate_input",
@@ -475,38 +496,52 @@ fn validate_regular_file(path: &Path, label: &str) -> CoreResult<()> {
 }
 
 fn validate_model_directory(path: &Path) -> CoreResult<()> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| external_error(
-        "validate_model",
-        format!("accès au modèle {} : {error}", path.display()),
-    ))?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        external_error("validate_model", format!("accès au modèle {} : {error}", path.display()))
+    })?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(external_error("validate_model", "faster-whisper exige un répertoire de modèle CTranslate2"));
+        return Err(external_error(
+            "validate_model",
+            "faster-whisper exige un répertoire de modèle CTranslate2",
+        ));
     }
     for required in ["config.json", "model.bin"] {
         let candidate = path.join(required);
-        let metadata = fs::symlink_metadata(&candidate).map_err(|_| external_error(
-            "validate_model",
-            format!("fichier requis absent du modèle : {required}"),
-        ))?;
+        let metadata = fs::symlink_metadata(&candidate).map_err(|_| {
+            external_error(
+                "validate_model",
+                format!("fichier requis absent du modèle : {required}"),
+            )
+        })?;
         if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() == 0 {
-            return Err(external_error("validate_model", format!("fichier de modèle invalide : {required}")));
+            return Err(external_error(
+                "validate_model",
+                format!("fichier de modèle invalide : {required}"),
+            ));
         }
     }
     Ok(())
 }
 
 fn validate_output_path(output_json: &Path) -> CoreResult<()> {
-    if !output_json.extension().and_then(OsStr::to_str).is_some_and(|extension| extension.eq_ignore_ascii_case("json")) {
+    if !output_json
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
         return Err(external_error("validate_output", "la sortie doit porter l'extension `.json`"));
     }
-    let parent = output_json.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent =
+        output_json.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
     if !fs::metadata(parent).is_ok_and(|metadata| metadata.is_dir()) {
         return Err(external_error("validate_output", "le dossier de sortie doit déjà exister"));
     }
     match fs::symlink_metadata(output_json) {
         Ok(_) => Err(external_error("validate_output", "le fichier de sortie existe déjà")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(external_error("validate_output", format!("vérification de la sortie : {error}"))),
+        Err(error) => {
+            Err(external_error("validate_output", format!("vérification de la sortie : {error}")))
+        }
     }
 }
 
@@ -543,10 +578,12 @@ fn run_worker_process(
         external_error("timeout", "le délai du worker dépasse la plage de temps représentable")
     })?;
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|error| external_error(
-        "spawn",
-        format!("impossible de démarrer le worker faster-whisper : {error}"),
-    ))?;
+    let mut child = command.spawn().map_err(|error| {
+        external_error(
+            "spawn",
+            format!("impossible de démarrer le worker faster-whisper : {error}"),
+        )
+    })?;
 
     let Some(stdin) = child.stdin.take() else {
         terminate_worker_tree(&mut child);
@@ -658,7 +695,10 @@ fn run_worker_process(
                     let _ = request_thread.join();
                     let _ = stdout_thread.join();
                     let _ = stderr_thread.join();
-                    return Err(external_error("wait", format!("surveillance du worker : {error}")));
+                    return Err(external_error(
+                        "wait",
+                        format!("surveillance du worker : {error}"),
+                    ));
                 }
             }
         }
@@ -733,19 +773,22 @@ fn run_worker_process(
         let suffix = if stderr_truncated { " (stderr tronqué)" } else { "" };
         return Err(external_error(
             "transcribe",
-            format!("worker terminé avec le code {exit_code} : {}{suffix}", bounded_stderr(&stderr_bytes)),
+            format!(
+                "worker terminé avec le code {exit_code} : {}{suffix}",
+                bounded_stderr(&stderr_bytes)
+            ),
         ));
     }
     if let Some(error) = request_write_error {
         return Err(external_error("write_request", error));
     }
     if progress.is_some() && !protocol.completed() {
-        return Err(external_error("worker_protocol", "le worker a terminé sans événement completed"));
+        return Err(external_error(
+            "worker_protocol",
+            "le worker a terminé sans événement completed",
+        ));
     }
-    Ok(WorkerRun {
-        completed_payload,
-        observed_segment_count: protocol.segment_count(),
-    })
+    Ok(WorkerRun { completed_payload, observed_segment_count: protocol.segment_count() })
 }
 
 fn spawn_request_writer<W: Write + Send + 'static>(
@@ -784,23 +827,35 @@ fn terminate_worker_tree(child: &mut std::process::Child) {
     }
 }
 
-fn spawn_stdout_reader<R: Read + Send + 'static>(stdout: R, sender: SyncSender<ReaderMessage>) -> JoinHandle<()> {
+fn spawn_stdout_reader<R: Read + Send + 'static>(
+    stdout: R,
+    sender: SyncSender<ReaderMessage>,
+) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         loop {
             let mut line = Vec::new();
-            let read_result = reader.by_ref().take((MAX_WORKER_EVENT_LINE_BYTES + 1) as u64).read_until(b'\n', &mut line);
+            let read_result = reader
+                .by_ref()
+                .take((MAX_WORKER_EVENT_LINE_BYTES + 1) as u64)
+                .read_until(b'\n', &mut line);
             match read_result {
                 Ok(0) => break,
                 Ok(_) if line.len() > MAX_WORKER_EVENT_LINE_BYTES => {
-                    let _ = sender.send(ReaderMessage::ReaderError("ligne JSONL worker supérieure à 64 Kio".to_owned()));
+                    let _ = sender.send(ReaderMessage::ReaderError(
+                        "ligne JSONL worker supérieure à 64 Kio".to_owned(),
+                    ));
                     break;
                 }
                 Ok(_) => {
-                    if sender.send(ReaderMessage::StdoutLine(line)).is_err() { break; }
+                    if sender.send(ReaderMessage::StdoutLine(line)).is_err() {
+                        break;
+                    }
                 }
                 Err(error) => {
-                    let _ = sender.send(ReaderMessage::ReaderError(format!("lecture stdout worker : {error}")));
+                    let _ = sender.send(ReaderMessage::ReaderError(format!(
+                        "lecture stdout worker : {error}"
+                    )));
                     break;
                 }
             }
@@ -809,7 +864,10 @@ fn spawn_stdout_reader<R: Read + Send + 'static>(stdout: R, sender: SyncSender<R
     })
 }
 
-fn spawn_stderr_reader<R: Read + Send + 'static>(mut stderr: R, sender: SyncSender<ReaderMessage>) -> JoinHandle<()> {
+fn spawn_stderr_reader<R: Read + Send + 'static>(
+    mut stderr: R,
+    sender: SyncSender<ReaderMessage>,
+) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut captured = Vec::with_capacity(MAX_WORKER_STDERR_BYTES);
         let mut truncated = false;
@@ -825,7 +883,9 @@ fn spawn_stderr_reader<R: Read + Send + 'static>(mut stderr: R, sender: SyncSend
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => {
-                    let _ = sender.send(ReaderMessage::ReaderError(format!("lecture stderr worker : {error}")));
+                    let _ = sender.send(ReaderMessage::ReaderError(format!(
+                        "lecture stderr worker : {error}"
+                    )));
                     break;
                 }
             }
@@ -841,11 +901,16 @@ fn emit_worker_progress(callback: &mut ProgressCallback<'_>, event: &WorkerProto
     let message = match event.name.as_str() {
         "started" => "Worker faster-whisper démarré".to_owned(),
         "model_loading" => "Chargement du modèle faster-whisper".to_owned(),
-        "model_loaded" => event.payload.get("model_load_seconds").and_then(Value::as_f64)
-            .map_or_else(|| "Modèle faster-whisper chargé".to_owned(), |seconds| format!("Modèle chargé en {seconds:.1} s")),
+        "model_loaded" => {
+            event.payload.get("model_load_seconds").and_then(Value::as_f64).map_or_else(
+                || "Modèle faster-whisper chargé".to_owned(),
+                |seconds| format!("Modèle chargé en {seconds:.1} s"),
+            )
+        }
         "transcription_started" => "Transcription faster-whisper en cours".to_owned(),
         "segment_processed" => {
-            let count = event.payload.get("segments_processed").and_then(Value::as_u64).unwrap_or(0);
+            let count =
+                event.payload.get("segments_processed").and_then(Value::as_u64).unwrap_or(0);
             format!("Segment {count} traité par faster-whisper")
         }
         "warning" => payload_message(&event.payload, "Avertissement du worker faster-whisper"),
@@ -870,7 +935,11 @@ fn emit_worker_progress(callback: &mut ProgressCallback<'_>, event: &WorkerProto
 }
 
 fn payload_message(payload: &Value, fallback: &str) -> String {
-    payload.get("message").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| fallback.to_owned())
+    payload
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| fallback.to_owned())
 }
 
 fn validate_completed_payload(
@@ -879,13 +948,20 @@ fn validate_completed_payload(
     bytes: &[u8],
     observed_segment_count: u64,
 ) -> CoreResult<()> {
-    let reported_path = payload.get("output_path").and_then(Value::as_str)
+    let reported_path = payload
+        .get("output_path")
+        .and_then(Value::as_str)
         .ok_or_else(|| external_error("worker_protocol", "output_path absent de completed"))?;
     if Path::new(reported_path) != output_json {
-        return Err(external_error("worker_protocol", "le chemin annoncé par completed ne correspond pas à la destination demandée"));
+        return Err(external_error(
+            "worker_protocol",
+            "le chemin annoncé par completed ne correspond pas à la destination demandée",
+        ));
     }
-    let reported_count = payload.get("segments_processed").and_then(Value::as_u64)
-        .ok_or_else(|| external_error("worker_protocol", "segments_processed absent de completed"))?;
+    let reported_count =
+        payload.get("segments_processed").and_then(Value::as_u64).ok_or_else(|| {
+            external_error("worker_protocol", "segments_processed absent de completed")
+        })?;
     if reported_count != observed_segment_count {
         return Err(external_error(
             "worker_protocol",
@@ -894,14 +970,19 @@ fn validate_completed_payload(
             ),
         ));
     }
-    let raw: Value = serde_json::from_slice(bytes).map_err(|error| external_error(
-        "parse_output", format!("JSON worker invalide : {error}"),
-    ))?;
-    let actual_count = raw.get("transcription").and_then(Value::as_array).map_or(0, |segments| segments.len() as u64);
+    let raw: Value = serde_json::from_slice(bytes).map_err(|error| {
+        external_error("parse_output", format!("JSON worker invalide : {error}"))
+    })?;
+    let actual_count = raw
+        .get("transcription")
+        .and_then(Value::as_array)
+        .map_or(0, |segments| segments.len() as u64);
     if reported_count != actual_count {
         return Err(external_error(
             "worker_protocol",
-            format!("completed annonce {reported_count} segments, mais le JSON en contient {actual_count}"),
+            format!(
+                "completed annonce {reported_count} segments, mais le JSON en contient {actual_count}"
+            ),
         ));
     }
     Ok(())
@@ -919,11 +1000,7 @@ fn bounded_stderr(stderr: &[u8]) -> String {
 }
 
 fn external_error(operation: &'static str, message: impl Into<String>) -> CoreError {
-    CoreError::External {
-        component: "faster-whisper worker",
-        operation,
-        message: message.into(),
-    }
+    CoreError::External { component: "faster-whisper worker", operation, message: message.into() }
 }
 
 #[cfg(test)]
@@ -942,20 +1019,16 @@ mod tests {
         use std::fs;
 
         let directory = tempfile::tempdir()?;
-        let current = directory
-            .path()
-            .join("runtime")
-            .join("asr")
-            .join("faster-whisper")
-            .join("current");
+        let current =
+            directory.path().join("runtime").join("asr").join("faster-whisper").join("current");
         let executable = if cfg!(windows) {
             current.join("nemo-faster-whisper-worker.exe")
         } else {
             current.join("bin").join("nemo-faster-whisper-worker")
         };
-        let executable_parent = executable.parent().ok_or_else(|| {
-            std::io::Error::other("worker fixture path has no parent")
-        })?;
+        let executable_parent = executable
+            .parent()
+            .ok_or_else(|| std::io::Error::other("worker fixture path has no parent"))?;
         fs::create_dir_all(executable_parent)?;
         fs::write(&executable, b"worker fixture")?;
         #[cfg(unix)]
@@ -980,9 +1053,7 @@ mod tests {
         {
             use std::os::unix::fs::symlink;
 
-            let current = directory
-                .path()
-                .join("runtime/asr/faster-whisper/current/bin");
+            let current = directory.path().join("runtime/asr/faster-whisper/current/bin");
             fs::create_dir_all(&current)?;
             let real_worker = directory.path().join("real-worker");
             fs::write(&real_worker, b"worker fixture")?;
@@ -1009,12 +1080,21 @@ mod tests {
     fn completed_payload_must_match_output_file_and_json_segments() {
         let bytes = br#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"Bonjour"}]}"#;
         let payload = json!({"output_path":"/tmp/result.json","segments_processed":1});
-        assert!(validate_completed_payload(&payload, Path::new("/tmp/result.json"), bytes, 1).is_ok());
+        assert!(
+            validate_completed_payload(&payload, Path::new("/tmp/result.json"), bytes, 1).is_ok()
+        );
         let invalid = json!({"output_path":"/tmp/other.json","segments_processed":1});
-        assert!(validate_completed_payload(&invalid, Path::new("/tmp/result.json"), bytes, 1).is_err());
+        assert!(
+            validate_completed_payload(&invalid, Path::new("/tmp/result.json"), bytes, 1).is_err()
+        );
         let wrong_count = json!({"output_path":"/tmp/result.json","segments_processed":2});
-        assert!(validate_completed_payload(&wrong_count, Path::new("/tmp/result.json"), bytes, 1).is_err());
-        assert!(validate_completed_payload(&payload, Path::new("/tmp/result.json"), bytes, 0).is_err());
+        assert!(
+            validate_completed_payload(&wrong_count, Path::new("/tmp/result.json"), bytes, 1)
+                .is_err()
+        );
+        assert!(
+            validate_completed_payload(&payload, Path::new("/tmp/result.json"), bytes, 0).is_err()
+        );
     }
 
     #[test]
@@ -1065,14 +1145,11 @@ mod tests {
             "cat >/dev/null\nprintf '%s' '{{\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":1000}},\"text\":\"Bonjour\"}},{{' > '{output_path}'\nexit 17"
         );
         let (_worker_directory, worker) = executable_script(&body)?;
-        let engine = FasterWhisperEngine::with_program(worker.into_os_string(), Duration::from_secs(3));
+        let engine =
+            FasterWhisperEngine::with_program(worker.into_os_string(), Duration::from_secs(3));
 
-        let result = engine.transcribe(
-            &input,
-            &model,
-            &output,
-            nemo_core::TranscriptionOptions::default(),
-        );
+        let result =
+            engine.transcribe(&input, &model, &output, nemo_core::TranscriptionOptions::default());
 
         assert!(result.is_err());
         let preserved = fs::read_to_string(output)?;
@@ -1083,15 +1160,13 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn version_probe_is_bounded_by_the_configured_timeout()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn version_probe_is_bounded_by_the_configured_timeout() -> Result<(), Box<dyn std::error::Error>>
+    {
         use std::time::{Duration, Instant};
 
         let (_directory, program) = executable_script("while true; do :; done")?;
-        let engine = FasterWhisperEngine::with_program(
-            program.into_os_string(),
-            Duration::from_millis(50),
-        );
+        let engine =
+            FasterWhisperEngine::with_program(program.into_os_string(), Duration::from_millis(50));
         let started = Instant::now();
         assert!(engine.version().is_err());
         assert!(started.elapsed() < Duration::from_secs(2));
@@ -1115,10 +1190,8 @@ mod tests {
             json!({"protocol_version":1,"request_id":"request-1","sequence":6,"event":"result_writing","timestamp_monotonic_ms":5,"payload":{}}),
             json!({"protocol_version":1,"request_id":"request-1","sequence":7,"event":"completed","timestamp_monotonic_ms":6,"payload":{"output_path":"/tmp/result.json","segments_processed":1,"model_load_seconds":0.1,"transcription_seconds":0.2,"audio_duration_seconds":2.0}}),
         ];
-        let output = events
-            .iter()
-            .map(|event| format!("printf '%s\\n' '{}'\n", event))
-            .collect::<String>();
+        let output =
+            events.iter().map(|event| format!("printf '%s\\n' '{}'\n", event)).collect::<String>();
         let (_directory, script) = executable_script(&format!("cat >/dev/null\n{output}"))?;
         let command = Command::new(script);
         let mut received = Vec::new();
@@ -1153,10 +1226,8 @@ mod tests {
             json!({"protocol_version":1,"request_id":"request-1","sequence":3,"event":"segment_processed","timestamp_monotonic_ms":2,"payload":{"segments_processed":1,"audio_position_seconds":2.5,"audio_duration_seconds":2.0,"percent":99}}),
             json!({"protocol_version":1,"request_id":"request-1","sequence":4,"event":"completed","timestamp_monotonic_ms":3,"payload":{"output_path":"/tmp/result.json","segments_processed":1,"model_load_seconds":0.1,"transcription_seconds":0.2,"audio_duration_seconds":2.0}}),
         ];
-        let output = events
-            .iter()
-            .map(|event| format!("printf '%s\\n' '{}';\n", event))
-            .collect::<String>();
+        let output =
+            events.iter().map(|event| format!("printf '%s\\n' '{}';\n", event)).collect::<String>();
         let (_directory, script) = executable_script(&format!("cat >/dev/null\n{output}"))?;
         let command = Command::new(script);
         let mut received = Vec::new();
@@ -1235,7 +1306,10 @@ mod tests {
     fn process_timeout_also_covers_a_worker_that_never_reads_stdin()
     -> Result<(), Box<dyn std::error::Error>> {
         use super::run_worker_process;
-        use std::{process::Command, time::{Duration, Instant}};
+        use std::{
+            process::Command,
+            time::{Duration, Instant},
+        };
 
         let (_directory, script) = executable_script("while :; do :; done")?;
         let started = Instant::now();

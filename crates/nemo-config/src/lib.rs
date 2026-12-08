@@ -613,9 +613,11 @@ pub fn user_config_directory() -> Result<PathBuf, DefaultsError> {
     }
     ProjectDirs::from("org", "Nemo", "Nemo")
         .map(|directories| directories.config_dir().to_path_buf())
-        .ok_or_else(|| DefaultsError::Invalid(
-            "impossible de déterminer le répertoire de configuration utilisateur".to_owned(),
-        ))
+        .ok_or_else(|| {
+            DefaultsError::Invalid(
+                "impossible de déterminer le répertoire de configuration utilisateur".to_owned(),
+            )
+        })
 }
 
 /// Renvoie le répertoire de données utilisateur de Nemo.
@@ -636,7 +638,9 @@ pub fn user_data_directory() -> Result<PathBuf, DefaultsError> {
     #[cfg(target_os = "linux")]
     {
         let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
-            DefaultsError::Invalid("HOME doit être défini pour déterminer les données Nemo".to_owned())
+            DefaultsError::Invalid(
+                "HOME doit être défini pour déterminer les données Nemo".to_owned(),
+            )
         })?;
         if !home.is_absolute() {
             Err(DefaultsError::Invalid("HOME doit être un chemin absolu".to_owned()))
@@ -648,9 +652,11 @@ pub fn user_data_directory() -> Result<PathBuf, DefaultsError> {
     {
         ProjectDirs::from("org", "Nemo", "Nemo")
             .map(|directories| directories.data_dir().to_path_buf())
-            .ok_or_else(|| DefaultsError::Invalid(
-                "impossible de déterminer le répertoire de données utilisateur".to_owned(),
-            ))
+            .ok_or_else(|| {
+                DefaultsError::Invalid(
+                    "impossible de déterminer le répertoire de données utilisateur".to_owned(),
+                )
+            })
     }
 }
 
@@ -667,9 +673,11 @@ pub fn user_cache_directory() -> Result<PathBuf, DefaultsError> {
     }
     ProjectDirs::from("org", "Nemo", "Nemo")
         .map(|directories| directories.cache_dir().to_path_buf())
-        .ok_or_else(|| DefaultsError::Invalid(
-            "impossible de déterminer le répertoire de cache utilisateur".to_owned(),
-        ))
+        .ok_or_else(|| {
+            DefaultsError::Invalid(
+                "impossible de déterminer le répertoire de cache utilisateur".to_owned(),
+            )
+        })
 }
 
 #[derive(Debug, Deserialize)]
@@ -705,12 +713,13 @@ pub fn load_user_default_overrides() -> Result<BTreeMap<String, String>, Default
             "le fichier defaults utilisateur dépasse {MAX_DEFAULTS_BYTES} octets"
         )));
     }
-    let raw = fs::read_to_string(&path).map_err(|source| DefaultsError::Read {
-        path: path.clone(),
-        source,
-    })?;
+    let raw = fs::read_to_string(&path)
+        .map_err(|source| DefaultsError::Read { path: path.clone(), source })?;
     let parsed: UserDefaultsFile = toml::from_str(&raw).map_err(|error| {
-        DefaultsError::Invalid(format!("analyse des defaults utilisateur {} : {error}", path.display()))
+        DefaultsError::Invalid(format!(
+            "analyse des defaults utilisateur {} : {error}",
+            path.display()
+        ))
     })?;
     if parsed.schema_version != 2 {
         return Err(DefaultsError::Invalid(format!(
@@ -856,10 +865,19 @@ mod tests {
         let mut older = DefaultsFile::parse(&older_source)?;
         older.user_defaults.insert("asr.default_model".to_owned(), "tiny".to_owned());
         merge_embedded_user_defaults(&mut older).map_err(std::io::Error::other)?;
-        assert_eq!(older.user_defaults.get("asr.default_engine").map(String::as_str), Some("faster-whisper"));
+        assert_eq!(
+            older.user_defaults.get("asr.default_engine").map(String::as_str),
+            Some("faster-whisper")
+        );
         assert_eq!(older.user_defaults.get("asr.default_model").map(String::as_str), Some("tiny"));
-        assert_eq!(older.user_defaults.get("asr.default_transcribe_set").map(String::as_str), Some("standard"));
-        assert_eq!(older.user_defaults.get("asr.whisper_cpp_program").map(String::as_str), Some("whisper-cli"));
+        assert_eq!(
+            older.user_defaults.get("asr.default_transcribe_set").map(String::as_str),
+            Some("standard")
+        );
+        assert_eq!(
+            older.user_defaults.get("asr.whisper_cpp_program").map(String::as_str),
+            Some("whisper-cli")
+        );
         Ok(())
     }
 }

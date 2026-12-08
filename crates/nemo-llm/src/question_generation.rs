@@ -3,7 +3,11 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{DigestEvidence, DigestItem, LlmError, QUESTION_DRAFT_GENERATION_SCHEMA_VERSION};
+use crate::outcome::unwrap_model_outcome;
+use crate::{
+    DigestEvidence, DigestItem, LlmError, QUESTION_DRAFT_GENERATION_SCHEMA_VERSION,
+    model_outcome_schema,
+};
 
 pub const MAX_SUPPORTED_QUESTION_DRAFTS: usize = 500;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -15,7 +19,7 @@ const MAX_SOURCE_ITEMS_PER_QUESTION: usize = MAX_SUPPORTED_QUESTION_DRAFTS;
 /// Prompt système versionné pour produire des questions en attente de revue.
 #[must_use]
 pub const fn question_draft_generation_prompt() -> &'static str {
-    include_str!("../../../prompts/question-drafts-v2.md")
+    include_str!("../../../prompts/question-drafts-v3.md")
 }
 
 /// Schéma JSON strict des questions candidates.
@@ -33,7 +37,7 @@ pub fn question_draft_generation_schema(max_questions: usize) -> Result<Value, L
                 ))
             })?;
     schema["properties"]["questions"]["maxItems"] = serde_json::json!(max_questions);
-    Ok(schema)
+    model_outcome_schema(&schema)
 }
 
 /// Lot de questions candidates validées contre le digest et les topics fournis.
@@ -57,6 +61,10 @@ impl QuestionDraftBatch {
                 "réponse de génération des questions supérieure à la limite autorisée".to_owned(),
             ));
         }
+        let allowed_input_refs =
+            digest_items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+        let unwrapped = unwrap_model_outcome(raw_json, &allowed_input_refs)?;
+        let raw_json = unwrapped.as_deref().unwrap_or(raw_json);
         let mut draft: Self = serde_json::from_str(raw_json).map_err(|error| {
             LlmError::InvalidResponse(format!("JSON des questions non conforme : {error}"))
         })?;

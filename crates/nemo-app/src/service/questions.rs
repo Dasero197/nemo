@@ -632,11 +632,24 @@ impl NemoApp {
         ) {
             Ok(batch) => batch,
             Err(error) => {
-                record_operation_error(
-                    AiOperationState::ValidationFailed,
-                    "draft_validation",
-                    &error,
-                )?;
+                if error.is_model_outcome_issue() {
+                    self.record_ai_operation_error(
+                        &ai_operation.operation_id,
+                        AiOperationState::ValidationFailed,
+                        AiOperationError {
+                            step: "draft_validation".to_owned(),
+                            kind: "model_outcome_blocked".to_owned(),
+                            message: nemo_core::redact_secrets(&error.to_string()),
+                            fields: Vec::new(),
+                        },
+                    )?;
+                } else {
+                    record_operation_error(
+                        AiOperationState::ValidationFailed,
+                        "draft_validation",
+                        &error,
+                    )?;
+                }
                 write_json(
                     &manifest_relative,
                     &serde_json::json!({
@@ -656,6 +669,9 @@ impl NemoApp {
                         "created_at": created_at,
                     }),
                 )?;
+                if error.is_model_outcome_issue() {
+                    return Err(error.into());
+                }
                 return Err(nemo_llm::LlmError::InvalidResponse(format!(
                     "{error}; réponse brute conservée dans `{raw_response_path}` pour la génération `{generation_id}`"
                 ))
@@ -1347,14 +1363,17 @@ fn build_question_payloads(
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
-        payloads.push(QuestionPayload::new(
-            question_type,
-            proposal.prompt,
-            options,
-            proposal.explanation,
-            topic_ids,
-            evidence,
-        )?);
+        payloads.push(
+            QuestionPayload::new(
+                question_type,
+                proposal.prompt,
+                options,
+                proposal.explanation,
+                topic_ids,
+                evidence,
+            )?
+            .with_origin(QuestionOrigin::GeneratedFromDigest)?,
+        );
     }
     Ok((payloads, duplicate_count))
 }

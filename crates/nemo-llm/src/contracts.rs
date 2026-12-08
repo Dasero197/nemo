@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::ModelOutcomeIssue;
 use crate::RetryStats;
 
 const MAX_MODEL_ID_CHARS: usize = 256;
@@ -222,6 +223,8 @@ pub enum LlmError {
     ProviderQuotaExceeded { quota: &'static str, requested: u64, limit: u64 },
     #[error("digest invalide : {0}")]
     InvalidDigest(String),
+    #[error("issue métier signalée par le modèle : {0}")]
+    ModelOutcomeIssue(ModelOutcomeIssue),
 }
 
 impl LlmError {
@@ -240,7 +243,8 @@ impl LlmError {
             | Self::ProviderCoolingDown { .. }
             | Self::ProviderQuotaExceeded { .. }
             | Self::InvalidResponse(_)
-            | Self::InvalidDigest(_) => false,
+            | Self::InvalidDigest(_)
+            | Self::ModelOutcomeIssue(_) => false,
         }
     }
 
@@ -269,7 +273,8 @@ impl LlmError {
             | Self::Provider(_)
             | Self::ProviderFallbackExhausted { .. }
             | Self::InvalidResponse(_)
-            | Self::InvalidDigest(_) => false,
+            | Self::InvalidDigest(_)
+            | Self::ModelOutcomeIssue(_) => false,
         }
     }
 
@@ -298,6 +303,12 @@ impl LlmError {
             Self::ProviderQuotaExceeded { .. } => "quota TPM atteint",
             Self::InvalidResponse(_) => "réponse invalide",
             Self::InvalidDigest(_) => "digest invalide",
+            Self::ModelOutcomeIssue(_) => "issue métier du modèle",
         }
+    }
+
+    #[must_use]
+    pub const fn is_model_outcome_issue(&self) -> bool {
+        matches!(self, Self::ModelOutcomeIssue(_))
     }
 }

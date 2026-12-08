@@ -1,5 +1,90 @@
 //! Dispatch des commandes digest de Nemo.
 use super::*;
+use std::io::Read;
+
+fn resolve_digest_user_instructions(
+    inline: Option<&str>,
+    file: Option<&std::path::Path>,
+) -> Result<Option<String>> {
+    let value = match (inline, file) {
+        (Some(_), Some(_)) => {
+            bail!("--instructions et --instructions-file sont mutuellement exclusifs")
+        }
+        (Some(instructions), None) => Some(instructions.to_owned()),
+        (None, Some(path)) => Some(read_digest_instruction_file(path)?),
+        (None, None) => None,
+    };
+    if value.as_ref().is_some_and(|text| {
+        text.trim().is_empty()
+            || text
+                .chars()
+                .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+    }) {
+        bail!("la consigne doit être non vide et ne contenir que du texte UTF-8");
+    }
+    if value.as_ref().is_some_and(|text| text.len() > nemo_app::MAX_DIGEST_USER_INSTRUCTIONS_BYTES)
+    {
+        bail!(
+            "la consigne dépasse la limite de {} octets",
+            nemo_app::MAX_DIGEST_USER_INSTRUCTIONS_BYTES
+        );
+    }
+    Ok(value)
+}
+
+fn read_digest_instruction_file(path: &std::path::Path) -> Result<String> {
+    let metadata_before = fs::symlink_metadata(path)
+        .with_context(|| format!("inspection du fichier d'instructions {}", path.display()))?;
+    if metadata_before.file_type().is_symlink() || !metadata_before.is_file() {
+        bail!("le fichier d'instructions doit être un fichier régulier sans lien symbolique");
+    }
+    let maximum_bytes = nemo_app::MAX_DIGEST_USER_INSTRUCTIONS_BYTES;
+    if metadata_before.len() > maximum_bytes as u64 {
+        bail!("le fichier d'instructions dépasse la limite de {maximum_bytes} octets");
+    }
+
+    let file = fs::File::open(path)
+        .with_context(|| format!("lecture du fichier d'instructions {}", path.display()))?;
+    let opened_metadata = file.metadata().with_context(|| {
+        format!("inspection du fichier d'instructions ouvert {}", path.display())
+    })?;
+    if !opened_metadata.is_file()
+        || !same_file_identity(&metadata_before, &opened_metadata)
+        || opened_metadata.len() > maximum_bytes as u64
+    {
+        bail!("le fichier d'instructions a changé pendant son ouverture");
+    }
+
+    let mut bytes = Vec::new();
+    file.take(maximum_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("lecture du fichier d'instructions {}", path.display()))?;
+    if bytes.len() > maximum_bytes {
+        bail!("le fichier d'instructions dépasse la limite de {maximum_bytes} octets");
+    }
+    let metadata_after = fs::symlink_metadata(path)
+        .with_context(|| format!("réinspection du fichier d'instructions {}", path.display()))?;
+    if metadata_after.file_type().is_symlink()
+        || !metadata_after.is_file()
+        || !same_file_identity(&opened_metadata, &metadata_after)
+        || metadata_after.len() != opened_metadata.len()
+    {
+        bail!("le fichier d'instructions a changé pendant sa lecture");
+    }
+
+    String::from_utf8(bytes).context("le fichier d'instructions doit être en UTF-8")
+}
+
+#[cfg(unix)]
+fn same_file_identity(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    left.dev() == right.dev() && left.ino() == right.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file_identity(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
+    left.len() == right.len() && left.is_file() && right.is_file()
+}
 
 pub(super) fn dispatch(
     app: &NemoApp,
@@ -57,6 +142,10 @@ pub(super) fn dispatch(
         }
         Command::Digest { command: DigestCommand::Run(args) } => {
             {
+                let user_instructions = resolve_digest_user_instructions(
+                    args.instructions.as_deref(),
+                    args.instructions_file.as_deref(),
+                )?;
                 let registry = load_provider_registry(&provider_config_path()?)?;
                 let defaults = load_defaults(&defaults_config_path()?)?;
                 let detail_level =
@@ -143,6 +232,7 @@ pub(super) fn dispatch(
                                 session_reference: session_reference.clone(),
                                 packet_reference: args.packet_reference.clone(),
                                 detail_level,
+                                user_instructions,
                             },
                             &profile,
                             provider_owner.as_ref(),
@@ -241,6 +331,10 @@ pub(super) fn dispatch(
         }
         Command::Digest { command: DigestCommand::Plan(args) } => {
             {
+                let user_instructions = resolve_digest_user_instructions(
+                    args.instructions.as_deref(),
+                    args.instructions_file.as_deref(),
+                )?;
                 let registry = load_provider_registry(&provider_config_path()?)?;
                 let defaults = load_defaults(&defaults_config_path()?)?;
                 let available =
@@ -261,6 +355,7 @@ pub(super) fn dispatch(
                         &InspectDigestPlanInput {
                             session_reference: args.reference.clone(),
                             packet_reference: args.packet.clone(),
+                            user_instructions,
                         },
                         profile,
                     )?
@@ -271,6 +366,10 @@ pub(super) fn dispatch(
         }
         Command::Digest { command: DigestCommand::Estimate(args) } => {
             {
+                let user_instructions = resolve_digest_user_instructions(
+                    args.instructions.as_deref(),
+                    args.instructions_file.as_deref(),
+                )?;
                 let registry = load_provider_registry(&provider_config_path()?)?;
                 let defaults = load_defaults(&defaults_config_path()?)?;
                 let available =
@@ -291,6 +390,7 @@ pub(super) fn dispatch(
                         &InspectDigestPlanInput {
                             session_reference: args.reference.clone(),
                             packet_reference: args.packet.clone(),
+                            user_instructions,
                         },
                         profile,
                     )?
@@ -576,5 +676,41 @@ pub(super) fn dispatch(
             Ok(None)
         }
         other => Ok(Some(other)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instruction_file_read_is_bounded_and_utf8_checked() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("instructions.txt");
+        let maximum = nemo_app::MAX_DIGEST_USER_INSTRUCTIONS_BYTES;
+        fs::write(&path, "x".repeat(maximum))?;
+        assert_eq!(read_digest_instruction_file(&path)?, "x".repeat(maximum),);
+
+        fs::write(&path, "x".repeat(maximum + 1))?;
+        assert!(read_digest_instruction_file(&path).is_err());
+
+        fs::write(&path, [0xff, 0xfe])?;
+        assert!(read_digest_instruction_file(&path).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn instruction_file_rejects_symlinks() -> Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir()?;
+        let target = directory.path().join("target.txt");
+        let link = directory.path().join("instructions.txt");
+        fs::write(&target, "Consigne valide.")?;
+        symlink(&target, &link)?;
+
+        assert!(read_digest_instruction_file(&link).is_err());
+        Ok(())
     }
 }

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use nemo_llm::{DigestImportance, DigestItemKind, DigestPurpose};
+use nemo_llm::{DigestImportance, DigestItemKind, DigestOriginType, DigestPurpose};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -44,6 +44,11 @@ pub(crate) fn validate_metadata(metadata: &DocumentMetadata) -> Result<(), Expor
 pub struct DocumentItem {
     pub id: String,
     pub category: ElementCategory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtype: Option<String>,
+    pub origin_type: DigestOriginType,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_from_item_ids: Vec<String>,
     pub canonical_content: String,
     pub content: String,
     pub latex: Option<String>,
@@ -147,6 +152,14 @@ impl ApprovedDigestDocument {
                 items.push(DocumentItem {
                     id: reviewed.item.id.clone(),
                     category,
+                    subtype: reviewed.item.subtype.clone(),
+                    origin_type: reviewed.item.effective_origin_type(),
+                    derived_from_item_ids: reviewed
+                        .item
+                        .origin
+                        .as_ref()
+                        .map(|origin| origin.derived_from_item_ids.clone())
+                        .unwrap_or_default(),
                     canonical_content,
                     content,
                     latex: reviewed.item.latex.clone(),

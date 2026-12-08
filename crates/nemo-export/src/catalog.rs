@@ -27,6 +27,20 @@ pub enum ElementCategory {
     Comparison,
     ExamGuidance,
     RevisionChecklist,
+    Principle,
+    Prerequisite,
+    TheoremOrLaw,
+    Assumption,
+    ProofOutline,
+    Algorithm,
+    Procedure,
+    WorkflowStep,
+    CaseStudy,
+    Counterexample,
+    Analogy,
+    Limitation,
+    TradeOff,
+    CommonPitfall,
 }
 
 impl ElementCategory {
@@ -53,6 +67,20 @@ impl ElementCategory {
             Self::Comparison => "comparison",
             Self::ExamGuidance => "exam_guidance",
             Self::RevisionChecklist => "revision_checklist",
+            Self::Principle => "principle",
+            Self::Prerequisite => "prerequisite",
+            Self::TheoremOrLaw => "theorem_or_law",
+            Self::Assumption => "assumption",
+            Self::ProofOutline => "proof_outline",
+            Self::Algorithm => "algorithm",
+            Self::Procedure => "procedure",
+            Self::WorkflowStep => "workflow_step",
+            Self::CaseStudy => "case_study",
+            Self::Counterexample => "counterexample",
+            Self::Analogy => "analogy",
+            Self::Limitation => "limitation",
+            Self::TradeOff => "trade_off",
+            Self::CommonPitfall => "common_pitfall",
         }
     }
 
@@ -79,6 +107,20 @@ impl ElementCategory {
             Self::Comparison => "Comparaisons",
             Self::ExamGuidance => "Préparation aux évaluations",
             Self::RevisionChecklist => "Listes de révision",
+            Self::Principle => "Principes fondamentaux",
+            Self::Prerequisite => "Prérequis",
+            Self::TheoremOrLaw => "Théorèmes et lois",
+            Self::Assumption => "Hypothèses",
+            Self::ProofOutline => "Ébauches de démonstration",
+            Self::Algorithm => "Algorithmes",
+            Self::Procedure => "Procédures",
+            Self::WorkflowStep => "Étapes de workflow",
+            Self::CaseStudy => "Études de cas",
+            Self::Counterexample => "Contre-exemples",
+            Self::Analogy => "Analogies",
+            Self::Limitation => "Limites",
+            Self::TradeOff => "Compromis",
+            Self::CommonPitfall => "Pièges courants",
         }
     }
 
@@ -103,6 +145,20 @@ impl ElementCategory {
             DigestItemKind::Comparison => Self::Comparison,
             DigestItemKind::ExamGuidance => Self::ExamGuidance,
             DigestItemKind::RevisionChecklist => Self::RevisionChecklist,
+            DigestItemKind::Principle => Self::Principle,
+            DigestItemKind::Prerequisite => Self::Prerequisite,
+            DigestItemKind::TheoremOrLaw => Self::TheoremOrLaw,
+            DigestItemKind::Assumption => Self::Assumption,
+            DigestItemKind::ProofOutline => Self::ProofOutline,
+            DigestItemKind::Algorithm => Self::Algorithm,
+            DigestItemKind::Procedure => Self::Procedure,
+            DigestItemKind::WorkflowStep => Self::WorkflowStep,
+            DigestItemKind::CaseStudy => Self::CaseStudy,
+            DigestItemKind::Counterexample => Self::Counterexample,
+            DigestItemKind::Analogy => Self::Analogy,
+            DigestItemKind::Limitation => Self::Limitation,
+            DigestItemKind::TradeOff => Self::TradeOff,
+            DigestItemKind::CommonPitfall => Self::CommonPitfall,
         }
     }
 
@@ -111,7 +167,7 @@ impl ElementCategory {
     }
 }
 
-pub(crate) const ALL_CATEGORIES: [ElementCategory; 19] = [
+pub(crate) const ALL_CATEGORIES: [ElementCategory; 33] = [
     ElementCategory::CourseOutline,
     ElementCategory::Section,
     ElementCategory::Summary,
@@ -131,6 +187,20 @@ pub(crate) const ALL_CATEGORIES: [ElementCategory; 19] = [
     ElementCategory::Comparison,
     ElementCategory::ExamGuidance,
     ElementCategory::RevisionChecklist,
+    ElementCategory::Principle,
+    ElementCategory::Prerequisite,
+    ElementCategory::TheoremOrLaw,
+    ElementCategory::Assumption,
+    ElementCategory::ProofOutline,
+    ElementCategory::Algorithm,
+    ElementCategory::Procedure,
+    ElementCategory::WorkflowStep,
+    ElementCategory::CaseStudy,
+    ElementCategory::Counterexample,
+    ElementCategory::Analogy,
+    ElementCategory::Limitation,
+    ElementCategory::TradeOff,
+    ElementCategory::CommonPitfall,
 ];
 
 /// Profil pédagogique appliqué avant les filtres explicites.
@@ -172,9 +242,15 @@ impl PdfProfile {
     pub(crate) fn categories(self) -> BTreeSet<ElementCategory> {
         use ElementCategory as C;
         let categories: &[C] = match self {
-            Self::Essential => {
-                &[C::EssentialPoint, C::Definition, C::Formula, C::KeyCommand, C::ProfessorEmphasis]
-            }
+            Self::Essential => &[
+                C::EssentialPoint,
+                C::Definition,
+                C::Formula,
+                C::KeyCommand,
+                C::ProfessorEmphasis,
+                C::Principle,
+                C::TheoremOrLaw,
+            ],
             Self::Understanding => &[
                 C::CourseOutline,
                 C::Section,
@@ -185,8 +261,30 @@ impl PdfProfile {
                 C::Comparison,
                 C::ComprehensionQuestion,
                 C::GlossaryEntry,
+                C::Principle,
+                C::Prerequisite,
+                C::TheoremOrLaw,
+                C::Assumption,
+                C::ProofOutline,
+                C::CaseStudy,
+                C::Counterexample,
+                C::Analogy,
+                C::Limitation,
+                C::TradeOff,
+                C::CommonPitfall,
             ],
-            Self::Practice => &[C::Example, C::Exercise, C::Application, C::KeyCommand, C::Formula],
+            Self::Practice => &[
+                C::Example,
+                C::Exercise,
+                C::Application,
+                C::KeyCommand,
+                C::Formula,
+                C::Algorithm,
+                C::Procedure,
+                C::WorkflowStep,
+                C::CaseStudy,
+                C::CommonPitfall,
+            ],
             Self::Exam => &[
                 C::EssentialPoint,
                 C::Summary,
@@ -199,6 +297,13 @@ impl PdfProfile {
                 C::QuestionDraft,
                 C::Example,
                 C::Exercise,
+                C::Principle,
+                C::Prerequisite,
+                C::TheoremOrLaw,
+                C::Limitation,
+                C::TradeOff,
+                C::CommonPitfall,
+                C::Counterexample,
             ],
             Self::Complete => &ALL_CATEGORIES,
         };

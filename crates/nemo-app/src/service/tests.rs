@@ -1807,10 +1807,8 @@ fn faster_whisper_uses_the_same_transcription_and_revision_workflow()
         app.resolve_transcription_for_material(&imported.material.id.short_ref())?;
     assert_eq!(resolved_job, outcome.job.id.short_ref());
     assert_eq!(resolved_run, outcome.run.id.short_ref());
-    let draft = app.load_transcription_edit_draft(
-        &outcome.job.id.short_ref(),
-        &outcome.run.id.short_ref(),
-    )?;
+    let draft = app
+        .load_transcription_edit_draft(&outcome.job.id.short_ref(), &outcome.run.id.short_ref())?;
     assert_eq!(draft.segments.len(), 1);
     assert_eq!(draft.segments[0].text, "La transcription locale fonctionne.");
     let revision = app.save_transcription_revision(
@@ -1824,10 +1822,8 @@ fn faster_whisper_uses_the_same_transcription_and_revision_workflow()
         }],
     )?;
     assert_eq!(revision.review_state, "approved");
-    let reloaded = app.load_transcription_edit_draft(
-        &outcome.job.id.short_ref(),
-        &outcome.run.id.short_ref(),
-    )?;
+    let reloaded = app
+        .load_transcription_edit_draft(&outcome.job.id.short_ref(), &outcome.run.id.short_ref())?;
     assert_eq!(reloaded.segments[0].text, "Transcription faster-whisper corrigée.");
     Ok(())
 }
@@ -2322,11 +2318,11 @@ fn accumulate_questions_from_multiple_runs_tracks_provenance()
         question_type: QuestionType::SingleChoice,
         prompt: prompt.to_owned(),
         options: vec![
-            QuestionOption { key: "a".to_owned(), text: "Oui".to_owned(), is_correct: true },
-            QuestionOption { key: "b".to_owned(), text: "Non".to_owned(), is_correct: false },
+            QuestionOption { key: "a".to_owned(), text: "Oui".to_owned(), is_correct: Some(true) },
+            QuestionOption { key: "b".to_owned(), text: "Non".to_owned(), is_correct: Some(false) },
         ],
         correct_option_ids: vec!["a".to_owned()],
-        explanation: "Expliqué dans le cours.".to_owned(),
+        explanation: Some("Expliqué dans le cours.".to_owned()),
         topic_ids: vec![topic.id],
         evidence: vec![QuestionEvidence {
             material_id: ingested.material.id,
@@ -2336,7 +2332,13 @@ fn accumulate_questions_from_multiple_runs_tracks_provenance()
             quote_or_excerpt: Some(
                 "La table des pages traduit les adresses virtuelles.".to_owned(),
             ),
+            source_revision_id: None,
         }],
+        origin: nemo_domain::QuestionOrigin::UserAuthored,
+        answer_status: nemo_domain::QuestionAnswerStatus::Available,
+        expected_answer: None,
+        source_run_ids: Vec::new(),
+        source_fingerprint: None,
     };
 
     let (q1, v1) = app.create_question_draft(
@@ -2484,11 +2486,11 @@ fn accumulate_questions_scans_active_questions_beyond_first_page()
         question_type: QuestionType::SingleChoice,
         prompt,
         options: vec![
-            QuestionOption { key: "a".to_owned(), text: "Oui".to_owned(), is_correct: true },
-            QuestionOption { key: "b".to_owned(), text: "Non".to_owned(), is_correct: false },
+            QuestionOption { key: "a".to_owned(), text: "Oui".to_owned(), is_correct: Some(true) },
+            QuestionOption { key: "b".to_owned(), text: "Non".to_owned(), is_correct: Some(false) },
         ],
         correct_option_ids: vec!["a".to_owned()],
-        explanation: "La source décrit la réplication.".to_owned(),
+        explanation: Some("La source décrit la réplication.".to_owned()),
         topic_ids: vec![topic.id],
         evidence: vec![QuestionEvidence {
             material_id: material.material.id,
@@ -2498,7 +2500,13 @@ fn accumulate_questions_scans_active_questions_beyond_first_page()
             quote_or_excerpt: Some(
                 "La réplication maintient des copies cohérentes des données.".to_owned(),
             ),
+            source_revision_id: None,
         }],
+        origin: nemo_domain::QuestionOrigin::UserAuthored,
+        answer_status: nemo_domain::QuestionAnswerStatus::Available,
+        expected_answer: None,
+        source_run_ids: Vec::new(),
+        source_fingerprint: None,
     };
 
     // Cette question est volontairement la plus ancienne : elle se trouve après la première page.

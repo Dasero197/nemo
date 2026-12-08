@@ -1,25 +1,29 @@
 //! Modèles et validation métier des éléments et brouillons Digest.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::contracts::MAX_DIGEST_RESPONSE_BYTES;
+use crate::outcome::unwrap_model_outcome;
 use crate::provenance::{
     DigestEvidence, DigestEvidenceSource, SourceMap, build_source_map, validate_evidence,
 };
 use crate::{
-    DIGEST_SCHEMA_VERSION, LEGACY_DIGEST_SCHEMA_VERSION, LlmError, supports_digest_schema_version,
+    DIGEST_SCHEMA_VERSION, LEGACY_DIGEST_SCHEMA_VERSION, LEGACY_DIGEST_V2_SCHEMA_VERSION, LlmError,
+    supports_digest_schema_version,
 };
 
 const MAX_DIGEST_ITEMS: usize = 500;
 const MAX_ITEM_ID_CHARS: usize = 128;
+const MAX_ITEM_SUBTYPE_CHARS: usize = 64;
 const MAX_ITEM_CONTENT_CHARS: usize = 20_000;
 const MAX_TOPIC_IDS: usize = 32;
+const MAX_DERIVED_FROM_IDS: usize = 32;
 const MAX_EVIDENCE_PER_ITEM: usize = 32;
 
-/// Types de contenu prévus par le contrat Nemo Digest v2.
-/// Les valeurs historiques de v1 restent désérialisables.
+/// Types de contenu prévus par le contrat Nemo Digest v3.
+/// Les valeurs historiques de v1 et v2 restent désérialisables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DigestItemKind {
@@ -42,6 +46,42 @@ pub enum DigestItemKind {
     Comparison,
     ExamGuidance,
     RevisionChecklist,
+    Principle,
+    Prerequisite,
+    TheoremOrLaw,
+    Assumption,
+    ProofOutline,
+    Algorithm,
+    Procedure,
+    WorkflowStep,
+    CaseStudy,
+    Counterexample,
+    Analogy,
+    Limitation,
+    TradeOff,
+    CommonPitfall,
+}
+
+/// Provenance épistémique d'un élément du Digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DigestOriginType {
+    SourceExtracted,
+    SourceSynthesized,
+    AiEnriched,
+    LegacyUnknown,
+}
+
+/// Bloc de provenance obligatoire à partir du schéma Digest v3.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DigestItemOrigin {
+    #[serde(rename = "type")]
+    pub origin_type: DigestOriginType,
+    #[serde(default)]
+    pub derived_from_item_ids: Vec<String>,
+    #[serde(default)]
+    pub instruction_ref: Option<String>,
 }
 
 /// Finalité pédagogique d'un élément du digest.
@@ -82,12 +122,15 @@ pub enum DigestReviewState {
     NeedsReview,
     Unsupported,
 }
+
 /// Élément de digest non approuvé.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DigestItem {
     pub id: String,
     pub kind: DigestItemKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtype: Option<String>,
     pub content: String,
     pub review_state: DigestReviewState,
     pub topic_ids: Vec<String>,
@@ -105,6 +148,17 @@ pub struct DigestItem {
     /// Variantes de détail facultatives ; absentes dans les digests historiques v1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<DigestItemPresentation>,
+    /// Provenance v3 ; absente dans les digests historiques v1 et v2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<DigestItemOrigin>,
+}
+
+impl DigestItem {
+    /// Retourne le type de provenance effectif (ou `LegacyUnknown` pour v1/v2).
+    #[must_use]
+    pub fn effective_origin_type(&self) -> DigestOriginType {
+        self.origin.as_ref().map_or(DigestOriginType::LegacyUnknown, |origin| origin.origin_type)
+    }
 }
 
 /// Sortie sémantique proposée par le LLM, jamais adoptée directement.
@@ -126,6 +180,10 @@ impl DigestDraft {
                 "la réponse dépasse la limite de {MAX_DIGEST_RESPONSE_BYTES} octets"
             )));
         }
+        let allowed_input_refs =
+            sources.iter().map(|source| source.resource_id.clone()).collect::<Vec<_>>();
+        let unwrapped = unwrap_model_outcome(raw_json, &allowed_input_refs)?;
+        let raw_json = unwrapped.as_deref().unwrap_or(raw_json);
         let draft: Self = serde_json::from_str(raw_json).map_err(|error| {
             LlmError::InvalidDigest(format!("JSON non conforme au contrat : {error}"))
         })?;
@@ -137,8 +195,11 @@ impl DigestDraft {
     pub fn validate(&self, sources: &[DigestEvidenceSource]) -> Result<(), LlmError> {
         if !supports_digest_schema_version(self.schema_version) {
             return Err(LlmError::InvalidDigest(format!(
-                "schema_version {} non prise en charge (versions prises en charge : {}, {})",
-                self.schema_version, LEGACY_DIGEST_SCHEMA_VERSION, DIGEST_SCHEMA_VERSION
+                "schema_version {} non prise en charge (versions prises en charge : {}, {}, {})",
+                self.schema_version,
+                LEGACY_DIGEST_SCHEMA_VERSION,
+                LEGACY_DIGEST_V2_SCHEMA_VERSION,
+                DIGEST_SCHEMA_VERSION
             )));
         }
         if self.items.is_empty() || self.items.len() > MAX_DIGEST_ITEMS {
@@ -151,8 +212,18 @@ impl DigestDraft {
         let mut item_ids = HashSet::with_capacity(self.items.len());
         for item in &self.items {
             validate_item(item, &source_map, &mut item_ids)?;
-            if self.schema_version == DIGEST_SCHEMA_VERSION {
+            if self.schema_version >= LEGACY_DIGEST_V2_SCHEMA_VERSION {
                 validate_v2_pedagogy(item)?;
+            }
+        }
+        if self.schema_version == DIGEST_SCHEMA_VERSION {
+            let item_origins = self
+                .items
+                .iter()
+                .map(|item| (item.id.as_str(), item.effective_origin_type()))
+                .collect::<HashMap<_, _>>();
+            for item in &self.items {
+                validate_v3_provenance(item, &item_origins)?;
             }
         }
         Ok(())
@@ -172,6 +243,9 @@ fn validate_item(
             "identifiant d'élément vide, trop long ou dupliqué : `{}`",
             item.id
         )));
+    }
+    if let Some(subtype) = item.subtype.as_deref() {
+        validate_optional_short_label(subtype, MAX_ITEM_SUBTYPE_CHARS, "subtype", &item.id)?;
     }
     if item.content.trim().is_empty() || item.content.chars().count() > MAX_ITEM_CONTENT_CHARS {
         return Err(LlmError::InvalidDigest(format!(
@@ -258,6 +332,129 @@ fn validate_v2_pedagogy(item: &DigestItem) -> Result<(), LlmError> {
                     item.id
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+fn validate_v3_provenance(
+    item: &DigestItem,
+    item_origins: &HashMap<&str, DigestOriginType>,
+) -> Result<(), LlmError> {
+    let origin = item.origin.as_ref().ok_or_else(|| {
+        LlmError::InvalidDigest(format!("objet origin absent pour l'élément `{}`", item.id))
+    })?;
+    if origin.origin_type == DigestOriginType::LegacyUnknown {
+        return Err(LlmError::InvalidDigest(format!(
+            "provenance legacy_unknown interdite en Digest v3 pour `{}`",
+            item.id
+        )));
+    }
+    if let Some(instruction_ref) = origin.instruction_ref.as_deref() {
+        validate_optional_short_label(
+            instruction_ref,
+            MAX_ITEM_ID_CHARS,
+            "instruction_ref",
+            &item.id,
+        )?;
+    }
+    validate_derived_ids(&item.id, &origin.derived_from_item_ids, item_origins)?;
+
+    match origin.origin_type {
+        DigestOriginType::SourceExtracted => {
+            if item.evidence.is_empty() {
+                return Err(LlmError::InvalidDigest(format!(
+                    "l'élément source_extracted `{}` exige au moins une preuve documentaire valide",
+                    item.id
+                )));
+            }
+            if !origin.derived_from_item_ids.is_empty() {
+                return Err(LlmError::InvalidDigest(format!(
+                    "l'élément source_extracted `{}` ne doit pas déclarer de derived_from_item_ids",
+                    item.id
+                )));
+            }
+        }
+        DigestOriginType::SourceSynthesized => {
+            if item.evidence.is_empty() {
+                return Err(LlmError::InvalidDigest(format!(
+                    "l'élément source_synthesized `{}` exige au moins une preuve documentaire valide",
+                    item.id
+                )));
+            }
+        }
+        DigestOriginType::AiEnriched => {
+            if !item.evidence.is_empty() {
+                return Err(LlmError::InvalidDigest(format!(
+                    "l'élément ai_enriched `{}` ne doit pas contenir de preuve documentaire",
+                    item.id
+                )));
+            }
+            if item.review_state != DigestReviewState::NeedsReview {
+                return Err(LlmError::InvalidDigest(format!(
+                    "l'élément ai_enriched `{}` doit rester en état needs_review",
+                    item.id
+                )));
+            }
+            if origin.derived_from_item_ids.is_empty() && item.topic_ids.is_empty() {
+                return Err(LlmError::InvalidDigest(format!(
+                    "l'élément ai_enriched `{}` doit référencer au moins un item source ou un topic",
+                    item.id
+                )));
+            }
+        }
+        DigestOriginType::LegacyUnknown => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_optional_short_label(
+    value: &str,
+    max_chars: usize,
+    field: &str,
+    item_id: &str,
+) -> Result<(), LlmError> {
+    if value.trim().is_empty()
+        || value.chars().count() > max_chars
+        || value.chars().any(char::is_control)
+    {
+        return Err(LlmError::InvalidDigest(format!(
+            "champ {field} vide, trop long ou contenant des caractères de contrôle pour `{item_id}`"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_derived_ids(
+    item_id: &str,
+    derived_ids: &[String],
+    item_origins: &HashMap<&str, DigestOriginType>,
+) -> Result<(), LlmError> {
+    if derived_ids.len() > MAX_DERIVED_FROM_IDS {
+        return Err(LlmError::InvalidDigest(format!(
+            "trop d'identifiants dérivés pour l'élément `{item_id}`"
+        )));
+    }
+    let mut seen = HashSet::with_capacity(derived_ids.len());
+    for derived_id in derived_ids {
+        if derived_id.trim().is_empty()
+            || derived_id.chars().count() > MAX_ITEM_ID_CHARS
+            || derived_id == item_id
+            || !seen.insert(derived_id.as_str())
+        {
+            return Err(LlmError::InvalidDigest(format!(
+                "identifiant dérivé invalide, auto-référent ou dupliqué pour `{item_id}` : `{derived_id}`"
+            )));
+        }
+        let Some(target_origin) = item_origins.get(derived_id.as_str()) else {
+            return Err(LlmError::InvalidDigest(format!(
+                "identifiant dérivé absent du digest pour `{item_id}` : `{derived_id}`"
+            )));
+        };
+        if *target_origin == DigestOriginType::AiEnriched {
+            return Err(LlmError::InvalidDigest(format!(
+                "l'élément `{item_id}` ne peut pas dériver d'un autre complément ai_enriched `{derived_id}`"
+            )));
         }
     }
     Ok(())

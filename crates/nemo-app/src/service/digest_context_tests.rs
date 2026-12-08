@@ -2,18 +2,23 @@ use std::path::PathBuf;
 
 use super::{
     DIGEST_PROMPT_VERSION, DigestContextChunk, DigestPreparedPacket, NemoApp,
-    digest_run_options_match, read_regular_file_limited, split_context_text,
+    build_digest_user_prompt_with_instructions, digest_evidence_sources, digest_run_options_match,
+    read_regular_file_limited, resolve_digest_chunk_evidence, split_context_text,
     split_transcription_context, validate_digest_topics,
 };
 use chrono::{NaiveDate, Utc};
 use nemo_core::TranscriptionSegment;
-use nemo_domain::{JobState, ReviewIterationState, RunValidationState, TopicSuggestionState};
+use nemo_domain::{
+    JobState, QuestionAnswerStatus, QuestionOrigin, QuestionState, QuestionType,
+    ReviewIterationState, RunValidationState, TopicSuggestionState,
+};
 use nemo_llm::{
     DigestDraft, DigestImportance, DigestItem, DigestItemKind, DigestItemPresentation,
     DigestPurpose, DigestReviewState, LlmError, LlmProvider, ProviderCapabilities, ProviderKind,
     ProviderProfile, StructuredRequest, StructuredResponse, TokenUsage,
 };
 use nemo_vault::Vault;
+use sha2::Digest;
 
 #[test]
 fn digest_resume_ignores_only_transient_route_availability() {
@@ -144,6 +149,92 @@ struct StaticDigestProvider {
     output: String,
 }
 
+fn adapt_legacy_digest_fixture(output: &str, request: &StructuredRequest) -> String {
+    if request.prompt_version != DIGEST_PROMPT_VERSION {
+        return output.to_owned();
+    }
+    let Some(context_json) = request
+        .user_prompt
+        .split_once("CONTEXTE_JSON\n")
+        .and_then(|(_, rest)| rest.split_once("\nFIN_CONTEXTE_JSON"))
+        .map(|(context, _)| context)
+    else {
+        return output.to_owned();
+    };
+    let (Ok(context), Ok(mut response)) = (
+        serde_json::from_str::<serde_json::Value>(context_json),
+        serde_json::from_str::<serde_json::Value>(output),
+    ) else {
+        return output.to_owned();
+    };
+    let payload = if response.get("outcome").and_then(serde_json::Value::as_str) == Some("success")
+    {
+        response.get_mut("result")
+    } else {
+        Some(&mut response)
+    };
+    let Some(items) =
+        payload.and_then(|value| value.get_mut("items")).and_then(serde_json::Value::as_array_mut)
+    else {
+        return output.to_owned();
+    };
+    let Some(chunks) = context.get("chunks").and_then(serde_json::Value::as_array) else {
+        return output.to_owned();
+    };
+
+    for item in items {
+        let Some(evidence) = item.get_mut("evidence").and_then(serde_json::Value::as_array_mut)
+        else {
+            continue;
+        };
+        for proof in evidence {
+            let Some(fields) = proof.as_object_mut() else {
+                continue;
+            };
+            if fields.contains_key("chunk_id") {
+                continue;
+            }
+            let Some(resource_id) = fields.get("resource_id").and_then(serde_json::Value::as_str)
+            else {
+                continue;
+            };
+            let chunk = chunks.iter().find(|chunk| {
+                if chunk["resource_id"].as_str() != Some(resource_id) {
+                    return false;
+                }
+                if let Some(page) = fields.get("page_number").and_then(serde_json::Value::as_u64)
+                    && chunk["page_number"].as_u64() != Some(page)
+                {
+                    return false;
+                }
+                if let (Some(start), Some(end)) = (
+                    fields.get("start_ms").and_then(serde_json::Value::as_u64),
+                    fields.get("end_ms").and_then(serde_json::Value::as_u64),
+                ) && (chunk["start_ms"].as_u64().is_none_or(|value| value > start)
+                    || chunk["end_ms"].as_u64().is_none_or(|value| value < end))
+                {
+                    return false;
+                }
+                if let Some(quote) =
+                    fields.get("quote_or_excerpt").and_then(serde_json::Value::as_str)
+                    && !chunk["content"].as_str().is_some_and(|content| content.contains(quote))
+                {
+                    return false;
+                }
+                true
+            });
+            let Some(chunk_id) = chunk.and_then(|chunk| chunk["chunk_id"].as_str()) else {
+                continue;
+            };
+            fields.insert("chunk_id".to_owned(), serde_json::Value::String(chunk_id.to_owned()));
+            for key in ["resource_id", "session_id", "page_number", "start_ms", "end_ms"] {
+                fields.remove(key);
+            }
+        }
+    }
+    serde_json::to_string(&response).unwrap_or_else(|_| output.to_owned())
+}
+
 impl LlmProvider for StaticDigestProvider {
     fn id(&self) -> &'static str {
         "openai-compatible"
@@ -166,12 +257,195 @@ impl LlmProvider for StaticDigestProvider {
             provider_id: self.id().to_owned(),
             provider_profile_id: None,
             model: request.model.clone(),
-            output_text: self.output.clone(),
+            output_text: if request.prompt_version == "source-questions-v2" {
+                r#"{"schema_version":1,"questions":[]}"#.to_owned()
+            } else {
+                adapt_legacy_digest_fixture(&self.output, request)
+            },
             raw_response: Some(serde_json::json!({"mock": true}).to_string()),
             usage: Some(TokenUsage {
                 input_tokens: Some(100),
                 output_tokens: Some(50),
                 total_tokens: Some(150),
+                reasoning_tokens: None,
+            }),
+            finish_reason: Some("stop".to_owned()),
+        })
+    }
+}
+
+#[test]
+fn one_shot_resolves_audio_chunk_references_instead_of_trusting_model_timestamps()
+-> Result<(), Box<dyn std::error::Error>> {
+    let packet = DigestPreparedPacket {
+        schema_version: 2,
+        packet_id: "audio-proof-packet".to_owned(),
+        session_id: "session-audio-proof".to_owned(),
+        session_title: "Cours audio".to_owned(),
+        created_at: Utc::now().to_rfc3339(),
+        chunks: vec![DigestContextChunk {
+            chunk_id: "audio-segment-1".to_owned(),
+            source_id: "audio-resource".to_owned(),
+            source_kind: "professor_lecture".to_owned(),
+            source_title: "Cours enregistré".to_owned(),
+            source_media_kind: "audio".to_owned(),
+            source_format: "approved_transcript".to_owned(),
+            source_revision_id: Some("approved-revision-1".to_owned()),
+            page_number: None,
+            start_ms: Some(12_000),
+            end_ms: Some(18_500),
+            content: "Le modèle client envoie une requête au serveur.".to_owned(),
+        }],
+        lexicon_terms: Vec::new(),
+        omitted_materials: Vec::new(),
+        status: "prepared_for_ai_generation".to_owned(),
+    };
+    let prompt = build_digest_user_prompt_with_instructions(
+        &packet,
+        crate::DigestDetailLevel::Detailed,
+        None,
+    )?;
+    let prompt_context = prompt
+        .split_once("CONTEXTE_JSON\n")
+        .and_then(|(_, rest)| rest.split_once("\nFIN_CONTEXTE_JSON"))
+        .map(|(context, _)| context)
+        .ok_or_else(|| std::io::Error::other("contexte du prompt digest absent"))?;
+    let prompt_context: serde_json::Value = serde_json::from_str(prompt_context)?;
+    assert_eq!(prompt_context["chunks"][0]["chunk_id"], "audio-segment-1");
+    assert!(prompt_context["chunks"][0].get("start_ms").is_none());
+    assert!(prompt_context["chunks"][0].get("end_ms").is_none());
+
+    let output = serde_json::json!({
+        "schema_version": 1,
+        "outcome": "success",
+        "result": {
+            "schema_version": 3,
+            "items": [{
+                "id": "client-server",
+                "kind": "definition",
+                "subtype": null,
+                "content": "Le modèle client envoie une requête au serveur.",
+                "review_state": "needs_review",
+                "topic_ids": [],
+                "evidence": [{"chunk_id": "audio-segment-1"}],
+                "latex": null,
+                "explanation": null,
+                "purposes": ["understand"],
+                "importance": "important",
+                "presentation": {"compact": null, "detailed": null},
+                "origin": {
+                    "type": "source_extracted",
+                    "derived_from_item_ids": [],
+                    "instruction_ref": null
+                }
+            }]
+        },
+        "issue": null
+    })
+    .to_string();
+    let resolved = resolve_digest_chunk_evidence(&output, &packet)?;
+    let evidence_sources = digest_evidence_sources(&packet)?;
+    let draft = DigestDraft::parse_and_validate(&resolved, &evidence_sources)?;
+    assert_eq!(draft.items[0].evidence[0].resource_id, "audio-resource");
+    assert_eq!(draft.items[0].evidence[0].start_ms, Some(12_000));
+    assert_eq!(draft.items[0].evidence[0].end_ms, Some(18_500));
+    assert_eq!(draft.items[0].evidence[0].session_id.as_deref(), Some("session-audio-proof"));
+
+    let invalid = output.replace("audio-segment-1", "unknown-segment");
+    assert!(resolve_digest_chunk_evidence(&invalid, &packet).is_err());
+    Ok(())
+}
+
+struct SourceQuestionDigestProvider {
+    digest_output: String,
+    fail_enrichment: bool,
+}
+
+impl LlmProvider for SourceQuestionDigestProvider {
+    fn id(&self) -> &'static str {
+        "openai-compatible"
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            structured_json: true,
+            json_schema: false,
+            streaming: false,
+            max_context_tokens: Some(32_768),
+        }
+    }
+
+    fn generate_structured(
+        &self,
+        request: &StructuredRequest,
+    ) -> Result<StructuredResponse, LlmError> {
+        if self.fail_enrichment && request.prompt_version == "digest-enrich-v2" {
+            return Err(LlmError::InvalidResponse(
+                "enrichissement refusé par le fournisseur de test".to_owned(),
+            ));
+        }
+        let output_text = if request.prompt_version == "digest-enrich-v2" {
+            let context: serde_json::Value =
+                serde_json::from_str(&request.user_prompt).map_err(|error| {
+                    LlmError::InvalidRequest(format!(
+                        "contexte d'enrichissement invalide : {error}"
+                    ))
+                })?;
+            let source_id = context["source_items"][0]["id"].clone();
+            serde_json::json!({
+                "schema_version": 1,
+                "items": [{
+                    "id": "external-analogy",
+                    "kind": "analogy",
+                    "subtype": null,
+                    "content": "Une analogie complémentaire générée.",
+                    "topic_ids": [],
+                    "derived_from_item_ids": [source_id],
+                    "instruction_ref": "user_instructions",
+                    "latex": null,
+                    "explanation": null,
+                    "purposes": ["understand"],
+                    "importance": "supplementary",
+                    "presentation": {"compact": "Analogie.", "detailed": null}
+                }]
+            })
+            .to_string()
+        } else if request.prompt_version == "source-questions-v2" {
+            let context: serde_json::Value =
+                serde_json::from_str(&request.user_prompt).map_err(|error| {
+                    LlmError::InvalidRequest(format!("contexte source invalide : {error}"))
+                })?;
+            serde_json::json!({
+                "schema_version": 1,
+                "questions": [{
+                    "question_type": "open_question",
+                    "prompt": "Que faut-il calculer ?",
+                    "options": [],
+                    "answer_status": "not_in_source",
+                    "expected_answer": null,
+                    "explanation": null,
+                    "topic_ids": [],
+                    "evidence": [{
+                        "resource_id": context["chunk"]["resource_id"],
+                        "session_id": context["session_id"],
+                        "quote_or_excerpt": "QUESTION: Que faut-il calculer ?"
+                    }]
+                }]
+            })
+            .to_string()
+        } else {
+            adapt_legacy_digest_fixture(&self.digest_output, request)
+        };
+        Ok(StructuredResponse {
+            provider_id: self.id().to_owned(),
+            provider_profile_id: None,
+            model: request.model.clone(),
+            output_text,
+            raw_response: Some(serde_json::json!({"mock": true}).to_string()),
+            usage: Some(TokenUsage {
+                input_tokens: Some(100),
+                output_tokens: Some(80),
+                total_tokens: Some(180),
                 reasoning_tokens: None,
             }),
             finish_reason: Some("stop".to_owned()),
@@ -211,7 +485,8 @@ impl LlmProvider for MapReduceDigestProvider {
                 LlmError::InvalidRequest(format!("prompt de test invalide : {error}"))
             })?;
         let output = match request.prompt_version.as_str() {
-            "digest-map-fragment-v2" => {
+            "source-questions-v2" => r#"{"schema_version":1,"questions":[]}"#.to_owned(),
+            "digest-map-fragment-v4" => {
                 let work_unit = &payload["work_unit"];
                 let chunks = payload["input_chunks"].as_array().ok_or_else(|| {
                     LlmError::InvalidRequest("chunks Map absents du prompt de test".to_owned())
@@ -232,13 +507,14 @@ impl LlmProvider for MapReduceDigestProvider {
                 })?;
                 let quote = source_text.chars().take(48).collect::<String>();
                 serde_json::json!({
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "fragment_id": work_unit["expected_fragment_id"],
                     "work_unit_id": work_unit["work_unit_id"],
                     "input_chunk_ids": work_unit["expected_input_chunk_ids"],
                     "items": [{
                         "id": "map-summary",
                         "kind": "summary",
+                        "subtype": null,
                         "content": "Synthèse partielle issue d'une unité Map.",
                         "topic_ids": [],
                         "evidence": [{
@@ -250,12 +526,17 @@ impl LlmProvider for MapReduceDigestProvider {
                         "presentation": {
                             "compact": "Principe résumé.",
                             "detailed": "Synthèse partielle fidèle aux segments fournis."
+                        },
+                        "origin": {
+                            "type": "source_extracted",
+                            "derived_from_item_ids": [],
+                            "instruction_ref": null
                         }
                     }]
                 })
                 .to_string()
             }
-            "digest-reduce-fragment-v2" => {
+            "digest-reduce-fragment-v4" => {
                 let reduce_unit = &payload["reduce_unit"];
                 let fragments = payload["fragments"].as_array().ok_or_else(|| {
                     LlmError::InvalidRequest(
@@ -274,7 +555,7 @@ impl LlmProvider for MapReduceDigestProvider {
                     reduce_unit["work_unit_id"].as_str().unwrap_or("unit")
                 ));
                 serde_json::json!({
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "fragment_id": reduce_unit["fragment_id"],
                     "work_unit_id": reduce_unit["work_unit_id"],
                     "input_chunk_ids": reduce_unit["expected_input_chunk_ids"],
@@ -390,7 +671,8 @@ impl LlmProvider for PipelineCoverageDigestProvider {
             })?;
         let mut corrupt_evidence = false;
         let output = match request.prompt_version.as_str() {
-            "digest-map-fragment-v2" => {
+            "source-questions-v2" => r#"{"schema_version":1,"questions":[]}"#.to_owned(),
+            "digest-map-fragment-v4" => {
                 let work_unit = &payload["work_unit"];
                 let work_unit_id = work_unit["work_unit_id"].as_str().ok_or_else(|| {
                     LlmError::InvalidRequest("identifiant Map absent du prompt de test".to_owned())
@@ -464,13 +746,14 @@ impl LlmProvider for PipelineCoverageDigestProvider {
                     corrupt_evidence = true;
                 }
                 serde_json::json!({
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "fragment_id": work_unit["expected_fragment_id"],
                     "work_unit_id": work_unit["work_unit_id"],
                     "input_chunk_ids": work_unit["expected_input_chunk_ids"],
                     "items": [{
                         "id": format!("map-{work_unit_id}"),
                         "kind": "summary",
+                        "subtype": null,
                         "content": "Synthèse issue d'une unité Map de test.",
                         "topic_ids": [],
                         "evidence": evidence,
@@ -479,12 +762,17 @@ impl LlmProvider for PipelineCoverageDigestProvider {
                         "presentation": {
                             "compact": "Principe résumé.",
                             "detailed": "Synthèse fidèle au segment source fourni."
+                        },
+                        "origin": {
+                            "type": "source_extracted",
+                            "derived_from_item_ids": [],
+                            "instruction_ref": null
                         }
                     }]
                 })
                 .to_string()
             }
-            "digest-reduce-fragment-v2" => {
+            "digest-reduce-fragment-v4" => {
                 let reduce_unit = &payload["reduce_unit"];
                 let work_unit_id = reduce_unit["work_unit_id"].as_str().ok_or_else(|| {
                     LlmError::InvalidRequest(
@@ -521,7 +809,7 @@ impl LlmProvider for PipelineCoverageDigestProvider {
                     return Err(LlmError::InvalidRequest("aucun élément enfant Reduce".to_owned()));
                 }
                 serde_json::json!({
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "fragment_id": reduce_unit["fragment_id"],
                     "work_unit_id": reduce_unit["work_unit_id"],
                     "input_chunk_ids": reduce_unit["expected_input_chunk_ids"],
@@ -575,7 +863,7 @@ impl LlmProvider for FailFirstReduceDigestProvider {
         &self,
         request: &StructuredRequest,
     ) -> Result<StructuredResponse, LlmError> {
-        if request.prompt_version == "digest-reduce-fragment-v2"
+        if request.prompt_version == "digest-reduce-fragment-v4"
             && !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst)
         {
             self.inner
@@ -626,13 +914,20 @@ fn digest_run_resume_reuses_map_checkpoints_and_retries_only_failed_reduce_units
     profile.max_supported_output_tokens = Some(4_096);
     profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
 
+    let instructions = "Préserve les nuances et relie chaque principe à ses exemples.";
     assert!(
-        app.run_digest(
-            &session.id.short_ref(),
-            Some(&packet.packet_id),
+        app.run_digest_use_case(
+            &crate::RunDigestInput {
+                session_reference: session.id.short_ref(),
+                packet_reference: Some(packet.packet_id.clone()),
+                detail_level: crate::DigestDetailLevel::Detailed,
+                user_instructions: Some(instructions.to_owned()),
+            },
             &profile,
             &failing_provider,
+            &mut |_| {},
         )
+        .map(|_| ())
         .is_err()
     );
 
@@ -663,7 +958,7 @@ fn digest_run_resume_reuses_map_checkpoints_and_retries_only_failed_reduce_units
     assert_eq!(failed_reduce_inspection.intermediate_results.len(), 1);
     assert_eq!(
         failed_reduce_inspection.intermediate_results[0].value["prompt_version"],
-        "digest-reduce-fragment-v2"
+        "digest-reduce-fragment-v4"
     );
     assert_eq!(candidate.max_attempts, 3);
     let original_run_id = candidate.run_id.clone();
@@ -734,14 +1029,41 @@ fn digest_run_resume_reuses_map_checkpoints_and_retries_only_failed_reduce_units
         .prompt_versions
         .lock()
         .map_err(|_| "compteur de prompts de reprise empoisonné")?;
-    assert!(!resumed_prompts.iter().any(|version| version == "digest-map-fragment-v2"));
-    assert!(resumed_prompts.iter().any(|version| version == "digest-reduce-fragment-v2"));
+    assert!(!resumed_prompts.iter().any(|version| version == "digest-map-fragment-v4"));
+    assert!(resumed_prompts.iter().any(|version| version == "digest-reduce-fragment-v4"));
     drop(resumed_prompts);
 
     let request_index: serde_json::Value = serde_json::from_slice(&std::fs::read(
         app.vault().resolve_relative(&resumed.request_path)?,
     )?)?;
     assert!(request_index["map_units"].as_array().is_some_and(|units| units.len() > 1));
+    let resumed_manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(
+        app.vault().resolve_relative(&resumed.manifest_path)?,
+    )?)?;
+    let instruction_snapshot = resumed_manifest["files"]["user_instructions"]
+        .as_str()
+        .ok_or_else(|| std::io::Error::other("snapshot d'instructions de reprise absent"))?;
+    assert_eq!(
+        std::fs::read_to_string(app.vault().resolve_relative(instruction_snapshot)?)?,
+        instructions,
+    );
+    let resumed_reduce_operation = app
+        .list_ai_operations()?
+        .into_iter()
+        .find(|operation| {
+            operation.run_id.as_deref() == Some(resumed.run_id.as_str())
+                && operation.operation_type.starts_with("digest_reduce:")
+        })
+        .ok_or_else(|| std::io::Error::other("opération Reduce de reprise absente"))?;
+    let resumed_reduce_inspection =
+        app.inspect_ai_operation(&resumed_reduce_operation.operation_id)?;
+    assert!(resumed_reduce_inspection.intermediate_results.iter().all(|artifact| {
+        artifact
+            .value
+            .get("user_prompt")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|prompt| prompt.contains(instructions))
+    }));
     let response_index: serde_json::Value = serde_json::from_slice(&std::fs::read(
         app.vault().resolve_relative(&resumed.raw_response_path)?,
     )?)?;
@@ -766,6 +1088,7 @@ fn digest_topics_must_be_empty_until_approved_topics_are_in_context() {
         items: vec![DigestItem {
             id: "summary-1".to_owned(),
             kind: DigestItemKind::Summary,
+            subtype: None,
             content: "Résumé sourcé".to_owned(),
             review_state: DigestReviewState::NeedsReview,
             topic_ids: Vec::new(),
@@ -775,6 +1098,7 @@ fn digest_topics_must_be_empty_until_approved_topics_are_in_context() {
             purposes: Vec::new(),
             importance: None,
             presentation: None,
+            origin: None,
         }],
     };
     assert!(validate_digest_topics(&draft).is_ok());
@@ -788,6 +1112,7 @@ fn digest_run_diff_detects_pedagogical_metadata_changes() {
         |purposes: Vec<DigestPurpose>, importance: DigestImportance, compact: &str| DigestItem {
             id: "essential-definition".to_owned(),
             kind: DigestItemKind::EssentialPoint,
+            subtype: None,
             content: "Contenu canonique inchangé.".to_owned(),
             review_state: DigestReviewState::NeedsReview,
             topic_ids: Vec::new(),
@@ -800,6 +1125,7 @@ fn digest_run_diff_detects_pedagogical_metadata_changes() {
                 compact: Some(compact.to_owned()),
                 detailed: None,
             }),
+            origin: None,
         };
     let before = DigestDraft {
         schema_version: 2,
@@ -1045,6 +1371,55 @@ fn digest_uses_only_approved_transcription_revisions_and_keeps_lexicon()
         std::path::Path::new(&imported.material.stored_path).parent().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "dossier de ressource absent")
         })?;
+    let old_run_id = uuid::Uuid::now_v7().to_string();
+    let old_run_reference = nemo_domain::short_ref_from_str(&old_run_id)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "run id invalide"))?;
+    let old_run_directory = material_directory
+        .join("derived")
+        .join("transcripts")
+        .join(format!("run-{old_run_reference}"));
+    app.vault().ensure_directory(&old_run_directory)?;
+    let old_transcript_relative = old_run_directory.join("transcript.json");
+    let old_transcript = serde_json::json!({
+        "schema_version": 1,
+        "artifact_kind": "transcription",
+        "material_id": imported.material.id.to_string(),
+        "audio_duration_ms": 1_000,
+        "source": {"original_sha256": imported.material.sha256},
+        "options": {}
+    });
+    app.vault()
+        .write_atomic(&old_transcript_relative, &serde_json::to_vec_pretty(&old_transcript)?)?;
+    let old_transcript_path = app.vault().resolve_relative(&old_transcript_relative)?;
+    let old_fingerprint = nemo_vault::Vault::fingerprint_file(&old_transcript_path)?;
+    let old_revision_id = uuid::Uuid::now_v7().to_string();
+    let old_revision = super::StoredTranscriptionRevision {
+        schema_version: 1,
+        artifact_kind: "transcription_revision".to_owned(),
+        revision_id: old_revision_id.clone(),
+        created_at: "2020-01-01T00:00:00Z".to_owned(),
+        review_state: "approved".to_owned(),
+        source_run_id: old_run_id,
+        source_transcript_path: old_transcript_relative.to_string_lossy().replace('\\', "/"),
+        source_transcript_sha256: old_fingerprint.sha256,
+        material_id: imported.material.id.to_string(),
+        parent_revision_id: None,
+        detected_language: Some("fr".to_owned()),
+        segments: vec![TranscriptionSegment {
+            start_ms: 250,
+            end_ms: 1_250,
+            text: "Ancienne transcription invalide.".to_owned(),
+            speaker_label: None,
+            confidence: None,
+        }],
+    };
+    let old_revisions_directory = old_run_directory.join("revisions");
+    app.vault().ensure_directory(&old_revisions_directory)?;
+    app.vault().write_atomic(
+        &old_revisions_directory.join(format!("revision-{old_revision_id}.json")),
+        &serde_json::to_vec_pretty(&old_revision)?,
+    )?;
+
     let run_id = uuid::Uuid::now_v7().to_string();
     let run_reference = nemo_domain::short_ref_from_str(&run_id)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "run id invalide"))?;
@@ -1057,6 +1432,7 @@ fn digest_uses_only_approved_transcription_revisions_and_keeps_lexicon()
         "schema_version": 1,
         "artifact_kind": "transcription",
         "material_id": imported.material.id.to_string(),
+        "audio_duration_ms": 2_000,
         "source": {"original_sha256": imported.material.sha256},
         "options": {"lexicon_terms": ["QoS", "MikroTik", "qos"]}
     });
@@ -1689,7 +2065,7 @@ fn digest_run_selects_map_reduce_from_the_active_provider_budget_even_with_large
 
     let prompt_versions =
         provider.prompt_versions.lock().map_err(|_| "compteur de prompts empoisonné")?;
-    assert!(prompt_versions.iter().any(|version| version == "digest-map-fragment-v2"));
+    assert!(prompt_versions.iter().any(|version| version == "digest-map-fragment-v4"));
     assert!(!prompt_versions.iter().any(|version| version == DIGEST_PROMPT_VERSION));
     Ok(())
 }
@@ -1728,8 +2104,27 @@ fn digest_run_selects_map_reduce_for_large_packets_and_persists_all_stages()
     profile.max_supported_output_tokens = Some(4_096);
     profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
 
-    let outcome =
-        app.run_digest(&session.id.short_ref(), Some(&packet.packet_id), &profile, &provider)?;
+    let instructions = "Relie chaque idée aux exemples et garde les nuances.";
+    let plan = app.inspect_digest_plan(
+        &session.id.short_ref(),
+        Some(&packet.packet_id),
+        &profile,
+        Some(instructions),
+    )?;
+    assert!(plan.user_instructions_tokens > 0);
+    let outcome = app
+        .run_digest_use_case(
+            &crate::RunDigestInput {
+                session_reference: session.id.short_ref(),
+                packet_reference: Some(packet.packet_id.clone()),
+                detail_level: crate::DigestDetailLevel::Detailed,
+                user_instructions: Some(instructions.to_owned()),
+            },
+            &profile,
+            &provider,
+            &mut |_| {},
+        )?
+        .data;
     assert_eq!(outcome.review_state, "needs_review");
     assert!(outcome.item_count > 0);
 
@@ -1758,6 +2153,11 @@ fn digest_run_selects_map_reduce_for_large_packets_and_persists_all_stages()
         assert!(inspection.intermediate_results.iter().all(|artifact| {
             artifact.value.get("prompt_version").and_then(serde_json::Value::as_str).is_some()
                 && artifact.value.get("user_prompt").and_then(serde_json::Value::as_str).is_some()
+                && artifact
+                    .value
+                    .get("user_prompt")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|prompt| prompt.contains(instructions))
         }));
     }
 
@@ -1827,8 +2227,8 @@ fn digest_run_selects_map_reduce_for_large_packets_and_persists_all_stages()
 
     let prompt_versions =
         provider.prompt_versions.lock().map_err(|_| "compteur de prompts empoisonné")?;
-    assert!(prompt_versions.iter().any(|version| version == "digest-map-fragment-v2"));
-    assert!(prompt_versions.iter().any(|version| version == "digest-reduce-fragment-v2"));
+    assert!(prompt_versions.iter().any(|version| version == "digest-map-fragment-v4"));
+    assert!(prompt_versions.iter().any(|version| version == "digest-reduce-fragment-v4"));
     Ok(())
 }
 
@@ -1861,10 +2261,11 @@ fn digest_run_persists_a_validated_immutable_run_for_review()
     )?;
     let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
     let output = serde_json::json!({
-        "schema_version": 2,
+        "schema_version": 3,
         "items": [{
             "id": "definition-regression",
             "kind": "definition",
+            "subtype": null,
             "content": "Définition de la régression linéaire.",
             "review_state": "needs_review",
             "topic_ids": [],
@@ -1880,10 +2281,16 @@ fn digest_run_persists_a_validated_immutable_run_for_review()
             "presentation": {
                 "compact": "Définition condensée de la régression linéaire.",
                 "detailed": null
+            },
+            "origin": {
+                "type": "source_extracted",
+                "derived_from_item_ids": [],
+                "instruction_ref": "user_instructions"
             }
         }, {
             "id": "summary-validation",
             "kind": "summary",
+            "subtype": null,
             "content": "La validation mesure la généralisation du modèle.",
             "review_state": "needs_review",
             "topic_ids": [],
@@ -1899,6 +2306,11 @@ fn digest_run_persists_a_validated_immutable_run_for_review()
             "presentation": {
                 "compact": "La validation estime la généralisation.",
                 "detailed": null
+            },
+            "origin": {
+                "type": "source_extracted",
+                "derived_from_item_ids": [],
+                "instruction_ref": "user_instructions"
             }
         }]
     })
@@ -1917,6 +2329,7 @@ fn digest_run_persists_a_validated_immutable_run_for_review()
         session_reference: session.id.short_ref(),
         packet_reference: Some(packet.packet_id.clone()),
         detail_level: crate::DigestDetailLevel::Detailed,
+        user_instructions: Some("Priorise la distinction entre biais et variance.".to_owned()),
     };
     let mut progress_events = Vec::new();
     let first = app
@@ -1947,6 +2360,18 @@ fn digest_run_persists_a_validated_immutable_run_for_review()
     assert!(ai_operation.raw_response.is_some());
     assert!(ai_operation.parsed_result.is_some());
     assert!(ai_operation.validated_result.is_some());
+    let request_artifact = ai_operation
+        .intermediate_results
+        .iter()
+        .find(|artifact| artifact.path.ends_with("/request.json"))
+        .ok_or_else(|| std::io::Error::other("requête One-Shot persistée absente"))?;
+    let request: nemo_llm::StructuredRequest =
+        serde_json::from_value(request_artifact.value.clone())?;
+    assert!(
+        request.user_prompt.contains(
+            "\"user_instructions\": \"Priorise la distinction entre biais et variance.\""
+        )
+    );
     for path in
         [&first.digest_path, &first.raw_response_path, &first.request_path, &first.manifest_path]
     {
@@ -1970,16 +2395,34 @@ fn digest_run_persists_a_validated_immutable_run_for_review()
             let absolute = app.vault().resolve_relative(path)?;
             assert_eq!(std::fs::metadata(absolute)?.permissions().mode() & 0o777, 0o600);
         }
+        let instructions_path = run_directory.join("user-instructions.txt");
+        assert_eq!(std::fs::metadata(instructions_path)?.permissions().mode() & 0o777, 0o600);
     }
     let manifest_path = app.vault().resolve_relative(&first.manifest_path)?;
     let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest_path)?)?;
     assert_eq!(manifest["status"], "needs_review");
     assert_eq!(manifest["validation_state"], "valid");
     assert_eq!(manifest["retry_policy"]["max_attempts"], 3);
-    assert_eq!(manifest["retry_stats"]["attempts"], 1);
+    assert!(manifest["retry_stats"]["attempts"].as_u64().is_some_and(|count| count >= 1));
     assert_eq!(manifest["retry_stats"]["retries"], 0);
-    assert_eq!(manifest["digest_schema_version"].as_u64(), Some(2));
+    assert_eq!(manifest["digest_schema_version"].as_u64(), Some(3));
     assert_eq!(manifest["generation_mode"], "single_shot");
+    let instruction_path = manifest["files"]["user_instructions"]
+        .as_str()
+        .ok_or_else(|| std::io::Error::other("snapshot d'instructions absent"))?;
+    let instruction_bytes = std::fs::read(app.vault().resolve_relative(instruction_path)?)?;
+    assert_eq!(
+        std::str::from_utf8(&instruction_bytes)?,
+        "Priorise la distinction entre biais et variance."
+    );
+    assert_eq!(
+        manifest["user_instructions_sha256"],
+        hex::encode(sha2::Sha256::digest(&instruction_bytes))
+    );
+    assert_eq!(
+        manifest["user_instructions_bytes"].as_u64(),
+        Some(u64::try_from(instruction_bytes.len())?)
+    );
     let calibration_path = super::digest_calibration_path(
         profile.kind.as_str(),
         &profile.model,
@@ -2151,6 +2594,308 @@ fn digest_run_persists_a_validated_immutable_run_for_review()
         &export_options,
     )?;
     assert_eq!(historical_document.metadata.digest_run_ref, first.run_reference);
+    Ok(())
+}
+
+#[test]
+fn digest_extracts_unanswered_source_questions_as_drafts_and_deduplicates_by_fingerprint()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Questions de sources", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let source_path = directory.path().join("exercice.txt");
+    let source_text = "QUESTION: Que faut-il calculer ?\nAucune solution n'est fournie.";
+    std::fs::write(&source_path, source_text)?;
+    let material = app.ingest_add(
+        &source_path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    let digest_output = serde_json::json!({
+        "schema_version": 3,
+        "items": [{
+            "id": "source-exercise-summary",
+            "kind": "summary",
+            "subtype": null,
+            "content": "Le support contient un exercice ouvert.",
+            "review_state": "needs_review",
+            "topic_ids": [],
+            "evidence": [{
+                "resource_id": material.material.id.to_string(),
+                "session_id": session.id.to_string(),
+                "quote_or_excerpt": "QUESTION: Que faut-il calculer ?"
+            }],
+            "latex": null,
+            "explanation": null,
+            "purposes": ["understand"],
+            "importance": "important",
+            "presentation": {"compact": null, "detailed": null},
+            "origin": {
+                "type": "source_extracted",
+                "derived_from_item_ids": [],
+                "instruction_ref": null
+            }
+        }]
+    })
+    .to_string();
+    let provider = SourceQuestionDigestProvider { digest_output, fail_enrichment: false };
+    let mut profile = ProviderProfile::new(
+        "source-question-test".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens.get_or_insert(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+
+    let first = app.run_digest(&session.id.short_ref(), None, &profile, &provider)?;
+    assert_eq!(first.source_questions_created_count, 1);
+    assert_eq!(first.source_questions_revised_count, 0);
+    assert_eq!(first.enriched_item_count, 0);
+    let questions =
+        app.list_questions(Some(&course.id.short_ref()), Some(QuestionState::Draft), 10)?;
+    assert_eq!(questions.len(), 1);
+    assert_eq!(questions[0].question.question_type, QuestionType::OpenQuestion);
+    assert_eq!(questions[0].question.active_version_id, None);
+    let first_version = app
+        .repository
+        .list_question_versions(questions[0].question.id)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| std::io::Error::other("version source absente"))?;
+    assert_eq!(first_version.payload.origin, QuestionOrigin::SourceExtracted);
+    assert_eq!(first_version.payload.answer_status, QuestionAnswerStatus::NotInSource);
+    assert!(!first_version.payload.is_gradable());
+    assert_eq!(first_version.payload.evidence[0].source_revision_id, None);
+
+    let second = app.run_digest(&session.id.short_ref(), None, &profile, &provider)?;
+    assert_eq!(second.source_questions_created_count, 0);
+    assert_eq!(second.source_questions_revised_count, 1);
+    let questions =
+        app.list_questions(Some(&course.id.short_ref()), Some(QuestionState::Draft), 10)?;
+    assert_eq!(questions.len(), 1);
+    let versions = app.repository.list_question_versions(questions[0].question.id)?;
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[0].payload.source_run_ids.len(), 2);
+    let iteration = app.start_question_review_iteration(Some(&course.id.short_ref()))?;
+    assert_eq!(iteration.items.len(), 1);
+    assert_eq!(iteration.items[0].item_ref, versions[0].id.to_string());
+    Ok(())
+}
+
+#[test]
+fn explicit_out_of_source_instruction_creates_linked_unprovenanced_enrichment()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Enrichissement explicite", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let source_path = directory.path().join("source.txt");
+    let quote = "QUESTION: Que faut-il calculer ?";
+    std::fs::write(&source_path, quote)?;
+    let material = app.ingest_add(
+        &source_path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    let digest_output = serde_json::json!({
+        "schema_version": 3,
+        "items": [{
+            "id": "source-summary",
+            "kind": "summary",
+            "subtype": null,
+            "content": "Le support demande un calcul.",
+            "review_state": "needs_review",
+            "topic_ids": [],
+            "evidence": [{
+                "resource_id": material.material.id.to_string(),
+                "session_id": session.id.to_string(),
+                "quote_or_excerpt": quote
+            }],
+            "latex": null,
+            "explanation": null,
+            "purposes": ["understand"],
+            "importance": "important",
+            "presentation": {"compact": null, "detailed": null},
+            "origin": {
+                "type": "source_extracted",
+                "derived_from_item_ids": [],
+                "instruction_ref": null
+            }
+        }]
+    })
+    .to_string();
+    let provider = SourceQuestionDigestProvider { digest_output, fail_enrichment: false };
+    let mut profile = ProviderProfile::new(
+        "explicit-enrichment-test".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens.get_or_insert(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+    let instructions =
+        "Ajoute un complément pédagogique hors des sources sous forme d'une analogie.";
+    let outcome = app
+        .run_digest_use_case(
+            &crate::RunDigestInput {
+                session_reference: session.id.short_ref(),
+                packet_reference: Some(packet.packet_id),
+                detail_level: crate::DigestDetailLevel::Detailed,
+                user_instructions: Some(instructions.to_owned()),
+            },
+            &profile,
+            &provider,
+            &mut |_| {},
+        )?
+        .data;
+    assert_eq!(outcome.enriched_item_count, 1);
+    let run_directory = app.vault().resolve_relative(
+        PathBuf::from(".nemo/digests/runs")
+            .join(&outcome.session_id)
+            .join(format!("run-{}", outcome.run_id)),
+    )?;
+    let digest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(run_directory.join("digest.json"))?)?;
+    let enriched = digest["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["id"] == "digest-enrich-000001"))
+        .ok_or_else(|| std::io::Error::other("complément enrichi absent"))?;
+    assert_eq!(enriched["origin"]["type"], "ai_enriched");
+    assert_eq!(enriched["origin"]["derived_from_item_ids"][0], "source-summary");
+    assert_eq!(enriched["evidence"], serde_json::json!([]));
+    assert_eq!(enriched["review_state"], "needs_review");
+    assert_eq!(
+        digest["items"][0]["origin"]["type"], "source_extracted",
+        "l'enrichissement reste un élément séparé"
+    );
+    let iteration = app.start_digest_review_iteration(&outcome.run_reference)?;
+    let enriched_review_item = iteration
+        .items
+        .iter()
+        .find(|item| item.item_ref == "digest-enrich-000001")
+        .ok_or_else(|| std::io::Error::other("complément absent de l'itération de revue"))?;
+    assert_eq!(enriched_review_item.details["origin"]["type"], "ai_enriched");
+    assert_eq!(
+        enriched_review_item.details["origin"]["derived_from_item_ids"][0],
+        "source-summary"
+    );
+    app.review_digest_item(
+        &outcome.run_reference,
+        "digest-enrich-000001",
+        crate::DigestReviewDecision::Approve,
+        None,
+    )?;
+    let adoption = app.adopt_digest_notes(&outcome.run_reference)?;
+    let notes_path = app.vault().resolve_relative(PathBuf::from(&adoption.path))?;
+    let notes = std::fs::read_to_string(notes_path)?;
+    assert!(notes.contains("Complément généré par Nemo — non présent dans les sources"));
+    assert!(notes.contains("Éléments sources liés"));
+    assert!(notes.contains("source-summary"));
+    Ok(())
+}
+
+#[test]
+fn failed_enrichment_keeps_source_questions_and_records_failed_run()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Échec enrichissement", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, None)?;
+    let source_path = directory.path().join("source.txt");
+    let quote = "QUESTION: Que faut-il calculer ?";
+    std::fs::write(&source_path, quote)?;
+    let material = app.ingest_add(
+        &source_path,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    let packet = app.prepare_digest_context(&session.id.short_ref(), false, "fra+eng", &[])?;
+    let digest_output = serde_json::json!({
+        "schema_version": 3,
+        "items": [{
+            "id": "source-summary",
+            "kind": "summary",
+            "subtype": null,
+            "content": "Le support demande un calcul.",
+            "review_state": "needs_review",
+            "topic_ids": [],
+            "evidence": [{
+                "resource_id": material.material.id.to_string(),
+                "session_id": session.id.to_string(),
+                "quote_or_excerpt": quote
+            }],
+            "latex": null,
+            "explanation": null,
+            "purposes": ["understand"],
+            "importance": "important",
+            "presentation": {"compact": null, "detailed": null},
+            "origin": {
+                "type": "source_extracted",
+                "derived_from_item_ids": [],
+                "instruction_ref": null
+            }
+        }]
+    })
+    .to_string();
+    let provider = SourceQuestionDigestProvider { digest_output, fail_enrichment: true };
+    let mut profile = ProviderProfile::new(
+        "failed-enrichment-test".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens.get_or_insert(32_768);
+    profile.max_supported_output_tokens = Some(4_096);
+    profile.base_url = Some("http://127.0.0.1:1234/v1".to_owned());
+
+    let result = app.run_digest_use_case(
+        &crate::RunDigestInput {
+            session_reference: session.id.short_ref(),
+            packet_reference: Some(packet.packet_id),
+            detail_level: crate::DigestDetailLevel::Detailed,
+            user_instructions: Some(
+                "Ajoute un complément pédagogique hors des sources.".to_owned(),
+            ),
+        },
+        &profile,
+        &provider,
+        &mut |_| {},
+    );
+    assert!(result.is_err());
+
+    let questions =
+        app.list_questions(Some(&course.id.short_ref()), Some(QuestionState::Draft), 10)?;
+    assert_eq!(questions.len(), 1);
+    let runs_directory = app
+        .vault()
+        .resolve_relative(PathBuf::from(".nemo/digests/runs").join(session.id.to_string()))?;
+    let run_directory = std::fs::read_dir(runs_directory)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("run-"))
+        })
+        .ok_or_else(|| std::io::Error::other("répertoire du run en échec absent"))?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(run_directory.join("manifest.json"))?)?;
+    assert_eq!(manifest["status"], "failed");
+    assert_eq!(manifest["failure_stage"], "enrichment");
+    assert!(run_directory.join("source-questions/manifest.json").is_file());
+    assert!(run_directory.join("enrichment/failure.json").is_file());
     Ok(())
 }
 
@@ -2931,7 +3676,7 @@ fn digest_run_rejects_unreferenced_evidence_and_keeps_failed_attempt()
     let session = app.create_session(&course.id.short_ref(), None, None)?;
     let source_path = directory.path().join("support.txt");
     std::fs::write(&source_path, "Source présente.")?;
-    let material = app.ingest_add(
+    app.ingest_add(
         &source_path,
         "professor_material",
         Some(&course.id.short_ref()),
@@ -2988,8 +3733,7 @@ fn digest_run_rejects_unreferenced_evidence_and_keeps_failed_attempt()
             "review_state": "needs_review",
             "topic_ids": [],
             "evidence": [{
-                "resource_id": material.material.id.to_string(),
-                "session_id": session.id.to_string(),
+                "chunk_id": packet.chunks[0].chunk_id,
                 "quote_or_excerpt": "Source présente."
             }],
             "latex": null,

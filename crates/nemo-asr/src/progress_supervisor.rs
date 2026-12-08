@@ -17,11 +17,7 @@ pub(super) struct ProgressHeartbeat {
 
 impl ProgressHeartbeat {
     pub(super) fn new(started_at: Instant) -> Self {
-        Self {
-            started_at,
-            last_engine_event_at: started_at,
-            last_heartbeat_at: started_at,
-        }
+        Self { started_at, last_engine_event_at: started_at, last_heartbeat_at: started_at }
     }
 
     /// Recale l'inactivité uniquement après un événement moteur reconnu.

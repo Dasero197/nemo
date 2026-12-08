@@ -17,10 +17,7 @@ pub struct DependencyContext {
 ///
 /// Les modèles sont exclusivement gérés par le catalogue et le cache `nemo-asr`.
 #[must_use]
-pub fn effective_importance(
-    id: DependencyId,
-    context: DependencyContext,
-) -> Option<Importance> {
+pub fn effective_importance(id: DependencyId, context: DependencyContext) -> Option<Importance> {
     let spec = find_dependency(id)?;
     Some(match id {
         DependencyId::NemoFasterWhisperWorker => match context.default_asr_engine {
@@ -39,7 +36,7 @@ pub fn effective_importance(
 mod tests {
     use nemo_core::AsrEngineId;
 
-    use crate::{DependencyId, DependencyContext, Importance, effective_importance};
+    use crate::{DependencyContext, DependencyId, Importance, effective_importance};
 
     #[test]
     fn faster_whisper_is_required_and_whisper_cpp_is_optional_by_default() {

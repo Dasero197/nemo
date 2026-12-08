@@ -14,8 +14,8 @@ use std::{
 };
 
 use nemo_llm::{
-    DIGEST_FRAGMENT_PROMPT_VERSION, DigestFragment, DigestFragmentArtifact, StructuredRequest,
-    StructuredResponse, supports_digest_fragment_prompt_version,
+    DigestFragment, DigestFragmentArtifact, StructuredRequest, StructuredResponse,
+    supports_digest_fragment_prompt_version,
 };
 use nemo_vault::Vault;
 use serde::{Deserialize, Serialize};
@@ -457,7 +457,7 @@ impl DigestPipelineStore {
             .take(MAX_CHECKPOINT_MESSAGE_CHARS)
             .collect();
         let failure = MapFailureArtifact {
-            schema_version: 1,
+            schema_version: nemo_llm::DIGEST_FRAGMENT_SCHEMA_VERSION,
             artifact_kind: "digest_map_failure".to_owned(),
             work_unit_id: work_unit_id.to_owned(),
             attempt: checkpoint.attempt,
@@ -517,7 +517,7 @@ impl DigestPipelineStore {
             .take(MAX_CHECKPOINT_MESSAGE_CHARS)
             .collect();
         let failure = MapFailureArtifact {
-            schema_version: 1,
+            schema_version: nemo_llm::DIGEST_FRAGMENT_SCHEMA_VERSION,
             artifact_kind: "digest_map_failure".to_owned(),
             work_unit_id: work_unit_id.to_owned(),
             attempt: checkpoint.attempt,
@@ -811,8 +811,8 @@ fn validate_execution(
         ("attempt", metadata.attempt == checkpoint.attempt),
         ("prompt_version/request", execution.request.prompt_version == metadata.prompt_version),
         (
-            "prompt_version/current",
-            execution.request.prompt_version == DIGEST_FRAGMENT_PROMPT_VERSION,
+            "prompt_version/supported",
+            supports_digest_fragment_prompt_version(&execution.request.prompt_version),
         ),
         ("usage/response", execution.response.usage == metadata.usage),
         ("provider_id/response", execution.response.provider_id == metadata.provider_id),
@@ -1293,7 +1293,7 @@ mod tests {
 
     fn execution(unit: &super::DigestWorkUnit, attempt: u32) -> super::DigestMapExecution {
         let fragment = DigestFragment {
-            schema_version: 1,
+            schema_version: nemo_llm::DIGEST_FRAGMENT_SCHEMA_VERSION,
             fragment_id: unit.fragment_id(),
             work_unit_id: unit.work_unit_id.clone(),
             input_chunk_ids: unit.input_chunk_ids(),
@@ -1318,7 +1318,7 @@ mod tests {
             processing_metadata: DigestFragmentProcessingMetadata {
                 provider_id: "openai-compatible".to_owned(),
                 model: "model-test".to_owned(),
-                prompt_version: "digest-map-fragment-v2".to_owned(),
+                prompt_version: nemo_llm::DIGEST_FRAGMENT_PROMPT_VERSION.to_owned(),
                 attempt,
                 recorded_at: "2026-11-20T08:00:00+01:00".to_owned(),
                 usage: None,
@@ -1581,6 +1581,7 @@ mod tests {
         raw_fragment.items.push(DigestFragmentItem {
             id: "raw-provider-item".to_owned(),
             kind: DigestItemKind::Definition,
+            subtype: None,
             content: "Élément présent uniquement dans la réponse brute".to_owned(),
             topic_ids: Vec::new(),
             evidence: vec![DigestFragmentEvidence {
@@ -1594,6 +1595,11 @@ mod tests {
             presentation: Some(nemo_llm::DigestItemPresentation {
                 compact: Some("Élément brut".to_owned()),
                 detailed: None,
+            }),
+            origin: Some(nemo_llm::DigestItemOrigin {
+                origin_type: nemo_llm::DigestOriginType::SourceExtracted,
+                derived_from_item_ids: Vec::new(),
+                instruction_ref: None,
             }),
         });
         execution.response.output_text =

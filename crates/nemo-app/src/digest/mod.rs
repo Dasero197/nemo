@@ -49,7 +49,7 @@ pub(crate) use map::{
     DigestMapExecutionOptions, execute_digest_map_unit_with_output_budget_and_capture,
     normalize_optional_map_evidence_excerpts, validate_map_fragment_evidence_against_request,
 };
-pub(crate) use orchestration::is_digest_output_truncation;
+pub(crate) use orchestration::is_output_budget_retry_candidate;
 pub use orchestration::{
     DIGEST_MAP_REDUCE_ORCHESTRATOR_VERSION, DigestGenerationMode, DigestMapReduceInput,
     execute_digest_map_reduce, select_digest_generation_mode,
@@ -61,12 +61,12 @@ pub use persistence::{
 };
 #[cfg(test)]
 pub(crate) use planner::build_digest_generation_plan;
+pub(crate) use planner::build_digest_generation_plan_for_safe_requests_with_instructions;
 pub(crate) use planner::estimate_work_unit_tokens_for_profile;
 pub use planner::{
     DIGEST_TOKEN_ESTIMATOR, DigestGenerationPlan, DigestPlanConfiguration, DigestWorkUnit,
     DigestWorkUnitInput, build_digest_generation_plan_for_safe_requests,
 };
-pub(crate) use reduce::build_digest_reduce_request_with_detail_level;
 pub use reduce::{
     DIGEST_REDUCE_PLAN_SCHEMA_VERSION, DIGEST_REDUCE_PROMPT_VERSION, DIGEST_REDUCE_TOKEN_ESTIMATOR,
     DigestReduceChild, DigestReduceConfiguration, DigestReduceExecution, DigestReducePlan,

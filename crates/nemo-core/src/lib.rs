@@ -12,16 +12,16 @@ pub mod presentation;
 mod progress;
 mod transcription;
 
-pub use asr::{
-    AsrEngineId, AsrIdentifierError, AsrModelId, AsrPreferences, ModelArtifactFormat,
-    ResolvedModelArtifact, validate_language, validate_profile_id,
-};
 pub use application::{
     ApplicationFailure, ApplicationResult, CommandSuggestion,
     DEFAULT_OPERATION_JOURNAL_EVENTS_PER_OPERATION, DEFAULT_OPERATION_JOURNAL_MAX_OPERATIONS,
     InteractionKind, InteractionRequest, OperationAction, OperationEvent, OperationEventBatch,
     OperationEventCallback, OperationEventJournal, OperationEventJournalError, OperationEventKind,
     OperationProgressSnapshot, OperationProgressStatus, OperationSnapshotError,
+};
+pub use asr::{
+    AsrEngineId, AsrIdentifierError, AsrModelId, AsrPreferences, ModelArtifactFormat,
+    ResolvedModelArtifact, validate_language, validate_profile_id,
 };
 pub use audio::{
     AudioEngine, AudioEnhancementPreset, AudioInspection, AudioNormalizationOptions,

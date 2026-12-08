@@ -368,7 +368,9 @@ impl DefaultsRegistry {
                         )
                     })?;
                 }
-                "asr.default_engine" if !matches!(value.as_str(), "faster-whisper" | "whisper.cpp") => {
+                "asr.default_engine"
+                    if !matches!(value.as_str(), "faster-whisper" | "whisper.cpp") =>
+                {
                     return Err(ProviderConfigError::Invalid(
                         "asr.default_engine doit valoir faster-whisper ou whisper.cpp".to_owned(),
                     ));
@@ -393,7 +395,8 @@ impl DefaultsRegistry {
                         && value.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric);
                     if !valid {
                         return Err(ProviderConfigError::Invalid(
-                            "asr.default_transcribe_set doit être un identifiant slug valide".to_owned(),
+                            "asr.default_transcribe_set doit être un identifiant slug valide"
+                                .to_owned(),
                         ));
                     }
                 }
@@ -408,7 +411,9 @@ impl DefaultsRegistry {
                 }
                 "asr.timeout_seconds" => {
                     let seconds = value.trim().parse::<u64>().map_err(|_| {
-                        ProviderConfigError::Invalid("asr.timeout_seconds doit être un entier".to_owned())
+                        ProviderConfigError::Invalid(
+                            "asr.timeout_seconds doit être un entier".to_owned(),
+                        )
                     })?;
                     if !(1..=86_400).contains(&seconds) {
                         return Err(ProviderConfigError::Invalid(

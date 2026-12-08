@@ -11,40 +11,42 @@ use std::{
 use fs2::FileExt;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use nemo_asr::{AsrEngineFactory, AsrModelLock, TranscribeSet, TranscribeSetStore, artifact_for};
 #[cfg(test)]
 use nemo_asr::WhisperCliEngine;
+use nemo_asr::{AsrEngineFactory, AsrModelLock, TranscribeSet, TranscribeSetStore, artifact_for};
 use nemo_core::{
-    ApplicationResult, AsrEngineId, AsrModelId, AsrPreferences, AudioCaptureEngine, AudioCaptureOptions, AudioCaptureResult,
-    AudioCaptureSession, AudioEngine, AudioInputDevice, AudioInspection, AudioNormalizationOptions,
-    AudioNormalizationResult, AudioToolchainVersion, CoreError, CurrentContext, ExecutionProgress,
-    MaterialRegistration, NemoRepository, ProgressCallback, SelectedReference,
-    TranscriptionDiagnostic, TranscriptionEngine, TranscriptionOptions, TranscriptionOutput,
-    TranscriptionSegment,
+    ApplicationResult, AsrEngineId, AsrModelId, AsrPreferences, AudioCaptureEngine,
+    AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession, AudioEngine, AudioInputDevice,
+    AudioInspection, AudioNormalizationOptions, AudioNormalizationResult, AudioToolchainVersion,
+    CoreError, CurrentContext, ExecutionProgress, MaterialRegistration, NemoRepository,
+    ProgressCallback, SelectedReference, TranscriptionDiagnostic, TranscriptionEngine,
+    TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
 };
 use nemo_core::{SearchHit, SearchRepository};
 use nemo_domain::{
     AcademicYear, Course, CourseId, CourseStatus, JobId, JobState, Material, MaterialId, MediaKind,
     ProcessingFailure, ProcessingJob, ProcessingJobType, ProcessingRun, ProcessingRunState,
-    ProcessingStage, ProcessingTarget, QuestionEvidence, QuestionId, QuestionOption,
-    QuestionPayload, QuestionState, QuestionType, QuestionVersion, QuestionVersionId,
-    QuestionVersionReviewAction, QuestionVersionReviewActionKind, QuestionVersionState,
-    QuizQuestion, QuizSessionId, ReviewIteration, ReviewIterationItem, ReviewIterationState,
-    ReviewOption, RunId, RunMetadata, RunValidationState, Session, SessionId, SessionStatus,
-    SourceKind, Topic, TopicRelation, TopicRelationKind, TopicRelationOrigin, TopicSuggestion,
-    TopicSuggestionEvidence, TopicSuggestionReviewAction, TopicSuggestionReviewActionKind,
-    TopicSuggestionState,
+    ProcessingStage, ProcessingTarget, QuestionAnswerStatus, QuestionEvidence, QuestionId,
+    QuestionOption, QuestionOrigin, QuestionPayload, QuestionState, QuestionType, QuestionVersion,
+    QuestionVersionId, QuestionVersionReviewAction, QuestionVersionReviewActionKind,
+    QuestionVersionState, QuizQuestion, QuizSessionId, ReviewIteration, ReviewIterationItem,
+    ReviewIterationState, ReviewOption, RunId, RunMetadata, RunValidationState, Session, SessionId,
+    SessionStatus, SourceKind, Topic, TopicRelation, TopicRelationKind, TopicRelationOrigin,
+    TopicSuggestion, TopicSuggestionEvidence, TopicSuggestionReviewAction,
+    TopicSuggestionReviewActionKind, TopicSuggestionState,
 };
 use nemo_export::{ElementCatalog, ReviewState as ExportReviewState, ReviewedDigestItem};
 use nemo_llm::{
     AdaptiveUsageRecord, BudgetEngine, CanonicalPrompt, DIGEST_PROMPT_VERSION,
     DIGEST_SCHEMA_VERSION, DigestDraft, DigestEvidenceSource, DigestItem, DigestTimeRange,
-    LlmProvider, ManagedProvider, ProviderProfile, ProviderRuntimeManager,
-    QUESTION_DRAFT_GENERATION_PROMPT_VERSION, QUESTION_DRAFT_GENERATION_SCHEMA_VERSION,
-    QuestionDraftBatch, StructuredRequest, TOPIC_SUGGESTION_PROMPT_VERSION,
-    TOPIC_SUGGESTION_SCHEMA_VERSION, TopicSuggestionDraft, account_structured_request,
-    digest_schema, digest_system_prompt, percentile_stats, question_draft_generation_prompt,
-    question_draft_generation_schema, supports_digest_schema_version,
+    ExtractedAnswerStatus, LlmProvider, LocalTokenizer, ManagedProvider, ProviderProfile,
+    ProviderRuntimeManager, QUESTION_DRAFT_GENERATION_PROMPT_VERSION,
+    QUESTION_DRAFT_GENERATION_SCHEMA_VERSION, QuestionDraftBatch, SOURCE_QUESTIONS_PROMPT_VERSION,
+    SourceQuestionBatch, SourceQuestionProposal, StructuredRequest,
+    TOPIC_SUGGESTION_PROMPT_VERSION, TOPIC_SUGGESTION_SCHEMA_VERSION, TopicSuggestionDraft,
+    account_structured_request, digest_generation_schema, digest_system_prompt, percentile_stats,
+    question_draft_generation_prompt, question_draft_generation_schema, source_questions_schema,
+    source_questions_system_prompt, supports_digest_schema_version,
 };
 use nemo_media::{CpalAudioCaptureEngine, FfmpegAudioEngine};
 use nemo_quiz::{
@@ -70,8 +72,9 @@ use crate::{
         DIGEST_MAP_REDUCE_ORCHESTRATOR_VERSION, DigestDetailLevel, DigestGenerationMode,
         DigestMapReduceInput, DigestPipelineStore, DigestPlanConfiguration,
         DigestReduceConfiguration, build_digest_generation_plan_for_safe_requests,
+        build_digest_generation_plan_for_safe_requests_with_instructions,
         estimate_work_unit_tokens_for_profile, execute_digest_map_reduce,
-        is_digest_output_truncation, select_digest_generation_mode,
+        is_output_budget_retry_candidate, select_digest_generation_mode,
         validate_existing_digest_reduce_checkpoints,
     },
 };
@@ -83,9 +86,11 @@ mod audio_capture;
 mod diagnostics;
 mod digest_artifacts;
 mod digest_context;
+mod digest_enrichment;
 mod digest_generation;
 mod digest_resume;
 mod digest_review;
+mod digest_source_questions;
 mod ingest;
 mod lifecycle;
 mod materials;
@@ -108,10 +113,9 @@ mod transcription_revision;
 
 use audio_recovery::{
     apply_transcription_audio_bounds, build_transcription_quarantine_artifact,
-    build_transcription_recovery_report,
-    capture_process_is_running_nemo, find_matching_audio_capture_run,
-    inspect_recovery_pcm16_wav, parse_asr_output_for_recovery, safe_regular_file_exists,
-    validate_pcm_capture_wav,
+    build_transcription_recovery_report, capture_process_is_running_nemo,
+    find_matching_audio_capture_run, inspect_recovery_pcm16_wav, parse_asr_output_for_recovery,
+    safe_regular_file_exists, validate_pcm_capture_wav,
 };
 use diagnostic_helpers::{error_check, ok_check};
 #[cfg(test)]
@@ -123,15 +127,15 @@ use digest_calibration::{
 #[cfg(test)]
 use digest_prompt::split_transcription_context;
 use digest_prompt::{
-    build_digest_user_prompt, build_digest_user_prompt_with_detail_level,
-    build_topic_suggestion_user_prompt, digest_run_options_match, json_string_option,
-    normalize_question_prompt, parts_is_empty_text,
+    build_digest_user_prompt_with_instructions, build_topic_suggestion_user_prompt,
+    digest_run_options_match, json_string_option, normalize_question_prompt, parts_is_empty_text,
+    resolve_digest_chunk_evidence, validate_digest_user_instructions,
 };
 use digest_review_support::{
-    diff_digest_items, diff_digest_source_coverage, digest_evidence_sources, digest_run_summary,
-    export_reviewed_items, render_approved_digest_markdown, validate_digest_correction_fields,
-    validate_digest_review_reason, validate_digest_topics, validate_review_item_ids,
-    validate_stored_review_items,
+    diff_digest_items, diff_digest_source_coverage, digest_evidence_sources, digest_origin_label,
+    digest_run_summary, export_reviewed_items, render_approved_digest_markdown,
+    validate_digest_correction_fields, validate_digest_review_reason, validate_digest_topics,
+    validate_review_item_ids, validate_stored_review_items,
 };
 use digest_storage::{acquire_digest_run_lock, copy_digest_pipeline_directory};
 #[cfg(test)]
@@ -676,6 +680,9 @@ pub struct DigestRunOutcome {
     /// Profils ayant effectivement produit une réponse pendant ce run.
     pub provider_profiles_used: Vec<String>,
     pub item_count: usize,
+    pub source_questions_created_count: usize,
+    pub source_questions_revised_count: usize,
+    pub enriched_item_count: usize,
     pub review_state: String,
     pub digest_path: String,
     pub raw_response_path: String,
@@ -694,6 +701,7 @@ pub struct DigestPlanningReport {
     pub generation_mode: String,
     pub decision_reason: String,
     pub prompt_accounting: nemo_llm::PromptComponentAccounting,
+    pub user_instructions_tokens: u64,
     pub budgets: nemo_llm::ProviderDigestTokenBudgets,
     pub map_plan: crate::DigestGenerationPlan,
     pub reduce_policy: String,
@@ -998,6 +1006,7 @@ const MAX_DIGEST_RUN_DIRECTORIES: usize = 20_000;
 struct ApprovedTranscriptContext {
     revision: StoredTranscriptionRevision,
     lexicon_terms: Vec<String>,
+    audio_duration_ms: Option<u64>,
 }
 
 #[cfg(test)]

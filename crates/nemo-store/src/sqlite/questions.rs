@@ -212,7 +212,7 @@ impl QuestionRepository for SqliteStore {
                 ],
             )
             .map_err(map_sql_error)?;
-        if next_state == QuestionVersionState::Approved {
+        if next_state == QuestionVersionState::Approved && version.payload.is_gradable() {
             transaction.execute(
                 "UPDATE quiz_questions SET active_version_id=?1,active_state='active' WHERE id=?2",
                 params![version.id.to_string(), version.question_id.to_string()],
@@ -357,7 +357,9 @@ impl QuestionRepository for SqliteStore {
                 )
                 .map_err(map_sql_error)?;
 
-            if action.action == QuestionVersionReviewActionKind::Approve {
+            if action.action == QuestionVersionReviewActionKind::Approve
+                && version.payload.is_gradable()
+            {
                 transaction
                     .execute(
                         "UPDATE quiz_questions SET active_version_id=?1,active_state='active' WHERE id=?2",
@@ -535,14 +537,17 @@ fn insert_question_associations(
             CoreError::Conflict(format!("fin de preuve hors limites : {error}"))
         })?;
         connection.execute(
-            "INSERT OR IGNORE INTO question_evidence(question_id,material_id,page_number,start_ms,end_ms)
-             VALUES (?1,?2,?3,?4,?5)",
+            "INSERT OR IGNORE INTO question_evidence(
+                question_id,material_id,page_number,start_ms,end_ms,quote_or_excerpt,source_revision_id
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![
                 question_id.to_string(),
                 proof.material_id.to_string(),
                 proof.page_number.map(i64::from),
                 start_ms,
                 end_ms,
+                proof.quote_or_excerpt,
+                proof.source_revision_id,
             ],
         ).map_err(map_sql_error)?;
     }

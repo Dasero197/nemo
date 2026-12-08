@@ -400,7 +400,7 @@ impl NemoApp {
             })?;
             if request.prompt_version != nemo_llm::DIGEST_FRAGMENT_PROMPT_VERSION
                 || request.system_prompt
-                    != include_str!("../../../../prompts/digest-map-fragment-v2.md")
+                    != include_str!("../../../../prompts/digest-map-fragment-v4.md")
                 || request.response_schema != expected_map_schema
             {
                 return self.fail_local_digest_validation(
@@ -849,6 +849,7 @@ impl NemoApp {
             &input.session_reference,
             input.packet_reference.as_deref(),
             provider_profile,
+            input.user_instructions.as_deref(),
         )
         .map(ApplicationResult::ok)
     }
@@ -858,6 +859,7 @@ impl NemoApp {
         session_reference: &str,
         packet_reference: Option<&str>,
         provider_profile: &ProviderProfile,
+        user_instructions: Option<&str>,
     ) -> Result<DigestPlanningReport, AppError> {
         let session = self.resolve_session(session_reference)?;
         let (packet, _packet_path, packet_sha256) =
@@ -871,9 +873,14 @@ impl NemoApp {
         let budgets = provider_profile.digest_token_budgets().map_err(|error| {
             CoreError::Conflict(format!("capacités du profil Digest invalides : {error}"))
         })?;
-        let user_prompt = build_digest_user_prompt(&packet)?;
+        validate_digest_user_instructions(user_instructions)?;
+        let user_prompt = build_digest_user_prompt_with_instructions(
+            &packet,
+            DigestDetailLevel::Detailed,
+            user_instructions,
+        )?;
         let system_prompt = digest_system_prompt().to_owned();
-        let schema = digest_schema()?;
+        let schema = digest_generation_schema()?;
         let prompt = CanonicalPrompt {
             system_instructions: system_prompt,
             user_prompt,
@@ -899,6 +906,18 @@ impl NemoApp {
         .map_err(|error| {
             CoreError::Conflict(format!("comptabilisation locale du prompt impossible : {error}"))
         })?;
+        let user_instructions_tokens = if let Some(instructions) = user_instructions {
+            LocalTokenizer::new()
+                .count_text(provider_profile, instructions)
+                .map_err(|error| {
+                    CoreError::Conflict(format!(
+                        "comptabilisation locale de la consigne Digest impossible : {error}"
+                    ))
+                })?
+                .upper_bound
+        } else {
+            0
+        };
         let expected_output = accounting.source_content_tokens.saturating_mul(u64::from(
             provider_profile.model_contract.output_estimation.expected_output_percent_of_input,
         )) / 100;
@@ -919,13 +938,24 @@ impl NemoApp {
             overlap_tokens: budgets.map_overlap_tokens,
             token_estimator: provider_profile.digest_tokenizer_id(),
         };
-        let map_plan = build_digest_generation_plan_for_safe_requests(
-            &packet,
-            &packet_sha256,
-            map_configuration,
-            provider_profile,
-        )
-        .map_err(|error| CoreError::Conflict(format!("planification Map impossible : {error}")))?;
+        let map_plan_result = match user_instructions {
+            Some(instructions) => build_digest_generation_plan_for_safe_requests_with_instructions(
+                &packet,
+                &packet_sha256,
+                map_configuration,
+                provider_profile,
+                Some(instructions),
+            ),
+            None => build_digest_generation_plan_for_safe_requests(
+                &packet,
+                &packet_sha256,
+                map_configuration,
+                provider_profile,
+            ),
+        };
+        let map_plan = map_plan_result.map_err(|error| {
+            CoreError::Conflict(format!("planification Map impossible : {error}"))
+        })?;
         let decision_reason = if mode == DigestGenerationMode::SingleShot {
             "le prompt complet et la sortie estimée tiennent dans les budgets sûrs".to_owned()
         } else if !single_shot_safe {
@@ -943,6 +973,7 @@ impl NemoApp {
             generation_mode: mode.as_str().to_owned(),
             decision_reason,
             prompt_accounting: accounting,
+            user_instructions_tokens,
             budgets,
             map_plan,
             reduce_policy: "les groupes Reduce sont formés après Map à partir des fragments sérialisés réellement produits; seules les unités adjacentes qui tiennent ensemble sont regroupées".to_owned(),

@@ -1,8 +1,15 @@
-# Nemo — Questions de révision fondées sur un digest (prompt v2)
+# Nemo — Questions de révision fondées sur un digest (prompt v3)
 
 Tu prépares des questions de quiz à partir d'un digest validé et de ses preuves.
-Ta sortie est exclusivement un objet JSON conforme à
-`schemas/question-drafts.schema.json`.
+Ta sortie utilise l'enveloppe obligatoire Nemo Outcome v1. Par défaut, produis
+`{"schema_version":1,"outcome":"success","result":{...payload question-drafts schema...},"issue":null}`.
+Fais toujours de ton mieux et retourne `questions: []` si aucun concept ne permet une
+question fiable. Ne bloque que si le digest ou les informations nécessaires sont si
+incohérents, inutilisables ou incomplets que des questions produiraient un résultat trompeur
+ou contre-productif. Dans ce rare cas, utilise `outcome:"blocked"`, `result:null`, et un
+`issue` structuré avec `kind`, `summary`, les seuls IDs d'éléments du digest fournis dans
+`affected_input_refs`, et de 1 à 5 `suggested_actions` concrètes. Ne signale jamais une
+troncature technique cachée.
 
 Règles impératives :
 
@@ -39,4 +46,4 @@ Règles impératives :
    éléments fournis, sans ajouter de nouveaux faits.
 11. Retourne un tableau vide si aucun concept ne permet une question fiable.
 
-N'ajoute aucun Markdown, commentaire, bloc de code ni texte avant ou après le JSON.
+N'ajoute aucun Markdown, commentaire, bloc de code ni texte avant ou après l'enveloppe JSON.

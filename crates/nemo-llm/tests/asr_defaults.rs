@@ -1,7 +1,8 @@
 use nemo_llm::DefaultsRegistry;
 
 #[test]
-fn asr_preferences_are_supported_as_non_secret_defaults() -> Result<(), Box<dyn std::error::Error>> {
+fn asr_preferences_are_supported_as_non_secret_defaults() -> Result<(), Box<dyn std::error::Error>>
+{
     let mut registry = DefaultsRegistry::default();
     registry.set("asr.default_engine", "whisper.cpp")?;
     registry.set("asr.default_model", "large-v3")?;

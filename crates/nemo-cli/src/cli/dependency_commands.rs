@@ -3,10 +3,10 @@ use anyhow::{Context, bail};
 use nemo_asr::artifact_for;
 use nemo_core::{AsrEngineId, AsrPreferences};
 use nemo_deps::{
-    Architecture, BuildSource, CatalogError, DEPENDENCY_CATALOG, DependencyId, DependencySpec,
-    DependencyContext, GithubReleaseSource, Importance, InstallSource, PackageManager,
-    PackageSource, Platform, ResolutionCapability, ResolutionContext, VerificationProbe,
-    candidates_for, effective_importance, find_dependency, find_executable, resolve_plan,
+    Architecture, BuildSource, CatalogError, DEPENDENCY_CATALOG, DependencyContext, DependencyId,
+    DependencySpec, GithubReleaseSource, Importance, InstallSource, PackageManager, PackageSource,
+    Platform, ResolutionCapability, ResolutionContext, VerificationProbe, candidates_for,
+    effective_importance, find_dependency, find_executable, resolve_plan,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -52,9 +52,7 @@ fn configured_dependency_context() -> Result<DependencyContext> {
         .transpose()
         .context("asr.default_engine invalide dans les defaults Nemo")?
         .context("asr.default_engine absent des defaults Nemo intégrés")?;
-    Ok(DependencyContext {
-        default_asr_engine: configured.unwrap_or(builtin),
-    })
+    Ok(DependencyContext { default_asr_engine: configured.unwrap_or(builtin) })
 }
 
 pub(super) fn run(
@@ -115,7 +113,13 @@ pub(super) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
             match candidates_for(spec.id, context) {
                 Ok(_) => missing_roots.push(spec),
                 Err(error) => {
-                    checks.push(no_compatible_source_check(spec, platform, architecture, importance, error));
+                    checks.push(no_compatible_source_check(
+                        spec,
+                        platform,
+                        architecture,
+                        importance,
+                        error,
+                    ));
                     continue;
                 }
             }
@@ -132,7 +136,8 @@ pub(super) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
         if let Err(error) = collect_missing_prerequisites(
             root.id,
             context,
-            effective_importance(root.id, asr_context).unwrap_or(root.importance) == Importance::Required,
+            effective_importance(root.id, asr_context).unwrap_or(root.importance)
+                == Importance::Required,
             root.id.display_name(),
             &mut visiting,
             &mut prerequisites,
@@ -170,7 +175,9 @@ pub(super) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
     Ok(checks)
 }
 
-fn doctor_root_specs(asr_context: DependencyContext) -> impl Iterator<Item = &'static DependencySpec> {
+fn doctor_root_specs(
+    asr_context: DependencyContext,
+) -> impl Iterator<Item = &'static DependencySpec> {
     DEPENDENCY_CATALOG.iter().filter(move |spec| {
         effective_importance(spec.id, asr_context)
             .is_some_and(|importance| importance != Importance::Conditional)
@@ -335,11 +342,9 @@ fn dependency_doctor_check(
 
 fn asr_model_doctor_check() -> Result<nemo_app::DoctorCheck> {
     let defaults = load_defaults(&defaults_config_path()?)?;
-    let preferences = AsrPreferences::from_layers(
-        &nemo_config::defaults().user_defaults,
-        &defaults.values,
-    )
-    .context("résolution des préférences ASR pour le diagnostic")?;
+    let preferences =
+        AsrPreferences::from_layers(&nemo_config::defaults().user_defaults, &defaults.values)
+            .context("résolution des préférences ASR pour le diagnostic")?;
     let descriptor = artifact_for(preferences.default_engine, preferences.default_model)
         .context("artefact du modèle ASR par défaut absent du catalogue")?;
     let cache_root = nemo_config::user_cache_directory()?.join("models").join("asr");
@@ -361,9 +366,7 @@ fn asr_model_doctor_check() -> Result<nemo_app::DoctorCheck> {
         ),
         Err(error) => format!(
             "modèle par défaut {} / {} absent ou invalide : {error} ; le téléchargement reste désactivé tant que le manifeste complet n'est pas qualifié. Consulte `nemo config asr model show {}`{legacy_note}",
-            preferences.default_engine,
-            preferences.default_model,
-            preferences.default_model,
+            preferences.default_engine, preferences.default_model, preferences.default_model,
         ),
     };
     Ok(nemo_app::DoctorCheck {
@@ -413,10 +416,13 @@ fn dependency_is_relevant(
     {
         return true;
     }
-    DEPENDENCY_CATALOG.iter().filter(|spec| {
-        effective_importance(spec.id, asr_context)
-            .is_some_and(|importance| importance != Importance::Conditional)
-    }).any(|root| {
+    DEPENDENCY_CATALOG
+        .iter()
+        .filter(|spec| {
+            effective_importance(spec.id, asr_context)
+                .is_some_and(|importance| importance != Importance::Conditional)
+        })
+        .any(|root| {
             resolve_plan(root.id, context)
                 .is_ok_and(|plan| plan.iter().any(|step| step.dependency.id == target))
         })
@@ -535,16 +541,16 @@ fn install_dependencies(
     let include_optional = selection == Selection::All;
     let selected_specs = DEPENDENCY_CATALOG
         .iter()
-        .filter(|spec| match effective_importance(spec.id, asr_context).unwrap_or(spec.importance) {
-            Importance::Required => true,
-            Importance::Optional => include_optional,
-            Importance::Conditional => false,
+        .filter(|spec| {
+            match effective_importance(spec.id, asr_context).unwrap_or(spec.importance) {
+                Importance::Required => true,
+                Importance::Optional => include_optional,
+                Importance::Conditional => false,
+            }
         })
         .collect::<Vec<_>>();
 
-    let whisper_selected = selected_specs
-        .iter()
-        .any(|spec| spec.id == DependencyId::WhisperCli);
+    let whisper_selected = selected_specs.iter().any(|spec| spec.id == DependencyId::WhisperCli);
     let whisper_build = whisper_selected.then(|| whisper_build_source(platform)).transpose()?;
     let whisper_prerequisites = if whisper_selected {
         resolve_plan(DependencyId::WhisperCli, context)
@@ -701,9 +707,8 @@ fn install_dependencies(
         )
     }));
     if install_whisper_cli {
-        let source = whisper_build
-            .as_ref()
-            .context("source de compilation whisper.cpp non résolue")?;
+        let source =
+            whisper_build.as_ref().context("source de compilation whisper.cpp non résolue")?;
         actions.push(format!("compiler {}@{}", source.repository, source.pinned_tag));
     }
 
@@ -783,9 +788,8 @@ fn install_dependencies(
                 );
             }
         }
-        let source = whisper_build
-            .as_ref()
-            .context("source de compilation whisper.cpp non résolue")?;
+        let source =
+            whisper_build.as_ref().context("source de compilation whisper.cpp non résolue")?;
         install_whisper(platform, source)?;
     }
 
@@ -959,12 +963,15 @@ fn worker_runtime_is_compatible(
         == Some("nemo-faster-whisper-worker")
         && capabilities.get("manifest_schema_version").and_then(serde_json::Value::as_u64)
             == Some(1)
-        && capabilities.get("supported_protocol_versions")
+        && capabilities
+            .get("supported_protocol_versions")
             .and_then(serde_json::Value::as_array)
             .is_some_and(|versions| versions.iter().any(|version| version.as_u64() == Some(1)))
         && version_is_present
         && target_matches;
-    if !capabilities_are_valid || diagnostics.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+    if !capabilities_are_valid
+        || diagnostics.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
+    {
         return false;
     }
     if diagnostics.get("capabilities") != Some(capabilities) {
@@ -973,18 +980,15 @@ fn worker_runtime_is_compatible(
     let Some(imports) = diagnostics.get("imports").and_then(serde_json::Value::as_object) else {
         return false;
     };
-    ["faster_whisper", "ctranslate2", "av", "orjson", "pydantic"]
-        .iter()
-        .all(|name| imports.get(*name).is_some_and(|status| {
+    ["faster_whisper", "ctranslate2", "av", "orjson", "pydantic"].iter().all(|name| {
+        imports.get(*name).is_some_and(|status| {
             status.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
-        }))
+        })
+    })
 }
 
 fn faster_whisper_worker_is_healthy(program: &OsStr) -> bool {
-    let version = ProcessCommand::new(program)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output();
+    let version = ProcessCommand::new(program).arg("--version").stdin(Stdio::null()).output();
     let Ok(version) = version else {
         return false;
     };
@@ -992,13 +996,16 @@ fn faster_whisper_worker_is_healthy(program: &OsStr) -> bool {
         return false;
     }
     let version_text = String::from_utf8_lossy(&version.stdout);
-    let Some(version_line) = version_text.lines().next().map(str::trim).filter(|line| !line.is_empty()) else {
+    let Some(version_line) =
+        version_text.lines().next().map(str::trim).filter(|line| !line.is_empty())
+    else {
         return false;
     };
     let Some(capabilities) = worker_command_json(program, &["--capabilities", "--json"]) else {
         return false;
     };
-    if capabilities.get("worker_version").and_then(serde_json::Value::as_str) != Some(version_line) {
+    if capabilities.get("worker_version").and_then(serde_json::Value::as_str) != Some(version_line)
+    {
         return false;
     }
     let Some(diagnostics) = worker_command_json(program, &["--diagnostics", "--json"]) else {
@@ -1509,6 +1516,4 @@ mod tests {
         });
         assert!(!worker_runtime_is_compatible(&diagnostics["capabilities"], &failed_import));
     }
-
-
 }

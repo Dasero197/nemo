@@ -39,6 +39,34 @@ fn accepts_a_page_evidence_from_the_prepared_packet() {
 }
 
 #[test]
+fn digest_parser_accepts_best_effort_success_envelopes_and_typed_blocking_issues() {
+    let result: Value = serde_json::from_str(&valid_json()).expect("payload succès");
+    let success = serde_json::json!({
+        "schema_version": MODEL_OUTCOME_SCHEMA_VERSION,
+        "outcome": "success",
+        "result": result,
+        "issue": null
+    });
+    assert!(DigestDraft::parse_and_validate(&success.to_string(), &[source()]).is_ok());
+
+    let blocked = serde_json::json!({
+        "schema_version": MODEL_OUTCOME_SCHEMA_VERSION,
+        "outcome": "blocked",
+        "result": null,
+        "issue": {
+            "kind": "contradictory_sources",
+            "summary": "Les passages essentiels sont incompatibles.",
+            "affected_input_refs": ["material-1"],
+            "suggested_actions": ["Vérifier la source puis préparer à nouveau le digest."]
+        }
+    });
+    let error = DigestDraft::parse_and_validate(&blocked.to_string(), &[source()])
+        .expect_err("un blocage métier ne doit pas devenir un succès");
+    assert!(matches!(error, LlmError::ModelOutcomeIssue(_)));
+    assert!(!error.is_retryable());
+}
+
+#[test]
 fn accepts_resource_only_quote_for_non_paginated_text() -> Result<(), LlmError> {
     let mut text_source = source();
     text_source.page_numbers.clear();
@@ -317,22 +345,27 @@ fn rejects_approved_state_and_unknown_fields_from_the_model() {
 #[test]
 fn digest_schema_version_support_is_backward_compatible_but_bounded() {
     assert!(supports_digest_schema_version(LEGACY_DIGEST_SCHEMA_VERSION));
+    assert!(supports_digest_schema_version(LEGACY_DIGEST_V2_SCHEMA_VERSION));
     assert!(supports_digest_schema_version(DIGEST_SCHEMA_VERSION));
     assert!(!supports_digest_schema_version(0));
-    assert!(!supports_digest_schema_version(3));
+    assert!(!supports_digest_schema_version(4));
 }
 
 #[test]
 fn embedded_digest_prompt_and_schema_are_versioned_and_parseable() {
-    assert_eq!(DIGEST_SCHEMA_VERSION, 2);
+    assert_eq!(DIGEST_SCHEMA_VERSION, 3);
+    assert_eq!(DIGEST_PROMPT_VERSION, "digest-v6");
     assert!(digest_system_prompt().contains("Nemo"));
     assert!(digest_system_prompt().contains("purposes"));
+    assert!(digest_system_prompt().contains("origin"));
     let schema = digest_schema();
     assert!(schema.is_ok());
     let schema = schema.ok();
     assert_eq!(
-        schema.as_ref().and_then(|value| value["properties"]["schema_version"]["const"].as_u64()),
-        Some(2)
+        schema.as_ref().and_then(|value| {
+            value["properties"]["result"]["properties"]["schema_version"]["const"].as_u64()
+        }),
+        Some(3)
     );
     assert_eq!(
         schema.as_ref().and_then(|value| {
@@ -347,6 +380,15 @@ fn embedded_digest_prompt_and_schema_are_versioned_and_parseable() {
                 .as_str()),
         Some("compact")
     );
+    let generation_schema = digest_generation_schema().expect("schéma de génération Digest");
+    let generation_evidence = &generation_schema["$defs"]["evidence"];
+    assert_eq!(generation_evidence["required"], serde_json::json!(["chunk_id"]));
+    assert!(generation_evidence["properties"]["chunk_id"].is_object());
+    assert!(generation_evidence["properties"].get("start_ms").is_none());
+    assert!(generation_evidence.get("oneOf").is_none());
+    assert!(digest_v2_schema().is_ok());
+    assert!(digest_enrichment_schema().is_ok());
+    assert!(source_questions_schema().is_ok());
 }
 
 #[test]
@@ -498,10 +540,13 @@ fn generated_questions_must_use_unique_digest_items_topics_and_evidence()
 #[test]
 fn question_draft_schema_and_prompt_are_versioned() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(QUESTION_DRAFT_GENERATION_SCHEMA_VERSION, 1);
-    assert_eq!(QUESTION_DRAFT_GENERATION_PROMPT_VERSION, "question-drafts-v2");
+    assert_eq!(QUESTION_DRAFT_GENERATION_PROMPT_VERSION, "question-drafts-v3");
     assert!(question_draft_generation_prompt().contains("Nemo"));
     assert!(question_draft_generation_prompt().contains("clés uniques"));
-    assert_eq!(question_draft_generation_schema(12)?["properties"]["questions"]["maxItems"], 12);
+    assert_eq!(
+        question_draft_generation_schema(12)?["properties"]["result"]["properties"]["questions"]["maxItems"],
+        12
+    );
     assert_eq!(
         question_draft_generation_schema(12)?["$defs"]["question"]["properties"]["options"]["maxItems"],
         8
@@ -582,4 +627,187 @@ fn topic_suggestion_validator_rejects_duplicate_targets_and_invalid_target_shape
         TopicSuggestionDraft::parse_and_validate(&both_targets, &sources, &["topic-1".to_owned()],)
             .is_err()
     );
+}
+
+fn v3_json() -> String {
+    let mut value: Value = serde_json::from_str(&v2_json()).unwrap_or(Value::Null);
+    value["schema_version"] = Value::from(3);
+    value["items"][0]["origin"] = serde_json::json!({
+        "type": "source_extracted",
+        "derived_from_item_ids": [],
+        "instruction_ref": null
+    });
+    value.to_string()
+}
+
+#[test]
+fn v3_digest_validates_origin_new_kinds_subtype_and_enrichment_links()
+-> Result<(), Box<dyn std::error::Error>> {
+    let parsed = DigestDraft::parse_and_validate(&v3_json(), &[source()])?;
+    assert_eq!(parsed.schema_version, 3);
+    assert_eq!(parsed.items[0].effective_origin_type(), DigestOriginType::SourceExtracted);
+
+    let mut value: Value = serde_json::from_str(&v3_json())?;
+    for kind in [
+        "principle",
+        "prerequisite",
+        "theorem_or_law",
+        "assumption",
+        "proof_outline",
+        "algorithm",
+        "procedure",
+        "workflow_step",
+        "case_study",
+        "counterexample",
+        "analogy",
+        "limitation",
+        "trade_off",
+        "common_pitfall",
+    ] {
+        value["items"][0]["kind"] = serde_json::json!(kind);
+        value["items"][0]["subtype"] = serde_json::json!("nuance");
+        assert!(DigestDraft::parse_and_validate(&value.to_string(), &[source()]).is_ok());
+    }
+
+    // Missing origin in v3 must fail.
+    let mut missing_origin: Value = serde_json::from_str(&v3_json())?;
+    let _ = missing_origin["items"][0].as_object_mut().and_then(|obj| obj.remove("origin"));
+    assert!(DigestDraft::parse_and_validate(&missing_origin.to_string(), &[source()]).is_err());
+
+    // source_extracted without evidence must fail in v3.
+    let mut missing_evidence: Value = serde_json::from_str(&v3_json())?;
+    missing_evidence["items"][0]["evidence"] = serde_json::json!([]);
+    assert!(DigestDraft::parse_and_validate(&missing_evidence.to_string(), &[source()]).is_err());
+
+    // ai_enriched linked to source item without evidence succeeds.
+    let mut with_enrichment: Value = serde_json::from_str(&v3_json())?;
+    with_enrichment["items"].as_array_mut().ok_or("items array")?.push(serde_json::json!({
+        "id": "enrich-1",
+        "kind": "analogy",
+        "subtype": "pedagogique",
+        "content": "Analogie générée pour clarifier la définition.",
+        "review_state": "needs_review",
+        "topic_ids": [],
+        "evidence": [],
+        "latex": null,
+        "explanation": null,
+        "purposes": ["understand"],
+        "importance": "supplementary",
+        "presentation": {"compact": null, "detailed": null},
+        "origin": {
+            "type": "ai_enriched",
+            "derived_from_item_ids": ["definition-1"],
+            "instruction_ref": "user_instructions"
+        }
+    }));
+    assert!(DigestDraft::parse_and_validate(&with_enrichment.to_string(), &[source()]).is_ok());
+
+    // ai_enriched with documentary evidence must be rejected.
+    let mut fake_proof_enrichment = with_enrichment.clone();
+    fake_proof_enrichment["items"][1]["evidence"] =
+        fake_proof_enrichment["items"][0]["evidence"].clone();
+    assert!(
+        DigestDraft::parse_and_validate(&fake_proof_enrichment.to_string(), &[source()]).is_err()
+    );
+
+    // ai_enriched pointing to unknown derived_from_item_id must be rejected.
+    let mut unknown_derived = with_enrichment.clone();
+    unknown_derived["items"][1]["origin"]["derived_from_item_ids"] =
+        serde_json::json!(["missing-item"]);
+    assert!(DigestDraft::parse_and_validate(&unknown_derived.to_string(), &[source()]).is_err());
+
+    // ai_enriched with duplicate derived_from_item_ids must be rejected.
+    let mut duplicate_derived = with_enrichment;
+    duplicate_derived["items"][1]["origin"]["derived_from_item_ids"] =
+        serde_json::json!(["definition-1", "definition-1"]);
+    assert!(DigestDraft::parse_and_validate(&duplicate_derived.to_string(), &[source()]).is_err());
+
+    Ok(())
+}
+
+#[test]
+fn enrichment_batch_validates_links_and_converts_without_evidence()
+-> Result<(), Box<dyn std::error::Error>> {
+    let draft = DigestDraft::parse_and_validate(&v3_json(), &[source()])?;
+    let valid_batch = serde_json::json!({
+        "schema_version": 1,
+        "items": [{
+            "id": "e1",
+            "kind": "example",
+            "subtype": null,
+            "content": "Exemple complémentaire hors source.",
+            "topic_ids": [],
+            "derived_from_item_ids": ["definition-1"],
+            "instruction_ref": "user_instructions",
+            "latex": null,
+            "explanation": null,
+            "purposes": ["understand"],
+            "importance": "supplementary",
+            "presentation": {"compact": "Exemple court", "detailed": null}
+        }]
+    })
+    .to_string();
+    let parsed = DigestEnrichmentBatch::parse_and_validate(&valid_batch, &draft.items, &[])?;
+    let converted = parsed.into_digest_items(Some("user_instructions"));
+    assert_eq!(converted.len(), 1);
+    assert!(converted[0].evidence.is_empty());
+    assert_eq!(converted[0].effective_origin_type(), DigestOriginType::AiEnriched);
+    assert_eq!(converted[0].review_state, DigestReviewState::NeedsReview);
+
+    let bad_link = valid_batch.replace("definition-1", "unknown-id");
+    assert!(DigestEnrichmentBatch::parse_and_validate(&bad_link, &draft.items, &[]).is_err());
+    Ok(())
+}
+
+#[test]
+fn source_question_batch_validates_answered_and_unanswered_questions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let valid = serde_json::json!({
+        "schema_version": 1,
+        "questions": [
+            {
+                "question_type": "single_choice",
+                "prompt": "Quel est le rôle principal d'un hyperviseur de type 1 ?",
+                "options": [
+                    {"key": "a", "text": "S'exécuter directement sur le matériel", "is_correct": null},
+                    {"key": "b", "text": "S'exécuter dans un navigateur", "is_correct": null}
+                ],
+                "answer_status": "not_in_source",
+                "expected_answer": null,
+                "explanation": null,
+                "topic_ids": [],
+                "evidence": [{
+                    "resource_id": "material-1",
+                    "session_id": "session-1",
+                    "page_number": 2
+                }]
+            },
+            {
+                "question_type": "open_question",
+                "prompt": "Expliquez la différence entre conteneur et machine virtuelle.",
+                "options": [],
+                "answer_status": "present_in_source",
+                "expected_answer": "La VM virtualise le matériel complet ; le conteneur partage le noyau.",
+                "explanation": "Défini explicitement à la page 2.",
+                "topic_ids": [],
+                "evidence": [{
+                    "resource_id": "material-1",
+                    "session_id": "session-1",
+                    "page_number": 2
+                }]
+            }
+        ]
+    })
+    .to_string();
+    let batch = SourceQuestionBatch::parse_and_validate(&valid, &[source()], &[])?;
+    assert_eq!(batch.questions.len(), 2);
+
+    // Forbidding invented answers when answer_status=not_in_source.
+    let mut leaked_answer: Value = serde_json::from_str(&valid)?;
+    leaked_answer["questions"][0]["options"][0]["is_correct"] = serde_json::json!(true);
+    assert!(
+        SourceQuestionBatch::parse_and_validate(&leaked_answer.to_string(), &[source()], &[])
+            .is_err()
+    );
+    Ok(())
 }

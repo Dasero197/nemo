@@ -18,7 +18,8 @@ const MIGRATION_8: &str = include_str!("../../migrations/0008_quiz_attempt_persi
 const MIGRATION_9: &str = include_str!("../../migrations/0009_lab_report_source.sql");
 const MIGRATION_10: &str = include_str!("../../migrations/0010_material_archival.sql");
 const MIGRATION_11: &str = include_str!("../../migrations/0011_course_transcription_profile.sql");
-const LATEST_MIGRATION_VERSION: i64 = 11;
+const MIGRATION_12: &str = include_str!("../../migrations/0012_source_question_proposals.sql");
+const LATEST_MIGRATION_VERSION: i64 = 12;
 
 /// Refuse an incomplete or newer migration ledger before changing the schema.
 /// A database with an unsupported version must be opened by a compatible Nemo
@@ -237,6 +238,38 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {
             params![Utc::now().to_rfc3339()],
         )?;
         transaction.commit()?;
+    }
+
+    let source_questions_migration_applied = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 12)",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !source_questions_migration_applied {
+        connection.pragma_update(None, "foreign_keys", "OFF")?;
+        let migration_result = (|| {
+            let transaction = connection.unchecked_transaction()?;
+            transaction.execute_batch(MIGRATION_12)?;
+            let mut statement = transaction.prepare("PRAGMA foreign_key_check")?;
+            let mut rows = statement.query([])?;
+            if rows.next()?.is_some() {
+                return Err(StoreError::Migration(
+                    "la migration des questions sources a détecté des références invalides"
+                        .to_owned(),
+                ));
+            }
+            drop(rows);
+            drop(statement);
+            transaction.execute(
+                "INSERT INTO schema_migrations(version, applied_at) VALUES (12, ?1)",
+                params![Utc::now().to_rfc3339()],
+            )?;
+            transaction.commit()?;
+            Ok::<(), StoreError>(())
+        })();
+        let foreign_keys_result = connection.pragma_update(None, "foreign_keys", "ON");
+        migration_result?;
+        foreign_keys_result?;
     }
     Ok(())
 }

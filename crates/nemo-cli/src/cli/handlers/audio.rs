@@ -361,7 +361,12 @@ fn transcription_summary_presentation_model(
         details
             .add("JSON tronqué", if report.source_json_truncated { "oui" } else { "non" })
             .add("Segments conservés", report.retained_segment_count.to_string())
-            .add("Dernière position", report.latest_segment_end_ms.map_or_else(|| "inconnue".to_owned(), format_duration_ms))
+            .add(
+                "Dernière position",
+                report
+                    .latest_segment_end_ms
+                    .map_or_else(|| "inconnue".to_owned(), format_duration_ms),
+            )
             .add("Couverture temporelle", format!("{:.1} %", report.covered_timeline_percent));
         if let Some(index) = report.discarded_terminal_segment_index {
             details.add("Bloc terminal écarté", format!("segment {index}"));

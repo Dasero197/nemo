@@ -1,6 +1,6 @@
 use std::{collections::HashSet, fmt::Write as _};
 
-use nemo_llm::{DigestImportance, DigestPurpose};
+use nemo_llm::{DigestImportance, DigestOriginType, DigestPurpose};
 
 use crate::{
     ApprovedDigestDocument, DocumentItem, ElementCategory, ElementLayout, ExportError, PdfTheme,
@@ -390,7 +390,7 @@ fn validate_document(document: &ApprovedDigestDocument) -> Result<(), ExportErro
                 || !item_ids.insert(item.id.as_str())
                 || item.content.trim().is_empty()
                 || item.canonical_content.trim().is_empty()
-                || item.evidence.is_empty()
+                || (item.evidence.is_empty() && item.origin_type != DigestOriginType::AiEnriched)
             {
                 return Err(ExportError::InvalidDocument(
                     "un élément est vide, dupliqué ou incohérent avec sa section".to_owned(),
@@ -420,7 +420,9 @@ fn render_item(
         },
         layout => *layout,
     };
-    let (fill, edge) = if matches!(item.category, ElementCategory::Uncertainty) {
+    let (fill, edge) = if item.origin_type == DigestOriginType::AiEnriched {
+        ("#F5F3FF", "#5B4BC4")
+    } else if matches!(item.category, ElementCategory::Uncertainty) {
         ("#FFF7E8", "#B7791F")
     } else {
         ("#FFFFFF", theme.colors.accent.as_str())
@@ -476,6 +478,24 @@ fn render_item(
         source.push_str("  ]\n");
     }
 
+    if item.origin_type == DigestOriginType::AiEnriched {
+        source.push_str(
+            "  #v(6pt)\n  #block(breakable: false, fill: rgb(\"#EFEAFE\"), inset: (x: 8pt, y: 5pt), radius: 4pt, stroke: 0.35pt + rgb(\"#C8BDF5\"))[\n",
+        );
+        source.push_str(
+            "    #text(\"Complément généré par Nemo — non présent dans les sources fournies\", size: 7pt, weight: \"bold\", fill: rgb(\"#4B3CA8\"))\n",
+        );
+        if !item.derived_from_item_ids.is_empty() {
+            writeln!(
+                source,
+                "    #linebreak() #text({}, size: 6.5pt, fill: rgb(\"#5B4BC4\"))",
+                typst_string(&format!("Rattaché à : {}", item.derived_from_item_ids.join(", ")))
+            )
+            .map_err(render_error)?;
+        }
+        source.push_str("  ]\n");
+    }
+
     write_source_references(source, &item.evidence)?;
     source.push_str("]\n");
     Ok(())
@@ -483,6 +503,18 @@ fn render_item(
 
 fn write_item_badges(source: &mut String, item: &DocumentItem) -> Result<(), ExportError> {
     let mut badges = Vec::new();
+    match item.origin_type {
+        DigestOriginType::AiEnriched => {
+            badges.push(("COMPLÉMENT IA · HORS SOURCES".to_owned(), "enriched"));
+        }
+        DigestOriginType::SourceSynthesized => {
+            badges.push(("SYNTHÈSE SOURCES".to_owned(), "neutral"));
+        }
+        DigestOriginType::SourceExtracted | DigestOriginType::LegacyUnknown => {}
+    }
+    if let Some(subtype) = item.subtype.as_deref() {
+        badges.push((subtype.to_uppercase(), "neutral"));
+    }
     if let Some(importance) = item.importance {
         let label = match importance {
             DigestImportance::Essential => "ESSENTIEL",
@@ -505,8 +537,11 @@ fn write_item_badges(source: &mut String, item: &DocumentItem) -> Result<(), Exp
         if index > 0 {
             source.push_str("  #h(4pt)\n");
         }
-        let (fill, text) =
-            if *tone == "accent" { ("#EAF3F2", "#176B68") } else { ("#F5F8F9", "#71808C") };
+        let (fill, text) = match *tone {
+            "accent" => ("#EAF3F2", "#176B68"),
+            "enriched" => ("#EFEAFE", "#4B3CA8"),
+            _ => ("#F5F8F9", "#71808C"),
+        };
         writeln!(
             source,
             "  #box(fill: rgb({}), stroke: 0.35pt + rgb(\"#DCE5E8\"), inset: (x: 6pt, y: 2.5pt), radius: 3pt)[#text({}, size: 6.8pt, weight: \"bold\", fill: rgb({}))]",
@@ -616,6 +651,51 @@ fn is_category_content_prefix(category: ElementCategory, label: &str) -> bool {
             label.eq_ignore_ascii_case("Liste de révision")
                 || label.eq_ignore_ascii_case("Listes de révision")
                 || label.eq_ignore_ascii_case("Checklist de révision")
+        }
+        ElementCategory::Principle => {
+            label.eq_ignore_ascii_case("Principe")
+                || label.eq_ignore_ascii_case("Principes fondamentaux")
+        }
+        ElementCategory::Prerequisite => label.eq_ignore_ascii_case("Prérequis"),
+        ElementCategory::TheoremOrLaw => {
+            label.eq_ignore_ascii_case("Théorème")
+                || label.eq_ignore_ascii_case("Loi")
+                || label.eq_ignore_ascii_case("Théorèmes et lois")
+        }
+        ElementCategory::Assumption => {
+            label.eq_ignore_ascii_case("Hypothèse") || label.eq_ignore_ascii_case("Hypothèses")
+        }
+        ElementCategory::ProofOutline => {
+            label.eq_ignore_ascii_case("Démonstration")
+                || label.eq_ignore_ascii_case("Ébauche de démonstration")
+        }
+        ElementCategory::Algorithm => {
+            label.eq_ignore_ascii_case("Algorithme") || label.eq_ignore_ascii_case("Algorithmes")
+        }
+        ElementCategory::Procedure => {
+            label.eq_ignore_ascii_case("Procédure") || label.eq_ignore_ascii_case("Procédures")
+        }
+        ElementCategory::WorkflowStep => {
+            label.eq_ignore_ascii_case("Étape") || label.eq_ignore_ascii_case("Étapes de workflow")
+        }
+        ElementCategory::CaseStudy => {
+            label.eq_ignore_ascii_case("Étude de cas")
+                || label.eq_ignore_ascii_case("Études de cas")
+        }
+        ElementCategory::Counterexample => {
+            label.eq_ignore_ascii_case("Contre-exemple")
+                || label.eq_ignore_ascii_case("Contre-exemples")
+        }
+        ElementCategory::Analogy => {
+            label.eq_ignore_ascii_case("Analogie") || label.eq_ignore_ascii_case("Analogies")
+        }
+        ElementCategory::Limitation => {
+            label.eq_ignore_ascii_case("Limite") || label.eq_ignore_ascii_case("Limites")
+        }
+        ElementCategory::TradeOff => label.eq_ignore_ascii_case("Compromis"),
+        ElementCategory::CommonPitfall => {
+            label.eq_ignore_ascii_case("Piège courant")
+                || label.eq_ignore_ascii_case("Pièges courants")
         }
     }
 }
@@ -729,14 +809,15 @@ mod tests {
         ReviewedDigestItem, SelectionOptions,
     };
     use nemo_llm::{
-        DigestEvidence, DigestImportance, DigestItem, DigestItemKind, DigestPurpose,
-        DigestReviewState,
+        DigestEvidence, DigestImportance, DigestItem, DigestItemKind, DigestItemOrigin,
+        DigestOriginType, DigestPurpose, DigestReviewState,
     };
 
     fn document(content: &str) -> ApprovedDigestDocument {
         let item = DigestItem {
             id: "definition-1".to_owned(),
             kind: DigestItemKind::Definition,
+            subtype: None,
             content: content.to_owned(),
             review_state: DigestReviewState::NeedsReview,
             topic_ids: vec!["topic-1".to_owned()],
@@ -753,6 +834,11 @@ mod tests {
             purposes: vec![DigestPurpose::Understand],
             importance: Some(DigestImportance::Essential),
             presentation: None,
+            origin: Some(DigestItemOrigin {
+                origin_type: DigestOriginType::SourceExtracted,
+                derived_from_item_ids: Vec::new(),
+                instruction_ref: None,
+            }),
         };
         ApprovedDigestDocument::build(
             DocumentMetadata {
@@ -803,6 +889,23 @@ mod tests {
             .expect("modules du template");
         assert!(modules.document_data.contains("Cours de mathématiques.pdf"));
         assert!(modules.document_data.contains("resource-1"));
+    }
+
+    #[test]
+    fn typst_renderer_marks_enrichment_without_fabricating_source_evidence() {
+        let mut document = document("Analogie complémentaire.");
+        let item = &mut document.sections[0].items[0];
+        item.origin_type = DigestOriginType::AiEnriched;
+        item.derived_from_item_ids = vec!["source-item-1".to_owned()];
+        item.evidence.clear();
+
+        let source = render_typst_source(&document, &PdfTheme::default()).expect("source Typst");
+        assert!(source.contains("COMPLÉMENT IA · HORS SOURCES"));
+        assert!(
+            source.contains("Complément généré par Nemo — non présent dans les sources fournies")
+        );
+        assert!(source.contains("Rattaché à : source-item-1"));
+        assert!(!source.contains("#text(\"RÉFÉRENCES\""));
     }
 
     #[test]

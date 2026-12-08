@@ -212,10 +212,28 @@ pub fn build_digest_generation_plan_for_safe_requests(
     configuration: DigestPlanConfiguration,
     profile: &ProviderProfile,
 ) -> Result<DigestGenerationPlan, String> {
+    build_digest_generation_plan_for_safe_requests_with_instructions(
+        packet,
+        packet_sha256,
+        configuration,
+        profile,
+        None,
+    )
+}
+
+pub(crate) fn build_digest_generation_plan_for_safe_requests_with_instructions(
+    packet: &DigestPreparedPacket,
+    packet_sha256: &str,
+    configuration: DigestPlanConfiguration,
+    profile: &ProviderProfile,
+    user_instructions: Option<&str>,
+) -> Result<DigestGenerationPlan, String> {
     let mut low = 1_u32;
     let mut high = configuration.target_content_tokens;
     let mut best = None;
     let mut tokenizer = LocalTokenizer::new();
+    let map_output_tokens =
+        profile.digest_token_budgets().map_err(|error| error.to_string())?.map_output_tokens;
     while low <= high {
         let target = low + (high - low) / 2;
         let mut candidate_configuration = configuration.clone();
@@ -229,11 +247,17 @@ pub fn build_digest_generation_plan_for_safe_requests(
         let mut fits = !candidate.work_units.is_empty();
         if fits {
             for unit in &candidate.work_units {
-                let request = super::map::build_digest_map_request(packet, unit, profile).map_err(
-                    |error| {
-                        format!("construction de la requête Map `{}` : {error}", unit.work_unit_id)
-                    },
-                )?;
+                let request = super::map::build_digest_map_request_with_output_budget_detail_and_instructions(
+                    packet,
+                    unit,
+                    profile,
+                    map_output_tokens,
+                    crate::digest::DigestDetailLevel::Detailed,
+                    user_instructions,
+                )
+                .map_err(|error| {
+                    format!("construction de la requête Map `{}` : {error}", unit.work_unit_id)
+                })?;
                 let (safe, _, _) = BudgetEngine::safe_structured_request_with_tokenizer(
                     profile,
                     &request,

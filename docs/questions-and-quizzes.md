@@ -79,6 +79,15 @@ Le maximum livré est de 50 questions candidates par génération; il se règle 
 `nemo config defaults set question_generation.max_questions <nombre>` ou se
 remplace ponctuellement avec `--max-questions`.
 
+En plus de cette génération depuis un digest, `nemo digest run` détecte les
+questions et exercices déjà écrits dans les sources. Ils sont enregistrés
+séparément comme questions `source_extracted` en brouillon, avec leurs preuves
+et leur référence de run. Une réponse ou une explication n'est renseignée que
+si elle figure dans la source ; une question sans corrigé reste non gradable.
+Les questions ouvertes et les questions à choix sans réponse peuvent donc
+exister en brouillon, mais ne sont pas proposées aux quiz avant d'être
+complétées et approuvées.
+
 La génération suit les retries et la chaîne fallback du profil fournisseur.
 Si tous les profils renvoient une erreur temporaire telle que HTTP 503, attends
 la fin de la surcharge ou sélectionne un autre profil avec `--provider`.
@@ -117,7 +126,11 @@ Chaque élément présente l'énoncé, les choix avec les bonnes réponses, l'ex
 - `single_choice` : exactement une option correcte.
 - `multi_select` : au moins une option correcte.
 - `true_false` : deux clés `true` et `false`, une seule correcte.
-- Deux à huit options et une à seize preuves sont requises.
+- Les questions de banque gradables exigent deux à huit options et une à seize
+  preuves. Les brouillons `source_extracted` non résolus peuvent être des
+  questions ouvertes sans options ou des questions à choix sans réponse ; ils
+  restent exclus de la sélection des quiz tant qu'ils ne satisfont pas les
+  règles de correction.
 - Les topics et ressources doivent appartenir au cours de la question.
 - Le type d'une question ne change pas entre versions.
 - Le contenu des versions et de leurs options est immuable en base.

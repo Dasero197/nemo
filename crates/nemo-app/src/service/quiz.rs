@@ -367,11 +367,14 @@ impl NemoApp {
                 .payload
                 .options
                 .iter()
-                .filter(|option| option.is_correct)
+                .filter(|option| option.is_correct == Some(true))
                 .map(|option| option.text.as_str())
                 .collect::<Vec<_>>()
                 .join(" ; ");
-            let back = format!("{answer}\n\n{}", version.payload.explanation);
+            let back = format!(
+                "{answer}\n\n{}",
+                version.payload.explanation.as_deref().unwrap_or_default()
+            );
             let tags = version
                 .payload
                 .topic_ids

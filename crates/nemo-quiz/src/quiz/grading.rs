@@ -76,6 +76,12 @@ fn grade_planned_answer(
     planned.payload.validate().map_err(|error| {
         QuizError::InvalidAnswer(format!("payload invalide pour {} : {error}", planned.question_id))
     })?;
+    if !planned.payload.is_gradable() {
+        return Err(QuizError::InvalidAnswer(format!(
+            "la question {} ne possède pas de corrigé exploitable",
+            planned.question_id
+        )));
+    }
     if answer.version_id != planned.version_id {
         return Err(QuizError::VersionMismatch {
             question_id: planned.question_id,
@@ -100,7 +106,7 @@ fn grade_planned_answer(
         is_correct,
         elapsed_ms: answer.elapsed_ms,
         answered_at: answer.answered_at,
-        explanation: planned.payload.explanation.clone(),
+        explanation: planned.payload.explanation.clone().unwrap_or_default(),
     })
 }
 

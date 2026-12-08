@@ -16,9 +16,7 @@ use nemo_vault::Vault;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as Sha2Digest, Sha256};
 
-use super::{
-    DIGEST_REDUCE_PROMPT_VERSION, DigestReduceExecution, DigestReducePlan, DigestReduceWorkUnit,
-};
+use super::{DigestReduceExecution, DigestReducePlan, DigestReduceWorkUnit};
 
 pub const DIGEST_REDUCE_LEVEL_MANIFEST_SCHEMA_VERSION: u32 = 1;
 const MAX_REDUCE_PLAN_BYTES: u64 = 32 * 1024 * 1024;
@@ -786,8 +784,8 @@ fn validate_execution(
         ("attempt", metadata.attempt == checkpoint.attempt),
         ("prompt_version/request", execution.request.prompt_version == metadata.prompt_version),
         (
-            "prompt_version/current",
-            execution.request.prompt_version == DIGEST_REDUCE_PROMPT_VERSION,
+            "prompt_version/supported",
+            super::reduce::supports_digest_reduce_prompt_version(&execution.request.prompt_version),
         ),
         ("usage/response", execution.response.usage == metadata.usage),
         ("provider_id/response", execution.response.provider_id == metadata.provider_id),
@@ -1222,7 +1220,7 @@ mod tests {
         let output_text = serde_json::to_string(&fragment).expect("fragment JSON");
         let request = StructuredRequest {
             model: "test-model".to_owned(),
-            prompt_version: "digest-reduce-fragment-v2".to_owned(),
+            prompt_version: "digest-reduce-fragment-v4".to_owned(),
             system_prompt: "Instructions de test".to_owned(),
             user_prompt: "Fragments de test".to_owned(),
             response_schema: serde_json::json!({"type":"object"}),
@@ -1245,7 +1243,7 @@ mod tests {
             processing_metadata: DigestFragmentProcessingMetadata {
                 provider_id: "openai-compatible".to_owned(),
                 model: "test-model".to_owned(),
-                prompt_version: "digest-reduce-fragment-v2".to_owned(),
+                prompt_version: "digest-reduce-fragment-v4".to_owned(),
                 attempt,
                 recorded_at: "2026-11-20T08:01:00Z".to_owned(),
                 usage: None,

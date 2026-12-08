@@ -6,30 +6,30 @@
 
 mod engine_factory;
 mod faster_whisper;
+mod migration;
 mod model_catalog;
 mod model_download;
 mod model_lock;
-mod migration;
 mod progress_supervisor;
 mod transcribe_set;
 mod worker_protocol;
 
 pub use engine_factory::AsrEngineFactory;
 pub use faster_whisper::{FasterWhisperEngine, discover_faster_whisper_worker};
-pub use model_download::{
-    ModelDownloadReport, download_model, download_model_with_progress, verify_model,
-};
-pub use model_lock::AsrModelLock;
 pub use migration::{AsrMigrationError, AsrMigrationReport, migrate_legacy_configuration};
 pub use model_catalog::{
     ArtifactQualification, MODEL_ARTIFACTS, ModelArtifactDescriptor, artifact_for, logical_models,
 };
+pub use model_download::{
+    ModelDownloadReport, download_model, download_model_with_progress, verify_model,
+};
+pub use model_lock::AsrModelLock;
 pub use transcribe_set::{
-    BUILTIN_STANDARD_ID, MAX_TRANSCRIBE_SET_BYTES, TranscribeSet, TranscribeSetError,
-    TranscribeSetStore, TranscribeSetSummary, TRANSCRIBE_SET_SCHEMA_VERSION,
+    BUILTIN_STANDARD_ID, MAX_TRANSCRIBE_SET_BYTES, TRANSCRIBE_SET_SCHEMA_VERSION, TranscribeSet,
+    TranscribeSetError, TranscribeSetStore, TranscribeSetSummary,
 };
 
-use progress_supervisor::{ProgressHeartbeat, HEARTBEAT_INTERVAL};
+use progress_supervisor::{HEARTBEAT_INTERVAL, ProgressHeartbeat};
 
 use std::{
     ffi::{OsStr, OsString},
@@ -289,7 +289,14 @@ impl TranscriptionEngine for WhisperCliEngine {
         progress: &mut ProgressCallback<'_>,
     ) -> CoreResult<TranscriptionOutput> {
         let options = options.validate()?;
-        self.execute_transcription(input_audio, model_path, output_json, options, Value::Null, Some(progress))
+        self.execute_transcription(
+            input_audio,
+            model_path,
+            output_json,
+            options,
+            Value::Null,
+            Some(progress),
+        )
     }
 
     fn transcribe_with_engine_options(
@@ -301,7 +308,14 @@ impl TranscriptionEngine for WhisperCliEngine {
         engine_options: &Value,
     ) -> CoreResult<TranscriptionOutput> {
         let options = options.validate()?;
-        self.execute_transcription(input_audio, model_path, output_json, options, engine_options.clone(), None)
+        self.execute_transcription(
+            input_audio,
+            model_path,
+            output_json,
+            options,
+            engine_options.clone(),
+            None,
+        )
     }
 
     fn transcribe_with_engine_options_and_progress(
@@ -314,7 +328,14 @@ impl TranscriptionEngine for WhisperCliEngine {
         progress: &mut ProgressCallback<'_>,
     ) -> CoreResult<TranscriptionOutput> {
         let options = options.validate()?;
-        self.execute_transcription(input_audio, model_path, output_json, options, engine_options.clone(), Some(progress))
+        self.execute_transcription(
+            input_audio,
+            model_path,
+            output_json,
+            options,
+            engine_options.clone(),
+            Some(progress),
+        )
     }
 }
 
@@ -342,13 +363,15 @@ fn append_whisper_cpp_options(command: &mut Command, options: &Value) -> CoreRes
         .get("beam_size")
         .and_then(Value::as_u64)
         .filter(|value| (1..=20).contains(value))
-        .ok_or_else(|| external_error("validate_options", "beam_size whisper.cpp absent ou invalide"))?;
+        .ok_or_else(|| {
+            external_error("validate_options", "beam_size whisper.cpp absent ou invalide")
+        })?;
     command.arg("--beam-size").arg(beam_size.to_string());
 
-    let condition_on_previous_text = object
-        .get("condition_on_previous_text")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| external_error("validate_options", "condition_on_previous_text absent ou invalide"))?;
+    let condition_on_previous_text =
+        object.get("condition_on_previous_text").and_then(Value::as_bool).ok_or_else(|| {
+            external_error("validate_options", "condition_on_previous_text absent ou invalide")
+        })?;
     if !condition_on_previous_text {
         command.arg("--no-context");
     }
@@ -362,7 +385,9 @@ fn append_whisper_cpp_options(command: &mut Command, options: &Value) -> CoreRes
             .get(key)
             .and_then(Value::as_f64)
             .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
-            .ok_or_else(|| external_error("validate_options", format!("{key} absent ou invalide")))?;
+            .ok_or_else(|| {
+                external_error("validate_options", format!("{key} absent ou invalide"))
+            })?;
         command.arg(flag).arg(number.to_string());
     }
     Ok(())
@@ -1275,8 +1300,8 @@ mod tests {
     }
 
     #[test]
-    fn preserves_partial_json_when_whisper_process_fails()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn preserves_partial_json_when_whisper_process_fails() -> Result<(), Box<dyn std::error::Error>>
+    {
         let dir = tempfile::tempdir()?;
         let input = dir.path().join("audio.wav");
         let model = dir.path().join("model.bin");
@@ -1301,12 +1326,8 @@ exit 17
         let engine =
             WhisperCliEngine::with_program(executable.into_os_string(), Duration::from_secs(3));
 
-        let result = engine.transcribe(
-            &input,
-            &model,
-            &output_json,
-            TranscriptionOptions::default(),
-        );
+        let result =
+            engine.transcribe(&input, &model, &output_json, TranscriptionOptions::default());
 
         assert!(result.is_err());
         assert!(output_json.is_file());

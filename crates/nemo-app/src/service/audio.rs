@@ -649,7 +649,8 @@ impl NemoApp {
         // Le verrou partagé précède toute validation qui dépend du modèle : une
         // suppression concurrente ne peut pas gagner la course entre preflight et usage.
         // Une suppression doit obtenir le verrou exclusif correspondant.
-        let _model_lock = AsrModelLock::lock_shared(&self.asr_model_cache_root, engine_id, model_id)?;
+        let _model_lock =
+            AsrModelLock::lock_shared(&self.asr_model_cache_root, engine_id, model_id)?;
         validate_asr_preflight(self, preflight)?;
         let descriptor = artifact_for(engine_id, model_id).ok_or_else(|| {
             CoreError::Conflict(format!(
@@ -719,9 +720,10 @@ impl NemoApp {
         }
         let normalization_manifest_path =
             normalization_manifest.to_string_lossy().replace('\\', "/");
-        let transcribe_set_snapshot = serde_json::to_value(&preflight.transcribe_set).map_err(|error| {
-            CoreError::Persistence(format!("sérialisation du Transcribe Set : {error}"))
-        })?;
+        let transcribe_set_snapshot =
+            serde_json::to_value(&preflight.transcribe_set).map_err(|error| {
+                CoreError::Persistence(format!("sérialisation du Transcribe Set : {error}"))
+            })?;
         let engine_options_snapshot = preflight.engine_options.clone();
         let preferences_snapshot = serde_json::to_value(preferences).map_err(|error| {
             CoreError::Persistence(format!("sérialisation des préférences ASR : {error}"))
@@ -783,211 +785,200 @@ impl NemoApp {
         let raw_output_path = raw_output_relative.to_string_lossy().replace('\\', "/");
         let transcript_path = transcript_relative.to_string_lossy().replace('\\', "/");
 
-        let processing_result =
-            (|| -> Result<TranscriptionProcessingArtifacts, AppError> {
-                self.vault.ensure_directory(&run_directory)?;
-                self.update_processing_progress(&job_reference, ProcessingStage::Transcribe, 0.10)?;
-                let raw_output_absolute = self.vault.resolve_relative(&raw_output_relative)?;
-                let mut progress_error = None;
-                let mut last_percent = 0_u8;
-                let mut transcription = {
-                    let mut report_asr_progress = |event: ExecutionProgress| {
-                        if let Some(percent) = event.percent {
-                            if percent > last_percent {
-                                let mapped = 0.10 + (f64::from(percent) * 0.80 / 100.0);
-                                if let Err(error) = self.update_processing_progress(
-                                    &job_reference,
-                                    ProcessingStage::Transcribe,
-                                    mapped.min(0.90),
-                                ) {
-                                    if progress_error.is_none() {
-                                        progress_error = Some(error.to_string());
-                                    }
+        let processing_result = (|| -> Result<TranscriptionProcessingArtifacts, AppError> {
+            self.vault.ensure_directory(&run_directory)?;
+            self.update_processing_progress(&job_reference, ProcessingStage::Transcribe, 0.10)?;
+            let raw_output_absolute = self.vault.resolve_relative(&raw_output_relative)?;
+            let mut progress_error = None;
+            let mut last_percent = 0_u8;
+            let mut transcription = {
+                let mut report_asr_progress = |event: ExecutionProgress| {
+                    if let Some(percent) = event.percent {
+                        if percent > last_percent {
+                            let mapped = 0.10 + (f64::from(percent) * 0.80 / 100.0);
+                            if let Err(error) = self.update_processing_progress(
+                                &job_reference,
+                                ProcessingStage::Transcribe,
+                                mapped.min(0.90),
+                            ) {
+                                if progress_error.is_none() {
+                                    progress_error = Some(error.to_string());
                                 }
-                                last_percent = percent;
                             }
+                            last_percent = percent;
                         }
-                        progress(event);
-                    };
-                    engine.transcribe_with_engine_options_and_progress(
-                        &normalized_audio_absolute,
-                        model_path,
-                        &raw_output_absolute,
-                        options.clone(),
-                        &preflight.engine_options,
-                        &mut report_asr_progress,
-                    )?
+                    }
+                    progress(event);
                 };
-                if let Some(error) = progress_error {
-                    progress(ExecutionProgress::activity(format!(
-                        "Attention : progression ASR non enregistrée en base ({}) ; le traitement continue",
-                        truncate_failure_message(&error),
-                    )));
-                }
-                let normalized_after = Vault::fingerprint_file(&normalized_audio_absolute)?;
-                if normalized_after.sha256 != normalized_fingerprint.sha256
-                    || normalized_after.size_bytes != normalized_fingerprint.size_bytes
-                {
-                    return Err(CoreError::Conflict(
-                        "le WAV normalisé a été modifié pendant la transcription".to_owned(),
-                    )
-                    .into());
-                }
-                let model_after = fingerprint_model_artifact(model_path)?;
-                if model_after.sha256 != model_fingerprint.sha256
-                    || model_after.size_bytes != model_fingerprint.size_bytes
-                {
-                    return Err(CoreError::Conflict(
-                        "l'artefact modèle ASR a été modifié pendant la transcription".to_owned(),
-                    )
-                    .into());
-                }
-                let raw_output_bytes = read_regular_file_limited(
+                engine.transcribe_with_engine_options_and_progress(
+                    &normalized_audio_absolute,
+                    model_path,
                     &raw_output_absolute,
-                    MAX_TRANSCRIPTION_ARTIFACT_BYTES,
-                )?;
-                if raw_output_bytes.is_empty() {
+                    options.clone(),
+                    &preflight.engine_options,
+                    &mut report_asr_progress,
+                )?
+            };
+            if let Some(error) = progress_error {
+                progress(ExecutionProgress::activity(format!(
+                    "Attention : progression ASR non enregistrée en base ({}) ; le traitement continue",
+                    truncate_failure_message(&error),
+                )));
+            }
+            let normalized_after = Vault::fingerprint_file(&normalized_audio_absolute)?;
+            if normalized_after.sha256 != normalized_fingerprint.sha256
+                || normalized_after.size_bytes != normalized_fingerprint.size_bytes
+            {
+                return Err(CoreError::Conflict(
+                    "le WAV normalisé a été modifié pendant la transcription".to_owned(),
+                )
+                .into());
+            }
+            let model_after = fingerprint_model_artifact(model_path)?;
+            if model_after.sha256 != model_fingerprint.sha256
+                || model_after.size_bytes != model_fingerprint.size_bytes
+            {
+                return Err(CoreError::Conflict(
+                    "l'artefact modèle ASR a été modifié pendant la transcription".to_owned(),
+                )
+                .into());
+            }
+            let raw_output_bytes =
+                read_regular_file_limited(&raw_output_absolute, MAX_TRANSCRIPTION_ARTIFACT_BYTES)?;
+            if raw_output_bytes.is_empty() {
+                return Err(CoreError::Conflict(
+                    "le moteur ASR a produit un JSON brut vide".to_owned(),
+                )
+                .into());
+            }
+            let automatic_repairs = apply_transcription_audio_bounds(
+                &mut transcription,
+                &raw_output_bytes,
+                normalized.audio.duration_ms,
+            );
+            transcription.validate()?;
+            let raw_output_sha256 = format!("{:x}", Sha256::digest(&raw_output_bytes));
+            let quarantine_path = if let Some(quarantine) = build_transcription_quarantine_artifact(
+                &raw_output_bytes,
+                &transcription,
+                &raw_output_path,
+                &raw_output_sha256,
+                normalized.audio.duration_ms,
+            ) {
+                let quarantine_bytes = serde_json::to_vec_pretty(&quarantine).map_err(|error| {
+                    CoreError::Persistence(format!("sérialisation de la quarantaine : {error}"))
+                })?;
+                if quarantine_bytes.len() as u64 > MAX_TRANSCRIPTION_ARTIFACT_BYTES {
                     return Err(CoreError::Conflict(
-                        "le moteur ASR a produit un JSON brut vide".to_owned(),
+                        "le document de quarantaine dépasse la limite de 64 Mio".to_owned(),
                     )
                     .into());
                 }
-                let automatic_repairs = apply_transcription_audio_bounds(
-                    &mut transcription,
-                    &raw_output_bytes,
-                    normalized.audio.duration_ms,
-                );
-                transcription.validate()?;
-                let raw_output_sha256 = format!("{:x}", Sha256::digest(&raw_output_bytes));
-                let quarantine_path = if let Some(quarantine) =
-                    build_transcription_quarantine_artifact(
-                        &raw_output_bytes,
-                        &transcription,
-                        &raw_output_path,
-                        &raw_output_sha256,
-                        normalized.audio.duration_ms,
-                    )
-                {
-                    let quarantine_bytes = serde_json::to_vec_pretty(&quarantine).map_err(|error| {
-                        CoreError::Persistence(format!("sérialisation de la quarantaine : {error}"))
-                    })?;
-                    if quarantine_bytes.len() as u64 > MAX_TRANSCRIPTION_ARTIFACT_BYTES {
-                        return Err(CoreError::Conflict(
-                            "le document de quarantaine dépasse la limite de 64 Mio".to_owned(),
-                        ).into());
-                    }
-                    self.vault.write_atomic(&quarantine_relative, &quarantine_bytes)?;
-                    Some(quarantine_relative.to_string_lossy().replace('\\', "/"))
-                } else {
-                    None
-                };
-                let raw_output_size_bytes =
-                    u64::try_from(raw_output_bytes.len()).map_err(|error| {
-                        CoreError::Persistence(format!(
-                            "taille du JSON ASR non représentable : {error}"
-                        ))
-                    })?;
-                self.update_processing_progress(&job_reference, ProcessingStage::Validate, 0.95)?;
+                self.vault.write_atomic(&quarantine_relative, &quarantine_bytes)?;
+                Some(quarantine_relative.to_string_lossy().replace('\\', "/"))
+            } else {
+                None
+            };
+            let raw_output_size_bytes = u64::try_from(raw_output_bytes.len()).map_err(|error| {
+                CoreError::Persistence(format!("taille du JSON ASR non représentable : {error}"))
+            })?;
+            self.update_processing_progress(&job_reference, ProcessingStage::Validate, 0.95)?;
 
-                let artifact = serde_json::json!({
-                    "schema_version": 1,
-                    "artifact_kind": "transcription",
-                    "material_id": material.id,
-                    "source": {
-                        "original_path": material.stored_path,
-                        "original_sha256": material.sha256,
-                        "normalized_audio_path": normalized.output_path,
-                        "normalized_audio_sha256": normalized.output_sha256,
-                        "normalization_run_id": normalized.run.id,
-                    },
-                    "engine": {
-                        "id": engine_id.as_str(),
-                        "version": engine_version,
-                    },
-                    "model": {
-                        "id": model_id.as_str(),
-                        "artifact_name": model_name,
-                        "format": descriptor.format,
-                        "sha256": model_fingerprint.sha256,
-                        "size_bytes": model_fingerprint.size_bytes,
-                    },
-                    "model_file": model_name,
-                    "model_sha256": model_fingerprint.sha256,
-                    "model_size_bytes": model_fingerprint.size_bytes,
-                    "asr_preferences": preferences,
-                    "transcribe_set": preflight.transcribe_set,
-                    "engine_options": preflight.engine_options,
-                    "options": options,
-                    "raw_output_path": raw_output_path,
-                    "raw_output_sha256": raw_output_sha256,
-                    "raw_output_size_bytes": raw_output_size_bytes,
-                    "audio_duration_ms": normalized.audio.duration_ms,
-                    "detected_language": transcription.detected_language,
-                    "review_state": if transcription.diagnostics.is_empty() { "pending_approval" } else { "needs_review" },
-                    "quarantine_path": quarantine_path,
-                    "automatic_repairs": automatic_repairs,
-                    "diagnostics": transcription.diagnostics,
-                    "segments": transcription.segments,
-                });
-                let bytes = serde_json::to_vec_pretty(&artifact).map_err(|error| {
-                    CoreError::Persistence(format!("sérialisation du transcript : {error}"))
-                })?;
-                if u64::try_from(bytes.len()).map_err(|error| {
-                    CoreError::Persistence(format!(
-                        "taille du transcript non représentable : {error}"
-                    ))
-                })? > MAX_TRANSCRIPTION_ARTIFACT_BYTES
-                {
-                    return Err(CoreError::Conflict(
-                        "le transcript sérialisé dépasse la limite de 64 Mio".to_owned(),
-                    )
-                    .into());
+            let artifact = serde_json::json!({
+                "schema_version": 1,
+                "artifact_kind": "transcription",
+                "material_id": material.id,
+                "source": {
+                    "original_path": material.stored_path,
+                    "original_sha256": material.sha256,
+                    "normalized_audio_path": normalized.output_path,
+                    "normalized_audio_sha256": normalized.output_sha256,
+                    "normalization_run_id": normalized.run.id,
+                },
+                "engine": {
+                    "id": engine_id.as_str(),
+                    "version": engine_version,
+                },
+                "model": {
+                    "id": model_id.as_str(),
+                    "artifact_name": model_name,
+                    "format": descriptor.format,
+                    "sha256": model_fingerprint.sha256,
+                    "size_bytes": model_fingerprint.size_bytes,
+                },
+                "model_file": model_name,
+                "model_sha256": model_fingerprint.sha256,
+                "model_size_bytes": model_fingerprint.size_bytes,
+                "asr_preferences": preferences,
+                "transcribe_set": preflight.transcribe_set,
+                "engine_options": preflight.engine_options,
+                "options": options,
+                "raw_output_path": raw_output_path,
+                "raw_output_sha256": raw_output_sha256,
+                "raw_output_size_bytes": raw_output_size_bytes,
+                "audio_duration_ms": normalized.audio.duration_ms,
+                "detected_language": transcription.detected_language,
+                "review_state": if transcription.diagnostics.is_empty() { "pending_approval" } else { "needs_review" },
+                "quarantine_path": quarantine_path,
+                "automatic_repairs": automatic_repairs,
+                "diagnostics": transcription.diagnostics,
+                "segments": transcription.segments,
+            });
+            let bytes = serde_json::to_vec_pretty(&artifact).map_err(|error| {
+                CoreError::Persistence(format!("sérialisation du transcript : {error}"))
+            })?;
+            if u64::try_from(bytes.len()).map_err(|error| {
+                CoreError::Persistence(format!("taille du transcript non représentable : {error}"))
+            })? > MAX_TRANSCRIPTION_ARTIFACT_BYTES
+            {
+                return Err(CoreError::Conflict(
+                    "le transcript sérialisé dépasse la limite de 64 Mio".to_owned(),
+                )
+                .into());
+            }
+            let transcript_sha256 = format!("{:x}", Sha256::digest(&bytes));
+            let transcript_size_bytes = u64::try_from(bytes.len()).map_err(|error| {
+                CoreError::Persistence(format!("taille du transcript non représentable : {error}"))
+            })?;
+            self.vault.write_atomic(&transcript_relative, &bytes)?;
+
+            // Les transcriptions approuvables restent des artefacts versionnés ;
+            // leur texte est aussi indexé localement pour `nemo find`. Comme pour
+            // l'indexation des textes importés, les contenus volumineux ne sont
+            // pas copiés intégralement dans FTS5.
+            const MAX_INDEXED_TRANSCRIPT_BYTES: usize = 2 * 1024 * 1024;
+            let transcript_text_bytes = transcription
+                .segments
+                .iter()
+                .fold(0_usize, |total, segment| total.saturating_add(segment.text.len() + 1));
+            let transcript_title = format!("Transcription — {}", material.original_name);
+            let mut search_content =
+                format!("{}\n{}\n", transcript_title, material.source_kind.as_str(),);
+            if transcript_text_bytes <= MAX_INDEXED_TRANSCRIPT_BYTES {
+                for segment in &transcription.segments {
+                    search_content.push_str(&segment.text);
+                    search_content.push('\n');
                 }
-                let transcript_sha256 = format!("{:x}", Sha256::digest(&bytes));
-                let transcript_size_bytes = u64::try_from(bytes.len()).map_err(|error| {
-                    CoreError::Persistence(format!(
-                        "taille du transcript non représentable : {error}"
-                    ))
-                })?;
-                self.vault.write_atomic(&transcript_relative, &bytes)?;
+            } else {
+                search_content.push_str("contenu de transcription volumineux non indexé");
+            }
+            self.search_repository.index_document(
+                "transcript",
+                &run.id.to_string(),
+                &transcript_title,
+                &search_content,
+            )?;
 
-                // Les transcriptions approuvables restent des artefacts versionnés ;
-                // leur texte est aussi indexé localement pour `nemo find`. Comme pour
-                // l'indexation des textes importés, les contenus volumineux ne sont
-                // pas copiés intégralement dans FTS5.
-                const MAX_INDEXED_TRANSCRIPT_BYTES: usize = 2 * 1024 * 1024;
-                let transcript_text_bytes = transcription
-                    .segments
-                    .iter()
-                    .fold(0_usize, |total, segment| total.saturating_add(segment.text.len() + 1));
-                let transcript_title = format!("Transcription — {}", material.original_name);
-                let mut search_content =
-                    format!("{}\n{}\n", transcript_title, material.source_kind.as_str(),);
-                if transcript_text_bytes <= MAX_INDEXED_TRANSCRIPT_BYTES {
-                    for segment in &transcription.segments {
-                        search_content.push_str(&segment.text);
-                        search_content.push('\n');
-                    }
-                } else {
-                    search_content.push_str("contenu de transcription volumineux non indexé");
-                }
-                self.search_repository.index_document(
-                    "transcript",
-                    &run.id.to_string(),
-                    &transcript_title,
-                    &search_content,
-                )?;
-
-                Ok(TranscriptionProcessingArtifacts {
-                    transcription,
-                    transcript_sha256,
-                    transcript_size_bytes,
-                    raw_output_sha256,
-                    raw_output_size_bytes,
-                    quarantine_path,
-                    automatic_repairs,
-                })
-            })();
+            Ok(TranscriptionProcessingArtifacts {
+                transcription,
+                transcript_sha256,
+                transcript_size_bytes,
+                raw_output_sha256,
+                raw_output_size_bytes,
+                quarantine_path,
+                automatic_repairs,
+            })
+        })();
 
         let TranscriptionProcessingArtifacts {
             transcription,
@@ -1022,7 +1013,12 @@ impl NemoApp {
                             let coverage = recovered
                                 .recovery_report
                                 .as_ref()
-                                .map(|report| format!("{:.1} % de couverture temporelle cumulée", report.covered_timeline_percent))
+                                .map(|report| {
+                                    format!(
+                                        "{:.1} % de couverture temporelle cumulée",
+                                        report.covered_timeline_percent
+                                    )
+                                })
                                 .unwrap_or_else(|| "couverture temporelle indisponible".to_owned());
                             progress(ExecutionProgress::warning(format!(
                                 "Une sortie exploitable a été récupérée sans relancer le moteur : {coverage}. Le job ASR d'origine reste marqué en échec et son JSON brut est conservé."
@@ -1386,18 +1382,18 @@ impl NemoApp {
 
         let (transcript_sha256, transcript_size_bytes, quarantine_path, automatic_repairs) =
             match processing_result {
-            Ok(result) => result,
-            Err(error) => {
-                let _remove_transcript = self.vault.remove_file(&transcript_relative);
-                let _remove_quarantine = self.vault.remove_file(&quarantine_relative);
-                self.fail_processing_job(
-                    &recovery_job_reference,
-                    "transcription_recovery_failed",
-                    &truncate_failure_message(&error.to_string()),
-                )?;
-                return Err(error);
-            }
-        };
+                Ok(result) => result,
+                Err(error) => {
+                    let _remove_transcript = self.vault.remove_file(&transcript_relative);
+                    let _remove_quarantine = self.vault.remove_file(&quarantine_relative);
+                    self.fail_processing_job(
+                        &recovery_job_reference,
+                        "transcription_recovery_failed",
+                        &truncate_failure_message(&error.to_string()),
+                    )?;
+                    return Err(error);
+                }
+            };
         let completed_job = self.succeed_processing_job(
             &recovery_job_reference,
             Some(transcript_path.clone()),
@@ -1843,10 +1839,8 @@ impl NemoApp {
         main_segments: Vec<crate::TranscriptionSegmentEdit>,
         mut quarantine: serde_json::Value,
     ) -> Result<crate::TranscriptionQuarantineReconciliationOutcome, AppError> {
-        let current = self.load_transcription_edit_draft(
-            &draft.job_reference,
-            &draft.run_reference,
-        )?;
+        let current =
+            self.load_transcription_edit_draft(&draft.job_reference, &draft.run_reference)?;
         ensure_transcription_edit_draft_is_current(draft, &current)?;
 
         if quarantine.get("schema_version").and_then(serde_json::Value::as_u64) != Some(1)
@@ -1854,12 +1848,16 @@ impl NemoApp {
                 != Some("transcription_quarantine")
         {
             return Err(CoreError::Conflict(
-                "document de quarantaine absent, invalide ou de version non prise en charge".to_owned(),
+                "document de quarantaine absent, invalide ou de version non prise en charge"
+                    .to_owned(),
             )
             .into());
         }
         if !quarantine.is_object() {
-            return Err(CoreError::Conflict("la racine du document de quarantaine doit être un objet".to_owned()).into());
+            return Err(CoreError::Conflict(
+                "la racine du document de quarantaine doit être un objet".to_owned(),
+            )
+            .into());
         }
         let mut resolved = quarantine
             .get("resolved_entries")
@@ -1869,7 +1867,11 @@ impl NemoApp {
         let entries = quarantine
             .get_mut("entries")
             .and_then(serde_json::Value::as_array_mut)
-            .ok_or_else(|| CoreError::Conflict("le document de quarantaine doit contenir un tableau `entries`".to_owned()))?;
+            .ok_or_else(|| {
+                CoreError::Conflict(
+                    "le document de quarantaine doit contenir un tableau `entries`".to_owned(),
+                )
+            })?;
         if entries.len() > 250_000 {
             return Err(CoreError::Conflict(
                 "le document de quarantaine contient trop d'entrées".to_owned(),
@@ -1889,7 +1891,10 @@ impl NemoApp {
                 discarded_count = discarded_count.saturating_add(1);
                 let mut record = entry;
                 if let Some(object) = record.as_object_mut() {
-                    object.insert("status".to_owned(), serde_json::Value::String("discarded".to_owned()));
+                    object.insert(
+                        "status".to_owned(),
+                        serde_json::Value::String("discarded".to_owned()),
+                    );
                 }
                 resolved.push(record);
                 continue;
@@ -1930,7 +1935,9 @@ impl NemoApp {
                                 });
                                 None
                             } else {
-                                Some(format!("le segment corrigé dépasse la durée audio ({duration} ms) de {overshoot} ms"))
+                                Some(format!(
+                                    "le segment corrigé dépasse la durée audio ({duration} ms) de {overshoot} ms"
+                                ))
                             }
                         } else {
                             None
@@ -1979,10 +1986,21 @@ impl NemoApp {
                                 imported_count = imported_count.saturating_add(1);
                                 automatic_repairs.extend(candidate_repairs.iter().cloned());
                                 if let Some(object) = entry.as_object_mut() {
-                                    object.insert("status".to_owned(), serde_json::Value::String("reintegrated".to_owned()));
-                                    object.insert("correction".to_owned(), serde_json::to_value(&candidate).unwrap_or(serde_json::Value::Null));
+                                    object.insert(
+                                        "status".to_owned(),
+                                        serde_json::Value::String("reintegrated".to_owned()),
+                                    );
+                                    object.insert(
+                                        "correction".to_owned(),
+                                        serde_json::to_value(&candidate)
+                                            .unwrap_or(serde_json::Value::Null),
+                                    );
                                     if !candidate_repairs.is_empty() {
-                                        object.insert("automatic_repairs".to_owned(), serde_json::to_value(&candidate_repairs).unwrap_or(serde_json::Value::Array(Vec::new())));
+                                        object.insert(
+                                            "automatic_repairs".to_owned(),
+                                            serde_json::to_value(&candidate_repairs)
+                                                .unwrap_or(serde_json::Value::Array(Vec::new())),
+                                        );
                                     }
                                 }
                                 resolved.push(entry.clone());
@@ -1996,7 +2014,10 @@ impl NemoApp {
 
             if let Some(message) = validation_error {
                 if let Some(object) = entry.as_object_mut() {
-                    object.insert("status".to_owned(), serde_json::Value::String("needs_correction".to_owned()));
+                    object.insert(
+                        "status".to_owned(),
+                        serde_json::Value::String("needs_correction".to_owned()),
+                    );
                     object.insert(
                         "validation_issues".to_owned(),
                         serde_json::Value::Array(vec![serde_json::Value::String(message)]),
@@ -2036,7 +2057,8 @@ impl NemoApp {
     pub fn reconcile_transcription_quarantine_use_case(
         &self,
         input: &crate::ReconcileTranscriptionQuarantineInput,
-    ) -> Result<ApplicationResult<crate::TranscriptionQuarantineReconciliationOutcome>, AppError> {
+    ) -> Result<ApplicationResult<crate::TranscriptionQuarantineReconciliationOutcome>, AppError>
+    {
         self.reconcile_transcription_quarantine(
             &input.draft,
             input.main_segments.clone(),
@@ -2075,7 +2097,8 @@ fn preflight_preferences_match(
 fn validate_asr_preflight(app: &NemoApp, preflight: &AsrPreflight) -> Result<(), AppError> {
     if preflight.preflight_token != app.asr_preflight_token {
         return Err(CoreError::Conflict(
-            "le snapshot ASR ne provient pas de la prévalidation de cette instance NemoApp".to_owned(),
+            "le snapshot ASR ne provient pas de la prévalidation de cette instance NemoApp"
+                .to_owned(),
         )
         .into());
     }
@@ -2085,17 +2108,15 @@ fn validate_asr_preflight(app: &NemoApp, preflight: &AsrPreflight) -> Result<(),
         )
         .into());
     }
-    preflight
-        .preferences
-        .validate()
-        .map_err(|error| CoreError::Conflict(error.to_string()))?;
+    preflight.preferences.validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
     let engine = preflight.preferences.default_engine;
-    let descriptor = artifact_for(engine, preflight.preferences.default_model).ok_or_else(|| {
-        CoreError::Conflict(format!(
-            "aucun artefact n'est catalogué pour {engine} / {}",
-            preflight.preferences.default_model,
-        ))
-    })?;
+    let descriptor =
+        artifact_for(engine, preflight.preferences.default_model).ok_or_else(|| {
+            CoreError::Conflict(format!(
+                "aucun artefact n'est catalogué pour {engine} / {}",
+                preflight.preferences.default_model,
+            ))
+        })?;
     descriptor.validate_path(&preflight.model_path)?;
     if preflight.model_sha256.len() != 64
         || !preflight.model_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -2151,9 +2172,14 @@ const MAX_MODEL_ARTIFACT_DEPTH: usize = 64;
 /// Empreinte stable d'un fichier modèle ou de l'arbre CTranslate2 complet.
 /// Les liens symboliques et fichiers spéciaux sont refusés pour ne jamais suivre
 /// silencieusement une cible extérieure au modèle.
-pub(super) fn fingerprint_model_artifact(path: &Path) -> Result<ModelArtifactFingerprint, AppError> {
+pub(super) fn fingerprint_model_artifact(
+    path: &Path,
+) -> Result<ModelArtifactFingerprint, AppError> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
-        CoreError::Persistence(format!("inspection de l'artefact modèle {} : {error}", path.display()))
+        CoreError::Persistence(format!(
+            "inspection de l'artefact modèle {} : {error}",
+            path.display()
+        ))
     })?;
     if metadata.file_type().is_symlink() {
         return Err(CoreError::Conflict(
@@ -2199,14 +2225,7 @@ pub(super) fn fingerprint_model_artifact(path: &Path) -> Result<ModelArtifactFin
     hasher.update(b"NEMO-ASR-MODEL-TREE-V1\0");
     let mut total_size = 0_u64;
     let mut entry_count = 0_usize;
-    fingerprint_model_directory(
-        path,
-        path,
-        0,
-        &mut hasher,
-        &mut total_size,
-        &mut entry_count,
-    )?;
+    fingerprint_model_directory(path, path, 0, &mut hasher, &mut total_size, &mut entry_count)?;
     if total_size == 0 {
         return Err(CoreError::Conflict("le répertoire modèle est vide".to_owned()).into());
     }
@@ -2231,12 +2250,18 @@ fn fingerprint_model_directory(
         .into());
     }
     let read_dir = fs::read_dir(directory).map_err(|error| {
-        CoreError::Persistence(format!("lecture du répertoire modèle {} : {error}", directory.display()))
+        CoreError::Persistence(format!(
+            "lecture du répertoire modèle {} : {error}",
+            directory.display()
+        ))
     })?;
     let mut entries = Vec::new();
     for entry in read_dir {
         let entry = entry.map_err(|error| {
-            CoreError::Persistence(format!("lecture d'une entrée modèle {} : {error}", directory.display()))
+            CoreError::Persistence(format!(
+                "lecture d'une entrée modèle {} : {error}",
+                directory.display()
+            ))
         })?;
         *entry_count = (*entry_count).checked_add(1).ok_or_else(|| {
             CoreError::Conflict("nombre d'entrées du modèle non représentable".to_owned())
@@ -2256,11 +2281,16 @@ fn fingerprint_model_directory(
             CoreError::Persistence(format!("chemin de modèle incohérent : {error}"))
         })?;
         let relative = relative.to_str().ok_or_else(|| {
-            CoreError::Conflict("un nom de fichier du modèle n'est pas représentable en UTF-8".to_owned())
+            CoreError::Conflict(
+                "un nom de fichier du modèle n'est pas représentable en UTF-8".to_owned(),
+            )
         })?;
         let relative = relative.replace('\\', "/");
         let metadata = fs::symlink_metadata(&entry_path).map_err(|error| {
-            CoreError::Persistence(format!("inspection de l'entrée modèle {} : {error}", entry_path.display()))
+            CoreError::Persistence(format!(
+                "inspection de l'entrée modèle {} : {error}",
+                entry_path.display()
+            ))
         })?;
         if metadata.file_type().is_symlink() {
             return Err(CoreError::Conflict(format!(
@@ -2310,7 +2340,10 @@ fn fingerprint_model_directory(
         }
         hasher.update(metadata.len().to_le_bytes());
         let mut file = File::open(&entry_path).map_err(|error| {
-            CoreError::Persistence(format!("ouverture du fichier modèle {} : {error}", entry_path.display()))
+            CoreError::Persistence(format!(
+                "ouverture du fichier modèle {} : {error}",
+                entry_path.display()
+            ))
         })?;
         let opened_metadata = file.metadata().map_err(|error| {
             CoreError::Persistence(format!("inspection du fichier modèle ouvert : {error}"))
@@ -2417,8 +2450,7 @@ mod asr_artifact_tests {
 
     #[cfg(unix)]
     #[test]
-    fn ctranslate2_fingerprint_rejects_symbolic_links()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn ctranslate2_fingerprint_rejects_symbolic_links() -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::symlink;
 
         let root = tempfile::tempdir()?;

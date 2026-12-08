@@ -1024,6 +1024,7 @@ pub fn demo_document() -> Result<ApprovedDigestDocument> {
             let item = DigestItem {
                 id,
                 kind,
+                subtype: None,
                 content: content.to_owned(),
                 review_state: DigestReviewState::NeedsReview,
                 topic_ids: if index == 18 {
@@ -1049,6 +1050,7 @@ pub fn demo_document() -> Result<ApprovedDigestDocument> {
                     compact: Some(format!("Version courte : {}", content)),
                     detailed: Some(content.to_owned()),
                 }),
+                origin: None,
             };
             ReviewedDigestItem { item, review_state: ReviewState::Approved }
         })
@@ -1098,6 +1100,7 @@ fn validation_fixture() -> Result<ApprovedDigestDocument> {
     let item = DigestItem {
         id: "theme-validation".to_owned(),
         kind: DigestItemKind::Definition,
+        subtype: None,
         content: "Contenu de validation du thème.".to_owned(),
         review_state: DigestReviewState::NeedsReview,
         topic_ids: Vec::new(),
@@ -1114,6 +1117,7 @@ fn validation_fixture() -> Result<ApprovedDigestDocument> {
         purposes: vec![DigestPurpose::Understand],
         importance: Some(DigestImportance::Essential),
         presentation: None,
+        origin: None,
     };
     ApprovedDigestDocument::build(
         DocumentMetadata {

@@ -13,13 +13,13 @@ use std::{
 };
 
 use nemo_core::{
-    AsrModelId, CoreError, CoreResult, ExecutionProgress, ModelArtifactFormat,
-    ProgressCallback, ResolvedModelArtifact,
+    AsrModelId, CoreError, CoreResult, ExecutionProgress, ModelArtifactFormat, ProgressCallback,
+    ResolvedModelArtifact,
 };
 use reqwest::{
+    StatusCode,
     blocking::{Client, Response},
     header::{CONTENT_RANGE, RANGE},
-    StatusCode,
 };
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
@@ -125,11 +125,7 @@ pub fn download_model_with_progress(
 ) -> CoreResult<ModelDownloadReport> {
     descriptor.require_download_ready()?;
     validate_catalog_descriptor(descriptor)?;
-    let _lease = AsrModelLock::try_lock_exclusive(
-        cache_root,
-        descriptor.engine,
-        descriptor.model,
-    )?;
+    let _lease = AsrModelLock::try_lock_exclusive(cache_root, descriptor.engine, descriptor.model)?;
     set_private_directory_permissions(cache_root)?;
 
     let client = http_client()?;
@@ -143,7 +139,9 @@ pub fn download_model_with_progress(
     let target_directory = target_directory(descriptor, cache_root)?;
     progress(ExecutionProgress::activity(format!(
         "Manifeste chargé : {} de données à récupérer pour {}/{}",
-        format_bytes(manifest.total_size_bytes), descriptor.engine, descriptor.model
+        format_bytes(manifest.total_size_bytes),
+        descriptor.engine,
+        descriptor.model
     )));
 
     // Une installation existante n'est jamais remplacée. Elle est réutilisée
@@ -189,14 +187,9 @@ pub fn download_model_with_progress(
     let mut completed_bytes = 0_u64;
     for file in &manifest.files {
         let destination = staging.join(&file.name);
-        download_one(
-            &download_context,
-            file,
-            &destination,
-            completed_bytes,
-            progress,
-        )?;
-        completed_bytes = completed_bytes.checked_add(file.size)
+        download_one(&download_context, file, &destination, completed_bytes, progress)?;
+        completed_bytes = completed_bytes
+            .checked_add(file.size)
             .ok_or_else(|| model_error("compteur global de téléchargement hors limites"))?;
     }
 
@@ -222,9 +215,9 @@ pub fn download_model_with_progress(
         ModelArtifactFormat::GgmlFile => staging.join(descriptor.artifact_name),
     };
     descriptor.validate_path(&staged_artifact)?;
-    let target_parent = target_directory.parent().ok_or_else(|| {
-        model_error("le répertoire parent de l'artefact ASR est absent")
-    })?;
+    let target_parent = target_directory
+        .parent()
+        .ok_or_else(|| model_error("le répertoire parent de l'artefact ASR est absent"))?;
     ensure_directory_tree(cache_root, target_parent)?;
     if path_exists_no_follow(&target_directory)? {
         return Err(model_error(format!(
@@ -299,7 +292,9 @@ pub fn verify_model(
 fn validate_catalog_descriptor(descriptor: ModelArtifactDescriptor) -> CoreResult<()> {
     let revision = descriptor.revision.ok_or_else(|| model_error("révision du modèle absente"))?;
     if revision.len() != 40 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(model_error("la révision du modèle doit être un SHA Git complet de 40 caractères"));
+        return Err(model_error(
+            "la révision du modèle doit être un SHA Git complet de 40 caractères",
+        ));
     }
     let expected_revision = match descriptor.format {
         ModelArtifactFormat::Ctranslate2Directory => match descriptor.model {
@@ -312,13 +307,17 @@ fn validate_catalog_descriptor(descriptor: ModelArtifactDescriptor) -> CoreResul
         ModelArtifactFormat::GgmlFile => "5359861c739e955e79d9a303bcbc70fb988958b1",
     };
     if revision != expected_revision {
-        return Err(model_error("la révision du descripteur ne correspond pas au pin ASR livré par Nemo"));
+        return Err(model_error(
+            "la révision du descripteur ne correspond pas au pin ASR livré par Nemo",
+        ));
     }
 
     let (repository, repository_url, expected_filename) = match descriptor.format {
         ModelArtifactFormat::Ctranslate2Directory => {
             if descriptor.engine != nemo_core::AsrEngineId::FasterWhisper {
-                return Err(model_error("un répertoire CTranslate2 exige le moteur faster-whisper"));
+                return Err(model_error(
+                    "un répertoire CTranslate2 exige le moteur faster-whisper",
+                ));
             }
             let repository = format!("Systran/faster-whisper-{}", descriptor.model.as_str());
             let repository_url = format!("https://huggingface.co/{repository}");
@@ -345,17 +344,27 @@ fn validate_catalog_descriptor(descriptor: ModelArtifactDescriptor) -> CoreResul
         || descriptor.repository_url != Some(repository_url.as_str())
         || descriptor.artifact_name != expected_filename
     {
-        return Err(model_error("le dépôt, l'URL ou le nom de fichier ne correspond pas au catalogue ASR officiel"));
+        return Err(model_error(
+            "le dépôt, l'URL ou le nom de fichier ne correspond pas au catalogue ASR officiel",
+        ));
     }
 
     if descriptor.format == ModelArtifactFormat::Ctranslate2Directory {
         let expected_files: &[&str] = if descriptor.model == AsrModelId::LargeV3 {
-            &["config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json"]
+            &[
+                "config.json",
+                "model.bin",
+                "preprocessor_config.json",
+                "tokenizer.json",
+                "vocabulary.json",
+            ]
         } else {
             &["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"]
         };
         if descriptor.required_files != expected_files {
-            return Err(model_error("la liste de fichiers CTranslate2 ne correspond pas au manifeste qualifié"));
+            return Err(model_error(
+                "la liste de fichiers CTranslate2 ne correspond pas au manifeste qualifié",
+            ));
         }
     }
     Ok(())
@@ -377,19 +386,27 @@ fn resolve_manifest(
 ) -> CoreResult<ResolvedManifest> {
     let repository = descriptor.repository.ok_or_else(|| model_error("dépôt du modèle absent"))?;
     let revision = descriptor.revision.ok_or_else(|| model_error("révision du modèle absente"))?;
-    let url = format!(
-        "https://huggingface.co/api/models/{repository}/revision/{revision}?blobs=true"
-    );
-    let response = client
-        .get(url)
-        .send()
-        .map_err(|error| model_error(format!("lecture des métadonnées Hugging Face de {repository}@{revision} : {error}")))?;
+    let url =
+        format!("https://huggingface.co/api/models/{repository}/revision/{revision}?blobs=true");
+    let response = client.get(url).send().map_err(|error| {
+        model_error(format!(
+            "lecture des métadonnées Hugging Face de {repository}@{revision} : {error}"
+        ))
+    })?;
     ensure_https_response(&response)?;
     let info = response
         .error_for_status()
-        .map_err(|error| model_error(format!("réponse Hugging Face invalide pour {repository}@{revision} : {error}")))?
+        .map_err(|error| {
+            model_error(format!(
+                "réponse Hugging Face invalide pour {repository}@{revision} : {error}"
+            ))
+        })?
         .json::<HubModelInfo>()
-        .map_err(|error| model_error(format!("analyse des métadonnées Hugging Face de {repository}@{revision} : {error}")))?;
+        .map_err(|error| {
+            model_error(format!(
+                "analyse des métadonnées Hugging Face de {repository}@{revision} : {error}"
+            ))
+        })?;
 
     if info.sha != revision {
         return Err(model_error(format!(
@@ -410,16 +427,21 @@ fn resolve_manifest(
     let mut total_size_bytes = 0_u64;
     for name in required_names {
         validate_file_name(name)?;
-        let sibling = info
-            .siblings
-            .iter()
-            .find(|item| item.rfilename == name)
-            .ok_or_else(|| model_error(format!("fichier `{name}` absent de la révision {revision}")))?;
+        let sibling =
+            info.siblings.iter().find(|item| item.rfilename == name).ok_or_else(|| {
+                model_error(format!("fichier `{name}` absent de la révision {revision}"))
+            })?;
         let (size, digest, digest_kind) = match &sibling.lfs {
             Some(lfs) => (lfs.size, lfs.sha256.to_ascii_lowercase(), DigestKind::LfsSha256),
             None => (
-                sibling.size.ok_or_else(|| model_error(format!("taille du blob Git `{name}` absente")))?,
-                sibling.blob_id.clone().ok_or_else(|| model_error(format!("blobId Git `{name}` absent")))?.to_ascii_lowercase(),
+                sibling
+                    .size
+                    .ok_or_else(|| model_error(format!("taille du blob Git `{name}` absente")))?,
+                sibling
+                    .blob_id
+                    .clone()
+                    .ok_or_else(|| model_error(format!("blobId Git `{name}` absent")))?
+                    .to_ascii_lowercase(),
                 DigestKind::GitBlobSha1,
             ),
         };
@@ -427,15 +449,20 @@ fn resolve_manifest(
             DigestKind::GitBlobSha1 => 40,
             DigestKind::LfsSha256 => 64,
         };
-        if size == 0 || size > MAX_MODEL_BYTES || digest.len() != expected_digest_length
+        if size == 0
+            || size > MAX_MODEL_BYTES
+            || digest.len() != expected_digest_length
             || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
             return Err(model_error(format!("métadonnées d'intégrité invalides pour `{name}`")));
         }
-        total_size_bytes = total_size_bytes.checked_add(size)
+        total_size_bytes = total_size_bytes
+            .checked_add(size)
             .ok_or_else(|| model_error("taille totale du modèle hors limites"))?;
         if total_size_bytes > MAX_MODEL_BYTES {
-            return Err(model_error(format!("le modèle dépasse la limite de {MAX_MODEL_BYTES} octets")));
+            return Err(model_error(format!(
+                "le modèle dépasse la limite de {MAX_MODEL_BYTES} octets"
+            )));
         }
         files.push(ManifestFile { name: name.to_owned(), size, digest, digest_kind });
     }
@@ -448,7 +475,9 @@ fn resolve_manifest(
     files.sort_by(|left, right| left.name.cmp(&right.name));
     let canonical = files
         .iter()
-        .map(|file| format!("{}\0{}\0{:?}\0{}\n", file.name, file.size, file.digest_kind, file.digest))
+        .map(|file| {
+            format!("{}\0{}\0{:?}\0{}\n", file.name, file.size, file.digest_kind, file.digest)
+        })
         .collect::<String>();
     let sha256 = hex::encode(Sha256::digest(canonical.as_bytes()));
     Ok(ResolvedManifest { files, total_size_bytes, sha256 })
@@ -470,7 +499,8 @@ fn download_one(
     completed_before: u64,
     progress: &mut ProgressCallback<'_>,
 ) -> CoreResult<()> {
-    let parent = destination.parent().ok_or_else(|| model_error("dossier de téléchargement absent"))?;
+    let parent =
+        destination.parent().ok_or_else(|| model_error("dossier de téléchargement absent"))?;
     ensure_directory_tree(parent, parent)?;
     if path_exists_no_follow(destination)? {
         progress(ExecutionProgress::activity(format!(
@@ -495,9 +525,19 @@ fn download_one(
     let partial = destination.with_file_name(format!("{}.partial", expected.name));
     let mut offset = match fs::symlink_metadata(&partial) {
         Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => metadata.len(),
-        Ok(_) => return Err(model_error(format!("fichier partiel non régulier refusé : {}", partial.display()))),
+        Ok(_) => {
+            return Err(model_error(format!(
+                "fichier partiel non régulier refusé : {}",
+                partial.display()
+            )));
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(error) => return Err(model_error(format!("inspection du téléchargement partiel {} : {error}", partial.display()))),
+        Err(error) => {
+            return Err(model_error(format!(
+                "inspection du téléchargement partiel {} : {error}",
+                partial.display()
+            )));
+        }
     };
     if offset == expected.size {
         progress(ExecutionProgress::activity(format!(
@@ -505,7 +545,9 @@ fn download_one(
             expected.name
         )));
         if verify_file(&partial, expected).is_ok() {
-            fs::rename(&partial, destination).map_err(|error| model_error(format!("finalisation de {} : {error}", destination.display())))?;
+            fs::rename(&partial, destination).map_err(|error| {
+                model_error(format!("finalisation de {} : {error}", destination.display()))
+            })?;
             report_download_progress(
                 progress,
                 context.engine,
@@ -526,9 +568,7 @@ fn download_one(
 
     let url = format!(
         "https://huggingface.co/{}/resolve/{}/{}",
-        context.repository,
-        context.revision,
-        expected.name
+        context.repository, context.revision, expected.name
     );
     let mut request = context.client.get(url);
     if offset > 0 {
@@ -536,7 +576,8 @@ fn download_one(
     }
     progress(ExecutionProgress::activity(format!(
         "Connexion au dépôt pour télécharger {} ({})",
-        expected.name, format_bytes(expected.size)
+        expected.name,
+        format_bytes(expected.size)
     )));
     let mut response = request
         .send()
@@ -544,9 +585,14 @@ fn download_one(
     ensure_https_response(&response)?;
     let status = response.status();
     let append = if offset > 0 && status == StatusCode::PARTIAL_CONTENT {
-        let content_range = response.headers().get(CONTENT_RANGE)
-            .and_then(|value| value.to_str().ok()).unwrap_or_default().to_owned();
-        let expected_content_range = format!("bytes {}-{}/{}", offset, expected.size - 1, expected.size);
+        let content_range = response
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let expected_content_range =
+            format!("bytes {}-{}/{}", offset, expected.size - 1, expected.size);
         if content_range != expected_content_range {
             return Err(model_error(format!("réponse Range incohérente pour {}", expected.name)));
         }
@@ -555,7 +601,10 @@ fn download_one(
         offset = 0;
         false
     } else {
-        return Err(model_error(format!("réponse HTTP {status} pendant le téléchargement de {}", expected.name)));
+        return Err(model_error(format!(
+            "réponse HTTP {status} pendant le téléchargement de {}",
+            expected.name
+        )));
     };
 
     let mut output_options = OpenOptions::new();
@@ -571,8 +620,9 @@ fn download_one(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        output.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|error| model_error(format!("protection du fichier partiel {} : {error}", partial.display())))?;
+        output.set_permissions(fs::Permissions::from_mode(0o600)).map_err(|error| {
+            model_error(format!("protection du fichier partiel {} : {error}", partial.display()))
+        })?;
     }
     let mut downloaded = offset;
     let mut last_reported_percent = progress_percent(downloaded, expected.size);
@@ -597,15 +647,20 @@ fn download_one(
         if count == 0 {
             break;
         }
-        downloaded = downloaded.checked_add(count as u64)
+        downloaded = downloaded
+            .checked_add(count as u64)
             .ok_or_else(|| model_error("compteur de téléchargement hors limites"))?;
         if downloaded > expected.size {
             let _sync_partial = output.sync_all();
             drop(output);
             remove_regular_file(&partial)?;
-            return Err(model_error(format!("le serveur a dépassé la taille annoncée pour {}", expected.name)));
+            return Err(model_error(format!(
+                "le serveur a dépassé la taille annoncée pour {}",
+                expected.name
+            )));
         }
-        output.write_all(&buffer[..count])
+        output
+            .write_all(&buffer[..count])
             .map_err(|error| model_error(format!("écriture de {} : {error}", partial.display())))?;
         let current_percent = progress_percent(downloaded, expected.size);
         if current_percent != last_reported_percent {
@@ -621,7 +676,9 @@ fn download_one(
             last_reported_percent = current_percent;
         }
     }
-    output.sync_all().map_err(|error| model_error(format!("synchronisation de {} : {error}", partial.display())))?;
+    output.sync_all().map_err(|error| {
+        model_error(format!("synchronisation de {} : {error}", partial.display()))
+    })?;
     drop(output);
 
     if downloaded != expected.size {
@@ -635,8 +692,9 @@ fn download_one(
         expected.name
     )));
     verify_file(&partial, expected)?;
-    fs::rename(&partial, destination)
-        .map_err(|error| model_error(format!("publication de {} : {error}", destination.display())))?;
+    fs::rename(&partial, destination).map_err(|error| {
+        model_error(format!("publication de {} : {error}", destination.display()))
+    })?;
     report_download_progress(
         progress,
         context.engine,
@@ -698,12 +756,17 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 fn verify_file(path: &Path, expected: &ManifestFile) -> CoreResult<()> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| model_error(format!("fichier {} absent ou inaccessible : {error}", path.display())))?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        model_error(format!("fichier {} absent ou inaccessible : {error}", path.display()))
+    })?;
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() != expected.size {
-        return Err(model_error(format!("taille ou type de fichier invalide : {}", path.display())));
+        return Err(model_error(format!(
+            "taille ou type de fichier invalide : {}",
+            path.display()
+        )));
     }
-    let mut file = File::open(path).map_err(|error| model_error(format!("ouverture de {} : {error}", path.display())))?;
+    let mut file = File::open(path)
+        .map_err(|error| model_error(format!("ouverture de {} : {error}", path.display())))?;
     let digest = match expected.digest_kind {
         DigestKind::LfsSha256 => {
             let mut hasher = Sha256::new();
@@ -717,13 +780,21 @@ fn verify_file(path: &Path, expected: &ManifestFile) -> CoreResult<()> {
             hex::encode(hasher.finalize())
         }
     };
-    let final_size = file.metadata()
-        .map_err(|error| model_error(format!("inspection après empreinte de {} : {error}", path.display())))?
+    let final_size = file
+        .metadata()
+        .map_err(|error| {
+            model_error(format!("inspection après empreinte de {} : {error}", path.display()))
+        })?
         .len();
-    let path_metadata = fs::symlink_metadata(path)
-        .map_err(|error| model_error(format!("inspection finale de {} : {error}", path.display())))?;
-    if !path_metadata.is_file() || path_metadata.file_type().is_symlink()
-        || final_size != expected.size || path_metadata.len() != expected.size || digest != expected.digest {
+    let path_metadata = fs::symlink_metadata(path).map_err(|error| {
+        model_error(format!("inspection finale de {} : {error}", path.display()))
+    })?;
+    if !path_metadata.is_file()
+        || path_metadata.file_type().is_symlink()
+        || final_size != expected.size
+        || path_metadata.len() != expected.size
+        || digest != expected.digest
+    {
         return Err(model_error(format!("empreinte invalide pour {}", path.display())));
     }
     Ok(())
@@ -732,8 +803,9 @@ fn verify_file(path: &Path, expected: &ManifestFile) -> CoreResult<()> {
 fn hash_into<D: Digest>(reader: &mut File, hasher: &mut D) -> CoreResult<()> {
     let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
     loop {
-        let count = reader.read(&mut buffer)
-            .map_err(|error| model_error(format!("lecture pendant le calcul du checksum : {error}")))?;
+        let count = reader.read(&mut buffer).map_err(|error| {
+            model_error(format!("lecture pendant le calcul du checksum : {error}"))
+        })?;
         if count == 0 {
             return Ok(());
         }
@@ -759,11 +831,15 @@ fn write_receipt(directory: &Path, receipt: &ManifestReceipt) -> CoreResult<()> 
         use std::os::unix::fs::OpenOptionsExt;
         receipt_options.mode(0o600);
     }
-    let mut file = receipt_options.open(&temporary)
+    let mut file = receipt_options
+        .open(&temporary)
         .map_err(|error| model_error(format!("création du reçu de modèle : {error}")))?;
-    file.write_all(&bytes).map_err(|error| model_error(format!("écriture du reçu de modèle : {error}")))?;
-    file.sync_all().map_err(|error| model_error(format!("synchronisation du reçu de modèle : {error}")))?;
-    fs::rename(&temporary, &path).map_err(|error| model_error(format!("publication du reçu de modèle : {error}")))?;
+    file.write_all(&bytes)
+        .map_err(|error| model_error(format!("écriture du reçu de modèle : {error}")))?;
+    file.sync_all()
+        .map_err(|error| model_error(format!("synchronisation du reçu de modèle : {error}")))?;
+    fs::rename(&temporary, &path)
+        .map_err(|error| model_error(format!("publication du reçu de modèle : {error}")))?;
     Ok(())
 }
 
@@ -790,22 +866,27 @@ fn report_for(
 fn target_directory(descriptor: ModelArtifactDescriptor, cache_root: &Path) -> CoreResult<PathBuf> {
     match descriptor.resolve_path(cache_root) {
         ResolvedModelArtifact::Directory { path, .. } => Ok(path),
-        ResolvedModelArtifact::File { path, .. } => path.parent().map(Path::to_path_buf)
+        ResolvedModelArtifact::File { path, .. } => path
+            .parent()
+            .map(Path::to_path_buf)
             .ok_or_else(|| model_error("chemin du fichier GGML sans répertoire parent")),
     }
 }
 
 fn resolved_path(descriptor: ModelArtifactDescriptor, cache_root: &Path) -> PathBuf {
     match descriptor.resolve_path(cache_root) {
-        ResolvedModelArtifact::File { path, .. } | ResolvedModelArtifact::Directory { path, .. } => path,
+        ResolvedModelArtifact::File { path, .. }
+        | ResolvedModelArtifact::Directory { path, .. } => path,
     }
 }
 
 fn validate_cache_directory(root: &Path, target: &Path) -> CoreResult<()> {
-    let relative = target.strip_prefix(root)
+    let relative = target
+        .strip_prefix(root)
         .map_err(|_| model_error("le répertoire du modèle sort du cache ASR"))?;
-    let root_metadata = fs::symlink_metadata(root)
-        .map_err(|error| model_error(format!("inspection du cache ASR {} : {error}", root.display())))?;
+    let root_metadata = fs::symlink_metadata(root).map_err(|error| {
+        model_error(format!("inspection du cache ASR {} : {error}", root.display()))
+    })?;
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
         return Err(model_error(format!("cache ASR non sûr : {}", root.display())));
     }
@@ -815,8 +896,9 @@ fn validate_cache_directory(root: &Path, target: &Path) -> CoreResult<()> {
             return Err(model_error("composant de chemin non autorisé dans le cache ASR"));
         };
         current.push(part);
-        let metadata = fs::symlink_metadata(&current)
-            .map_err(|error| model_error(format!("inspection du répertoire ASR {} : {error}", current.display())))?;
+        let metadata = fs::symlink_metadata(&current).map_err(|error| {
+            model_error(format!("inspection du répertoire ASR {} : {error}", current.display()))
+        })?;
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
             return Err(model_error(format!("répertoire ASR non sûr : {}", current.display())));
         }
@@ -825,12 +907,17 @@ fn validate_cache_directory(root: &Path, target: &Path) -> CoreResult<()> {
 }
 
 fn ensure_directory_tree(root: &Path, target: &Path) -> CoreResult<()> {
-    let relative = target.strip_prefix(root)
+    let relative = target
+        .strip_prefix(root)
         .map_err(|_| model_error("création de répertoire hors du cache ASR refusée"))?;
-    let root_metadata = fs::symlink_metadata(root)
-        .map_err(|error| model_error(format!("inspection du cache ASR {} : {error}", root.display())))?;
+    let root_metadata = fs::symlink_metadata(root).map_err(|error| {
+        model_error(format!("inspection du cache ASR {} : {error}", root.display()))
+    })?;
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
-        return Err(model_error(format!("cache ASR non répertoire ou symbolique : {}", root.display())));
+        return Err(model_error(format!(
+            "cache ASR non répertoire ou symbolique : {}",
+            root.display()
+        )));
     }
     let mut current = root.to_path_buf();
     for component in relative.components() {
@@ -840,13 +927,21 @@ fn ensure_directory_tree(root: &Path, target: &Path) -> CoreResult<()> {
         current.push(part);
         match fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
-            Ok(_) => return Err(model_error(format!("répertoire non sûr dans le cache ASR : {}", current.display()))),
+            Ok(_) => {
+                return Err(model_error(format!(
+                    "répertoire non sûr dans le cache ASR : {}",
+                    current.display()
+                )));
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&current)
-                    .map_err(|create_error| model_error(format!("création de {} : {create_error}", current.display())))?;
+                fs::create_dir(&current).map_err(|create_error| {
+                    model_error(format!("création de {} : {create_error}", current.display()))
+                })?;
                 set_private_directory_permissions(&current)?;
             }
-            Err(error) => return Err(model_error(format!("inspection de {} : {error}", current.display()))),
+            Err(error) => {
+                return Err(model_error(format!("inspection de {} : {error}", current.display())));
+            }
         }
     }
     Ok(())
@@ -856,8 +951,9 @@ fn set_private_directory_permissions(path: &Path) -> CoreResult<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-            .map_err(|error| model_error(format!("protection du répertoire {} : {error}", path.display())))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|error| {
+            model_error(format!("protection du répertoire {} : {error}", path.display()))
+        })?;
     }
     Ok(())
 }
@@ -874,14 +970,21 @@ fn remove_regular_file(path: &Path) -> CoreResult<()> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| model_error(format!("inspection de {} : {error}", path.display())))?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err(model_error(format!("refus de supprimer un fichier non régulier : {}", path.display())));
+        return Err(model_error(format!(
+            "refus de supprimer un fichier non régulier : {}",
+            path.display()
+        )));
     }
-    fs::remove_file(path).map_err(|error| model_error(format!("suppression de {} : {error}", path.display())))
+    fs::remove_file(path)
+        .map_err(|error| model_error(format!("suppression de {} : {error}", path.display())))
 }
 
 fn validate_file_name(name: &str) -> CoreResult<()> {
-    if name.is_empty() || name == "." || name == ".."
-        || name.contains('/') || name.contains('\\')
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
         || name.chars().any(char::is_control)
     {
         return Err(model_error(format!("nom de fichier de modèle non autorisé : `{name}`")));

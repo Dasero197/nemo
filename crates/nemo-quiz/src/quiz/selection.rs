@@ -656,6 +656,12 @@ pub fn build_deterministic_plan(
                 candidate.version.version_no
             ))
         })?;
+        if !candidate.version.payload.is_gradable() {
+            return Err(QuizError::InvalidCandidate(format!(
+                "la version approuvée {} de la question {question_id} n'est pas corrigible",
+                candidate.version.version_no
+            )));
+        }
 
         if !requested_topics.is_empty()
             && !candidate

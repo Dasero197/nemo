@@ -248,6 +248,31 @@ pub(super) fn digest_item_kind_label(kind: nemo_llm::DigestItemKind) -> &'static
         nemo_llm::DigestItemKind::Comparison => "Comparaison",
         nemo_llm::DigestItemKind::ExamGuidance => "Préparation à l'évaluation",
         nemo_llm::DigestItemKind::RevisionChecklist => "Liste de révision",
+        nemo_llm::DigestItemKind::Principle => "Principe",
+        nemo_llm::DigestItemKind::Prerequisite => "Prérequis",
+        nemo_llm::DigestItemKind::TheoremOrLaw => "Théorème ou loi",
+        nemo_llm::DigestItemKind::Assumption => "Hypothèse",
+        nemo_llm::DigestItemKind::ProofOutline => "Ébauche de démonstration",
+        nemo_llm::DigestItemKind::Algorithm => "Algorithme",
+        nemo_llm::DigestItemKind::Procedure => "Procédure",
+        nemo_llm::DigestItemKind::WorkflowStep => "Étape de workflow",
+        nemo_llm::DigestItemKind::CaseStudy => "Étude de cas",
+        nemo_llm::DigestItemKind::Counterexample => "Contre-exemple",
+        nemo_llm::DigestItemKind::Analogy => "Analogie",
+        nemo_llm::DigestItemKind::Limitation => "Limite",
+        nemo_llm::DigestItemKind::TradeOff => "Compromis",
+        nemo_llm::DigestItemKind::CommonPitfall => "Piège courant",
+    }
+}
+
+pub(super) fn digest_origin_label(origin: nemo_llm::DigestOriginType) -> &'static str {
+    match origin {
+        nemo_llm::DigestOriginType::SourceExtracted => "Extrait des sources",
+        nemo_llm::DigestOriginType::SourceSynthesized => "Synthèse des sources",
+        nemo_llm::DigestOriginType::AiEnriched => {
+            "Complément généré par Nemo — non présent dans les sources"
+        }
+        nemo_llm::DigestOriginType::LegacyUnknown => "Provenance historique inconnue",
     }
 }
 
@@ -276,6 +301,25 @@ pub(super) fn render_approved_digest_markdown(
     for reviewed in items {
         let item = &reviewed.item;
         let _ = writeln!(markdown, "## {} — `{}`", digest_item_kind_label(item.kind), item.id);
+        let _ = writeln!(markdown);
+        let _ = writeln!(
+            markdown,
+            "**Origine :** {}",
+            digest_origin_label(item.effective_origin_type())
+        );
+        if let Some(subtype) = item.subtype.as_deref() {
+            let _ = writeln!(markdown, "**Sous-type :** {subtype}");
+        }
+        if item.effective_origin_type() == nemo_llm::DigestOriginType::AiEnriched
+            && let Some(origin) = item.origin.as_ref()
+            && !origin.derived_from_item_ids.is_empty()
+        {
+            let _ = writeln!(
+                markdown,
+                "**Éléments sources liés :** {}",
+                origin.derived_from_item_ids.join(", ")
+            );
+        }
         let _ = writeln!(markdown);
         let _ = writeln!(markdown, "{}", item.content.trim());
         if let Some(importance) = item.importance {

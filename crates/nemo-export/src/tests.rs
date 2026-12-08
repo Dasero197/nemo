@@ -2,12 +2,16 @@
 
 use crate::*;
 use crate::{MAX_DOCUMENT_ITEMS, MAX_FILTER_CATEGORIES};
-use nemo_llm::{DigestEvidence, DigestImportance, DigestItem, DigestItemKind, DigestPurpose};
+use nemo_llm::{
+    DigestEvidence, DigestImportance, DigestItem, DigestItemKind, DigestItemOrigin,
+    DigestOriginType, DigestPurpose,
+};
 
 fn item(id: &str, kind: DigestItemKind, content: &str) -> DigestItem {
     DigestItem {
         id: id.to_owned(),
         kind,
+        subtype: None,
         content: content.to_owned(),
         review_state: nemo_llm::DigestReviewState::NeedsReview,
         topic_ids: vec!["topic-1".to_owned()],
@@ -24,6 +28,11 @@ fn item(id: &str, kind: DigestItemKind, content: &str) -> DigestItem {
         purposes: vec![DigestPurpose::Understand],
         importance: Some(DigestImportance::Important),
         presentation: None,
+        origin: Some(DigestItemOrigin {
+            origin_type: DigestOriginType::SourceExtracted,
+            derived_from_item_ids: Vec::new(),
+            instruction_ref: None,
+        }),
     }
 }
 
@@ -94,6 +103,20 @@ fn every_digest_kind_has_a_stable_public_category_identifier() {
         (DigestItemKind::Comparison, "comparison"),
         (DigestItemKind::ExamGuidance, "exam_guidance"),
         (DigestItemKind::RevisionChecklist, "revision_checklist"),
+        (DigestItemKind::Principle, "principle"),
+        (DigestItemKind::Prerequisite, "prerequisite"),
+        (DigestItemKind::TheoremOrLaw, "theorem_or_law"),
+        (DigestItemKind::Assumption, "assumption"),
+        (DigestItemKind::ProofOutline, "proof_outline"),
+        (DigestItemKind::Algorithm, "algorithm"),
+        (DigestItemKind::Procedure, "procedure"),
+        (DigestItemKind::WorkflowStep, "workflow_step"),
+        (DigestItemKind::CaseStudy, "case_study"),
+        (DigestItemKind::Counterexample, "counterexample"),
+        (DigestItemKind::Analogy, "analogy"),
+        (DigestItemKind::Limitation, "limitation"),
+        (DigestItemKind::TradeOff, "trade_off"),
+        (DigestItemKind::CommonPitfall, "common_pitfall"),
     ];
     for (kind, expected) in cases {
         assert_eq!(ElementCategory::from_kind(kind).as_str(), expected);

@@ -38,7 +38,11 @@ pub enum AsrMigrationError {
     #[error("migration de configuration ASR impossible : {0}")]
     Invalid(String),
     #[error("accès au fichier {path} impossible : {source}")]
-    Io { path: PathBuf, #[source] source: io::Error },
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("configuration defaults TOML invalide : {0}")]
     Parse(#[from] toml::de::Error),
     #[error("sérialisation defaults TOML impossible : {0}")]
@@ -197,7 +201,9 @@ fn migrate_locked(
             }
             next_values.insert("asr.timeout_seconds".to_owned(), timeout);
         }
-        report.migrated_fields.push("transcription.timeout_seconds → asr.timeout_seconds".to_owned());
+        report
+            .migrated_fields
+            .push("transcription.timeout_seconds → asr.timeout_seconds".to_owned());
     }
 
     if let Some(program) = next_values.remove("transcription.program") {
@@ -207,7 +213,9 @@ fn migrate_locked(
         }
         // Un override legacy d'exécutable implique que l'utilisateur avait choisi
         // whisper.cpp, sauf si une préférence ASR plus récente le contredit déjà.
-        next_values.entry("asr.default_engine".to_owned()).or_insert_with(|| "whisper.cpp".to_owned());
+        next_values
+            .entry("asr.default_engine".to_owned())
+            .or_insert_with(|| "whisper.cpp".to_owned());
         report.migrated_fields.push("transcription.program → asr.whisper_cpp_program".to_owned());
         if next_values.get("asr.default_engine").is_some_and(|engine| engine == "whisper.cpp") {
             report.migrated_fields.push("moteur historique conservé : whisper.cpp".to_owned());
@@ -216,18 +224,29 @@ fn migrate_locked(
 
     if let Some(model) = next_values.remove("transcription.model") {
         if model == "large-v3-turbo" {
-            next_values.entry("asr.default_model".to_owned()).or_insert_with(|| "large-v3".to_owned());
-            report.migrated_fields.push("ancien modèle large-v3-turbo remplacé par large-v3".to_owned());
+            next_values
+                .entry("asr.default_model".to_owned())
+                .or_insert_with(|| "large-v3".to_owned());
+            report
+                .migrated_fields
+                .push("ancien modèle large-v3-turbo remplacé par large-v3".to_owned());
         } else if let Ok(model_id) = model.parse::<AsrModelId>() {
-            next_values.entry("asr.default_model".to_owned()).or_insert_with(|| model_id.to_string());
-            report.migrated_fields.push("transcription.model (ID logique) → asr.default_model".to_owned());
+            next_values
+                .entry("asr.default_model".to_owned())
+                .or_insert_with(|| model_id.to_string());
+            report
+                .migrated_fields
+                .push("transcription.model (ID logique) → asr.default_model".to_owned());
         } else {
             // Les chemins arbitraires ne sont jamais interprétés comme un modèle du catalogue.
             // La référence reste visible et inactive jusqu'à une décision explicite de l'utilisateur.
-            next_values.entry("asr.legacy_model_reference".to_owned()).or_insert_with(|| model.clone());
+            next_values
+                .entry("asr.legacy_model_reference".to_owned())
+                .or_insert_with(|| model.clone());
             report.legacy_model_reference = Some(model);
             report.migrated_fields.push(
-                "ancien chemin de modèle conservé comme référence inactive (clean break)".to_owned(),
+                "ancien chemin de modèle conservé comme référence inactive (clean break)"
+                    .to_owned(),
             );
         }
     }
@@ -280,7 +299,8 @@ fn migrate_locked(
         validate_program(program)?;
     }
     if let Some(language) = next_values.get("asr.language") {
-        validate_language(language).map_err(|error| AsrMigrationError::Invalid(error.to_string()))?;
+        validate_language(language)
+            .map_err(|error| AsrMigrationError::Invalid(error.to_string()))?;
     }
     if let Some(timeout) = next_values.get("asr.timeout_seconds") {
         let seconds = timeout.parse::<u64>().map_err(|_| {
@@ -297,7 +317,9 @@ fn migrate_locked(
             next_values.insert("asr.default_model".to_owned(), "large-v3".to_owned());
             report.migrated_fields.push("asr.default_model large-v3-turbo → large-v3".to_owned());
         } else {
-            model.parse::<AsrModelId>().map_err(|error| AsrMigrationError::Invalid(error.to_string()))?;
+            model
+                .parse::<AsrModelId>()
+                .map_err(|error| AsrMigrationError::Invalid(error.to_string()))?;
         }
     }
     if let Some(engine) = next_values.get("asr.default_engine") {
@@ -318,7 +340,9 @@ fn migrate_locked(
 
     let serialized = toml::to_string_pretty(&document)?;
     if serialized.len() as u64 > MAX_DEFAULTS_BYTES {
-        return Err(AsrMigrationError::Invalid("defaults.toml migré dépasse la taille maximale".to_owned()));
+        return Err(AsrMigrationError::Invalid(
+            "defaults.toml migré dépasse la taille maximale".to_owned(),
+        ));
     }
     create_backup(defaults_path, &raw)?;
     // Le Transcribe Set n'est créé qu'après validation complète de la nouvelle
@@ -392,14 +416,18 @@ fn validate_legacy_values(values: &BTreeMap<String, String>) -> Result<(), AsrMi
         })
     {
         return Err(AsrMigrationError::Invalid(
-            "defaults.toml contient des clés ou valeurs vides, trop longues ou invalides".to_owned(),
+            "defaults.toml contient des clés ou valeurs vides, trop longues ou invalides"
+                .to_owned(),
         ));
     }
     Ok(())
 }
 
 fn validate_program(program: &str) -> Result<(), AsrMigrationError> {
-    if program.trim().is_empty() || program.chars().count() > 2_048 || program.chars().any(char::is_control) {
+    if program.trim().is_empty()
+        || program.chars().count() > 2_048
+        || program.chars().any(char::is_control)
+    {
         return Err(AsrMigrationError::Invalid(
             "l'ancien exécutable whisper.cpp est vide, trop long ou contient un caractère de contrôle"
                 .to_owned(),
@@ -464,9 +492,12 @@ fn create_backup(path: &Path, original: &[u8]) -> Result<(), AsrMigrationError> 
             )));
         }
         if fs::read(&backup).map_err(|source| io_error(&backup, source))? != original {
-            let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|source| {
-                AsrMigrationError::Invalid(format!("horloge système indisponible : {source}"))
-            })?.as_nanos();
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|source| {
+                    AsrMigrationError::Invalid(format!("horloge système indisponible : {source}"))
+                })?
+                .as_nanos();
             backup = path.with_file_name(format!("defaults.toml.pre-asr-v2-{nonce}.bak"));
         }
     }
@@ -492,10 +523,14 @@ fn atomic_replace_defaults(path: &Path, contents: &[u8]) -> Result<(), AsrMigrat
     let parent = path.parent().ok_or_else(|| {
         AsrMigrationError::Invalid("répertoire parent de defaults.toml absent".to_owned())
     })?;
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|source| {
-        AsrMigrationError::Invalid(format!("horloge système indisponible : {source}"))
-    })?.as_nanos();
-    let temporary = parent.join(format!(".defaults.toml.asr-migrate-{}-{nonce}.partial", std::process::id()));
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|source| {
+            AsrMigrationError::Invalid(format!("horloge système indisponible : {source}"))
+        })?
+        .as_nanos();
+    let temporary =
+        parent.join(format!(".defaults.toml.asr-migrate-{}-{nonce}.partial", std::process::id()));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -552,7 +587,10 @@ mod tests {
 
     use crate::TranscribeSetStore;
 
-    fn write_legacy_defaults(directory: &Path, values: &str) -> std::io::Result<std::path::PathBuf> {
+    fn write_legacy_defaults(
+        directory: &Path,
+        values: &str,
+    ) -> std::io::Result<std::path::PathBuf> {
         let path = directory.join("defaults.toml");
         fs::write(&path, format!("schema_version = 1\n\n[values]\n{values}"))?;
         Ok(path)
@@ -582,15 +620,23 @@ mod tests {
         let migrated = fs::read_to_string(&defaults_path)?;
         let parsed: toml::Value = toml::from_str(&migrated)?;
         assert_eq!(parsed["schema_version"].as_integer(), Some(2));
-        let values = parsed
-            .get("values")
-            .and_then(toml::Value::as_table)
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "values table missing"))?;
+        let values = parsed.get("values").and_then(toml::Value::as_table).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "values table missing")
+        })?;
         assert_eq!(values.get("asr.language").and_then(toml::Value::as_str), Some("fr"));
         assert_eq!(values.get("asr.timeout_seconds").and_then(toml::Value::as_str), Some("900"));
-        assert_eq!(values.get("asr.whisper_cpp_program").and_then(toml::Value::as_str), Some("/opt/whisper-custom"));
-        assert_eq!(values.get("asr.default_engine").and_then(toml::Value::as_str), Some("whisper.cpp"));
-        assert_eq!(values.get("asr.legacy_model_reference").and_then(toml::Value::as_str), Some("/home/user/models/ggml-small.bin"));
+        assert_eq!(
+            values.get("asr.whisper_cpp_program").and_then(toml::Value::as_str),
+            Some("/opt/whisper-custom")
+        );
+        assert_eq!(
+            values.get("asr.default_engine").and_then(toml::Value::as_str),
+            Some("whisper.cpp")
+        );
+        assert_eq!(
+            values.get("asr.legacy_model_reference").and_then(toml::Value::as_str),
+            Some("/home/user/models/ggml-small.bin")
+        );
         for legacy_key in [
             "transcription.language",
             "transcription.timeout_seconds",
@@ -598,7 +644,10 @@ mod tests {
             "transcription.model",
             "transcription.threads",
         ] {
-            assert!(!values.contains_key(legacy_key), "ancienne clé encore présente : {legacy_key}");
+            assert!(
+                !values.contains_key(legacy_key),
+                "ancienne clé encore présente : {legacy_key}"
+            );
         }
 
         let store = TranscribeSetStore::new(directory.path().join("transcribe-sets"));
@@ -619,7 +668,8 @@ mod tests {
     }
 
     #[test]
-    fn newer_asr_preferences_take_precedence_over_legacy_values() -> Result<(), Box<dyn std::error::Error>> {
+    fn newer_asr_preferences_take_precedence_over_legacy_values()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;
         let defaults_path = write_legacy_defaults(
             directory.path(),
@@ -641,48 +691,53 @@ mod tests {
         migrate_legacy_configuration(directory.path(), &defaults_path)?;
         let migrated = fs::read_to_string(&defaults_path)?;
         let parsed: toml::Value = toml::from_str(&migrated)?;
-        let values = parsed
-            .get("values")
-            .and_then(toml::Value::as_table)
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "values table missing"))?;
-        assert_eq!(values.get("asr.default_engine").and_then(toml::Value::as_str), Some("faster-whisper"));
+        let values = parsed.get("values").and_then(toml::Value::as_table).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "values table missing")
+        })?;
+        assert_eq!(
+            values.get("asr.default_engine").and_then(toml::Value::as_str),
+            Some("faster-whisper")
+        );
         assert_eq!(values.get("asr.default_model").and_then(toml::Value::as_str), Some("tiny"));
         assert_eq!(values.get("asr.language").and_then(toml::Value::as_str), Some("de"));
         assert_eq!(values.get("asr.timeout_seconds").and_then(toml::Value::as_str), Some("1200"));
-        assert_eq!(values.get("asr.whisper_cpp_program").and_then(toml::Value::as_str), Some("/opt/new-whisper-cli"));
-        assert_eq!(values.get("asr.default_transcribe_set").and_then(toml::Value::as_str), Some("standard"));
+        assert_eq!(
+            values.get("asr.whisper_cpp_program").and_then(toml::Value::as_str),
+            Some("/opt/new-whisper-cli")
+        );
+        assert_eq!(
+            values.get("asr.default_transcribe_set").and_then(toml::Value::as_str),
+            Some("standard")
+        );
         assert_eq!(values.get("asr.legacy_model_reference").and_then(toml::Value::as_str), None);
         assert!(!directory.path().join("transcribe-sets/legacy-threads-2.toml").exists());
         Ok(())
     }
 
     #[test]
-    fn logical_legacy_model_id_is_migrated_into_catalogue_preference() -> Result<(), Box<dyn std::error::Error>> {
+    fn logical_legacy_model_id_is_migrated_into_catalogue_preference()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;
-        let defaults_path = write_legacy_defaults(
-            directory.path(),
-            r#""transcription.model" = "medium""#,
-        )?;
+        let defaults_path =
+            write_legacy_defaults(directory.path(), r#""transcription.model" = "medium""#)?;
 
         migrate_legacy_configuration(directory.path(), &defaults_path)?;
         let migrated = fs::read_to_string(&defaults_path)?;
         let parsed: toml::Value = toml::from_str(&migrated)?;
-        let values = parsed
-            .get("values")
-            .and_then(toml::Value::as_table)
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "values table missing"))?;
+        let values = parsed.get("values").and_then(toml::Value::as_table).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "values table missing")
+        })?;
         assert_eq!(values.get("asr.default_model").and_then(toml::Value::as_str), Some("medium"));
         assert_eq!(values.get("asr.legacy_model_reference").and_then(toml::Value::as_str), None);
         Ok(())
     }
 
     #[test]
-    fn invalid_legacy_threads_do_not_modify_defaults_or_create_a_backup() -> Result<(), Box<dyn std::error::Error>> {
+    fn invalid_legacy_threads_do_not_modify_defaults_or_create_a_backup()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;
-        let defaults_path = write_legacy_defaults(
-            directory.path(),
-            r#""transcription.threads" = "0""#,
-        )?;
+        let defaults_path =
+            write_legacy_defaults(directory.path(), r#""transcription.threads" = "0""#)?;
         let original = fs::read(&defaults_path)?;
 
         assert!(migrate_legacy_configuration(directory.path(), &defaults_path).is_err());
@@ -692,9 +747,9 @@ mod tests {
         Ok(())
     }
 
-
     #[test]
-    fn invalid_modern_preferences_do_not_leave_a_migrated_thread_set() -> Result<(), Box<dyn std::error::Error>> {
+    fn invalid_modern_preferences_do_not_leave_a_migrated_thread_set()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;
         let defaults_path = write_legacy_defaults(
             directory.path(),
@@ -712,11 +767,15 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_windows_swap_is_restored_before_noop_detection() -> Result<(), Box<dyn std::error::Error>> {
+    fn interrupted_windows_swap_is_restored_before_noop_detection()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;
         let defaults_path = directory.path().join("defaults.toml");
         let swap_path = directory.path().join(".defaults.toml.asr-migrate.swap");
-        fs::write(&swap_path, "schema_version = 2\n\n[values]\n\"asr.default_model\" = \"small\"\n")?;
+        fs::write(
+            &swap_path,
+            "schema_version = 2\n\n[values]\n\"asr.default_model\" = \"small\"\n",
+        )?;
 
         let report = migrate_legacy_configuration(directory.path(), &defaults_path)?;
         assert!(!report.migrated);
@@ -728,18 +787,27 @@ mod tests {
     }
 
     #[test]
-    fn migrates_removed_turbo_default_to_large_v3_idempotently() -> Result<(), Box<dyn std::error::Error>> {
+    fn migrates_removed_turbo_default_to_large_v3_idempotently()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempdir()?;
         let defaults_path = directory.path().join("defaults.toml");
-        fs::write(&defaults_path,
-            "schema_version = 2\n\n[values]\n\"asr.default_model\" = \"large-v3-turbo\"\n")?;
+        fs::write(
+            &defaults_path,
+            "schema_version = 2\n\n[values]\n\"asr.default_model\" = \"large-v3-turbo\"\n",
+        )?;
 
         let first = migrate_legacy_configuration(directory.path(), &defaults_path)?;
         assert!(first.migrated);
-        assert!(first.migrated_fields.iter().any(|field| field.as_str() == "asr.default_model large-v3-turbo → large-v3"));
+        assert!(
+            first
+                .migrated_fields
+                .iter()
+                .any(|field| field.as_str() == "asr.default_model large-v3-turbo → large-v3")
+        );
         let migrated: toml::Value = toml::from_str(&fs::read_to_string(&defaults_path)?)?;
-        let values = migrated.get("values").and_then(toml::Value::as_table)
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "values absente"))?;
+        let values = migrated.get("values").and_then(toml::Value::as_table).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "values absente")
+        })?;
         assert_eq!(values.get("asr.default_model").and_then(toml::Value::as_str), Some("large-v3"));
         assert!(directory.path().join("defaults.toml.pre-asr-v2.bak").is_file());
 

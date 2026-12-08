@@ -50,7 +50,6 @@ pub fn validate_result_protocol(bytes: &[u8]) -> CoreResult<()> {
     Ok(())
 }
 
-
 const KNOWN_EVENTS: &[&str] = &[
     "started",
     "model_loading",
@@ -176,7 +175,9 @@ impl WorkerEventValidator {
                 reject_segment_content(&payload)?;
                 let count = required_u64(&payload, "segments_processed")?;
                 if count != self.last_segment_count.saturating_add(1) {
-                    return Err(protocol_error("segments_processed doit augmenter exactement de 1"));
+                    return Err(protocol_error(
+                        "segments_processed doit augmenter exactement de 1",
+                    ));
                 }
                 let position = required_f64(&payload, "audio_position_seconds")?;
                 if position < self.last_audio_position {
@@ -206,11 +207,10 @@ impl WorkerEventValidator {
                 };
                 if let Some(raw_percent) = payload.get("percent") {
                     if !raw_percent.is_null() {
-                        let value = raw_percent
-                            .as_u64()
-                            .filter(|value| *value <= 99)
-                            .ok_or_else(|| protocol_error("percent doit être compris entre 0 et 99"))?
-                            as u8;
+                        let value =
+                            raw_percent.as_u64().filter(|value| *value <= 99).ok_or_else(|| {
+                                protocol_error("percent doit être compris entre 0 et 99")
+                            })? as u8;
                         if value < self.last_percent {
                             return Err(protocol_error("pourcentage worker revenu en arrière"));
                         }
@@ -251,14 +251,18 @@ impl WorkerEventValidator {
                 required_non_empty_string(&payload, "message")?;
                 if let Some(code) = payload.get("code") {
                     if !code.is_null() && code.as_str().is_none_or(str::is_empty) {
-                        return Err(protocol_error("payload.code doit être une chaîne non vide ou null"));
+                        return Err(protocol_error(
+                            "payload.code doit être une chaîne non vide ou null",
+                        ));
                     }
                 }
             }
             "completed" => {
                 let count = required_u64(&payload, "segments_processed")?;
                 if count != self.last_segment_count {
-                    return Err(protocol_error("le nombre de segments de completed ne correspond pas aux événements reçus"));
+                    return Err(protocol_error(
+                        "le nombre de segments de completed ne correspond pas aux événements reçus",
+                    ));
                 }
                 required_non_empty_string(&payload, "output_path")?;
                 require_finite_non_negative(
@@ -305,7 +309,13 @@ fn reject_segment_content(payload: &Value) -> CoreResult<()> {
             Value::Object(object) => object.iter().any(|(key, value)| {
                 matches!(
                     key.to_ascii_lowercase().as_str(),
-                    "text" | "tokens" | "transcript" | "transcription" | "segment" | "segment_text" | "words"
+                    "text"
+                        | "tokens"
+                        | "transcript"
+                        | "transcription"
+                        | "segment"
+                        | "segment_text"
+                        | "words"
                 ) || visit(value)
             }),
             Value::Array(items) => items.iter().any(visit),
@@ -313,7 +323,9 @@ fn reject_segment_content(payload: &Value) -> CoreResult<()> {
         }
     }
     if visit(payload) {
-        return Err(protocol_error("un événement segment_processed ne doit transporter aucun texte/tokens"));
+        return Err(protocol_error(
+            "un événement segment_processed ne doit transporter aucun texte/tokens",
+        ));
     }
     Ok(())
 }
@@ -370,7 +382,7 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        validate_result_protocol, WorkerEventValidator, WorkerRequestV1, WORKER_PROTOCOL_VERSION,
+        WORKER_PROTOCOL_VERSION, WorkerEventValidator, WorkerRequestV1, validate_result_protocol,
     };
     use serde_json::Value;
 
@@ -446,13 +458,15 @@ mod tests {
             ))
             .ok()
             .flatten();
-        let out_of_range = out_of_range
-            .ok_or_else(|| std::io::Error::other("known event should be returned"))?;
+        let out_of_range =
+            out_of_range.ok_or_else(|| std::io::Error::other("known event should be returned"))?;
         assert_eq!(out_of_range.percent, None);
-        assert!(out_of_range
-            .warning
-            .as_deref()
-            .is_some_and(|message| message.contains("dépasse la durée")));
+        assert!(
+            out_of_range
+                .warning
+                .as_deref()
+                .is_some_and(|message| message.contains("dépasse la durée"))
+        );
 
         let later = validator
             .parse_line(&line(
@@ -541,10 +555,19 @@ mod tests {
 
     #[test]
     fn result_protocol_marker_is_required_and_exact() {
-        assert!(validate_result_protocol(br#"{"protocol_version":1,"result":{},"transcription":[]}"#).is_ok());
+        assert!(
+            validate_result_protocol(br#"{"protocol_version":1,"result":{},"transcription":[]}"#)
+                .is_ok()
+        );
         assert!(validate_result_protocol(br#"{"result":{},"transcription":[]}"#).is_err());
-        assert!(validate_result_protocol(br#"{"protocol_version":2,"result":{},"transcription":[]}"#).is_err());
-        assert!(validate_result_protocol(br#"{"protocol_version":1,"result":{},"segments":[]}"#).is_err());
+        assert!(
+            validate_result_protocol(br#"{"protocol_version":2,"result":{},"transcription":[]}"#)
+                .is_err()
+        );
+        assert!(
+            validate_result_protocol(br#"{"protocol_version":1,"result":{},"segments":[]}"#)
+                .is_err()
+        );
     }
 
     #[test]

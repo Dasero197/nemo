@@ -631,12 +631,16 @@ pub struct RemoveMaterialInput {
 }
 
 /// Entrée de génération initiale d'un Digest à partir d'un paquet préparé.
+pub const MAX_DIGEST_USER_INSTRUCTIONS_BYTES: usize = 16 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunDigestInput {
     pub session_reference: String,
     pub packet_reference: Option<String>,
     pub detail_level: DigestDetailLevel,
+    #[serde(default)]
+    pub user_instructions: Option<String>,
 }
 
 /// Entrée de reprise d'un run Digest avec son niveau de détail explicite.
@@ -894,6 +898,8 @@ pub struct ListResumableDigestRunsInput {
 pub struct InspectDigestPlanInput {
     pub session_reference: String,
     pub packet_reference: Option<String>,
+    #[serde(default)]
+    pub user_instructions: Option<String>,
 }
 
 /// Entrée de diagnostic des artefacts et budgets d'un run Digest.

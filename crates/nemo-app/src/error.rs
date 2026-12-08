@@ -29,8 +29,17 @@ impl AppError {
     ///
     /// Le message ne reprend jamais directement le contenu de l'erreur interne :
     /// celui-ci peut contenir un chemin local, une URL ou une donnée de configuration.
+    /// Une issue métier structurée est toutefois déjà bornée et validée avant exposition.
     #[must_use]
     pub fn application_failure(&self) -> ApplicationFailure {
+        if let Self::Llm(nemo_llm::LlmError::ModelOutcomeIssue(issue)) = self {
+            return ApplicationFailure::new(
+                "model_outcome_blocked",
+                nemo_core::redact_secrets(&format!("Le modèle a bloqué la génération : {issue}")),
+                Some(false),
+            );
+        }
+
         let (code, message) = match self {
             Self::Config(_) => {
                 ("configuration_error", "La configuration de Nemo est invalide ou incompatible.")
@@ -49,6 +58,10 @@ impl AppError {
             Self::Document(_) => {
                 ("document_error", "Le traitement du document n'a pas pu aboutir.")
             }
+            Self::Llm(nemo_llm::LlmError::InvalidDigest(_)) => (
+                "digest_validation_error",
+                "Le résultat du digest ne respecte pas le contrat ou les références aux sources.",
+            ),
             Self::Llm(_) => {
                 ("provider_error", "Le traitement par le fournisseur IA n'a pas pu aboutir.")
             }
@@ -56,5 +69,37 @@ impl AppError {
         };
 
         ApplicationFailure::new(code, message, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppError;
+    use nemo_llm::{LlmError, ModelOutcomeIssue, ModelOutcomeIssueKind};
+
+    #[test]
+    fn model_blocking_issue_is_exposed_as_actionable_non_retryable_failure() {
+        let error = AppError::Llm(LlmError::ModelOutcomeIssue(ModelOutcomeIssue {
+            kind: ModelOutcomeIssueKind::ContradictorySources,
+            summary: "Deux passages essentiels sont incompatibles.".to_owned(),
+            affected_input_refs: vec!["resource-1".to_owned()],
+            suggested_actions: vec!["Vérifier la source puis relancer.".to_owned()],
+        }));
+
+        let failure = error.application_failure();
+        assert_eq!(failure.code, "model_outcome_blocked");
+        assert_eq!(failure.retryable, Some(false));
+        assert!(failure.message.contains("Deux passages essentiels"));
+        assert!(failure.message.contains("Vérifier la source"));
+    }
+
+    #[test]
+    fn invalid_digest_is_not_reported_as_a_provider_failure() {
+        let error =
+            AppError::Llm(LlmError::InvalidDigest("intervalle temporel hors source".to_owned()));
+
+        let failure = error.application_failure();
+        assert_eq!(failure.code, "digest_validation_error");
+        assert!(failure.message.contains("références aux sources"));
     }
 }

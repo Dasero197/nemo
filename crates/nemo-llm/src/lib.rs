@@ -9,14 +9,17 @@ pub mod adapters;
 pub mod adaptive;
 mod contracts;
 mod digest;
+mod digest_enrichment;
 mod digest_fragment;
 mod fallback;
+mod outcome;
 mod provenance;
 pub mod providers;
 mod question_generation;
 mod retry;
 mod runtime;
 mod schema;
+mod source_questions;
 mod topic_suggestions;
 
 pub use adapters::ProviderAdapter;
@@ -29,17 +32,24 @@ pub use contracts::{
     LlmError, LlmProvider, ProviderCapabilities, StructuredRequest, StructuredResponse, TokenUsage,
 };
 pub use digest::{
-    DigestDraft, DigestImportance, DigestItem, DigestItemKind, DigestItemPresentation,
-    DigestPurpose, DigestReviewState,
+    DigestDraft, DigestImportance, DigestItem, DigestItemKind, DigestItemOrigin,
+    DigestItemPresentation, DigestOriginType, DigestPurpose, DigestReviewState,
 };
+pub use digest_enrichment::{DigestEnrichmentBatch, DigestEnrichmentItem};
 pub use digest_fragment::{
     DIGEST_FRAGMENT_ARTIFACT_SCHEMA_VERSION, DIGEST_FRAGMENT_LEGACY_PROMPT_VERSION,
-    DIGEST_FRAGMENT_PROMPT_VERSION, DIGEST_FRAGMENT_SCHEMA_VERSION, DigestFragment,
-    DigestFragmentArtifact, DigestFragmentEvidence, DigestFragmentItem,
-    DigestFragmentProcessingMetadata, digest_fragment_artifact_schema, digest_fragment_schema,
-    supports_digest_fragment_prompt_version,
+    DIGEST_FRAGMENT_LEGACY_SCHEMA_VERSION, DIGEST_FRAGMENT_PROMPT_VERSION,
+    DIGEST_FRAGMENT_SCHEMA_VERSION, DIGEST_FRAGMENT_V2_PROMPT_VERSION,
+    DIGEST_FRAGMENT_V3_PROMPT_VERSION, DigestFragment, DigestFragmentArtifact,
+    DigestFragmentEvidence, DigestFragmentItem, DigestFragmentProcessingMetadata,
+    digest_fragment_artifact_schema, digest_fragment_schema,
+    supports_digest_fragment_prompt_version, supports_digest_fragment_schema_version,
 };
 pub use fallback::{FallbackProvider, ProviderRoute};
+pub use outcome::{
+    MODEL_OUTCOME_SCHEMA_VERSION, ModelOutcomeIssue, ModelOutcomeIssueKind, model_outcome_schema,
+    unwrap_model_outcome,
+};
 pub use provenance::{DigestEvidence, DigestEvidenceSource, DigestTimeRange};
 pub use providers::{
     CredentialKeyringStatus, CredentialResolver, CredentialSource, DefaultSource, DefaultsRegistry,
@@ -58,11 +68,18 @@ pub use question_generation::{
 pub use retry::{RetryPolicy, RetrySleeper, RetryStats, RetryingProvider};
 pub use runtime::{ManagedProvider, ProviderRuntimeManager, QuotaManagedProvider};
 pub use schema::{
-    DIGEST_PROMPT_VERSION, DIGEST_SCHEMA_VERSION, LEGACY_DIGEST_SCHEMA_VERSION,
-    QUESTION_DRAFT_GENERATION_PROMPT_VERSION, QUESTION_DRAFT_GENERATION_SCHEMA_VERSION,
-    TOPIC_SUGGESTION_PROMPT_VERSION, TOPIC_SUGGESTION_SCHEMA_VERSION, digest_schema,
-    digest_system_prompt, supports_digest_schema_version, topic_suggestion_schema,
-    topic_suggestion_system_prompt,
+    DIGEST_ENRICHMENT_PROMPT_VERSION, DIGEST_ENRICHMENT_SCHEMA_VERSION, DIGEST_PROMPT_VERSION,
+    DIGEST_SCHEMA_VERSION, LEGACY_DIGEST_SCHEMA_VERSION, LEGACY_DIGEST_V2_SCHEMA_VERSION,
+    LEGACY_DIGEST_V3_PROMPT_VERSION, QUESTION_DRAFT_GENERATION_PROMPT_VERSION,
+    QUESTION_DRAFT_GENERATION_SCHEMA_VERSION, SOURCE_QUESTIONS_PROMPT_VERSION,
+    SOURCE_QUESTIONS_SCHEMA_VERSION, TOPIC_SUGGESTION_PROMPT_VERSION,
+    TOPIC_SUGGESTION_SCHEMA_VERSION, digest_enrichment_schema, digest_enrichment_system_prompt,
+    digest_generation_schema, digest_schema, digest_system_prompt, digest_v2_schema,
+    source_questions_schema, source_questions_system_prompt, supports_digest_schema_version,
+    topic_suggestion_schema, topic_suggestion_system_prompt,
+};
+pub use source_questions::{
+    ExtractedAnswerStatus, SourceQuestionBatch, SourceQuestionOption, SourceQuestionProposal,
 };
 pub use topic_suggestions::{TopicSuggestionDraft, TopicSuggestionProposal};
 

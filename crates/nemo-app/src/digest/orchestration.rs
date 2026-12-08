@@ -14,8 +14,8 @@ use chrono::Utc;
 use nemo_core::{ExecutionProgress, ProgressCallback};
 use nemo_llm::{
     BudgetEngine, DigestDraft, DigestEvidenceSource, DigestFragmentArtifact, LlmProvider,
-    LocalTokenizer, ProviderDigestTokenBudgets, ProviderProfile, StructuredRequest, TokenUsage,
-    account_structured_request,
+    LocalTokenizer, ModelOutcomeIssue, ProviderDigestTokenBudgets, ProviderProfile,
+    StructuredRequest, TokenUsage, account_structured_request,
 };
 use nemo_vault::Vault;
 use serde::Serialize;
@@ -29,7 +29,6 @@ use super::{
     DigestDetailLevel, DigestGenerationPlan, DigestMapExecutionOptions, DigestPipelineStore,
     DigestReduceConfiguration, DigestReduceExecutionOptions, DigestReduceLevelStore,
     build_digest_reduce_plan, build_digest_reduce_request,
-    build_digest_reduce_request_with_detail_level,
     execute_digest_map_unit_with_output_budget_and_capture,
     execute_digest_reduce_unit_with_output_budget_and_capture, finalize_digest_fragments,
 };
@@ -82,6 +81,9 @@ pub struct DigestMapReduceInput<'a, 'progress> {
     /// Configuration calculée à partir des budgets provider pour les nouveaux niveaux.
     pub reduce_configuration: DigestReduceConfiguration,
     pub detail_level: DigestDetailLevel,
+    pub user_instructions: Option<&'a str>,
+    /// Issue structurée éventuelle, pour conserver son type au-delà de l'orchestrateur.
+    pub model_outcome_issue: &'a mut Option<ModelOutcomeIssue>,
 }
 
 fn begin_ai_operation_attempt(
@@ -220,6 +222,8 @@ pub fn execute_digest_map_reduce(
         budgets,
         reduce_configuration,
         detail_level,
+        user_instructions,
+        model_outcome_issue,
     } = input;
     if plan.packet_id != packet.packet_id {
         return Err("le plan Map-Reduce ne correspond pas au paquet préparé".to_owned());
@@ -362,6 +366,7 @@ pub fn execute_digest_map_reduce(
                         recorded_at: &started_at,
                         max_output_tokens: output_budget,
                         detail_level,
+                        user_instructions,
                     },
                     |request| {
                         let mut operation_store = ai_operation_store_cell.borrow_mut();
@@ -465,7 +470,10 @@ pub fn execute_digest_map_reduce(
                         "échec de l'unité Map `{}` : {error} ; échec de persistance du checkpoint : {persistence_error}",
                         unit.work_unit_id
                     ))?;
-                    if !is_digest_output_truncation(&error) {
+                    if !is_output_budget_retry_candidate(&error) {
+                        if let nemo_llm::LlmError::ModelOutcomeIssue(issue) = &error {
+                            *model_outcome_issue = Some(issue.clone());
+                        }
                         return Err(format!(
                             "échec de l'unité Map `{}` : {error}",
                             unit.work_unit_id
@@ -475,12 +483,13 @@ pub fn execute_digest_map_reduce(
                         .mark_state(&ai_operation.operation_id, AiOperationState::RetryPending)
                         .map_err(|retry_error| retry_error.to_string())?;
                     let request =
-                        super::map::build_digest_map_request_with_output_budget_and_detail_level(
+                        super::map::build_digest_map_request_with_output_budget_detail_and_instructions(
                             packet,
                             unit,
                             provider_profile,
                             output_budget,
                             detail_level,
+                            user_instructions,
                         )
                         .map_err(|request_error| {
                             format!(
@@ -828,6 +837,7 @@ pub fn execute_digest_map_reduce(
                                 recorded_at: &recorded_at,
                                 max_output_tokens: output_budget,
                                 detail_level,
+                                user_instructions,
                             },
                             (
                                 |request| {
@@ -938,7 +948,10 @@ pub fn execute_digest_map_reduce(
                                 "échec de l'unité Reduce `{}` au niveau {} : {error} ; échec de persistance du checkpoint : {persistence_error}",
                                 unit.work_unit_id, reduce_level_count
                             ))?;
-                            if !is_digest_output_truncation(&error) {
+                            if !is_output_budget_retry_candidate(&error) {
+                                if let nemo_llm::LlmError::ModelOutcomeIssue(issue) = &error {
+                                    *model_outcome_issue = Some(issue.clone());
+                                }
                                 return Err(format!(
                                     "échec de l'unité Reduce `{}` au niveau {} : {error}",
                                     unit.work_unit_id, reduce_level_count
@@ -950,12 +963,14 @@ pub fn execute_digest_map_reduce(
                                     AiOperationState::RetryPending,
                                 )
                                 .map_err(|retry_error| retry_error.to_string())?;
-                            let request = build_digest_reduce_request_with_detail_level(
+                            let request = super::reduce::build_digest_reduce_request_with_output_budget_detail_and_instructions(
                                 &packet.session_title,
                                 unit,
                                 &children,
                                 provider_profile,
+                                output_budget,
                                 detail_level,
+                                user_instructions,
                             )
                             .map_err(|request_error| {
                                 format!(
@@ -1231,6 +1246,10 @@ pub(crate) fn is_digest_output_truncation(error: &impl std::fmt::Display) -> boo
         || message.contains("tronquée")
         || message.contains("json de fragment reduce incomplet")
         || message.contains("eof while parsing")
+}
+
+pub(crate) fn is_output_budget_retry_candidate(error: &nemo_llm::LlmError) -> bool {
+    !error.is_model_outcome_issue() && is_digest_output_truncation(error)
 }
 
 fn is_recoverable_map_evidence_error(error: &str) -> bool {
@@ -1622,9 +1641,11 @@ pub fn validate_existing_digest_reduce_checkpoints(
 #[cfg(test)]
 mod tests {
     use super::{
-        DigestGenerationMode, is_digest_output_truncation, is_recoverable_map_evidence_error,
-        persist_partial_response_index, select_digest_generation_mode,
+        DigestGenerationMode, is_digest_output_truncation, is_output_budget_retry_candidate,
+        is_recoverable_map_evidence_error, persist_partial_response_index,
+        select_digest_generation_mode,
     };
+    use nemo_llm::{LlmError, ModelOutcomeIssue, ModelOutcomeIssueKind};
     use nemo_vault::Vault;
     use serde_json::json;
     use std::path::Path;
@@ -1664,6 +1685,18 @@ mod tests {
         ));
         assert!(is_digest_output_truncation(&"JSON de fragment Reduce incomplet".to_owned()));
         assert!(!is_digest_output_truncation(&"quota dépassé".to_owned()));
+    }
+
+    #[test]
+    fn model_blocking_issues_never_qualify_for_output_budget_retry() {
+        let error = LlmError::ModelOutcomeIssue(ModelOutcomeIssue {
+            kind: ModelOutcomeIssueKind::UnusableOrIncompleteInput,
+            summary: "La sortie est tronquée et le JSON de fragment Reduce incomplet.".to_owned(),
+            affected_input_refs: vec!["chunk-1".to_owned()],
+            suggested_actions: vec!["Vérifier la source puis réessayer.".to_owned()],
+        });
+        assert!(is_digest_output_truncation(&error));
+        assert!(!is_output_budget_retry_candidate(&error));
     }
 
     #[test]

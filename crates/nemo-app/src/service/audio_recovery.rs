@@ -186,7 +186,6 @@ pub(super) fn validate_pcm_capture_wav(
     Ok(())
 }
 
-
 /// Mesure la couverture temporelle cumulée des segments retenus.
 /// Les intervalles qui se chevauchent sont fusionnés pour ne pas compter deux
 /// fois une même portion audio. Cette mesure ne prétend pas évaluer la parole
@@ -216,16 +215,15 @@ pub(super) fn build_transcription_recovery_report(
                 current_interval = Some((current_start, current_end.max(end_ms)));
             }
             Some((current_start, current_end)) => {
-                covered_timeline_ms = covered_timeline_ms
-                    .saturating_add(current_end.saturating_sub(current_start));
+                covered_timeline_ms =
+                    covered_timeline_ms.saturating_add(current_end.saturating_sub(current_start));
                 current_interval = Some((start_ms, end_ms));
             }
             None => current_interval = Some((start_ms, end_ms)),
         }
     }
     if let Some((start_ms, end_ms)) = current_interval {
-        covered_timeline_ms = covered_timeline_ms
-            .saturating_add(end_ms.saturating_sub(start_ms));
+        covered_timeline_ms = covered_timeline_ms.saturating_add(end_ms.saturating_sub(start_ms));
     }
 
     let latest_segment_end_ms = transcription
@@ -250,7 +248,6 @@ pub(super) fn build_transcription_recovery_report(
         covered_timeline_percent,
     }
 }
-
 
 /// Applique les seules corrections temporelles déterministes que Nemo peut garantir.
 /// Un dépassement d'une milliseconde au plus est traité comme un arrondi de borne ;
@@ -282,7 +279,8 @@ pub(super) fn apply_transcription_audio_bounds(
                     .enumerate()
                     .skip(next_source_index)
                     .find(|(_, raw)| {
-                        raw.get("offsets").and_then(|offsets| offsets.get("from"))
+                        raw.get("offsets")
+                            .and_then(|offsets| offsets.get("from"))
                             .and_then(serde_json::Value::as_u64)
                             == Some(segment.start_ms)
                             && raw
@@ -290,7 +288,9 @@ pub(super) fn apply_transcription_audio_bounds(
                                 .and_then(|offsets| offsets.get("to"))
                                 .and_then(serde_json::Value::as_u64)
                                 == Some(segment.end_ms)
-                            && raw.get("text").and_then(serde_json::Value::as_str)
+                            && raw
+                                .get("text")
+                                .and_then(serde_json::Value::as_str)
                                 .is_some_and(|text| text.trim() == segment.text)
                     })
                     .map(|(index, _)| index + 1)
@@ -417,11 +417,7 @@ pub(super) fn build_transcription_quarantine_artifact(
                 == u64::try_from(source_index).ok()
         });
         if let Some(existing_index) = existing_index {
-            entries
-                .get_mut(existing_index)?
-                .get_mut("issues")?
-                .as_array_mut()?
-                .push(issue);
+            entries.get_mut(existing_index)?.get_mut("issues")?.as_array_mut()?.push(issue);
         } else {
             entries.push(serde_json::json!({
                 "quarantine_id": format!("source-segment-{source_index}"),
@@ -748,8 +744,8 @@ mod asr_output_recovery_tests {
     use super::parse_asr_output_for_recovery;
 
     #[test]
-    fn drops_only_an_incomplete_final_segment_and_closes_schema_containers(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn drops_only_an_incomplete_final_segment_and_closes_schema_containers()
+    -> Result<(), Box<dyn std::error::Error>> {
         let input = br#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"Bonjour"},{"offsets":{"from":1000,"to":2000},"text":"fin incom""#;
         let (output, was_truncated, discarded_index) = parse_asr_output_for_recovery(input)?;
 
@@ -767,15 +763,18 @@ mod asr_output_recovery_tests {
     }
 
     #[test]
-    fn closes_only_the_root_object_when_the_transcription_array_is_complete(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn closes_only_the_root_object_when_the_transcription_array_is_complete()
+    -> Result<(), Box<dyn std::error::Error>> {
         let input = br#"{"result":{"language":"fr"},"transcription":[{"offsets":{"from":0,"to":1000},"text":"Bonjour"}]"#;
         let (output, was_truncated, discarded_index) = parse_asr_output_for_recovery(input)?;
 
         assert_eq!(output.segments.len(), 1);
         assert!(was_truncated);
         assert_eq!(discarded_index, None);
-        assert_eq!(output.diagnostics.last().map(|item| item.code.as_str()), Some("truncated_json_containers_closed"));
+        assert_eq!(
+            output.diagnostics.last().map(|item| item.code.as_str()),
+            Some("truncated_json_containers_closed")
+        );
         Ok(())
     }
 
@@ -793,9 +792,27 @@ mod asr_output_recovery_tests {
         let transcription = TranscriptionOutput {
             detected_language: Some("fr".to_owned()),
             segments: vec![
-                TranscriptionSegment { start_ms: 0, end_ms: 1_000, text: "A".to_owned(), speaker_label: None, confidence: None },
-                TranscriptionSegment { start_ms: 500, end_ms: 1_500, text: "B".to_owned(), speaker_label: None, confidence: None },
-                TranscriptionSegment { start_ms: 2_000, end_ms: 5_000, text: "C".to_owned(), speaker_label: None, confidence: None },
+                TranscriptionSegment {
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    text: "A".to_owned(),
+                    speaker_label: None,
+                    confidence: None,
+                },
+                TranscriptionSegment {
+                    start_ms: 500,
+                    end_ms: 1_500,
+                    text: "B".to_owned(),
+                    speaker_label: None,
+                    confidence: None,
+                },
+                TranscriptionSegment {
+                    start_ms: 2_000,
+                    end_ms: 5_000,
+                    text: "C".to_owned(),
+                    speaker_label: None,
+                    confidence: None,
+                },
             ],
             diagnostics: Vec::new(),
         };
@@ -853,8 +870,8 @@ mod asr_output_recovery_tests {
     }
 
     #[test]
-    fn quarantine_artifact_keeps_original_segment_and_groups_issues(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn quarantine_artifact_keeps_original_segment_and_groups_issues()
+    -> Result<(), Box<dyn std::error::Error>> {
         use super::build_transcription_quarantine_artifact;
         use nemo_core::{TranscriptionDiagnostic, TranscriptionOutput};
 
@@ -904,8 +921,8 @@ mod asr_output_recovery_tests {
     }
 
     #[test]
-    fn quarantine_does_not_fabricate_missing_original_segment_data(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn quarantine_does_not_fabricate_missing_original_segment_data()
+    -> Result<(), Box<dyn std::error::Error>> {
         use super::build_transcription_quarantine_artifact;
         use nemo_core::{TranscriptionDiagnostic, TranscriptionOutput};
 
