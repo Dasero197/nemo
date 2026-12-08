@@ -1416,7 +1416,7 @@ fn digest_uses_only_approved_transcription_revisions_and_keeps_lexicon()
     let old_revisions_directory = old_run_directory.join("revisions");
     app.vault().ensure_directory(&old_revisions_directory)?;
     app.vault().write_atomic(
-        &old_revisions_directory.join(format!("revision-{old_revision_id}.json")),
+        old_revisions_directory.join(format!("revision-{old_revision_id}.json")),
         &serde_json::to_vec_pretty(&old_revision)?,
     )?;
 

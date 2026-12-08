@@ -1,0 +1,162 @@
+//! Décodage et validation des réponses propres aux protocoles LLM.
+
+use serde_json::Value;
+
+use crate::{LlmError, ProviderKind, ProviderProfile, StructuredResponse, TokenUsage};
+
+/// Repère les terminaisons indiquant que le fournisseur a atteint son plafond
+/// de sortie. Ces réponses ne doivent pas être présentées comme de simples JSON
+/// malformés : elles nécessitent un budget supérieur ou une unité plus petite.
+pub(super) fn output_limit_finish_reason(kind: ProviderKind, value: &Value) -> Option<&str> {
+    let reason = response_finish_reason(kind, value)?;
+    matches!(
+        reason.to_ascii_lowercase().as_str(),
+        "max_tokens" | "maxtokens" | "max_output_tokens" | "length"
+    )
+    .then_some(reason)
+}
+
+fn response_finish_reason(kind: ProviderKind, value: &Value) -> Option<&str> {
+    match kind {
+        ProviderKind::Gemini => value["candidates"][0]["finishReason"].as_str(),
+        ProviderKind::Anthropic => value["stop_reason"].as_str(),
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::LlamaCpp => {
+            value["choices"][0]["finish_reason"].as_str()
+        }
+        ProviderKind::Ollama => value["done_reason"].as_str(),
+    }
+}
+
+pub(super) fn parse_response(
+    profile: &ProviderProfile,
+    raw: String,
+    value: &Value,
+    requested_max_output_tokens: u32,
+) -> Result<StructuredResponse, LlmError> {
+    if let Some(reason) = output_limit_finish_reason(profile.kind, value) {
+        return Err(LlmError::InvalidResponse(format!(
+            "réponse tronquée par le fournisseur (finish reason `{reason}` ; max_output_tokens demandé : {requested_max_output_tokens}). Augmenter max_output_tokens dans les limites du modèle ou réduire la taille des unités Map/Reduce"
+        )));
+    }
+    let (output_text, usage) = match profile.kind {
+        ProviderKind::Anthropic => (
+            collect_text(value["content"].as_array().map(Vec::as_slice))?,
+            usage_from_fields(
+                value["usage"]["input_tokens"].as_u64(),
+                value["usage"]["output_tokens"].as_u64(),
+                value["usage"]["thinking_tokens"].as_u64(),
+            ),
+        ),
+        ProviderKind::Gemini => (
+            collect_gemini_text(&value["candidates"][0]["content"]["parts"])?,
+            usage_from_fields(
+                value["usageMetadata"]["promptTokenCount"].as_u64(),
+                value["usageMetadata"]["candidatesTokenCount"].as_u64(),
+                value["usageMetadata"]["thoughtsTokenCount"].as_u64(),
+            ),
+        ),
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::LlamaCpp => (
+            collect_content_value(&value["choices"][0]["message"]["content"])?,
+            usage_from_fields(
+                value["usage"]["prompt_tokens"].as_u64(),
+                value["usage"]["completion_tokens"].as_u64(),
+                value["usage"]["completion_tokens_details"]["reasoning_tokens"].as_u64(),
+            ),
+        ),
+        ProviderKind::Ollama => (
+            value["message"]["content"]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    LlmError::InvalidResponse("contenu de réponse Ollama absent".to_owned())
+                })?,
+            usage_from_fields(
+                value["prompt_eval_count"].as_u64(),
+                value["eval_count"].as_u64(),
+                None,
+            ),
+        ),
+    };
+
+    let response = StructuredResponse {
+        provider_id: profile.kind.as_str().to_owned(),
+        provider_profile_id: Some(profile.id.clone()),
+        // Conserver l'alias explicitement demandé ; le modèle effectif retourné
+        // par le service reste disponible dans raw_response pour l'audit.
+        model: profile.model.clone(),
+        output_text,
+        raw_response: Some(raw),
+        usage,
+        finish_reason: response_finish_reason(profile.kind, value).map(str::to_owned),
+    };
+    response.validate_for_profile(profile.kind.as_str(), &profile.id, &profile.model)?;
+    Ok(response)
+}
+
+fn collect_text(blocks: Option<&[Value]>) -> Result<String, LlmError> {
+    let blocks =
+        blocks.ok_or_else(|| LlmError::InvalidResponse("blocs de contenu absents".to_owned()))?;
+    let mut output = String::new();
+    for block in blocks {
+        if block["type"].as_str() == Some("text") {
+            if let Some(text) = block["text"].as_str() {
+                output.push_str(text);
+            }
+        }
+    }
+    non_empty_output(output)
+}
+
+fn collect_gemini_text(parts: &Value) -> Result<String, LlmError> {
+    let values = parts
+        .as_array()
+        .ok_or_else(|| LlmError::InvalidResponse("parties Gemini absentes".to_owned()))?;
+    let mut output = String::new();
+    for part in values {
+        if let Some(text) = part["text"].as_str() {
+            output.push_str(text);
+        }
+    }
+    non_empty_output(output)
+}
+
+fn collect_content_value(content: &Value) -> Result<String, LlmError> {
+    if let Some(text) = content.as_str() {
+        return non_empty_output(text.to_owned());
+    }
+    let blocks = content.as_array().ok_or_else(|| {
+        LlmError::InvalidResponse("contenu OpenAI absent ou non textuel".to_owned())
+    })?;
+    let mut output = String::new();
+    for block in blocks {
+        if let Some(text) = block["text"].as_str() {
+            output.push_str(text);
+        }
+    }
+    non_empty_output(output)
+}
+
+fn non_empty_output(output: String) -> Result<String, LlmError> {
+    if output.trim().is_empty() {
+        Err(LlmError::InvalidResponse("texte généré vide".to_owned()))
+    } else {
+        Ok(output)
+    }
+}
+
+fn usage_from_fields(
+    input: Option<u64>,
+    output: Option<u64>,
+    reasoning: Option<u64>,
+) -> Option<TokenUsage> {
+    if input.is_none() && output.is_none() {
+        return None;
+    }
+    Some(TokenUsage {
+        input_tokens: input,
+        output_tokens: output,
+        total_tokens: input.zip(output).map(|(input, output)| input.saturating_add(output)),
+        reasoning_tokens: reasoning,
+    })
+}

@@ -59,6 +59,84 @@
     "ttl_minutes": 30,
     "device_upload_ttl_seconds": 900
   },
+  "ai": {
+    "base_urls": {
+      "anthropic": "https://api.anthropic.com",
+      "gemini": "https://generativelanguage.googleapis.com/v1beta",
+      "openai": "https://api.openai.com/v1",
+      "openai_compatible": "https://api.openai.com/v1",
+      "ollama": "http://127.0.0.1:11434",
+      "llama_cpp": "http://127.0.0.1:8080"
+    },
+    "runtime": {
+      "max_requests_per_minute": null,
+      "max_tokens_per_minute": null,
+      "max_concurrent_requests": 1,
+      "cooldown_base_seconds": 30,
+      "cooldown_max_seconds": 300
+    },
+    "tokenizer": {
+      "backend": "provider_estimate",
+      "encoding": null,
+      "tokenizer_file": null,
+      "revision": null,
+      "sha256": null,
+      "counting_scope": "text_only",
+      "allow_estimator_fallback": true,
+      "uncertainty_percent": 20
+    },
+    "request_accounting": {
+      "fixed_overhead_tokens": 0,
+      "per_message_overhead_tokens": 0,
+      "per_tool_overhead_tokens": 0,
+      "multimodal_accounting": "provider_reported"
+    },
+    "output_estimation": {
+      "single_shot_output_percent": 50,
+      "map_output_percent": 20,
+      "reduce_output_percent": 35,
+      "expected_output_percent_of_input": 25,
+      "map_overlap_percent": 3,
+      "output_escalation_multiplier": 2,
+      "reduce_group_shrink_percent": 25
+    },
+    "model_contract": {
+      "schema_version": 1,
+      "context_accounting": "shared_window",
+      "context_utilization_percent": 85,
+      "output_utilization_percent": 85,
+      "max_estimation_error_percent": 20,
+      "context_safety_reserve_tokens": 0,
+      "output_safety_reserve_tokens": 0
+    },
+    "retry": {
+      "max_attempts": 3,
+      "base_delay_ms": 500,
+      "max_delay_ms": 8000,
+      "max_retry_after_seconds": 60,
+      "jitter_percent": 20
+    },
+    "generation": {
+      "timeout_seconds": 120,
+      "temperature": 0.2
+    },
+    "token_budget": {
+      "context_overhead_divisor": 256,
+      "single_shot_input_context_divisor": 8,
+      "single_shot_output_capacity_divisor": 2,
+      "single_shot_output_compression_divisor": 4,
+      "map_input_context_divisor": 32,
+      "map_overlap_divisor": 16,
+      "map_output_capacity_divisor": 16,
+      "reduce_input_context_divisor": 4,
+      "reduce_output_capacity_divisor": 4,
+      "reduce_output_group_balance_divisor": 2,
+      "reduce_fan_in_divisor": 2,
+      "output_escalation_multiplier": 2,
+      "tokens_per_byte_numerator": 1,
+      "tokens_per_byte_denominator": 3
+    }
+  },
   "llm": {
     "base_urls": {
       "anthropic": "https://api.anthropic.com",

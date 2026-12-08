@@ -4,6 +4,426 @@
   "description": "Versioned application defaults loaded once at process startup.",
   "type": "object",
   "properties": {
+    "ai": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "object",
+          "properties": {
+            "timeout_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 600
+            },
+            "temperature": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "timeout_seconds",
+            "temperature"
+          ]
+        },
+        "base_urls": {
+          "type": "object",
+          "properties": {
+            "anthropic": {
+              "type": "string"
+            },
+            "gemini": {
+              "type": "string"
+            },
+            "openai": {
+              "type": "string"
+            },
+            "openai_compatible": {
+              "type": "string"
+            },
+            "ollama": {
+              "type": "string"
+            },
+            "llama_cpp": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "anthropic",
+            "gemini",
+            "openai",
+            "openai_compatible",
+            "ollama",
+            "llama_cpp"
+          ]
+        },
+        "runtime": {
+          "type": "object",
+          "properties": {
+            "max_requests_per_minute": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 10000
+            },
+            "max_tokens_per_minute": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 1000000000
+            },
+            "max_concurrent_requests": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 128
+            },
+            "cooldown_base_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "cooldown_max_seconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "max_requests_per_minute",
+            "max_tokens_per_minute",
+            "max_concurrent_requests",
+            "cooldown_base_seconds",
+            "cooldown_max_seconds"
+          ]
+        },
+        "tokenizer": {
+          "type": "object",
+          "properties": {
+            "backend": {
+              "enum": [
+                "provider_estimate",
+                "tiktoken",
+                "hugging_face",
+                "sentence_piece",
+                "provider_reported"
+              ]
+            },
+            "encoding": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tokenizer_file": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "revision": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sha256": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "counting_scope": {
+              "enum": [
+                "text_only",
+                "chat_messages",
+                "chat_messages_and_tools",
+                "provider_specific"
+              ]
+            },
+            "allow_estimator_fallback": {
+              "type": "boolean"
+            },
+            "uncertainty_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "backend",
+            "encoding",
+            "tokenizer_file",
+            "revision",
+            "sha256",
+            "counting_scope",
+            "allow_estimator_fallback",
+            "uncertainty_percent"
+          ]
+        },
+        "request_accounting": {
+          "type": "object",
+          "properties": {
+            "fixed_overhead_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "per_message_overhead_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "per_tool_overhead_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "multimodal_accounting": {
+              "enum": [
+                "unsupported",
+                "provider_reported",
+                "configured_estimate"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "fixed_overhead_tokens",
+            "per_message_overhead_tokens",
+            "per_tool_overhead_tokens",
+            "multimodal_accounting"
+          ]
+        },
+        "output_estimation": {
+          "type": "object",
+          "properties": {
+            "single_shot_output_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "map_output_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "reduce_output_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "expected_output_percent_of_input": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "map_overlap_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "reduce_group_shrink_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "output_escalation_multiplier": {
+              "type": "integer",
+              "minimum": 2
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "single_shot_output_percent",
+            "map_output_percent",
+            "reduce_output_percent",
+            "expected_output_percent_of_input",
+            "map_overlap_percent",
+            "output_escalation_multiplier",
+            "reduce_group_shrink_percent"
+          ]
+        },
+        "model_contract": {
+          "type": "object",
+          "properties": {
+            "schema_version": {
+              "const": 1
+            },
+            "context_accounting": {
+              "enum": [
+                "shared_window",
+                "separate_input_output"
+              ]
+            },
+            "context_utilization_percent": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "output_utilization_percent": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "max_estimation_error_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "context_safety_reserve_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "output_safety_reserve_tokens": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "context_accounting",
+            "context_utilization_percent",
+            "output_utilization_percent",
+            "max_estimation_error_percent",
+            "context_safety_reserve_tokens",
+            "output_safety_reserve_tokens"
+          ]
+        },
+        "retry": {
+          "type": "object",
+          "properties": {
+            "max_attempts": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10
+            },
+            "base_delay_ms": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_delay_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60000
+            },
+            "max_retry_after_seconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3600
+            },
+            "jitter_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 50
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "max_attempts",
+            "base_delay_ms",
+            "max_delay_ms",
+            "max_retry_after_seconds",
+            "jitter_percent"
+          ]
+        },
+        "token_budget": {
+          "type": "object",
+          "properties": {
+            "context_overhead_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "single_shot_input_context_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "single_shot_output_capacity_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "single_shot_output_compression_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "map_input_context_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "map_overlap_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "map_output_capacity_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reduce_input_context_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reduce_output_capacity_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reduce_output_group_balance_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reduce_fan_in_divisor": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "tokens_per_byte_numerator": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "tokens_per_byte_denominator": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "output_escalation_multiplier": {
+              "type": "integer",
+              "minimum": 2
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "context_overhead_divisor",
+            "single_shot_input_context_divisor",
+            "single_shot_output_capacity_divisor",
+            "single_shot_output_compression_divisor",
+            "map_input_context_divisor",
+            "map_overlap_divisor",
+            "map_output_capacity_divisor",
+            "reduce_input_context_divisor",
+            "reduce_output_capacity_divisor",
+            "reduce_output_group_balance_divisor",
+            "reduce_fan_in_divisor",
+            "output_escalation_multiplier",
+            "tokens_per_byte_numerator",
+            "tokens_per_byte_denominator"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "generation",
+        "base_urls",
+        "runtime",
+        "tokenizer",
+        "request_accounting",
+        "output_estimation",
+        "model_contract",
+        "token_budget",
+        "retry"
+      ]
+    },
     "schema_version": {
       "const": 1
     },
@@ -647,8 +1067,7 @@
           "properties": {
             "max_attempts": {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 10
+              "minimum": 1
             },
             "base_delay_ms": {
               "type": "integer",
@@ -656,13 +1075,11 @@
             },
             "max_delay_ms": {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 60000
+              "minimum": 1
             },
             "max_retry_after_seconds": {
               "type": "integer",
-              "minimum": 0,
-              "maximum": 3600
+              "minimum": 0
             },
             "jitter_percent": {
               "type": "integer",
@@ -877,6 +1294,7 @@
     "document_extraction",
     "web_quiz",
     "processing",
+    "ai",
     "llm",
     "pdf"
   ]

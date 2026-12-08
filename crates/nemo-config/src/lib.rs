@@ -51,6 +51,10 @@ pub struct DefaultsFile {
     pub document_extraction: DocumentExtractionDefaults,
     pub web_quiz: WebQuizDefaults,
     pub processing: ProcessingDefaults,
+    /// Defaults du moteur IA générique. `llm` reste disponible pendant la migration
+    /// des consommateurs historiques vers `nemo-ai`.
+    #[serde(default)]
+    pub ai: AiDefaults,
     pub llm: LlmDefaults,
     pub pdf: PdfDefaults,
 }
@@ -135,6 +139,100 @@ pub struct ProcessingDefaults {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AiDefaults {
+    pub generation: ProviderGenerationDefaults,
+    pub base_urls: ProviderBaseUrlsDefaults,
+    pub runtime: ProviderRuntimeDefaults,
+    pub tokenizer: ProviderTokenizerDefaults,
+    pub request_accounting: ProviderRequestAccountingDefaults,
+    pub output_estimation: ProviderOutputEstimationDefaults,
+    pub model_contract: ProviderModelContractDefaults,
+    pub token_budget: ProviderTokenBudgetDefaults,
+    pub retry: RetryDefaults,
+}
+
+impl Default for AiDefaults {
+    fn default() -> Self {
+        Self {
+            generation: ProviderGenerationDefaults { timeout_seconds: 120, temperature: 0.2 },
+            base_urls: ProviderBaseUrlsDefaults {
+                anthropic: "https://api.anthropic.com".to_owned(),
+                gemini: "https://generativelanguage.googleapis.com/v1beta".to_owned(),
+                openai: "https://api.openai.com/v1".to_owned(),
+                openai_compatible: "https://api.openai.com/v1".to_owned(),
+                ollama: "http://127.0.0.1:11434".to_owned(),
+                llama_cpp: "http://127.0.0.1:8080".to_owned(),
+            },
+            runtime: ProviderRuntimeDefaults {
+                max_requests_per_minute: None,
+                max_tokens_per_minute: None,
+                max_concurrent_requests: 1,
+                cooldown_base_seconds: 30,
+                cooldown_max_seconds: 300,
+            },
+            tokenizer: ProviderTokenizerDefaults {
+                backend: "provider_estimate".to_owned(),
+                encoding: None,
+                tokenizer_file: None,
+                revision: None,
+                sha256: None,
+                counting_scope: "text_only".to_owned(),
+                allow_estimator_fallback: true,
+                uncertainty_percent: 20,
+            },
+            request_accounting: ProviderRequestAccountingDefaults {
+                fixed_overhead_tokens: 0,
+                per_message_overhead_tokens: 0,
+                per_tool_overhead_tokens: 0,
+                multimodal_accounting: "provider_reported".to_owned(),
+            },
+            output_estimation: ProviderOutputEstimationDefaults {
+                single_shot_output_percent: 50,
+                map_output_percent: 20,
+                reduce_output_percent: 35,
+                expected_output_percent_of_input: 25,
+                map_overlap_percent: 3,
+                output_escalation_multiplier: 2,
+                reduce_group_shrink_percent: 25,
+            },
+            model_contract: ProviderModelContractDefaults {
+                schema_version: 1,
+                context_accounting: "shared_window".to_owned(),
+                context_utilization_percent: 85,
+                output_utilization_percent: 85,
+                max_estimation_error_percent: 20,
+                context_safety_reserve_tokens: 0,
+                output_safety_reserve_tokens: 0,
+            },
+            token_budget: ProviderTokenBudgetDefaults {
+                context_overhead_divisor: 256,
+                single_shot_input_context_divisor: 8,
+                single_shot_output_capacity_divisor: 2,
+                single_shot_output_compression_divisor: 4,
+                map_input_context_divisor: 32,
+                map_overlap_divisor: 16,
+                map_output_capacity_divisor: 16,
+                reduce_input_context_divisor: 4,
+                reduce_output_capacity_divisor: 4,
+                reduce_output_group_balance_divisor: 2,
+                reduce_fan_in_divisor: 2,
+                output_escalation_multiplier: 2,
+                tokens_per_byte_numerator: 1,
+                tokens_per_byte_denominator: 3,
+            },
+            retry: RetryDefaults {
+                max_attempts: 3,
+                base_delay_ms: 500,
+                max_delay_ms: 8_000,
+                max_retry_after_seconds: 60,
+                jitter_percent: 20,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LlmDefaults {
     pub generation: ProviderGenerationDefaults,
     pub base_urls: ProviderBaseUrlsDefaults,
@@ -143,7 +241,7 @@ pub struct LlmDefaults {
     pub request_accounting: ProviderRequestAccountingDefaults,
     pub output_estimation: ProviderOutputEstimationDefaults,
     pub model_contract: ProviderModelContractDefaults,
-    pub digest_budget: ProviderDigestBudgetDefaults,
+    pub digest_budget: ProviderTokenBudgetDefaults,
     pub retry: RetryDefaults,
 }
 
@@ -223,7 +321,7 @@ pub struct ProviderModelContractDefaults {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ProviderDigestBudgetDefaults {
+pub struct ProviderTokenBudgetDefaults {
     pub context_overhead_divisor: u32,
     pub single_shot_input_context_divisor: u32,
     pub single_shot_output_capacity_divisor: u32,
@@ -239,6 +337,9 @@ pub struct ProviderDigestBudgetDefaults {
     pub tokens_per_byte_numerator: u32,
     pub tokens_per_byte_denominator: u32,
 }
+
+/// Alias conservé pour les anciens consommateurs de `LlmDefaults`.
+pub type ProviderDigestBudgetDefaults = ProviderTokenBudgetDefaults;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -826,6 +927,22 @@ mod tests {
             DefaultsFile::parse(EMBEDDED_DEFAULTS).unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(defaults.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(defaults.app.timezone, "Africa/Porto-Novo");
+    }
+
+    #[test]
+    fn ai_defaults_are_available_and_legacy_defaults_remain_readable() {
+        let defaults = DefaultsFile::parse(EMBEDDED_DEFAULTS)
+            .unwrap_or_else(|error| panic!("defaults IA invalides : {error}"));
+        assert_eq!(defaults.ai.generation.timeout_seconds, 120);
+        assert_eq!(defaults.ai.token_budget.map_input_context_divisor, 32);
+
+        let mut legacy: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)
+            .unwrap_or_else(|error| panic!("JSON historique invalide : {error}"));
+        let root = legacy.as_object_mut().unwrap_or_else(|| panic!("racine JSON invalide"));
+        root.remove("ai");
+        let old_defaults = DefaultsFile::parse(&legacy.to_string())
+            .unwrap_or_else(|error| panic!("anciens defaults non migrables : {error}"));
+        assert_eq!(old_defaults.ai.generation.timeout_seconds, 120);
     }
 
     #[test]

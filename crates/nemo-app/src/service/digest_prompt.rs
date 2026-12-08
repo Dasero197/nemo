@@ -144,8 +144,7 @@ pub(super) fn resolve_digest_chunk_evidence(
             else {
                 return Err(nemo_llm::LlmError::InvalidDigest(format!(
                     "la preuve de `{item_id}` doit référencer un chunk_id fourni par Nemo"
-                ))
-                .into());
+                )));
             };
             let chunk = chunks.get(chunk_id).ok_or_else(|| {
                 nemo_llm::LlmError::InvalidDigest(format!(

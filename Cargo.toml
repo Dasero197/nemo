@@ -13,6 +13,7 @@ members = [
   "crates/nemo-asr",
   "crates/nemo-docs",
   "crates/nemo-llm",
+  "crates/nemo-ai",
   "crates/nemo-export",
   "crates/nemo-app",
   "crates/nemo-cli",
@@ -29,6 +30,7 @@ license = "AGPL-3.0-only"
 chrono = { version = "0.4.42", features = ["serde", "clock"] }
 chrono-tz = "0.10"
 nemo-config = { path = "crates/nemo-config" }
+nemo-ai = { path = "crates/nemo-ai" }
 nemo-deps = { path = "crates/nemo-deps" }
 cpal = "=0.18.2"
 hound = "=3.5.1"

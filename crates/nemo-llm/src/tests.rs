@@ -39,8 +39,10 @@ fn accepts_a_page_evidence_from_the_prepared_packet() {
 }
 
 #[test]
-fn digest_parser_accepts_best_effort_success_envelopes_and_typed_blocking_issues() {
-    let result: Value = serde_json::from_str(&valid_json()).expect("payload succès");
+fn digest_parser_accepts_best_effort_success_envelopes_and_typed_blocking_issues(
+) -> Result<(), LlmError> {
+    let result: Value = serde_json::from_str(&valid_json())
+        .map_err(|error| LlmError::InvalidDigest(error.to_string()))?;
     let success = serde_json::json!({
         "schema_version": MODEL_OUTCOME_SCHEMA_VERSION,
         "outcome": "success",
@@ -60,10 +62,17 @@ fn digest_parser_accepts_best_effort_success_envelopes_and_typed_blocking_issues
             "suggested_actions": ["Vérifier la source puis préparer à nouveau le digest."]
         }
     });
-    let error = DigestDraft::parse_and_validate(&blocked.to_string(), &[source()])
-        .expect_err("un blocage métier ne doit pas devenir un succès");
+    let error = match DigestDraft::parse_and_validate(&blocked.to_string(), &[source()]) {
+        Err(error) => error,
+        Ok(_) => {
+            return Err(LlmError::InvalidDigest(
+                "un blocage métier ne doit pas devenir un succès".to_owned(),
+            ));
+        }
+    };
     assert!(matches!(error, LlmError::ModelOutcomeIssue(_)));
     assert!(!error.is_retryable());
+    Ok(())
 }
 
 #[test]
@@ -352,7 +361,7 @@ fn digest_schema_version_support_is_backward_compatible_but_bounded() {
 }
 
 #[test]
-fn embedded_digest_prompt_and_schema_are_versioned_and_parseable() {
+fn embedded_digest_prompt_and_schema_are_versioned_and_parseable() -> Result<(), LlmError> {
     assert_eq!(DIGEST_SCHEMA_VERSION, 3);
     assert_eq!(DIGEST_PROMPT_VERSION, "digest-v6");
     assert!(digest_system_prompt().contains("Nemo"));
@@ -380,7 +389,7 @@ fn embedded_digest_prompt_and_schema_are_versioned_and_parseable() {
                 .as_str()),
         Some("compact")
     );
-    let generation_schema = digest_generation_schema().expect("schéma de génération Digest");
+    let generation_schema = digest_generation_schema()?;
     let generation_evidence = &generation_schema["$defs"]["evidence"];
     assert_eq!(generation_evidence["required"], serde_json::json!(["chunk_id"]));
     assert!(generation_evidence["properties"]["chunk_id"].is_object());
@@ -389,6 +398,7 @@ fn embedded_digest_prompt_and_schema_are_versioned_and_parseable() {
     assert!(digest_v2_schema().is_ok());
     assert!(digest_enrichment_schema().is_ok());
     assert!(source_questions_schema().is_ok());
+    Ok(())
 }
 
 #[test]

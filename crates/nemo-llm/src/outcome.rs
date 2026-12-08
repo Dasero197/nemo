@@ -271,26 +271,28 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn outcome_schema_wraps_success_payload_and_describes_the_high_bar_for_blocking() {
+    fn outcome_schema_wraps_success_payload_and_describes_the_high_bar_for_blocking(
+    ) -> Result<(), LlmError> {
         let schema = model_outcome_schema(&json!({
             "type": "object",
             "properties": {"items": {"type": "array"}},
             "required": ["items"],
             "additionalProperties": false
-        }))
-        .expect("schéma enveloppe");
+        }))?;
 
         assert_eq!(schema["properties"]["schema_version"]["const"], MODEL_OUTCOME_SCHEMA_VERSION);
         assert_eq!(schema["properties"]["result"]["properties"]["items"]["type"], "array");
-        assert_eq!(
-            schema["properties"]["issue"]["properties"]["kind"]["enum"].as_array().unwrap().len(),
-            6
-        );
-        assert!(schema["description"].as_str().unwrap().contains("résultat serait trompeur"));
+        assert!(schema["properties"]["issue"]["properties"]["kind"]["enum"]
+            .as_array()
+            .is_some_and(|values| values.len() == 6));
+        assert!(schema["description"]
+            .as_str()
+            .is_some_and(|description| description.contains("résultat serait trompeur")));
+        Ok(())
     }
 
     #[test]
-    fn unwraps_success_and_keeps_legacy_success_payloads_compatible() {
+    fn unwraps_success_and_keeps_legacy_success_payloads_compatible() -> Result<(), LlmError> {
         let allowed_refs = vec!["source-1".to_owned()];
         let response = json!({
             "schema_version": 1,
@@ -300,14 +302,15 @@ mod tests {
         });
 
         assert_eq!(
-            unwrap_model_outcome(&response.to_string(), &allowed_refs).expect("enveloppe"),
+            unwrap_model_outcome(&response.to_string(), &allowed_refs)?,
             Some(r#"{"items":[]}"#.to_owned())
         );
-        assert_eq!(unwrap_model_outcome(r#"{"items":[]}"#, &allowed_refs).expect("legacy"), None);
+        assert_eq!(unwrap_model_outcome(r#"{"items":[]}"#, &allowed_refs)?, None);
+        Ok(())
     }
 
     #[test]
-    fn rejects_blocked_outcomes_with_unknown_references_or_without_actions() {
+    fn rejects_blocked_outcomes_with_unknown_references_or_without_actions() -> Result<(), LlmError> {
         let allowed_refs = vec!["source-1".to_owned()];
         let unknown_reference = json!({
             "schema_version": 1,
@@ -340,10 +343,11 @@ mod tests {
             unwrap_model_outcome(&missing_actions.to_string(), &allowed_refs),
             Err(LlmError::InvalidResponse(_))
         ));
+        Ok(())
     }
 
     #[test]
-    fn blocked_outcome_is_a_non_retryable_typed_business_issue() {
+    fn blocked_outcome_is_a_non_retryable_typed_business_issue() -> Result<(), LlmError> {
         let allowed_refs = vec!["source-1".to_owned()];
         let response = json!({
             "schema_version": 1,
@@ -356,8 +360,14 @@ mod tests {
                 "suggested_actions": ["Vérifier la source puis repréparer le digest."]
             }
         });
-        let error = unwrap_model_outcome(&response.to_string(), &allowed_refs)
-            .expect_err("une issue métier doit être remontée");
+        let error = match unwrap_model_outcome(&response.to_string(), &allowed_refs) {
+            Err(error) => error,
+            Ok(_) => {
+                return Err(LlmError::InvalidResponse(
+                    "une issue métier doit être remontée".to_owned(),
+                ));
+            }
+        };
 
         assert!(!error.is_retryable());
         assert!(!error.is_fallback_eligible());
@@ -367,5 +377,6 @@ mod tests {
                 if issue.kind == ModelOutcomeIssueKind::ContradictorySources
         ));
         assert!(error.to_string().contains("actions suggérées"));
+        Ok(())
     }
 }
