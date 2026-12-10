@@ -38,7 +38,8 @@ fn request(model: &str) -> StructuredRequest {
 }
 
 #[test]
-fn retry_after_parser_accepts_delta_seconds_and_rejects_unbounded_values() -> Result<(), Box<dyn Error>> {
+fn retry_after_parser_accepts_delta_seconds_and_rejects_unbounded_values()
+-> Result<(), Box<dyn Error>> {
     let two_seconds = HeaderValue::from_static("2");
     assert_eq!(parse_retry_after(&two_seconds), Some(Duration::from_secs(2)));
     let oversized = HeaderValue::from_static("86401");
@@ -122,9 +123,8 @@ fn read_request(stream: &mut TcpStream) -> String {
             Ok(read) => {
                 bytes.extend_from_slice(&buffer[..read]);
                 if let Some(header_end) = find_header_end(&bytes) {
-                    let content_length = String::from_utf8_lossy(&bytes[..header_end])
-                        .lines()
-                        .find_map(|line| {
+                    let content_length =
+                        String::from_utf8_lossy(&bytes[..header_end]).lines().find_map(|line| {
                             let (name, value) = line.split_once(':')?;
                             name.eq_ignore_ascii_case("content-length")
                                 .then(|| value.trim().parse::<usize>().ok())
@@ -333,7 +333,10 @@ fn openai_json_object_override_is_used_and_reported_by_the_adapter() -> Result<(
     let _result = adapter.generate_structured(&request("test-model"))?;
     let captured = finish_server(receiver, handle)?;
     assert!(captured.contains("\"response_format\":{\"type\":\"json_object\"}"));
-    assert!(captured.contains("Le consommateur reste responsable de la validation sémantique du résultat"));
+    assert!(
+        captured
+            .contains("Le consommateur reste responsable de la validation sémantique du résultat")
+    );
     Ok(())
 }
 
@@ -341,7 +344,8 @@ fn openai_json_object_override_is_used_and_reported_by_the_adapter() -> Result<(
 fn openai_compatible_can_declare_native_json_schema_support() -> Result<(), Box<dyn Error>> {
     let body = r#"{"choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}"#;
     let TestServer { base_url, receiver, handle } = spawn_server(body, "200 OK")?;
-    let mut provider_profile = profile(ProviderKind::OpenAiCompatible, format!("{base_url}/v1"), false);
+    let mut provider_profile =
+        profile(ProviderKind::OpenAiCompatible, format!("{base_url}/v1"), false);
     provider_profile.structured_output_mode = ProviderStructuredOutputMode::JsonSchema;
     let adapter = ProviderAdapter::from_profile(provider_profile, &StaticResolver)?;
     assert!(adapter.capabilities().json_schema);
@@ -364,7 +368,10 @@ fn gemini_json_object_mode_omits_the_native_schema_parameter() -> Result<(), Box
     let captured = finish_server(receiver, handle)?;
     assert!(captured.contains("\"responseMimeType\":\"application/json\""));
     assert!(!captured.contains("responseJsonSchema"));
-    assert!(captured.contains("Le consommateur reste responsable de la validation sémantique du résultat"));
+    assert!(
+        captured
+            .contains("Le consommateur reste responsable de la validation sémantique du résultat")
+    );
     Ok(())
 }
 
@@ -380,17 +387,17 @@ fn ollama_json_object_mode_uses_json_format_and_keeps_schema_in_prompt()
     let _result = adapter.generate_structured(&request("test-model"))?;
     let captured = finish_server(receiver, handle)?;
     assert!(captured.contains("\"format\":\"json\""));
-    assert!(captured.contains("Le consommateur reste responsable de la validation sémantique du résultat"));
+    assert!(
+        captured
+            .contains("Le consommateur reste responsable de la validation sémantique du résultat")
+    );
     Ok(())
 }
 
 #[test]
 fn anthropic_rejects_json_object_override_before_network_access() {
-    let mut provider_profile = profile(
-        ProviderKind::Anthropic,
-        "http://127.0.0.1:12345".to_owned(),
-        true,
-    );
+    let mut provider_profile =
+        profile(ProviderKind::Anthropic, "http://127.0.0.1:12345".to_owned(), true);
     provider_profile.structured_output_mode = ProviderStructuredOutputMode::JsonObject;
     assert!(ProviderAdapter::new(provider_profile, Some("test-secret".to_owned())).is_err());
 }
@@ -403,12 +410,13 @@ fn missing_native_api_credentials_fail_before_network_access() {
         assert!(adapter.is_ok());
         let result =
             adapter.and_then(|adapter| adapter.generate_structured(&request("test-model")));
-        assert!(matches!(result, Err(LlmError::InvalidRequest(_))));
+        assert!(matches!(result, Err(LlmError::MissingCredential { .. })));
     }
 }
 
 #[test]
-fn declared_json_object_mode_is_reported_for_every_protocol_that_supports_it() -> Result<(), Box<dyn Error>> {
+fn declared_json_object_mode_is_reported_for_every_protocol_that_supports_it()
+-> Result<(), Box<dyn Error>> {
     for kind in [
         ProviderKind::Gemini,
         ProviderKind::OpenAi,
@@ -416,11 +424,7 @@ fn declared_json_object_mode_is_reported_for_every_protocol_that_supports_it() -
         ProviderKind::Ollama,
         ProviderKind::LlamaCpp,
     ] {
-        let mut provider_profile = profile(
-            kind,
-            "http://127.0.0.1:12345".to_owned(),
-            false,
-        );
+        let mut provider_profile = profile(kind, "http://127.0.0.1:12345".to_owned(), false);
         provider_profile.structured_output_mode = ProviderStructuredOutputMode::JsonObject;
         let adapter = ProviderAdapter::new(provider_profile, None)?;
         let capabilities = adapter.capabilities();
@@ -468,7 +472,8 @@ fn output_limit_finish_reasons_are_detected_for_native_and_compatible_protocols(
 }
 
 #[test]
-fn gemini_max_tokens_preserves_partial_output_raw_response_and_usage() -> Result<(), Box<dyn Error>> {
+fn gemini_max_tokens_preserves_partial_output_raw_response_and_usage() -> Result<(), Box<dyn Error>>
+{
     let body = r#"{"candidates":[{"content":{"parts":[{"text":"{\"schema_version\":1,\"items\":[{\"content\":\"partiel"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":1024}}"#;
     let TestServer { base_url, receiver, handle } = spawn_server(body, "200 OK")?;
     let profile = profile(ProviderKind::Gemini, base_url, true);
@@ -479,9 +484,9 @@ fn gemini_max_tokens_preserves_partial_output_raw_response_and_usage() -> Result
     assert_eq!(response.finish_reason.as_deref(), Some("MAX_TOKENS"));
     assert!(response.output_text.contains("partiel"));
     assert_eq!(response.raw_response.as_deref(), Some(body));
-    let usage = response.usage.ok_or_else(|| {
-        std::io::Error::other("Gemini token usage was not preserved")
-    })?;
+    let usage = response
+        .usage
+        .ok_or_else(|| std::io::Error::other("Gemini token usage was not preserved"))?;
     assert_eq!(usage.input_tokens, Some(100));
     assert_eq!(usage.output_tokens, Some(1_024));
     assert_eq!(usage.total_tokens, Some(1_124));
@@ -489,7 +494,8 @@ fn gemini_max_tokens_preserves_partial_output_raw_response_and_usage() -> Result
 }
 
 #[test]
-fn truncated_response_without_text_still_preserves_raw_body_and_usage() -> Result<(), Box<dyn Error>> {
+fn truncated_response_without_text_still_preserves_raw_body_and_usage() -> Result<(), Box<dyn Error>>
+{
     let body = r#"{"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":40,"candidatesTokenCount":512}}"#;
     let value: serde_json::Value = serde_json::from_str(body)?;
     let profile = profile(ProviderKind::Gemini, "http://127.0.0.1".to_owned(), true);
@@ -498,16 +504,17 @@ fn truncated_response_without_text_still_preserves_raw_body_and_usage() -> Resul
     assert!(response.output_text.is_empty());
     assert_eq!(response.finish_reason.as_deref(), Some("MAX_TOKENS"));
     assert_eq!(response.raw_response.as_deref(), Some(body));
-    let usage = response.usage.ok_or_else(|| {
-        std::io::Error::other("truncated token usage was not preserved")
-    })?;
+    let usage = response
+        .usage
+        .ok_or_else(|| std::io::Error::other("truncated token usage was not preserved"))?;
     assert_eq!(usage.input_tokens, Some(40));
     assert_eq!(usage.output_tokens, Some(512));
     Ok(())
 }
 
 #[test]
-fn each_protocol_keeps_raw_response_and_usage_when_output_is_truncated() -> Result<(), Box<dyn Error>> {
+fn each_protocol_keeps_raw_response_and_usage_when_output_is_truncated()
+-> Result<(), Box<dyn Error>> {
     let fixtures = [
         (
             ProviderKind::Anthropic,
@@ -541,9 +548,9 @@ fn each_protocol_keeps_raw_response_and_usage_when_output_is_truncated() -> Resu
         let response = response::parse_response(&profile, raw.clone(), &value)?;
         assert_eq!(response.raw_response.as_deref(), Some(raw.as_str()), "{kind:?}");
         assert!(response.finish_reason.is_some(), "{kind:?}");
-        let usage = response.usage.ok_or_else(|| {
-            std::io::Error::other(format!("usage missing for {kind:?}"))
-        })?;
+        let usage = response
+            .usage
+            .ok_or_else(|| std::io::Error::other(format!("usage missing for {kind:?}")))?;
         assert_eq!(usage.input_tokens, Some(10), "{kind:?}");
         assert_eq!(usage.output_tokens, Some(100), "{kind:?}");
     }
@@ -573,7 +580,6 @@ fn model_mismatch_and_invalid_credential_are_rejected_before_request() {
     }
 }
 
-
 #[test]
 fn adapter_capabilities_match_each_protocol_contract() -> Result<(), Box<dyn Error>> {
     for kind in [
@@ -584,25 +590,19 @@ fn adapter_capabilities_match_each_protocol_contract() -> Result<(), Box<dyn Err
         ProviderKind::Ollama,
         ProviderKind::LlamaCpp,
     ] {
-        let adapter = ProviderAdapter::new(
-            profile(kind, "http://127.0.0.1:12345".to_owned(), false),
-            None,
-        )?;
+        let adapter =
+            ProviderAdapter::new(profile(kind, "http://127.0.0.1:12345".to_owned(), false), None)?;
         let capabilities = adapter.capabilities();
         assert!(capabilities.structured_json, "{kind:?}");
-        assert_eq!(
-            capabilities.json_schema,
-            kind != ProviderKind::OpenAiCompatible,
-            "{kind:?}"
-        );
+        assert_eq!(capabilities.json_schema, kind != ProviderKind::OpenAiCompatible, "{kind:?}");
         assert!(!capabilities.streaming, "{kind:?}");
     }
     Ok(())
 }
 
 #[test]
-fn openai_compatible_protocol_keeps_the_original_schema_in_its_prompt()
--> Result<(), Box<dyn Error>> {
+fn openai_compatible_protocol_keeps_the_original_schema_in_its_prompt() -> Result<(), Box<dyn Error>>
+{
     let body = r#"{"choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}"#;
     let TestServer { base_url, receiver, handle } = spawn_server(body, "200 OK")?;
     let profile = profile(ProviderKind::OpenAiCompatible, format!("{base_url}/v1"), false);
@@ -618,8 +618,7 @@ fn openai_compatible_protocol_keeps_the_original_schema_in_its_prompt()
 
 #[test]
 fn provider_redirects_are_not_followed() -> Result<(), Box<dyn Error>> {
-    let TestServer { base_url, receiver, handle } =
-        spawn_server("{}", "302 Found")?;
+    let TestServer { base_url, receiver, handle } = spawn_server("{}", "302 Found")?;
     let profile = profile(ProviderKind::Ollama, base_url, false);
     let adapter = ProviderAdapter::from_profile(profile, &StaticResolver)?;
     let result = adapter.generate_structured(&request("test-model"));
@@ -628,7 +627,6 @@ fn provider_redirects_are_not_followed() -> Result<(), Box<dyn Error>> {
     assert!(matches!(result, Err(LlmError::ProviderHttpStatus { status: 302, .. })));
     Ok(())
 }
-
 
 #[test]
 fn adapter_timeout_is_reported_as_a_timeout() -> Result<(), Box<dyn Error>> {
@@ -650,6 +648,8 @@ fn adapter_rejects_a_success_status_with_a_non_json_body() -> Result<(), Box<dyn
     let adapter = ProviderAdapter::from_profile(provider_profile, &StaticResolver)?;
     let result = adapter.generate_structured(&request("test-model"));
     let _captured = finish_server(receiver, handle)?;
-    assert!(matches!(result, Err(LlmError::InvalidResponse(message)) if message == "réponse HTTP non JSON"));
+    assert!(
+        matches!(result, Err(LlmError::InvalidResponse(message)) if message == "réponse HTTP non JSON")
+    );
     Ok(())
 }

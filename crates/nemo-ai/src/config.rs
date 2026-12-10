@@ -22,7 +22,10 @@ pub struct AiConfig {
 
 impl Default for AiConfig {
     fn default() -> Self {
-        Self { schema_version: Self::CURRENT_SCHEMA_VERSION, providers: ProviderRegistry::default() }
+        Self {
+            schema_version: Self::CURRENT_SCHEMA_VERSION,
+            providers: ProviderRegistry::default(),
+        }
     }
 }
 
@@ -32,7 +35,8 @@ impl AiConfig {
     pub fn validate(&self) -> Result<(), ProviderConfigError> {
         if self.schema_version != Self::CURRENT_SCHEMA_VERSION {
             return Err(ProviderConfigError::Invalid(format!(
-                "version de configuration IA {} non prise en charge", self.schema_version
+                "version de configuration IA {} non prise en charge",
+                self.schema_version
             )));
         }
         self.providers.validate()
@@ -77,25 +81,27 @@ impl AiConfigStore {
         // jamais déclencher une restauration silencieuse de l'ancien registre.
         if let Some(legacy_path) = &self.legacy_path {
             if legacy_path != &self.path {
-                if let Some(raw) = read_optional_regular_file(legacy_path, "configuration fournisseur historique")? {
+                if let Some(raw) =
+                    read_optional_regular_file(legacy_path, "configuration fournisseur historique")?
+                {
                     // Extraire explicitement les champs historiques avant la
                     // désérialisation : `legacy_max_output_tokens` est volontairement
                     // exclu de la sérialisation du schéma courant.
-                    let mut value: toml::Value = toml::from_str(&raw)
-                        .map_err(|error| ProviderConfigError::Invalid(format!(
+                    let mut value: toml::Value = toml::from_str(&raw).map_err(|error| {
+                        ProviderConfigError::Invalid(format!(
                             "configuration fournisseur historique illisible : {error}"
-                        )))?;
+                        ))
+                    })?;
                     let legacy_output_tokens = extract_legacy_output_tokens(&mut value)?;
-                    let mut providers: ProviderRegistry = value.try_into()
-                        .map_err(|error| ProviderConfigError::Invalid(format!(
+                    let mut providers: ProviderRegistry = value.try_into().map_err(|error| {
+                        ProviderConfigError::Invalid(format!(
                             "configuration fournisseur historique invalide : {error}"
-                        )))?;
+                        ))
+                    })?;
                     restore_legacy_output_tokens(&mut providers, legacy_output_tokens)?;
                     providers.migrate_legacy_schema()?;
-                    let config = AiConfig {
-                        schema_version: AiConfig::CURRENT_SCHEMA_VERSION,
-                        providers,
-                    };
+                    let config =
+                        AiConfig { schema_version: AiConfig::CURRENT_SCHEMA_VERSION, providers };
                     config.validate()?;
                     // La source reste intacte : en cas d'interruption, la prochaine
                     // ouverture peut répéter la migration sans perte de données.
@@ -109,14 +115,17 @@ impl AiConfigStore {
     }
 
     fn parse_current_config(&self, raw: &str) -> Result<AiConfig, ProviderConfigError> {
-        let mut value: toml::Value = toml::from_str(raw)
-            .map_err(|error| ProviderConfigError::Invalid(format!("configuration IA illisible : {error}")))?;
-        let legacy_output_tokens = match value.as_table_mut().and_then(|table| table.get_mut("providers")) {
-            Some(registry) => extract_legacy_output_tokens(registry)?,
-            None => Vec::new(),
-        };
-        let mut config: AiConfig = value.try_into()
-            .map_err(|error| ProviderConfigError::Invalid(format!("configuration IA invalide : {error}")))?;
+        let mut value: toml::Value = toml::from_str(raw).map_err(|error| {
+            ProviderConfigError::Invalid(format!("configuration IA illisible : {error}"))
+        })?;
+        let legacy_output_tokens =
+            match value.as_table_mut().and_then(|table| table.get_mut("providers")) {
+                Some(registry) => extract_legacy_output_tokens(registry)?,
+                None => Vec::new(),
+            };
+        let mut config: AiConfig = value.try_into().map_err(|error| {
+            ProviderConfigError::Invalid(format!("configuration IA invalide : {error}"))
+        })?;
         restore_legacy_output_tokens(&mut config.providers, legacy_output_tokens)?;
         let provider_schema_version = config.providers.schema_version;
         config.providers.migrate_legacy_schema()?;
@@ -149,10 +158,9 @@ impl AiConfigStore {
             }
         }
 
-        let serialized = toml::to_string_pretty(config)
-            .map_err(|error| ProviderConfigError::Invalid(format!(
-                "sérialisation de la configuration IA : {error}"
-            )))?;
+        let serialized = toml::to_string_pretty(config).map_err(|error| {
+            ProviderConfigError::Invalid(format!("sérialisation de la configuration IA : {error}"))
+        })?;
         if serialized.len() as u64 > MAX_AI_CONFIG_BYTES {
             return Err(ProviderConfigError::Invalid(format!(
                 "configuration IA supérieure à la limite de {MAX_AI_CONFIG_BYTES} octets"
@@ -176,9 +184,7 @@ impl AiConfigStore {
             })?;
             owns_temporary = true;
             file.write_all(serialized.as_bytes()).map_err(|error| {
-                ProviderConfigError::Invalid(format!(
-                    "écriture de la configuration IA : {error}"
-                ))
+                ProviderConfigError::Invalid(format!("écriture de la configuration IA : {error}"))
             })?;
             file.sync_all().map_err(|error| {
                 ProviderConfigError::Invalid(format!(
@@ -209,9 +215,7 @@ impl AiConfigStore {
 }
 
 fn config_parent(path: &Path) -> &Path {
-    path.parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
+    path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
 }
 
 /// Vérifie chaque composant du chemin au lieu de ne contrôler que son dernier
@@ -302,9 +306,7 @@ fn read_optional_regular_file(
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            return Err(ProviderConfigError::Invalid(format!(
-                "inspection de {label} : {error}"
-            )));
+            return Err(ProviderConfigError::Invalid(format!("inspection de {label} : {error}")));
         }
     };
     if metadata_before_open.file_type().is_symlink() || !metadata_before_open.is_file() {
@@ -322,9 +324,9 @@ fn read_optional_regular_file(
     // suffit pas si le fichier est agrandi entre l'inspection et sa lecture.
     let file = File::open(path)
         .map_err(|error| ProviderConfigError::Invalid(format!("lecture de {label} : {error}")))?;
-    let opened_metadata = file
-        .metadata()
-        .map_err(|error| ProviderConfigError::Invalid(format!("inspection de {label} ouvert : {error}")))?;
+    let opened_metadata = file.metadata().map_err(|error| {
+        ProviderConfigError::Invalid(format!("inspection de {label} ouvert : {error}"))
+    })?;
     if !opened_metadata.is_file() || opened_metadata.len() > MAX_AI_CONFIG_BYTES {
         return Err(ProviderConfigError::Invalid(format!(
             "{label} doit rester un fichier régulier inférieur à {MAX_AI_CONFIG_BYTES} octets"
@@ -343,8 +345,9 @@ fn read_optional_regular_file(
         }
     }
 
-    let metadata_after_open = fs::symlink_metadata(path)
-        .map_err(|error| ProviderConfigError::Invalid(format!("réinspection de {label} : {error}")))?;
+    let metadata_after_open = fs::symlink_metadata(path).map_err(|error| {
+        ProviderConfigError::Invalid(format!("réinspection de {label} : {error}"))
+    })?;
     if metadata_after_open.file_type().is_symlink() || !metadata_after_open.is_file() {
         return Err(ProviderConfigError::Invalid(format!(
             "{label} a été remplacé par un chemin non régulier pendant son ouverture"
@@ -360,9 +363,9 @@ fn read_optional_regular_file(
             "{label} dépasse la limite de {MAX_AI_CONFIG_BYTES} octets"
         )));
     }
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|error| ProviderConfigError::Invalid(format!("{label} n'est pas un fichier UTF-8 valide : {error}")))
+    String::from_utf8(bytes).map(Some).map_err(|error| {
+        ProviderConfigError::Invalid(format!("{label} n'est pas un fichier UTF-8 valide : {error}"))
+    })
 }
 
 /// Retire les champs de compatibilité du TOML avant de désérialiser le profil.
@@ -442,14 +445,14 @@ fn temporary_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{AiCapability, ProviderKind, ProviderProfile};
 
     #[test]
-    fn migrates_legacy_registry_once_and_preserves_the_source() -> Result<(), Box<dyn std::error::Error>> {
+    fn migrates_legacy_registry_once_and_preserves_the_source()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let legacy_path = directory.path().join("providers.toml");
         let target_path = directory.path().join("ai").join("providers.toml");
@@ -469,15 +472,20 @@ mod tests {
 
         let store = AiConfigStore::new(&target_path).with_legacy_path(&legacy_path);
         let migrated = store.load()?;
-        let profile = migrated.providers.get("legacy-local").ok_or_else(|| {
-            std::io::Error::other("profil migré absent")
-        })?;
+        let profile = migrated
+            .providers
+            .get("legacy-local")
+            .ok_or_else(|| std::io::Error::other("profil migré absent"))?;
         assert_eq!(profile.model, "qwen-test");
         assert_eq!(profile.legacy_max_output_tokens, Some(4096));
         assert!(profile.supports(AiCapability::TextGeneration));
         assert_eq!(migrated.providers.schema_version, ProviderRegistry::CURRENT_SCHEMA_VERSION);
         assert_eq!(
-            migrated.providers.default_providers.get(&AiCapability::TextGeneration).map(String::as_str),
+            migrated
+                .providers
+                .default_providers
+                .get(&AiCapability::TextGeneration)
+                .map(String::as_str),
             Some("legacy-local")
         );
         assert_eq!(fs::read_to_string(&legacy_path)?, legacy_content);
@@ -487,9 +495,10 @@ mod tests {
         assert!(!serialized_target.contains("max_output_tokens"));
 
         let reopened = store.load()?;
-        let reopened_profile = reopened.providers.get("legacy-local").ok_or_else(|| {
-            std::io::Error::other("profil migré absent après réouverture")
-        })?;
+        let reopened_profile = reopened
+            .providers
+            .get("legacy-local")
+            .ok_or_else(|| std::io::Error::other("profil migré absent après réouverture"))?;
         assert_eq!(reopened_profile.model, "qwen-test");
         assert!(reopened_profile.supports(AiCapability::TextGeneration));
         // Le champ historique est lisible pendant la migration, mais n'est pas
@@ -502,9 +511,9 @@ mod tests {
     fn migrates_an_existing_ai_config_schema_durably() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let target_path = directory.path().join("ai").join("providers.toml");
-        let target_parent = target_path.parent().ok_or_else(|| {
-            std::io::Error::other("répertoire parent absent")
-        })?;
+        let target_parent = target_path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("répertoire parent absent"))?;
         fs::create_dir_all(target_parent)?;
         fs::write(
             &target_path,
@@ -515,15 +524,18 @@ mod tests {
         let migrated = store.load()?;
         assert_eq!(migrated.providers.schema_version, ProviderRegistry::CURRENT_SCHEMA_VERSION);
         let persisted = fs::read_to_string(&target_path)?;
-        assert!(persisted.contains(&format!(
-            "schema_version = {}",
-            ProviderRegistry::CURRENT_SCHEMA_VERSION
-        )));
+        assert!(
+            persisted.contains(&format!(
+                "schema_version = {}",
+                ProviderRegistry::CURRENT_SCHEMA_VERSION
+            ))
+        );
         Ok(())
     }
 
     #[test]
-    fn invalid_new_config_does_not_fall_back_to_legacy_registry() -> Result<(), Box<dyn std::error::Error>> {
+    fn invalid_new_config_does_not_fall_back_to_legacy_registry()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let legacy_path = directory.path().join("providers.toml");
         let target_path = directory.path().join("ai").join("providers.toml");
@@ -558,7 +570,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_legacy_registry_without_modifying_it() -> Result<(), Box<dyn std::error::Error>> {
+    fn rejects_invalid_legacy_registry_without_modifying_it()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let legacy_path = directory.path().join("providers.toml");
         let target_path = directory.path().join("ai").join("providers.toml");
@@ -573,7 +586,8 @@ mod tests {
     }
 
     #[test]
-    fn load_returns_default_without_creating_missing_directories() -> Result<(), Box<dyn std::error::Error>> {
+    fn load_returns_default_without_creating_missing_directories()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let target_path = directory.path().join("missing").join("ai").join("providers.toml");
         let loaded = AiConfigStore::new(&target_path).load()?;
@@ -592,7 +606,8 @@ mod tests {
     }
 
     #[test]
-    fn save_replaces_existing_file_and_publishes_private_permissions() -> Result<(), Box<dyn std::error::Error>> {
+    fn save_replaces_existing_file_and_publishes_private_permissions()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("nested").join("ai").join("providers.toml");
         let store = AiConfigStore::new(&path);
@@ -617,13 +632,18 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(&path)?.permissions().mode() & 0o777;
-            assert_eq!(mode & 0o077, 0, "la configuration ne doit pas être lisible par le groupe ou les autres");
+            assert_eq!(
+                mode & 0o077,
+                0,
+                "la configuration ne doit pas être lisible par le groupe ou les autres"
+            );
         }
         Ok(())
     }
 
     #[test]
-    fn rejects_malformed_and_non_regular_configuration_files() -> Result<(), Box<dyn std::error::Error>> {
+    fn rejects_malformed_and_non_regular_configuration_files()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let malformed = directory.path().join("malformed.toml");
         fs::write(&malformed, "schema_version = [")?;
@@ -638,7 +658,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn rejects_symlinked_parent_directories_for_load_and_save() -> Result<(), Box<dyn std::error::Error>> {
+    fn rejects_symlinked_parent_directories_for_load_and_save()
+    -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::symlink;
 
         let directory = tempfile::tempdir()?;
@@ -656,5 +677,4 @@ mod tests {
         assert!(!actual.join("ai").exists());
         Ok(())
     }
-
 }

@@ -6,14 +6,20 @@ use serde::{Deserialize, Serialize};
 
 use super::ProviderConfigError;
 
-fn parse_default_enum<T>(value: &str, key: &str) -> T
+/// Lit une valeur énumérée des defaults Nemo. `nemo-config` valide déjà ces
+/// chaînes au chargement et un test garantit que chacune se lit ici ; le repli
+/// documenté n'est donc qu'une défense en profondeur, signalée en erreur.
+fn parse_default_enum<T>(value: &str, key: &str, fallback: T) -> T
 where
     T: FromStr,
     T::Err: std::fmt::Display,
 {
     match value.parse() {
         Ok(parsed) => parsed,
-        Err(error) => panic!("default enum invalide pour {key}: {error}"),
+        Err(error) => {
+            tracing::error!(key, %error, "valeur par défaut invalide ; repli sur la valeur intégrée");
+            fallback
+        }
     }
 }
 
@@ -97,6 +103,17 @@ pub struct ProviderRuntimeConfig {
     pub cooldown_base_seconds: u64,
     /// Plafond du cooldown exponentiel local.
     pub cooldown_max_seconds: u64,
+    /// Requêtes admises sur une fenêtre glissante de 24 heures, si le compte en impose.
+    pub max_requests_per_day: Option<u32>,
+    /// Tokens admis sur une fenêtre glissante de 24 heures, si le compte en impose.
+    pub max_tokens_per_day: Option<u64>,
+    /// Attente maximale acceptée sur une limite locale avant d'abandonner la route
+    /// (la chaîne fallback essaie alors la suivante). `None` : attente illimitée.
+    pub max_quota_wait_seconds: Option<u64>,
+    /// Groupe de quotas partagé : les profils d'un même compte fournisseur
+    /// déclarent le même groupe et partagent leurs compteurs. Par défaut, le
+    /// groupe est l'identifiant du profil.
+    pub quota_group: Option<String>,
 }
 
 impl Default for ProviderRuntimeConfig {
@@ -108,6 +125,10 @@ impl Default for ProviderRuntimeConfig {
             max_concurrent_requests: defaults.max_concurrent_requests,
             cooldown_base_seconds: defaults.cooldown_base_seconds,
             cooldown_max_seconds: defaults.cooldown_max_seconds,
+            max_requests_per_day: defaults.max_requests_per_day,
+            max_tokens_per_day: defaults.max_tokens_per_day,
+            max_quota_wait_seconds: defaults.max_quota_wait_seconds,
+            quota_group: None,
         }
     }
 }
@@ -182,7 +203,11 @@ impl Default for ProviderTokenizerConfig {
     fn default() -> Self {
         let defaults = &nemo_config::defaults().ai.tokenizer;
         Self {
-            backend: parse_default_enum(&defaults.backend, "llm.tokenizer.backend"),
+            backend: parse_default_enum(
+                &defaults.backend,
+                "llm.tokenizer.backend",
+                ProviderTokenizerBackend::ProviderEstimate,
+            ),
             encoding: defaults.encoding.clone(),
             tokenizer_file: defaults.tokenizer_file.clone(),
             revision: defaults.revision.clone(),
@@ -190,6 +215,7 @@ impl Default for ProviderTokenizerConfig {
             counting_scope: parse_default_enum(
                 &defaults.counting_scope,
                 "llm.tokenizer.counting_scope",
+                ProviderTokenCountingScope::TextOnly,
             ),
             allow_estimator_fallback: defaults.allow_estimator_fallback,
             uncertainty_percent: defaults.uncertainty_percent,
@@ -261,6 +287,7 @@ impl Default for ProviderRequestAccounting {
             multimodal_accounting: parse_default_enum(
                 &defaults.multimodal_accounting,
                 "llm.request_accounting.multimodal_accounting",
+                ProviderMultimodalAccounting::Unsupported,
             ),
         }
     }
@@ -325,6 +352,7 @@ impl Default for ProviderModelContract {
             context_accounting: parse_default_enum(
                 &defaults.context_accounting,
                 "llm.model_contract.context_accounting",
+                ProviderContextAccounting::SharedWindow,
             ),
             context_utilization_percent: defaults.context_utilization_percent,
             output_utilization_percent: defaults.output_utilization_percent,
@@ -386,13 +414,35 @@ impl ProviderModelContract {
 }
 
 impl ProviderRuntimeConfig {
+    /// Clé des compteurs partagés : le groupe déclaré ou, à défaut, le profil.
+    #[must_use]
+    pub fn quota_key<'a>(&'a self, profile_id: &'a str) -> &'a str {
+        self.quota_group.as_deref().unwrap_or(profile_id)
+    }
+
     /// Valide les limites sans supposer les quotas réels du fournisseur.
     pub fn validate(&self) -> Result<(), ProviderConfigError> {
         if self.max_requests_per_minute == Some(0)
             || self.max_tokens_per_minute == Some(0)
+            || self.max_requests_per_day == Some(0)
+            || self.max_tokens_per_day == Some(0)
+            || self.max_quota_wait_seconds == Some(0)
         {
             return Err(ProviderConfigError::Invalid(
-                "les quotas RPM et TPM doivent être positifs lorsqu'ils sont configurés".to_owned(),
+                "les quotas et l'attente maximale doivent être positifs lorsqu'ils sont configurés"
+                    .to_owned(),
+            ));
+        }
+        if let Some(group) = &self.quota_group
+            && (group.trim().is_empty()
+                || group.len() > 64
+                || !group
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')))
+        {
+            return Err(ProviderConfigError::Invalid(
+                "runtime.quota_group doit contenir 1 à 64 caractères ASCII (lettres, chiffres, - _ .)"
+                    .to_owned(),
             ));
         }
         if self.max_concurrent_requests == 0 {
@@ -400,11 +450,11 @@ impl ProviderRuntimeConfig {
                 "runtime.max_concurrent_requests doit être strictement positif".to_owned(),
             ));
         }
-        if self.cooldown_base_seconds == 0
-            || self.cooldown_max_seconds < self.cooldown_base_seconds
+        if self.cooldown_base_seconds == 0 || self.cooldown_max_seconds < self.cooldown_base_seconds
         {
             return Err(ProviderConfigError::Invalid(
-                "runtime.cooldown doit être positif et son maximum supérieur ou égal à sa base".to_owned(),
+                "runtime.cooldown doit être positif et son maximum supérieur ou égal à sa base"
+                    .to_owned(),
             ));
         }
         Ok(())
@@ -575,7 +625,7 @@ impl ProviderTokenBudgetRatios {
             || self.output_escalation_multiplier <= 1
             || self.tokens_per_byte_numerator == 0
             || self.tokens_per_byte_denominator == 0
-            {
+        {
             return Err(ProviderConfigError::Invalid(
                 "les ratios de tokens et le ratio de tokenisation doivent être strictement positifs ; le multiplicateur d'escalade doit être supérieur à 1".to_owned(),
             ));

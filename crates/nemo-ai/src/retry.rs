@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{LlmError, LlmProvider, ProviderCapabilities, StructuredRequest, StructuredResponse};
 
-
 /// Politique non secrète, persistée dans chaque profil fournisseur.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -54,9 +53,7 @@ impl RetryPolicy {
         if self.max_attempts == 0 {
             return Err("retry.max_attempts doit être strictement positif".to_owned());
         }
-        if self.base_delay_ms == 0
-            || self.base_delay_ms > self.max_delay_ms
-        {
+        if self.base_delay_ms == 0 || self.base_delay_ms > self.max_delay_ms {
             return Err(
                 "retry.base_delay_ms doit être positif et inférieur ou égal à retry.max_delay_ms"
                     .to_owned(),
@@ -172,6 +169,14 @@ impl LlmProvider for RetryingProvider<'_> {
         &self,
         request: &StructuredRequest,
     ) -> Result<StructuredResponse, LlmError> {
+        self.generate_structured_observed(request, &crate::NoopCallObserver)
+    }
+
+    fn generate_structured_observed(
+        &self,
+        request: &StructuredRequest,
+        observer: &dyn crate::AiCallObserver,
+    ) -> Result<StructuredResponse, LlmError> {
         request.validate()?;
         let span = tracing::debug_span!(
             "llm_retry_policy",
@@ -184,7 +189,10 @@ impl LlmProvider for RetryingProvider<'_> {
         for attempt in 1..=self.policy.max_attempts {
             self.attempts.fetch_add(1, Ordering::Relaxed);
             tracing::debug!(attempt = u64::from(attempt), "tentative fournisseur");
-            match self.inner.generate_structured(request) {
+            if observer.is_cancelled() {
+                return Err(LlmError::Cancelled);
+            }
+            match self.inner.generate_structured_observed(request, observer) {
                 Ok(response) => {
                     tracing::info!(attempt = u64::from(attempt), "génération fournisseur réussie");
                     return Ok(response);
@@ -214,6 +222,12 @@ impl LlmProvider for RetryingProvider<'_> {
                         retry_delay_ms,
                         "nouvelle tentative fournisseur planifiée"
                     );
+                    observer.retry_scheduled(&crate::RetryNotice {
+                        model: request.model.clone(),
+                        failed_attempt: u32::from(attempt),
+                        delay,
+                        failure_code: error.safe_failure_code(),
+                    });
                     self.sleeper.sleep(delay);
                 }
             }
@@ -347,25 +361,27 @@ mod tests {
     }
 
     #[test]
-    fn retries_transient_transport_errors_and_records_attempts() {
+    fn retries_transient_transport_errors_and_records_attempts()
+    -> Result<(), Box<dyn std::error::Error>> {
         let inner = ScriptedProvider::new([
             Err(LlmError::Timeout),
             Err(LlmError::Transport("transient".to_owned())),
             Ok(response()),
         ]);
         let sleeper = Arc::new(RecordingSleeper::default());
-        let provider = RetryingProvider::with_sleeper(&inner, fast_policy(), sleeper.clone())
-            .unwrap_or_else(|error| panic!("policy valide : {error}"));
+        let provider = RetryingProvider::with_sleeper(&inner, fast_policy(), sleeper.clone())?;
 
         assert!(provider.generate_structured(&request()).is_ok());
         assert_eq!(inner.calls(), 3);
         assert_eq!(provider.stats().attempts, 3);
         assert_eq!(provider.stats().retries, 2);
         assert_eq!(sleeper.0.lock().map_or(usize::MAX, |values| values.len()), 2);
+        Ok(())
     }
 
     #[test]
-    fn retries_rate_limit_and_never_waits_less_than_retry_after() {
+    fn retries_rate_limit_and_never_waits_less_than_retry_after()
+    -> Result<(), Box<dyn std::error::Error>> {
         let inner = ScriptedProvider::new([
             Err(LlmError::ProviderHttpStatus {
                 status: 429,
@@ -375,8 +391,7 @@ mod tests {
             Ok(response()),
         ]);
         let sleeper = Arc::new(RecordingSleeper::default());
-        let provider = RetryingProvider::with_sleeper(&inner, fast_policy(), sleeper.clone())
-            .unwrap_or_else(|error| panic!("policy valide : {error}"));
+        let provider = RetryingProvider::with_sleeper(&inner, fast_policy(), sleeper.clone())?;
 
         assert!(provider.generate_structured(&request()).is_ok());
         assert_eq!(inner.calls(), 2);
@@ -384,10 +399,12 @@ mod tests {
             sleeper.0.lock().map_or_else(|_| Vec::new(), |values| values.as_slice().to_vec()),
             vec![Duration::from_secs(2)],
         );
+        Ok(())
     }
 
     #[test]
-    fn does_not_retry_authentication_or_invalid_response_errors() {
+    fn does_not_retry_authentication_or_invalid_response_errors()
+    -> Result<(), Box<dyn std::error::Error>> {
         for error in [
             LlmError::ProviderHttpStatus {
                 status: 401,
@@ -401,15 +418,16 @@ mod tests {
                 &inner,
                 fast_policy(),
                 Arc::new(RecordingSleeper::default()),
-            )
-            .unwrap_or_else(|error| panic!("policy valide : {error}"));
+            )?;
             assert!(provider.generate_structured(&request()).is_err());
             assert_eq!(inner.calls(), 1);
         }
+        Ok(())
     }
 
     #[test]
-    fn does_not_retry_when_retry_after_exceeds_policy_limit() {
+    fn does_not_retry_when_retry_after_exceeds_policy_limit()
+    -> Result<(), Box<dyn std::error::Error>> {
         let inner = ScriptedProvider::new([
             Err(LlmError::ProviderHttpStatus {
                 status: 429,
@@ -422,15 +440,15 @@ mod tests {
             &inner,
             fast_policy(),
             Arc::new(RecordingSleeper::default()),
-        )
-        .unwrap_or_else(|error| panic!("policy valide : {error}"));
+        )?;
 
         assert!(provider.generate_structured(&request()).is_err());
         assert_eq!(inner.calls(), 1);
+        Ok(())
     }
 
     #[test]
-    fn retries_only_up_to_the_configured_attempt_limit() {
+    fn retries_only_up_to_the_configured_attempt_limit() -> Result<(), Box<dyn std::error::Error>> {
         let inner = ScriptedProvider::new([
             Err(LlmError::Timeout),
             Err(LlmError::Timeout),
@@ -441,12 +459,12 @@ mod tests {
             &inner,
             fast_policy(),
             Arc::new(RecordingSleeper::default()),
-        )
-        .unwrap_or_else(|error| panic!("policy valide : {error}"));
+        )?;
 
         assert!(provider.generate_structured(&request()).is_err());
         assert_eq!(inner.calls(), 3);
         assert_eq!(provider.stats().retries, 2);
+        Ok(())
     }
 
     #[test]

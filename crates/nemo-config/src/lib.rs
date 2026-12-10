@@ -169,6 +169,9 @@ impl Default for AiDefaults {
                 max_concurrent_requests: 1,
                 cooldown_base_seconds: 30,
                 cooldown_max_seconds: 300,
+                max_requests_per_day: None,
+                max_tokens_per_day: None,
+                max_quota_wait_seconds: None,
             },
             tokenizer: ProviderTokenizerDefaults {
                 backend: "provider_estimate".to_owned(),
@@ -271,6 +274,16 @@ pub struct ProviderRuntimeDefaults {
     pub max_concurrent_requests: u32,
     pub cooldown_base_seconds: u64,
     pub cooldown_max_seconds: u64,
+    /// Limite journalière de requêtes (fenêtre glissante de 24 h), inconnue par défaut.
+    #[serde(default)]
+    pub max_requests_per_day: Option<u32>,
+    /// Limite journalière de tokens (fenêtre glissante de 24 h), inconnue par défaut.
+    #[serde(default)]
+    pub max_tokens_per_day: Option<u64>,
+    /// Attente maximale acceptée pour une limite locale avant d'abandonner la route.
+    /// `None` : attendre aussi longtemps que nécessaire.
+    #[serde(default)]
+    pub max_quota_wait_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -589,6 +602,11 @@ impl DefaultsFile {
         let runtime = &ai.runtime;
         if runtime.max_requests_per_minute.is_some_and(|value| !(1..=10_000).contains(&value))
             || runtime.max_tokens_per_minute.is_some_and(|value| !(1..=1_000_000_000).contains(&value))
+            || runtime.max_requests_per_day.is_some_and(|value| !(1..=100_000_000).contains(&value))
+            || runtime
+                .max_tokens_per_day
+                .is_some_and(|value| !(1..=1_000_000_000_000).contains(&value))
+            || runtime.max_quota_wait_seconds.is_some_and(|value| !(1..=604_800).contains(&value))
             || !(1..=128).contains(&runtime.max_concurrent_requests)
             || !(1..=3_600).contains(&runtime.cooldown_base_seconds)
             || runtime.cooldown_max_seconds < runtime.cooldown_base_seconds

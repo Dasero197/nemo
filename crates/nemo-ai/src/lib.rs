@@ -6,6 +6,7 @@
 //! jamais les choix techniques du moteur.
 #![forbid(unsafe_code)]
 
+mod cancellation;
 mod capability;
 mod checkpoints;
 mod config;
@@ -14,6 +15,7 @@ mod errors;
 mod events;
 mod execution;
 mod operations;
+mod runs;
 mod usage;
 
 pub mod adapters;
@@ -27,23 +29,31 @@ mod fallback;
 mod outcome;
 mod security;
 
+pub use cancellation::AiCancellation;
 pub use capability::AiCapability;
 pub use checkpoints::{AiCheckpoint, AiCheckpointStore, fingerprint};
 pub use config::{AiConfig, AiConfigStore};
-pub use engine::AiEngine;
-pub use events::{AiEvent, AiEventKind, AiEventSink, NoopAiEventSink};
+pub use engine::{
+    AiEngine, AiEngineParts, AiOperationRequest, AiProfileAdjustment, AiProfileSelection,
+};
 pub use errors::AiStorageError;
+pub use events::{AI_EVENT_SCHEMA_VERSION, AiEvent, AiEventKind, AiEventSink, NoopAiEventSink};
 pub use execution::{
     AiError, AiExecutionEngine, AiExecutionMode, AiExecutionReport, AiExecutionRequest,
-    AiOperationStrategy, AiPromptTemplate, AiStageResult, AiWorkItem,
+    AiOperationStrategy, AiPromptTemplate, AiReduction, AiRunOptions, AiStageContext, AiStageInput,
+    AiStageKind, AiStageResult, AiWorkItem,
 };
 pub use operations::{
-    AiOperationAttempt, AiOperationCorrectionArtifact, AiOperationError,
-    AiOperationEvaluation, AiOperationEvaluationInspection, AiOperationInspection,
-    AiOperationIdentity, AiOperationIntermediateArtifact, AiOperationRecord, AiOperationState,
-    AiOperationStore,
+    AiOperationAttempt, AiOperationCorrectionArtifact, AiOperationError, AiOperationEvaluation,
+    AiOperationEvaluationInspection, AiOperationIdentity, AiOperationInspection,
+    AiOperationIntermediateArtifact, AiOperationRecord, AiOperationState, AiOperationStore,
+    AiResumePoint,
 };
-pub use usage::{AiUsageEvent, AiUsageStore, AiUsageSummary};
+pub use runs::{AI_RUN_SCHEMA_VERSION, AiRunPolicy, AiRunRecord, AiRunState, AiRunStore};
+pub use usage::{
+    AiUsageAggregate, AiUsageEvent, AiUsageGrouping, AiUsageQuery, AiUsageRecordKind, AiUsageStore,
+    AiUsageSummary,
+};
 
 pub use adapters::ProviderAdapter;
 pub use adaptive::{
@@ -52,7 +62,9 @@ pub use adaptive::{
     account_structured_request, estimate_utf8, percentile_stats,
 };
 pub use contracts::{
-    LlmError, LlmProvider, ProviderCapabilities, StructuredRequest, StructuredResponse, TokenUsage,
+    AiCallObserver, AttemptReport, FallbackNotice, LlmError, LlmProvider, NoopCallObserver,
+    ProviderCapabilities, QuotaKind, QuotaWaitNotice, RetryNotice, StructuredRequest,
+    StructuredResponse, TokenUsage,
 };
 pub use fallback::{FallbackProvider, ProviderRoute};
 pub use outcome::{
@@ -60,22 +72,24 @@ pub use outcome::{
     unwrap_model_outcome,
 };
 pub use providers::{
-    CredentialKeyringStatus, CredentialResolver, CredentialSource, EnvironmentCredentialResolver,
-    KeyringCredentialResolver, ProviderConfigError, ProviderContextAccounting,
-    ProviderKind, ProviderModelContract, ProviderMultimodalAccounting, ProviderOutputEstimation,
-    ProviderProfile, ProviderProtocol, ProviderRegistry, ProviderRequestAccounting,
-    ProviderStructuredOutputMode,
-    ProviderRuntimeConfig, ProviderTokenBudgetRatios, ProviderTokenBudgets,
-    ProviderTokenCountingScope, ProviderTokenizerBackend, ProviderTokenizerConfig,
-    ResolvedDefault, ResolvedProvider, DefaultSource, delete_provider_credential,
-    inspect_provider_credential, store_provider_credential,
+    CredentialKeyringStatus, CredentialResolver, CredentialSource, DefaultSource,
+    EnvironmentCredentialResolver, KeyringCredentialResolver, MAX_PROVIDER_TIMEOUT_SECONDS,
+    ProviderConfigError, ProviderContextAccounting, ProviderKind, ProviderModelContract,
+    ProviderMultimodalAccounting, ProviderOutputEstimation, ProviderPricing, ProviderProfile,
+    ProviderProtocol, ProviderRegistry, ProviderRequestAccounting, ProviderRuntimeConfig,
+    ProviderStructuredOutputMode, ProviderTokenBudgetRatios, ProviderTokenBudgets,
+    ProviderTokenCountingScope, ProviderTokenizerBackend, ProviderTokenizerConfig, ResolvedDefault,
+    ResolvedProvider, delete_provider_credential, inspect_provider_credential,
+    store_provider_credential,
 };
 pub use retry::{RetryPolicy, RetrySleeper, RetryStats, RetryingProvider};
-pub use runtime::{ManagedProvider, ProviderRuntimeManager, QuotaManagedProvider};
+pub use runtime::{CooldownMode, ManagedProvider, ProviderRuntimeManager, QuotaManagedProvider};
 
 /// Terminologie générique proposée aux nouveaux consommateurs.
 pub use contracts::{LlmError as AiProviderError, LlmProvider as AiStructuredProvider};
-pub use contracts::{StructuredRequest as AiStructuredRequest, StructuredResponse as AiStructuredResponse};
+pub use contracts::{
+    StructuredRequest as AiStructuredRequest, StructuredResponse as AiStructuredResponse,
+};
 
 #[cfg(test)]
 mod tests;

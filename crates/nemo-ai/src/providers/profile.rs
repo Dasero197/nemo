@@ -9,8 +9,8 @@ use crate::{AiCapability, RetryPolicy};
 use super::{
     ProviderConfigError,
     model::{
-        ProviderContextAccounting, ProviderTokenBudgetRatios, ProviderTokenBudgets,
-        ProviderModelContract, ProviderRuntimeConfig, ProviderTokenizerBackend,
+        ProviderContextAccounting, ProviderModelContract, ProviderRuntimeConfig,
+        ProviderTokenBudgetRatios, ProviderTokenBudgets, ProviderTokenizerBackend,
     },
     percent_of,
 };
@@ -96,20 +96,15 @@ impl ProviderKind {
     pub const fn default_structured_output_mode(self) -> ProviderStructuredOutputMode {
         match self {
             Self::OpenAiCompatible => ProviderStructuredOutputMode::JsonObject,
-            Self::Anthropic
-            | Self::Gemini
-            | Self::OpenAi
-            | Self::Ollama
-            | Self::LlamaCpp => ProviderStructuredOutputMode::JsonSchema,
+            Self::Anthropic | Self::Gemini | Self::OpenAi | Self::Ollama | Self::LlamaCpp => {
+                ProviderStructuredOutputMode::JsonSchema
+            }
         }
     }
 
     /// Indique si ce protocole sait encoder le mode demandé par l'adaptateur actuel.
     #[must_use]
-    pub const fn supports_structured_output_mode(
-        self,
-        mode: ProviderStructuredOutputMode,
-    ) -> bool {
+    pub const fn supports_structured_output_mode(self, mode: ProviderStructuredOutputMode) -> bool {
         match mode {
             ProviderStructuredOutputMode::ProtocolDefault
             | ProviderStructuredOutputMode::JsonSchema => true,
@@ -207,6 +202,57 @@ pub struct ProviderProfile {
     /// Limites RPM/TPM, concurrence et cooldown propres à ce profil.
     #[serde(default)]
     pub runtime: ProviderRuntimeConfig,
+    /// Tarification explicite et versionnée ; sans elle, aucun coût n'est calculé.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<ProviderPricing>,
+}
+
+/// Tarif déclaré par l'utilisateur pour un modèle. Nemo ne connaît aucun tarif
+/// fournisseur par défaut : un coût n'est calculé que si ce bloc existe.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderPricing {
+    /// Version libre du barème (ex. `2026-12`), conservée avec chaque coût calculé.
+    pub version: String,
+    /// Devise ISO 4217 (ex. `EUR`, `USD`).
+    pub currency: String,
+    /// Prix d'un million de tokens d'entrée.
+    pub input_per_million: f64,
+    /// Prix d'un million de tokens de sortie.
+    pub output_per_million: f64,
+}
+
+impl ProviderPricing {
+    pub fn validate(&self) -> Result<(), ProviderConfigError> {
+        let valid_price = |value: f64| value.is_finite() && value >= 0.0;
+        if self.version.trim().is_empty()
+            || self.version.len() > 64
+            || self.currency.len() != 3
+            || !self.currency.bytes().all(|byte| byte.is_ascii_uppercase())
+            || !valid_price(self.input_per_million)
+            || !valid_price(self.output_per_million)
+        {
+            return Err(ProviderConfigError::Invalid(
+                "pricing exige une version, une devise ISO à trois lettres majuscules et des prix positifs ou nuls".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Coût d'une tentative à partir des tokens communiqués par le fournisseur.
+    /// `None` si le fournisseur n'a communiqué aucun décompte exploitable.
+    #[must_use]
+    pub fn cost(&self, usage: Option<crate::TokenUsage>) -> Option<f64> {
+        let usage = usage?;
+        let input = usage.input_tokens?;
+        let output = usage
+            .output_tokens
+            .or_else(|| usage.total_tokens.map(|total| total.saturating_sub(input)))?;
+        let cost = (input as f64 * self.input_per_million
+            + output as f64 * self.output_per_million)
+            / 1_000_000.0;
+        Some(cost)
+    }
 }
 
 impl ProviderProfile {
@@ -233,6 +279,7 @@ impl ProviderProfile {
             token_budget_ratios: ProviderTokenBudgetRatios::default(),
             fallback_profiles: Vec::new(),
             runtime: ProviderRuntimeConfig::default(),
+            pricing: None,
         }
     }
 
@@ -320,18 +367,14 @@ impl ProviderProfile {
         // Les pourcentages du contrat modèle et les diviseurs du profil sont deux
         // plafonds indépendants : le budget actif retient toujours le plus prudent.
         let output_budget = |percentage: u8, divisor: u32| {
-            percent_of(output_usable, percentage)
-                .min(output_usable / divisor)
-                .max(1)
+            percent_of(output_usable, percentage).min(output_usable / divisor).max(1)
         };
         let single_output = output_budget(
             output_policy.single_shot_output_percent,
             ratios.single_shot_output_capacity_divisor,
         );
-        let map_output = output_budget(
-            output_policy.map_output_percent,
-            ratios.map_output_capacity_divisor,
-        );
+        let map_output =
+            output_budget(output_policy.map_output_percent, ratios.map_output_capacity_divisor);
         let reduce_output = output_budget(
             output_policy.reduce_output_percent,
             ratios.reduce_output_capacity_divisor,
@@ -339,9 +382,7 @@ impl ProviderProfile {
 
         let shared_context = contract.context_accounting == ProviderContextAccounting::SharedWindow;
         let input_budget = |divisor: u32, reserved_output: u32| {
-            let ratio_limit = input_usable
-                .saturating_sub(request_overhead)
-                / divisor;
+            let ratio_limit = input_usable.saturating_sub(request_overhead) / divisor;
             if shared_context {
                 ratio_limit.min(
                     context_window_usable
@@ -371,9 +412,7 @@ impl ProviderProfile {
         let output_retry_cap = |input: u32| {
             if shared_context {
                 output_usable.min(
-                    context_window_usable
-                        .saturating_sub(request_overhead)
-                        .saturating_sub(input),
+                    context_window_usable.saturating_sub(request_overhead).saturating_sub(input),
                 )
             } else {
                 output_usable
@@ -398,9 +437,7 @@ impl ProviderProfile {
             .saturating_mul(u64::from(ratios.reduce_output_group_balance_divisor))
             / u64::from(ratios.reduce_input_context_divisor)
             / u64::from(ratios.reduce_fan_in_divisor);
-        let reduce_max_children = u32::try_from(reduce_fan_in)
-            .unwrap_or(u32::MAX)
-            .max(2);
+        let reduce_max_children = u32::try_from(reduce_fan_in).unwrap_or(u32::MAX).max(2);
 
         Ok(ProviderTokenBudgets {
             single_shot_input_tokens: single_input,
@@ -424,6 +461,9 @@ impl ProviderProfile {
             return Err(ProviderConfigError::Invalid(
                 "un profil doit déclarer au moins une capacité fonctionnelle".to_owned(),
             ));
+        }
+        if let Some(pricing) = &self.pricing {
+            pricing.validate()?;
         }
         if !self.kind.supports_structured_output_mode(self.structured_output_mode) {
             return Err(ProviderConfigError::Invalid(format!(
@@ -459,8 +499,10 @@ impl ProviderProfile {
                 "nom de modèle vide, trop long ou contenant des caractères interdits".to_owned(),
             ));
         }
-        if self.timeout_seconds == 0 {
-            return Err(ProviderConfigError::Invalid("timeout_seconds doit être strictement positif".to_owned()));
+        if self.timeout_seconds == 0 || self.timeout_seconds > MAX_PROVIDER_TIMEOUT_SECONDS {
+            return Err(ProviderConfigError::Invalid(format!(
+                "timeout_seconds doit être compris entre 1 et {MAX_PROVIDER_TIMEOUT_SECONDS}"
+            )));
         }
         if self.max_supported_output_tokens == Some(0) {
             return Err(ProviderConfigError::Invalid(
@@ -516,6 +558,10 @@ impl ProviderProfile {
         Ok(())
     }
 }
+
+/// Durée maximale d'un appel fournisseur. Le bail des réservations runtime est
+/// calculé au-dessus de cette borne.
+pub const MAX_PROVIDER_TIMEOUT_SECONDS: u64 = 1_800;
 
 fn default_timeout_seconds() -> u64 {
     nemo_config::defaults().ai.generation.timeout_seconds

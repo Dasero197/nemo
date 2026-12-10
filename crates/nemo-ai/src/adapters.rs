@@ -149,14 +149,9 @@ impl ProviderAdapter {
     }
 
     fn required_credential(&self) -> Result<&str, LlmError> {
-        self.credential.as_deref().ok_or_else(|| {
-            let variable = self.profile.credential_env.as_deref().unwrap_or("non configurée");
-            LlmError::InvalidRequest(format!(
-                "le fournisseur `{}` exige une clé API ; utiliser `nemo config providers set-credential {}` ou configurer --api-key-env (variable {variable})",
-                self.profile.id,
-                self.profile.id,
-            ))
-        })
+        self.credential
+            .as_deref()
+            .ok_or_else(|| LlmError::MissingCredential { profile_id: self.profile.id.clone() })
     }
 }
 
@@ -210,9 +205,8 @@ impl LlmProvider for ProviderAdapter {
         tracing::info!("requête structurée fournisseur démarrée");
 
         let request_started = std::time::Instant::now();
-        let result = self.send(request).and_then(|(raw, value)| {
-            parse_response(&self.profile, raw, &value)
-        });
+        let result =
+            self.send(request).and_then(|(raw, value)| parse_response(&self.profile, raw, &value));
         let duration_ms = u64::try_from(request_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match &result {
             Ok(response) => tracing::info!(

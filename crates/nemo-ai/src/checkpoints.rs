@@ -1,5 +1,8 @@
 //! Stockage générique de checkpoints IA, indépendant des fonctionnalités métier.
-use std::{fs, path::{Path, PathBuf}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -27,6 +30,18 @@ pub struct AiCheckpoint {
     pub model: String,
     pub result: Value,
     pub created_at: DateTime<Utc>,
+    /// Appel fournisseur persisté qui a produit ce résultat (`vault/operations/<call_id>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    /// Version du prompt utilisée pour cette unité.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_version: Option<String>,
+    /// Empreinte du schéma de réponse demandé.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_schema_fingerprint: Option<String>,
+    /// Usage rapporté par le fournisseur pour la réponse retenue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::TokenUsage>,
 }
 
 /// Checkpoints immuables : un changement d'entrée produit une autre adresse,
@@ -36,7 +51,9 @@ pub struct AiCheckpointStore {
 }
 
 impl AiCheckpointStore {
-    pub fn open(vault: &Vault) -> Self { Self { vault_root: vault.root().to_path_buf() } }
+    pub fn open(vault: &Vault) -> Self {
+        Self { vault_root: vault.root().to_path_buf() }
+    }
 
     pub fn load(
         &self,
@@ -84,6 +101,70 @@ impl AiCheckpointStore {
         Ok(None)
     }
 
+    /// Tous les checkpoints d'une opération, triés par étape puis par unité.
+    pub fn list(&self, operation_id: &str) -> Result<Vec<AiCheckpoint>, AiStorageError> {
+        validate_operation_id(operation_id)?;
+        let root = self.vault_root.join("ai").join("checkpoints").join(operation_id);
+        let stages = match fs::read_dir(&root) {
+            Ok(stages) => stages,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(persist_error("lecture des checkpoints", error)),
+        };
+        let mut checkpoints = Vec::new();
+        for stage in stages {
+            let stage = stage.map_err(|error| persist_error("lecture des checkpoints", error))?;
+            if !stage
+                .file_type()
+                .map_err(|error| persist_error("lecture des checkpoints", error))?
+                .is_dir()
+            {
+                continue;
+            }
+            for entry in fs::read_dir(stage.path())
+                .map_err(|error| persist_error("lecture des checkpoints", error))?
+            {
+                let path =
+                    entry.map_err(|error| persist_error("lecture des checkpoints", error))?.path();
+                if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                    continue;
+                }
+                let metadata = fs::symlink_metadata(&path)
+                    .map_err(|error| persist_error("inspection du checkpoint", error))?;
+                if !metadata.is_file() || metadata.len() > MAX_CHECKPOINT_BYTES {
+                    return Err(AiStorageError::Conflict(
+                        "un checkpoint IA n'est pas un fichier régulier de taille admise"
+                            .to_owned(),
+                    ));
+                }
+                let bytes = fs::read(&path)
+                    .map_err(|error| persist_error("lecture du checkpoint", error))?;
+                let checkpoint: AiCheckpoint = serde_json::from_slice(&bytes).map_err(|error| {
+                    AiStorageError::Persistence(format!("checkpoint IA illisible : {error}"))
+                })?;
+                if checkpoint.operation_id == operation_id {
+                    checkpoints.push(checkpoint);
+                }
+            }
+        }
+        checkpoints.sort_by(|left, right| {
+            (left.stage.as_str(), left.checkpoint_key.as_str())
+                .cmp(&(right.stage.as_str(), right.checkpoint_key.as_str()))
+        });
+        Ok(checkpoints)
+    }
+
+    /// Supprime tous les checkpoints d'une opération (recalcul ou nettoyage
+    /// explicites). Retourne le nombre de checkpoints supprimés.
+    pub fn purge(&self, operation_id: &str) -> Result<usize, AiStorageError> {
+        let count = self.list(operation_id)?.len();
+        let root = self.vault_root.join("ai").join("checkpoints").join(operation_id);
+        match fs::remove_dir_all(&root) {
+            Ok(()) => Ok(count),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(persist_error("suppression des checkpoints", error)),
+        }
+    }
+
     pub fn save(&self, checkpoint: &AiCheckpoint) -> Result<(), AiStorageError> {
         validate_operation_id(&checkpoint.operation_id)?;
         validate_component(&checkpoint.stage, "étape")?;
@@ -94,38 +175,56 @@ impl AiCheckpointStore {
             ("empreinte de requête", checkpoint.request_fingerprint.as_str()),
             ("profil fournisseur", checkpoint.provider_profile_id.as_str()),
             ("modèle", checkpoint.model.as_str()),
-        ] { validate_component(value, label)?; }
+        ] {
+            validate_component(value, label)?;
+        }
 
         let path = self.checkpoint_path(
-            &checkpoint.operation_id, &checkpoint.stage, &checkpoint.checkpoint_key,
+            &checkpoint.operation_id,
+            &checkpoint.stage,
+            &checkpoint.checkpoint_key,
             &checkpoint.input_fingerprint,
             &checkpoint.semantic_version,
             &checkpoint.request_fingerprint,
         );
-        let parent = path.parent().ok_or_else(|| AiStorageError::Conflict("chemin de checkpoint invalide".to_owned()))?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| AiStorageError::Conflict("chemin de checkpoint invalide".to_owned()))?;
         ensure_real_directory(parent)?;
-        fs::create_dir_all(parent).map_err(|error| persist_error("création du dossier de checkpoint", error))?;
+        fs::create_dir_all(parent)
+            .map_err(|error| persist_error("création du dossier de checkpoint", error))?;
         ensure_real_directory(parent)?;
 
-        let bytes = serde_json::to_vec_pretty(checkpoint)
-            .map_err(|error| AiStorageError::Persistence(format!("sérialisation du checkpoint : {error}")))?;
+        let bytes = serde_json::to_vec_pretty(checkpoint).map_err(|error| {
+            AiStorageError::Persistence(format!("sérialisation du checkpoint : {error}"))
+        })?;
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_CHECKPOINT_BYTES {
             return Err(AiStorageError::Conflict("checkpoint IA trop volumineux".to_owned()));
         }
         match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
                 use std::io::Write;
-                file.write_all(&bytes).map_err(|error| persist_error("écriture du checkpoint", error))?;
-                file.sync_all().map_err(|error| persist_error("synchronisation du checkpoint", error))?;
+                file.write_all(&bytes)
+                    .map_err(|error| persist_error("écriture du checkpoint", error))?;
+                file.sync_all()
+                    .map_err(|error| persist_error("synchronisation du checkpoint", error))?;
                 if let Some(directory) = path.parent() {
-                    if let Ok(handle) = fs::File::open(directory) { let _ = handle.sync_all(); }
+                    if let Ok(handle) = fs::File::open(directory) {
+                        let _ = handle.sync_all();
+                    }
                 }
                 Ok(())
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let existing = fs::read(&path).map_err(|read_error| persist_error("lecture du checkpoint existant", read_error))?;
-                if existing == bytes { Ok(()) } else {
-                    Err(AiStorageError::Conflict("un checkpoint immuable existe déjà avec un contenu différent".to_owned()))
+                let existing = fs::read(&path).map_err(|read_error| {
+                    persist_error("lecture du checkpoint existant", read_error)
+                })?;
+                if existing == bytes {
+                    Ok(())
+                } else {
+                    Err(AiStorageError::Conflict(
+                        "un checkpoint immuable existe déjà avec un contenu différent".to_owned(),
+                    ))
                 }
             }
             Err(error) => Err(persist_error("création du checkpoint", error)),
@@ -133,8 +232,13 @@ impl AiCheckpointStore {
     }
 
     fn checkpoint_path(
-        &self, operation_id: &str, stage: &str, key: &str, input: &str,
-        semantic_version: &str, request_fingerprint: &str,
+        &self,
+        operation_id: &str,
+        stage: &str,
+        key: &str,
+        input: &str,
+        semantic_version: &str,
+        request_fingerprint: &str,
     ) -> PathBuf {
         let digest = checkpoint_digest(stage, key, input, semantic_version, request_fingerprint);
         self.vault_root
@@ -148,8 +252,13 @@ impl AiCheckpointStore {
     /// Emplacement historique. Conservé en lecture seule pour les vaults créés
     /// avant la séparation entre checkpoints et opérations persistées.
     fn legacy_checkpoint_path(
-        &self, operation_id: &str, stage: &str, key: &str, input: &str,
-        semantic_version: &str, request_fingerprint: &str,
+        &self,
+        operation_id: &str,
+        stage: &str,
+        key: &str,
+        input: &str,
+        semantic_version: &str,
+        request_fingerprint: &str,
     ) -> PathBuf {
         let digest = checkpoint_digest(stage, key, input, semantic_version, request_fingerprint);
         self.vault_root
@@ -191,16 +300,21 @@ fn read_checkpoint(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(persist_error("inspection du checkpoint", error)),
         Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
-            return Err(AiStorageError::Conflict("le checkpoint IA doit être un fichier régulier".to_owned()));
+            return Err(AiStorageError::Conflict(
+                "le checkpoint IA doit être un fichier régulier".to_owned(),
+            ));
         }
         Ok(meta) if meta.len() > MAX_CHECKPOINT_BYTES => {
-            return Err(AiStorageError::Persistence("checkpoint IA au-delà de la limite de sécurité".to_owned()));
+            return Err(AiStorageError::Persistence(
+                "checkpoint IA au-delà de la limite de sécurité".to_owned(),
+            ));
         }
         Ok(_) => {}
     }
     let bytes = fs::read(path).map_err(|error| persist_error("lecture du checkpoint", error))?;
-    let checkpoint: AiCheckpoint = serde_json::from_slice(&bytes)
-        .map_err(|error| AiStorageError::Persistence(format!("checkpoint IA illisible : {error}")))?;
+    let checkpoint: AiCheckpoint = serde_json::from_slice(&bytes).map_err(|error| {
+        AiStorageError::Persistence(format!("checkpoint IA illisible : {error}"))
+    })?;
     if checkpoint.schema_version != CHECKPOINT_SCHEMA_VERSION
         || checkpoint.operation_id != operation_id
         || checkpoint.stage != stage
@@ -215,14 +329,18 @@ fn read_checkpoint(
 }
 
 pub fn fingerprint<T: Serialize>(value: &T) -> Result<String, AiStorageError> {
-    let bytes = serde_json::to_vec(value)
-        .map_err(|error| AiStorageError::Persistence(format!("calcul de l'empreinte IA : {error}")))?;
+    let bytes = serde_json::to_vec(value).map_err(|error| {
+        AiStorageError::Persistence(format!("calcul de l'empreinte IA : {error}"))
+    })?;
     Ok(hex::encode(Sha256::digest(bytes)))
 }
 
 fn validate_operation_id(value: &str) -> Result<(), AiStorageError> {
-    let parsed = Uuid::parse_str(value).map_err(|_| AiStorageError::Conflict("identifiant d'opération IA invalide".to_owned()))?;
-    if parsed.to_string() != value { return Err(AiStorageError::Conflict("identifiant d'opération IA invalide".to_owned())); }
+    let parsed = Uuid::parse_str(value)
+        .map_err(|_| AiStorageError::Conflict("identifiant d'opération IA invalide".to_owned()))?;
+    if parsed.to_string() != value {
+        return Err(AiStorageError::Conflict("identifiant d'opération IA invalide".to_owned()));
+    }
     Ok(())
 }
 
@@ -238,18 +356,25 @@ fn ensure_real_directory(path: &Path) -> Result<(), AiStorageError> {
     let mut missing = Vec::new();
     while !current.exists() {
         missing.push(current.clone());
-        if !current.pop() { break; }
+        if !current.pop() {
+            break;
+        }
     }
     if let Ok(metadata) = fs::symlink_metadata(&current) {
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err(AiStorageError::Conflict("un chemin de checkpoint traverse un élément non sûr".to_owned()));
+            return Err(AiStorageError::Conflict(
+                "un chemin de checkpoint traverse un élément non sûr".to_owned(),
+            ));
         }
     }
     for directory in missing.into_iter().rev() {
         if directory.exists() {
-            let metadata = fs::symlink_metadata(&directory).map_err(|error| persist_error("inspection du chemin de checkpoint", error))?;
+            let metadata = fs::symlink_metadata(&directory)
+                .map_err(|error| persist_error("inspection du chemin de checkpoint", error))?;
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err(AiStorageError::Conflict("un chemin de checkpoint traverse un élément non sûr".to_owned()));
+                return Err(AiStorageError::Conflict(
+                    "un chemin de checkpoint traverse un élément non sûr".to_owned(),
+                ));
             }
         }
     }
@@ -259,7 +384,6 @@ fn ensure_real_directory(path: &Path) -> Result<(), AiStorageError> {
 fn persist_error(context: &str, error: std::io::Error) -> AiStorageError {
     AiStorageError::Persistence(format!("{context} : {error}"))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -284,6 +408,10 @@ mod tests {
             model: "test-model".to_owned(),
             result: serde_json::json!({"ok": true}),
             created_at: Utc::now(),
+            call_id: None,
+            prompt_version: None,
+            response_schema_fingerprint: None,
+            usage: None,
         }
     }
 
@@ -346,6 +474,57 @@ mod tests {
             Some(checkpoint),
         );
         assert!(AiOperationStore::open(&vault).list()?.is_empty());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use chrono::Utc;
+    use uuid::Uuid;
+
+    use super::{AiCheckpoint, AiCheckpointStore};
+
+    #[test]
+    fn checkpoints_can_be_listed_and_purged_per_operation() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let vault = nemo_vault::Vault::initialize(directory.path().join("vault"), "UTC")?;
+        let store = AiCheckpointStore::open(&vault);
+        let operation_id = Uuid::now_v7().to_string();
+        let other_id = Uuid::now_v7().to_string();
+        let checkpoint = |operation_id: &str, stage: &str, key: &str| AiCheckpoint {
+            schema_version: 1,
+            operation_id: operation_id.to_owned(),
+            stage: stage.to_owned(),
+            checkpoint_key: key.to_owned(),
+            input_fingerprint: format!("input-{key}"),
+            semantic_version: "v1".to_owned(),
+            request_fingerprint: "request".to_owned(),
+            provider_profile_id: "profile".to_owned(),
+            model: "model".to_owned(),
+            result: serde_json::json!({"key": key}),
+            created_at: Utc::now(),
+            call_id: Some("call".to_owned()),
+            prompt_version: Some("prompt-v1".to_owned()),
+            response_schema_fingerprint: None,
+            usage: None,
+        };
+        store.save(&checkpoint(&operation_id, "reduce-0001", "b"))?;
+        store.save(&checkpoint(&operation_id, "map", "a"))?;
+        store.save(&checkpoint(&other_id, "map", "z"))?;
+
+        let listed = store.list(&operation_id)?;
+        let keys: Vec<_> =
+            listed.iter().map(|item| (item.stage.as_str(), item.checkpoint_key.as_str())).collect();
+        assert_eq!(keys, [("map", "a"), ("reduce-0001", "b")]);
+        assert_eq!(listed[0].call_id.as_deref(), Some("call"));
+
+        assert_eq!(store.purge(&operation_id)?, 2);
+        assert!(store.list(&operation_id)?.is_empty());
+        assert_eq!(store.list(&other_id)?.len(), 1, "les autres opérations sont intactes");
+        assert_eq!(store.purge(&operation_id)?, 0);
+        assert!(store.list("../escape").is_err());
         Ok(())
     }
 }

@@ -49,7 +49,10 @@ pub(super) fn parse_response(
             ),
         ),
         ProviderKind::Gemini => (
-            output_or_empty_when_truncated(collect_gemini_text(&value["candidates"][0]["content"]["parts"]), truncated)?,
+            output_or_empty_when_truncated(
+                collect_gemini_text(&value["candidates"][0]["content"]["parts"]),
+                truncated,
+            )?,
             usage_from_fields(
                 value["usageMetadata"]["promptTokenCount"].as_u64(),
                 value["usageMetadata"]["candidatesTokenCount"].as_u64(),
@@ -57,7 +60,10 @@ pub(super) fn parse_response(
             ),
         ),
         ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::LlamaCpp => (
-            output_or_empty_when_truncated(collect_content_value(&value["choices"][0]["message"]["content"]), truncated)?,
+            output_or_empty_when_truncated(
+                collect_content_value(&value["choices"][0]["message"]["content"]),
+                truncated,
+            )?,
             usage_from_fields(
                 value["usage"]["prompt_tokens"].as_u64(),
                 value["usage"]["completion_tokens"].as_u64(),

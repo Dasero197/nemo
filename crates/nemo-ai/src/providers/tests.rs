@@ -43,23 +43,17 @@ fn provider_kind_serde_and_aliases_are_stable() -> Result<(), Box<dyn std::error
 }
 
 #[test]
-fn historical_profiles_default_to_text_generation_and_retry_defaults() -> Result<(), Box<dyn std::error::Error>> {
+fn historical_profiles_default_to_text_generation_and_retry_defaults()
+-> Result<(), Box<dyn std::error::Error>> {
     let raw = r#"{"id":"openai-main","kind":"openai","model":"test-model"}"#;
     let parsed: ProviderProfile = serde_json::from_str(raw)?;
     assert_eq!(parsed.capabilities, vec![AiCapability::TextGeneration]);
     assert_eq!(parsed.retry_policy, crate::RetryPolicy::default());
-    assert_eq!(
-        parsed.structured_output_mode,
-        ProviderStructuredOutputMode::ProtocolDefault
-    );
-    assert_eq!(
-        parsed.effective_structured_output_mode(),
-        ProviderStructuredOutputMode::JsonSchema
-    );
+    assert_eq!(parsed.structured_output_mode, ProviderStructuredOutputMode::ProtocolDefault);
+    assert_eq!(parsed.effective_structured_output_mode(), ProviderStructuredOutputMode::JsonSchema);
     parsed.validate()?;
     Ok(())
 }
-
 
 #[test]
 fn schema_v2_registry_migrates_to_v3_with_the_historical_protocol_default()
@@ -74,10 +68,7 @@ fn schema_v2_registry_migrates_to_v3_with_the_historical_protocol_default()
     registry.migrate_legacy_schema()?;
     assert_eq!(registry.schema_version, ProviderRegistry::CURRENT_SCHEMA_VERSION);
     let provider = registry.get("openai-main").ok_or("profile migrated but not found")?;
-    assert_eq!(
-        provider.structured_output_mode,
-        ProviderStructuredOutputMode::ProtocolDefault,
-    );
+    assert_eq!(provider.structured_output_mode, ProviderStructuredOutputMode::ProtocolDefault,);
     assert_eq!(
         provider.effective_structured_output_mode(),
         ProviderStructuredOutputMode::JsonSchema,
@@ -120,11 +111,14 @@ fn structured_output_mode_rejects_modes_not_supported_by_the_adapter_protocol() 
     let mut anthropic = profile("anthropic-main", ProviderKind::Anthropic);
     anthropic.structured_output_mode = ProviderStructuredOutputMode::JsonObject;
     let result = anthropic.validate();
-    assert!(matches!(result, Err(ProviderConfigError::Invalid(message)) if message.contains("json_object")));
+    assert!(
+        matches!(result, Err(ProviderConfigError::Invalid(message)) if message.contains("json_object"))
+    );
 }
 
 #[test]
-fn structured_output_mode_round_trips_through_provider_toml() -> Result<(), Box<dyn std::error::Error>> {
+fn structured_output_mode_round_trips_through_provider_toml()
+-> Result<(), Box<dyn std::error::Error>> {
     let mut registry = ProviderRegistry::default();
     let mut provider = profile("compatible-schema", ProviderKind::OpenAiCompatible);
     provider.structured_output_mode = ProviderStructuredOutputMode::JsonSchema;
@@ -132,9 +126,13 @@ fn structured_output_mode_round_trips_through_provider_toml() -> Result<(), Box<
 
     let serialized = toml::to_string(&registry)?;
     let parsed: ProviderRegistry = toml::from_str(&serialized)?;
-    let restored = parsed.get("compatible-schema").ok_or("provider missing after TOML round-trip")?;
+    let restored =
+        parsed.get("compatible-schema").ok_or("provider missing after TOML round-trip")?;
     assert_eq!(restored.structured_output_mode, ProviderStructuredOutputMode::JsonSchema);
-    assert_eq!(restored.effective_structured_output_mode(), ProviderStructuredOutputMode::JsonSchema);
+    assert_eq!(
+        restored.effective_structured_output_mode(),
+        ProviderStructuredOutputMode::JsonSchema
+    );
     Ok(())
 }
 
@@ -146,14 +144,16 @@ fn structured_output_mode_serde_names_are_stable() -> Result<(), Box<dyn std::er
         (ProviderStructuredOutputMode::JsonObject, "json_object"),
     ] {
         assert_eq!(serde_json::to_string(&mode)?, format!("\"{expected}\""));
-        let parsed: ProviderStructuredOutputMode = serde_json::from_str(&format!("\"{expected}\""))?;
+        let parsed: ProviderStructuredOutputMode =
+            serde_json::from_str(&format!("\"{expected}\""))?;
         assert_eq!(parsed, mode);
     }
     Ok(())
 }
 
 #[test]
-fn token_budgets_apply_context_and_output_capacity_ratios() -> Result<(), Box<dyn std::error::Error>> {
+fn token_budgets_apply_context_and_output_capacity_ratios() -> Result<(), Box<dyn std::error::Error>>
+{
     let mut selected = profile("budget-profile", ProviderKind::Ollama);
     selected.max_context_tokens = Some(100_000);
     selected.max_input_tokens = Some(80_000);
@@ -207,7 +207,8 @@ fn profiles_reject_duplicate_capabilities_and_invalid_remote_http() {
 }
 
 #[test]
-fn capability_defaults_are_independent_and_resolution_is_deterministic() -> Result<(), Box<dyn std::error::Error>> {
+fn capability_defaults_are_independent_and_resolution_is_deterministic()
+-> Result<(), Box<dyn std::error::Error>> {
     let mut text = profile("text-main", ProviderKind::OpenAi);
     text.capabilities = vec![AiCapability::TextGeneration];
     let mut decision = profile("decision-main", ProviderKind::Anthropic);
@@ -223,20 +224,15 @@ fn capability_defaults_are_independent_and_resolution_is_deterministic() -> Resu
     registry.set_default_for(AiCapability::Decision, "decision-main")?;
     registry.validate()?;
 
-    assert_eq!(
-        registry.resolve_for(AiCapability::TextGeneration, None)?.profile.id,
-        "text-main"
-    );
-    assert_eq!(
-        registry.resolve_for(AiCapability::Decision, None)?.profile.id,
-        "decision-main"
-    );
+    assert_eq!(registry.resolve_for(AiCapability::TextGeneration, None)?.profile.id, "text-main");
+    assert_eq!(registry.resolve_for(AiCapability::Decision, None)?.profile.id, "decision-main");
     assert!(registry.resolve_for(AiCapability::Embeddings, None).is_err());
     Ok(())
 }
 
 #[test]
-fn explicit_and_unique_profile_resolution_respect_the_requested_capability() -> Result<(), Box<dyn std::error::Error>> {
+fn explicit_and_unique_profile_resolution_respect_the_requested_capability()
+-> Result<(), Box<dyn std::error::Error>> {
     let text = profile("text-main", ProviderKind::OpenAi);
     let mut decision = profile("decision-main", ProviderKind::Anthropic);
     decision.capabilities = vec![AiCapability::Decision];
@@ -278,7 +274,8 @@ fn resolution_rejects_a_programmatically_invalid_capability_default() {
 }
 
 #[test]
-fn capability_fallback_chain_skips_profiles_without_the_requested_capability() -> Result<(), Box<dyn std::error::Error>> {
+fn capability_fallback_chain_skips_profiles_without_the_requested_capability()
+-> Result<(), Box<dyn std::error::Error>> {
     let mut primary = profile("primary", ProviderKind::OpenAi);
     primary.capabilities = vec![AiCapability::TextGeneration, AiCapability::Decision];
     primary.fallback_profiles = vec!["decision-fallback".to_owned()];
@@ -330,7 +327,8 @@ fn fallback_validation_rejects_missing_profiles_and_cycles() {
 }
 
 #[test]
-fn credential_resolution_prefers_keyring_then_environment_fallback() -> Result<(), ProviderConfigError> {
+fn credential_resolution_prefers_keyring_then_environment_fallback()
+-> Result<(), ProviderConfigError> {
     let mut profile = profile("openai-main", ProviderKind::OpenAi);
     profile.credential_env = Some("OPENAI_API_KEY".to_owned());
 
@@ -374,7 +372,8 @@ fn missing_native_credentials_are_reported_and_local_credentials_remain_optional
 }
 
 #[test]
-fn credential_inspection_never_serializes_secret_values() -> Result<(), Box<dyn std::error::Error>> {
+fn credential_inspection_never_serializes_secret_values() -> Result<(), Box<dyn std::error::Error>>
+{
     let inspection = credential_inspection_from_sources(
         Ok(Some("private-test-secret".to_owned())),
         true,
@@ -385,5 +384,44 @@ fn credential_inspection_never_serializes_secret_values() -> Result<(), Box<dyn 
     let serialized = serde_json::to_string(&inspection)?;
     assert!(serialized.contains("system_keyring"));
     assert!(!serialized.contains("private-test-secret"));
+    Ok(())
+}
+
+#[test]
+fn quota_groups_require_identical_limits_and_cannot_shadow_a_profile()
+-> Result<(), Box<dyn std::error::Error>> {
+    let grouped = |id: &str, rpm: u32| {
+        let mut profile = profile(id, ProviderKind::Gemini);
+        profile.runtime.quota_group = Some("gemini-account".to_owned());
+        profile.runtime.max_requests_per_minute = Some(rpm);
+        profile
+    };
+    let mut registry = ProviderRegistry::default();
+    registry.upsert(grouped("gemini-a", 10))?;
+    registry.upsert(grouped("gemini-b", 10))?;
+    assert!(registry.upsert(grouped("gemini-c", 15)).is_err(), "limites divergentes refusées");
+
+    let mut shadowing = profile("solo", ProviderKind::OpenAi);
+    shadowing.runtime.quota_group = Some("gemini-a".to_owned());
+    assert!(registry.upsert(shadowing).is_err(), "un groupe ne peut pas porter le nom d'un profil");
+    Ok(())
+}
+
+#[test]
+fn provider_timeout_is_bounded_below_the_runtime_reservation_lease() {
+    let mut provider = profile("slow", ProviderKind::OpenAi);
+    provider.timeout_seconds = MAX_PROVIDER_TIMEOUT_SECONDS;
+    assert!(provider.validate().is_ok());
+    provider.timeout_seconds = MAX_PROVIDER_TIMEOUT_SECONDS + 1;
+    assert!(provider.validate().is_err());
+}
+
+#[test]
+fn every_built_in_default_enum_value_parses_without_fallback() -> Result<(), ProviderConfigError> {
+    let defaults = &nemo_config::defaults().ai;
+    ProviderTokenizerBackend::from_str(&defaults.tokenizer.backend)?;
+    ProviderTokenCountingScope::from_str(&defaults.tokenizer.counting_scope)?;
+    ProviderMultimodalAccounting::from_str(&defaults.request_accounting.multimodal_accounting)?;
+    ProviderContextAccounting::from_str(&defaults.model_contract.context_accounting)?;
     Ok(())
 }

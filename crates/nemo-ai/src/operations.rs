@@ -81,8 +81,7 @@ impl AiOperationState {
         } else {
             Err(AiStorageError::Conflict(format!(
                 "transition d'état d'opération IA interdite : {self:?} -> {next:?}"
-            ))
-            )
+            )))
         }
     }
 }
@@ -93,6 +92,9 @@ pub struct AiOperationAttempt {
     pub started_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
     pub provider: Option<String>,
+    /// Profil fournisseur qui a réellement répondu (après un éventuel fallback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_profile_id: Option<String>,
     pub model: Option<String>,
     pub raw_response_path: Option<String>,
     #[serde(default)]
@@ -187,7 +189,11 @@ pub struct AiOperationRecord {
     pub execution_identity: Option<AiOperationIdentity>,
     pub operation_type: String,
     pub state: AiOperationState,
+    /// Type de fournisseur (`openai`, `gemini`…) de la dernière réponse.
     pub provider: Option<String>,
+    /// Profil fournisseur qui a produit la dernière réponse persistée.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_profile_id: Option<String>,
     pub model: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -239,6 +245,17 @@ impl AiOperationRecord {
         self.response_attempt()
             .or_else(|| if self.raw_response_path.is_none() { self.attempts.last() } else { None })
     }
+}
+
+/// Point de reprise d'un appel IA interrompu, calculé sans contacter le fournisseur.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AiResumePoint {
+    /// Le résultat validé existe déjà : seul le checkpoint manquait.
+    Validated(Value),
+    /// Une réponse brute persistée doit être réévaluée localement.
+    RawResponse(Value),
+    /// Aucune réponse persistée : un nouvel appel fournisseur est nécessaire.
+    NoResponse,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -296,10 +313,7 @@ impl AiOperationStore {
             AiStorageError::Conflict("identifiant d'opération IA invalide".to_owned())
         })?;
         if parsed.to_string() != operation_id {
-            return Err(AiStorageError::Conflict(
-                "identifiant d'opération IA invalide".to_owned(),
-            )
-            );
+            return Err(AiStorageError::Conflict("identifiant d'opération IA invalide".to_owned()));
         }
         Ok(())
     }
@@ -307,14 +321,12 @@ impl AiOperationStore {
     fn ensure_real_directory_if_present(path: &Path, label: &str) -> Result<(), AiStorageError> {
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-                Err(AiStorageError::Conflict(format!("{label} doit être un répertoire réel"))
-                    )
+                Err(AiStorageError::Conflict(format!("{label} doit être un répertoire réel")))
             }
             Ok(_) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => {
-                Err(AiStorageError::Persistence(format!("inspection de {label}: {error}"))
-                    )
+                Err(AiStorageError::Persistence(format!("inspection de {label}: {error}")))
             }
         }
     }
@@ -330,15 +342,13 @@ impl AiOperationStore {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
                 Err(AiStorageError::Conflict(
                     "le manifeste de l'opération IA doit être un fichier régulier".to_owned(),
-                )
-                )
+                ))
             }
             Ok(_) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(AiStorageError::Persistence(format!(
                 "inspection du manifeste d'opération IA: {error}"
-            ))
-            ),
+            ))),
         }
     }
 
@@ -350,8 +360,7 @@ impl AiOperationStore {
             return Err(AiStorageError::Conflict(format!(
                 "artefact JSON d'opération IA trop volumineux (maximum : {} octets)",
                 MAX_OPERATION_ARTIFACT_BYTES
-            ))
-            );
+            )));
         }
         self.write_bytes_atomic(path, &bytes)
     }
@@ -386,8 +395,7 @@ impl AiOperationStore {
             return Err(AiStorageError::Persistence(format!(
                 "écriture atomique opération IA {}: {error}",
                 path.display()
-            ))
-            );
+            )));
         }
         Ok(())
     }
@@ -397,15 +405,13 @@ impl AiOperationStore {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
                 Err(AiStorageError::Conflict(
                     "un artefact IA immuable existant doit être un fichier régulier".to_owned(),
-                )
-                )
+                ))
             }
             Ok(metadata) => {
                 if metadata.len() > MAX_OPERATION_ARTIFACT_BYTES {
                     return Err(AiStorageError::Persistence(
                         "artefact IA immuable existant trop volumineux".to_owned(),
-                    )
-                    );
+                    ));
                 }
                 let existing = fs::read(path).map_err(|error| {
                     AiStorageError::Persistence(format!(
@@ -416,8 +422,7 @@ impl AiOperationStore {
                 if existing != bytes {
                     return Err(AiStorageError::Conflict(
                         "un artefact IA immuable existe déjà avec un contenu différent".to_owned(),
-                    )
-                    );
+                    ));
                 }
                 Ok(())
             }
@@ -427,12 +432,15 @@ impl AiOperationStore {
             Err(error) => Err(AiStorageError::Persistence(format!(
                 "inspection de l'artefact IA immuable {} : {error}",
                 path.display()
-            ))
-            ),
+            ))),
         }
     }
 
-    fn write_json_immutable<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), AiStorageError> {
+    fn write_json_immutable<T: Serialize>(
+        &self,
+        path: &Path,
+        value: &T,
+    ) -> Result<(), AiStorageError> {
         let bytes = serde_json::to_vec_pretty(value).map_err(|error| {
             AiStorageError::Persistence(format!(
                 "sérialisation de l'artefact IA immuable : {error}"
@@ -442,8 +450,7 @@ impl AiOperationStore {
             return Err(AiStorageError::Conflict(format!(
                 "artefact IA immuable trop volumineux (maximum : {} octets)",
                 MAX_OPERATION_ARTIFACT_BYTES
-            ))
-            );
+            )));
         }
         self.write_bytes_immutable(path, &bytes)
     }
@@ -466,6 +473,7 @@ impl AiOperationStore {
             operation_type: operation_type.into(),
             state: AiOperationState::Created,
             provider: provider.map(str::to_owned),
+            provider_profile_id: None,
             model: model.map(str::to_owned),
             created_at: now,
             updated_at: now,
@@ -478,10 +486,7 @@ impl AiOperationStore {
             evaluations: Vec::new(),
         };
         fs::create_dir_all(self.operation_dir(&operation_id)).map_err(|error| {
-            AiStorageError::Persistence(format!(
-                "création opération IA {}: {error}",
-                operation_id
-            ))
+            AiStorageError::Persistence(format!("création opération IA {}: {error}", operation_id))
         })?;
         self.write_json(&self.record_path(&operation_id), &record)?;
         tracing::info!(
@@ -547,6 +552,7 @@ impl AiOperationStore {
             operation_type: format!("{}:{}", identity.operation_type, identity.stage),
             state: AiOperationState::Created,
             provider: provider.map(str::to_owned),
+            provider_profile_id: None,
             model: model.map(str::to_owned),
             created_at: now,
             updated_at: now,
@@ -599,12 +605,24 @@ impl AiOperationStore {
         provider: Option<&str>,
         model: Option<&str>,
     ) -> Result<AiOperationRecord, AiStorageError> {
+        self.persist_served_response(operation_id, raw_response, provider, None, model)
+    }
+
+    /// Persiste la réponse brute avec la route qui l'a réellement produite
+    /// (type de fournisseur, profil et modèle), y compris après un fallback.
+    pub fn persist_served_response(
+        &mut self,
+        operation_id: &str,
+        raw_response: &[u8],
+        provider: Option<&str>,
+        provider_profile_id: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<AiOperationRecord, AiStorageError> {
         if u64::try_from(raw_response.len()).unwrap_or(u64::MAX) > MAX_RAW_RESPONSE_BYTES {
             return Err(AiStorageError::Conflict(format!(
                 "réponse brute IA trop volumineuse (maximum : {} octets)",
                 MAX_RAW_RESPONSE_BYTES
-            ))
-            );
+            )));
         }
         let _: Value = serde_json::from_slice(raw_response).map_err(|error| {
             AiStorageError::Persistence(format!("réponse brute IA invalide : {error}"))
@@ -616,10 +634,7 @@ impl AiOperationStore {
             )
         })?;
         if attempt.completed_at.is_some() {
-            return Err(AiStorageError::Conflict(
-                "la tentative IA est déjà terminée".to_owned(),
-            )
-            );
+            return Err(AiStorageError::Conflict("la tentative IA est déjà terminée".to_owned()));
         }
         let next_state = record.state.transition_to(AiOperationState::Generated)?;
         fs::create_dir_all(self.operation_dir(operation_id)).map_err(|error| {
@@ -639,20 +654,22 @@ impl AiOperationStore {
         {
             return Err(AiStorageError::Persistence(
                 "la réponse brute IA existante dépasse la taille maximale".to_owned(),
-            )
-            );
+            ));
         }
         self.write_bytes_immutable(&raw_path, raw_response)?;
         let relative = raw_path.strip_prefix(&self.vault).unwrap_or(&raw_path);
         let relative = relative.to_string_lossy().replace('\\', "/");
         record.raw_response_path = Some(relative.clone());
         record.provider = provider.map(str::to_owned).or(record.provider.clone());
+        record.provider_profile_id =
+            provider_profile_id.map(str::to_owned).or(record.provider_profile_id.clone());
         record.model = model.map(str::to_owned).or(record.model.clone());
         record.state = next_state;
         record.updated_at = Utc::now();
         if let Some(attempt) = record.attempts.last_mut() {
             attempt.completed_at = Some(record.updated_at);
             attempt.provider = record.provider.clone();
+            attempt.provider_profile_id = record.provider_profile_id.clone();
             attempt.model = record.model.clone();
             attempt.raw_response_path = Some(relative);
         }
@@ -676,8 +693,7 @@ impl AiOperationStore {
             return Err(AiStorageError::Conflict(format!(
                 "impossible de démarrer une tentative IA depuis l'état {:?}",
                 record.state
-            ))
-            );
+            )));
         }
         let number = u32::try_from(record.attempts.len())
             .ok()
@@ -691,6 +707,7 @@ impl AiOperationStore {
             started_at: now,
             completed_at: None,
             provider: provider.map(str::to_owned),
+            provider_profile_id: None,
             model: model.map(str::to_owned),
             raw_response_path: None,
             intermediate_paths: Vec::new(),
@@ -718,8 +735,7 @@ impl AiOperationStore {
         if !is_valid_intermediate_artifact_name(name) {
             return Err(AiStorageError::Conflict(
                 "nom d'artefact intermédiaire IA invalide".to_owned(),
-            )
-            );
+            ));
         }
 
         let mut record = self.load(operation_id)?;
@@ -727,8 +743,7 @@ impl AiOperationStore {
             return Err(AiStorageError::Conflict(format!(
                 "impossible de conserver un artefact intermédiaire IA depuis l'état {:?}",
                 record.state
-            ))
-            );
+            )));
         }
         let active_attempt =
             record.attempts.last().filter(|attempt| attempt.completed_at.is_none()).ok_or_else(
@@ -762,8 +777,7 @@ impl AiOperationStore {
         {
             return Err(AiStorageError::Conflict(format!(
                 "nombre maximal d'artefacts intermédiaires atteint pour la tentative {attempt_number}"
-            ))
-            );
+            )));
         }
         let serialized = serde_json::to_vec_pretty(value).map_err(|error| {
             AiStorageError::Persistence(format!(
@@ -774,8 +788,7 @@ impl AiOperationStore {
             return Err(AiStorageError::Conflict(format!(
                 "artefact intermédiaire IA trop volumineux (maximum : {} octets)",
                 MAX_INTERMEDIATE_ARTIFACT_BYTES
-            ))
-            );
+            )));
         }
 
         match fs::symlink_metadata(&path) {
@@ -783,8 +796,7 @@ impl AiOperationStore {
                 return Err(AiStorageError::Conflict(
                     "un artefact intermédiaire IA existant doit être un fichier régulier"
                         .to_owned(),
-                )
-                );
+                ));
             }
             Ok(_) => {
                 let existing = fs::read(&path).map_err(|error| {
@@ -796,8 +808,7 @@ impl AiOperationStore {
                 if existing != serialized {
                     return Err(AiStorageError::Conflict(format!(
                         "l'artefact intermédiaire IA `{name}` de la tentative {attempt_number} existe déjà avec un contenu différent"
-                    ))
-                    );
+                    )));
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -807,8 +818,7 @@ impl AiOperationStore {
                 return Err(AiStorageError::Persistence(format!(
                     "inspection de l'artefact intermédiaire IA {} : {error}",
                     path.display()
-                ))
-                );
+                )));
             }
         }
 
@@ -820,8 +830,7 @@ impl AiOperationStore {
             if attempt.intermediate_paths.len() >= MAX_INTERMEDIATE_ARTIFACTS_PER_ATTEMPT {
                 return Err(AiStorageError::Conflict(format!(
                     "nombre maximal d'artefacts intermédiaires atteint pour la tentative {attempt_number}"
-                ))
-                );
+                )));
             }
             attempt.intermediate_paths.push(relative);
         }
@@ -839,7 +848,10 @@ impl AiOperationStore {
     /// Ouvre une passe locale de parsing/validation si aucune n'est déjà active.
     /// L'évaluation est inscrite au manifeste dès l'entrée en Parsing afin que les
     /// erreurs survenant avant la production d'un JSON parsé restent historisées.
-    fn ensure_active_evaluation(&self, record: &mut AiOperationRecord) -> Result<(), AiStorageError> {
+    fn ensure_active_evaluation(
+        &self,
+        record: &mut AiOperationRecord,
+    ) -> Result<(), AiStorageError> {
         if record.evaluations.last().is_some_and(|evaluation| evaluation.completed_at.is_none()) {
             return Ok(());
         }
@@ -853,9 +865,7 @@ impl AiOperationStore {
         let evaluations_root = self.operation_dir(&record.operation_id).join("evaluations");
         Self::ensure_real_directory_if_present(&evaluations_root, "le dossier des évaluations IA")?;
         fs::create_dir_all(&evaluations_root).map_err(|error| {
-            AiStorageError::Persistence(format!(
-                "création du dossier des évaluations IA: {error}"
-            ))
+            AiStorageError::Persistence(format!("création du dossier des évaluations IA: {error}"))
         })?;
         Self::ensure_real_directory_if_present(&evaluations_root, "le dossier des évaluations IA")?;
 
@@ -867,8 +877,7 @@ impl AiOperationStore {
                         return Err(AiStorageError::Conflict(
                             "un dossier d'évaluation IA existant doit être un répertoire réel"
                                 .to_owned(),
-                        )
-                        );
+                        ));
                     }
                     number = number.checked_add(1).ok_or_else(|| {
                         AiStorageError::Conflict(
@@ -880,17 +889,14 @@ impl AiOperationStore {
                 Err(error) => {
                     return Err(AiStorageError::Persistence(format!(
                         "inspection du dossier d'évaluation IA : {error}"
-                    ))
-                    );
+                    )));
                 }
             }
         }
 
         let evaluation_dir = evaluations_root.join(format!("evaluation-{number:06}"));
         fs::create_dir(&evaluation_dir).map_err(|error| {
-            AiStorageError::Persistence(format!(
-                "création du dossier d'évaluation IA: {error}"
-            ))
+            AiStorageError::Persistence(format!("création du dossier d'évaluation IA: {error}"))
         })?;
         Self::ensure_real_directory_if_present(&evaluation_dir, "le dossier d'évaluation IA")?;
         let now = Utc::now();
@@ -922,14 +928,12 @@ impl AiOperationStore {
         let Some(name) = filename.strip_suffix(".json") else {
             return Err(AiStorageError::Conflict(
                 "extension d'artefact intermédiaire IA invalide".to_owned(),
-            )
-            );
+            ));
         };
         if !is_valid_intermediate_artifact_name(name) {
             return Err(AiStorageError::Conflict(
                 "nom d'artefact intermédiaire IA invalide".to_owned(),
-            )
-            );
+            ));
         }
         let attempt_dir =
             self.operation_dir(operation_id).join(format!("attempt-{attempt_number}"));
@@ -944,15 +948,13 @@ impl AiOperationStore {
         if metadata.file_type().is_symlink() || !metadata.is_file() {
             return Err(AiStorageError::Conflict(
                 "un artefact intermédiaire IA doit être un fichier régulier".to_owned(),
-            )
-            );
+            ));
         }
         if metadata.len() > MAX_INTERMEDIATE_ARTIFACT_BYTES {
             return Err(AiStorageError::Persistence(format!(
                 "artefact intermédiaire IA trop volumineux : {} octets",
                 metadata.len()
-            ))
-            );
+            )));
         }
         let bytes = fs::read(&path).map_err(|error| {
             AiStorageError::Persistence(format!(
@@ -976,38 +978,32 @@ impl AiOperationStore {
     fn load(&self, operation_id: &str) -> Result<AiOperationRecord, AiStorageError> {
         self.ensure_operation_storage_is_safe(operation_id)?;
         let path = self.record_path(operation_id);
-        let metadata =
-            fs::symlink_metadata(&path).map_err(|error| AiStorageError::NotFound {
-                entity: "opération IA",
-                reference: format!("{operation_id}: {error}"),
-            })?;
+        let metadata = fs::symlink_metadata(&path).map_err(|error| AiStorageError::NotFound {
+            entity: "opération IA",
+            reference: format!("{operation_id}: {error}"),
+        })?;
         if metadata.len() > MAX_OPERATION_ARTIFACT_BYTES {
             return Err(AiStorageError::Persistence(
                 "manifeste d'opération IA trop volumineux".to_owned(),
-            )
-            );
+            ));
         }
         let bytes = fs::read(&path).map_err(|error| AiStorageError::NotFound {
             entity: "opération IA",
             reference: format!("{operation_id}: {error}"),
         })?;
         let mut record: AiOperationRecord = serde_json::from_slice(&bytes).map_err(|error| {
-            AiStorageError::Persistence(format!(
-                "lecture opération IA {operation_id}: {error}"
-            ))
+            AiStorageError::Persistence(format!("lecture opération IA {operation_id}: {error}"))
         })?;
         if record.operation_id != operation_id {
             return Err(AiStorageError::Persistence(
                 "l'identifiant du manifeste ne correspond pas à son dossier".to_owned(),
-            )
-            );
+            ));
         }
         if record.schema_version > AI_OPERATION_SCHEMA_VERSION {
             return Err(AiStorageError::Persistence(format!(
                 "version de schéma {} non prise en charge pour l'opération IA {operation_id}",
                 record.schema_version
-            ))
-            );
+            )));
         }
         if record.schema_version < AI_OPERATION_SCHEMA_VERSION {
             if let Some(correction_path) = record.correction_path.as_ref()
@@ -1069,9 +1065,7 @@ impl AiOperationStore {
         let mut correction_history = Vec::with_capacity(record.correction_paths.len());
         for (index, path) in record.correction_paths.iter().enumerate() {
             let value = read_optional_json(Some(path), &self.vault)?.ok_or_else(|| {
-                AiStorageError::Persistence(format!(
-                    "correction IA versionnée absente : {path}"
-                ))
+                AiStorageError::Persistence(format!("correction IA versionnée absente : {path}"))
             })?;
             correction_history.push(AiOperationCorrectionArtifact {
                 version: u32::try_from(index + 1).unwrap_or(u32::MAX),
@@ -1169,20 +1163,18 @@ impl AiOperationStore {
             Err(error) => {
                 return Err(AiStorageError::Persistence(format!(
                     "inspection du dossier opérations IA: {error}"
-                ))
-                );
+                )));
             }
         };
         if !root_type.is_dir() || root_type.file_type().is_symlink() {
             return Err(AiStorageError::Conflict(
                 "le dossier des opérations IA doit être un répertoire réel".to_owned(),
-            )
-            );
+            ));
         }
         let mut records = Vec::new();
-        for entry in fs::read_dir(root).map_err(|error| {
-            AiStorageError::Persistence(format!("liste opérations IA: {error}"))
-        })? {
+        for entry in fs::read_dir(root)
+            .map_err(|error| AiStorageError::Persistence(format!("liste opérations IA: {error}")))?
+        {
             let entry = entry.map_err(|error| {
                 AiStorageError::Persistence(format!("entrée opération IA: {error}"))
             })?;
@@ -1192,15 +1184,12 @@ impl AiOperationStore {
             if entry_type.is_symlink() {
                 return Err(AiStorageError::Conflict(
                     "un lien symbolique est interdit dans les opérations IA".to_owned(),
-                )
-                );
+                ));
             }
             if entry_type.is_dir() {
                 let name = entry.file_name();
                 let name = name.to_str().ok_or_else(|| {
-                    AiStorageError::Persistence(
-                        "identifiant d'opération IA non UTF-8".to_owned(),
-                    )
+                    AiStorageError::Persistence("identifiant d'opération IA non UTF-8".to_owned())
                 })?;
                 if self.is_legacy_checkpoint_container(&entry.path())? {
                     continue;
@@ -1251,23 +1240,20 @@ impl AiOperationStore {
             Err(error) => {
                 return Err(AiStorageError::Persistence(format!(
                     "inspection d'une réponse brute IA orpheline : {error}"
-                ))
-                );
+                )));
             }
         };
         if metadata.file_type().is_symlink() || !metadata.is_file() {
             return Err(AiStorageError::Conflict(
                 "la réponse brute IA de la dernière tentative doit être un fichier régulier"
                     .to_owned(),
-            )
-            );
+            ));
         }
         if metadata.len() > MAX_RAW_RESPONSE_BYTES {
             return Err(AiStorageError::Persistence(
                 "la réponse brute IA de la dernière tentative dépasse la taille maximale"
                     .to_owned(),
-            )
-            );
+            ));
         }
         let bytes = fs::read(&raw_path).map_err(|error| {
             AiStorageError::Persistence(format!(
@@ -1302,6 +1288,79 @@ impl AiOperationStore {
         record.updated_at = Utc::now();
         self.write_json(&self.record_path(&record.operation_id), record)?;
         Ok(())
+    }
+
+    /// Détermine comment reprendre un appel stable trouvé dans un état non terminal
+    /// après une interruption (crash, arrêt du processus).
+    ///
+    /// - un résultat déjà validé est renvoyé tel quel (l'opération passe à `Completed`) ;
+    /// - une réponse brute de la dernière tentative, pas encore évaluée avec échec,
+    ///   est renvoyée pour une évaluation locale, sans rappeler le fournisseur ;
+    /// - sinon la tentative interrompue est close et l'appel passe en `RetryPending`,
+    ///   seul cas où un nouvel appel fournisseur est nécessaire.
+    pub fn prepare_resume(&mut self, operation_id: &str) -> Result<AiResumePoint, AiStorageError> {
+        let mut record = self.load(operation_id)?;
+        match record.state {
+            AiOperationState::Completed | AiOperationState::Validated => {
+                let validated =
+                    read_optional_json(record.validated_result_path.as_deref(), &self.vault)?
+                        .ok_or_else(|| {
+                            AiStorageError::Conflict(
+                                "opération IA validée sans résultat validé lisible".to_owned(),
+                            )
+                        })?;
+                if record.state == AiOperationState::Validated {
+                    self.mark_state(operation_id, AiOperationState::Completed)?;
+                }
+                return Ok(AiResumePoint::Validated(validated));
+            }
+            AiOperationState::RepairPending => {
+                return Err(AiStorageError::Conflict(
+                    "l'appel IA attend une correction manuelle ; la reprise automatique est refusée"
+                        .to_owned(),
+                ));
+            }
+            _ => {}
+        }
+
+        self.recover_unindexed_latest_raw_response(&mut record)?;
+        let latest_attempt = record.attempts.last();
+        let latest_raw = latest_attempt.and_then(|attempt| attempt.raw_response_path.clone());
+        let latest_already_rejected = latest_attempt.is_some_and(|attempt| {
+            record.evaluations.iter().any(|evaluation| {
+                evaluation.source_attempt == Some(attempt.number)
+                    && evaluation.error.is_some()
+                    && evaluation.completed_at.is_some()
+                    && !matches!(
+                        evaluation.error.as_ref().map(|error| error.kind.as_str()),
+                        Some("interrupted")
+                    )
+            })
+        });
+
+        if let Some(raw_path) = latest_raw.filter(|_| !latest_already_rejected) {
+            self.prepare_local_retry(operation_id)?;
+            let raw = read_optional_json(Some(&raw_path), &self.vault)?.ok_or_else(|| {
+                AiStorageError::Conflict("réponse brute IA indexée mais introuvable".to_owned())
+            })?;
+            return Ok(AiResumePoint::RawResponse(raw));
+        }
+
+        if !matches!(record.state, AiOperationState::Interrupted | AiOperationState::RetryPending) {
+            self.record_error(
+                operation_id,
+                AiOperationState::Interrupted,
+                AiOperationError {
+                    step: "resume".to_owned(),
+                    kind: "interrupted".to_owned(),
+                    message: "tentative interrompue avant toute réponse fournisseur persistée"
+                        .to_owned(),
+                    fields: Vec::new(),
+                },
+            )?;
+        }
+        self.mark_state(operation_id, AiOperationState::RetryPending)?;
+        Ok(AiResumePoint::NoResponse)
     }
 
     /// Prépare une reprise purement locale. Cette méthode ne démarre jamais de tentative
@@ -1386,8 +1445,7 @@ impl AiOperationStore {
             return Err(AiStorageError::Conflict(
                 "la dernière évaluation IA possède déjà un résultat parsé ou est terminée"
                     .to_owned(),
-            )
-            );
+            ));
         }
         let number = evaluation.number;
         let evaluation_dir = self
@@ -1427,8 +1485,7 @@ impl AiOperationStore {
             return Err(AiStorageError::Conflict(
                 "la dernière évaluation IA est déjà terminée ou ne possède aucun résultat parsé"
                     .to_owned(),
-            )
-            );
+            ));
         }
         let number = evaluation.number;
         let evaluation_dir = self
@@ -1468,8 +1525,7 @@ impl AiOperationStore {
         ) {
             return Err(AiStorageError::Conflict(format!(
                 "l'état {state:?} ne représente pas un échec d'opération IA"
-            ))
-            );
+            )));
         }
         let previous_state = record.state;
         record.state = record.state.transition_to(state)?;
@@ -1546,8 +1602,7 @@ fn read_optional_json(path: Option<&str>, vault: &Path) -> Result<Option<Value>,
     if relative.is_absolute() || path.contains('\\') {
         return Err(AiStorageError::Conflict(
             "chemin d'artefact d'opération IA invalide".to_owned(),
-        )
-        );
+        ));
     }
     let components = relative.components().collect::<Vec<_>>();
     if components.len() < 2
@@ -1556,8 +1611,7 @@ fn read_optional_json(path: Option<&str>, vault: &Path) -> Result<Option<Value>,
     {
         return Err(AiStorageError::Conflict(
             "chemin d'artefact d'opération IA hors du répertoire autorisé".to_owned(),
-        )
-        );
+        ));
     }
 
     let mut absolute = vault.to_path_buf();
@@ -1567,8 +1621,7 @@ fn read_optional_json(path: Option<&str>, vault: &Path) -> Result<Option<Value>,
             _ => {
                 return Err(AiStorageError::Conflict(
                     "chemin d'artefact d'opération IA invalide".to_owned(),
-                )
-                );
+                ));
             }
         };
         absolute.push(part);
@@ -1578,16 +1631,14 @@ fn read_optional_json(path: Option<&str>, vault: &Path) -> Result<Option<Value>,
             Err(error) => {
                 return Err(AiStorageError::Persistence(format!(
                     "inspection d'un artefact d'opération IA: {error}"
-                ))
-                );
+                )));
             }
         };
         let is_last = index + 1 == components.len();
         if metadata.file_type().is_symlink() {
             return Err(AiStorageError::Conflict(
                 "les liens symboliques sont interdits dans les artefacts d'opération IA".to_owned(),
-            )
-            );
+            ));
         }
         if is_last {
             if !metadata.is_file() {
@@ -1596,22 +1647,17 @@ fn read_optional_json(path: Option<&str>, vault: &Path) -> Result<Option<Value>,
         } else if !metadata.is_dir() {
             return Err(AiStorageError::Conflict(
                 "un composant du chemin d'artefact n'est pas un répertoire".to_owned(),
-            )
-            );
+            ));
         }
     }
 
-    let canonical_vault = fs::canonicalize(vault).map_err(|error| {
-        AiStorageError::Persistence(format!("résolution du vault: {error}"))
-    })?;
+    let canonical_vault = fs::canonicalize(vault)
+        .map_err(|error| AiStorageError::Persistence(format!("résolution du vault: {error}")))?;
     let canonical_artifact = fs::canonicalize(&absolute).map_err(|error| {
         AiStorageError::Persistence(format!("résolution de l'artefact IA: {error}"))
     })?;
     if !canonical_artifact.starts_with(&canonical_vault) {
-        return Err(AiStorageError::Conflict(
-            "l'artefact d'opération IA sort du vault".to_owned(),
-        )
-        );
+        return Err(AiStorageError::Conflict("l'artefact d'opération IA sort du vault".to_owned()));
     }
 
     let metadata = fs::metadata(&canonical_artifact).map_err(|error| {
@@ -1630,13 +1676,10 @@ fn read_optional_json(path: Option<&str>, vault: &Path) -> Result<Option<Value>,
             "artefact d'opération IA trop volumineux : {} octets (maximum : {} octets)",
             metadata.len(),
             maximum_bytes
-        ))
-        );
+        )));
     }
     let bytes = fs::read(&canonical_artifact).map_err(|error| {
-        AiStorageError::Persistence(format!(
-            "lecture JSON d'un artefact d'opération IA: {error}"
-        ))
+        AiStorageError::Persistence(format!("lecture JSON d'un artefact d'opération IA: {error}"))
     })?;
     let value = serde_json::from_slice(&bytes).map_err(|error| {
         AiStorageError::Persistence(format!(
@@ -1645,7 +1688,6 @@ fn read_optional_json(path: Option<&str>, vault: &Path) -> Result<Option<Value>,
     })?;
     Ok(Some(value))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1690,10 +1732,8 @@ mod tests {
         assert_eq!(reopened.operation_id, first.operation_id);
         assert_eq!(reopened.created_at, first.created_at);
 
-        let changed_identity = AiOperationIdentity {
-            request_fingerprint: "request-sha256-b".to_owned(),
-            ..identity
-        };
+        let changed_identity =
+            AiOperationIdentity { request_fingerprint: "request-sha256-b".to_owned(), ..identity };
         let changed = reopened_store.create_execution_call(
             changed_identity.clone(),
             Some("profile-a"),
@@ -1847,23 +1887,16 @@ mod tests {
     }
 
     #[test]
-    fn operation_lists_and_inspection_keep_provider_metadata_without_secrets() {
-        let temp = match tempfile::tempdir() {
-            Ok(value) => value,
-            Err(error) => panic!("tempdir: {error}"),
-        };
-        let vault = match Vault::initialize(temp.path().join("vault"), "UTC") {
-            Ok(value) => value,
-            Err(error) => panic!("vault: {error}"),
-        };
+    fn operation_lists_and_inspection_keep_provider_metadata_without_secrets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let vault = Vault::initialize(temp.path().join("vault"), "UTC")?;
         let store = AiOperationStore::open(&vault);
-        let created = match store.create("questions", None, Some("ollama"), Some("qwen")) {
-            Ok(value) => value,
-            Err(error) => panic!("create: {error}"),
-        };
-        let listed = store.list().unwrap_or_else(|error| panic!("list: {error}"));
+        let created = store.create("questions", None, Some("ollama"), Some("qwen"))?;
+        let listed = store.list()?;
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].operation_id, created.operation_id);
+        Ok(())
     }
 
     #[test]
@@ -2492,12 +2525,8 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let vault = vault(temp.path())?;
         let legacy_id = Uuid::now_v7().to_string();
-        let legacy_checkpoint_dir = vault
-            .root()
-            .join("operations")
-            .join(&legacy_id)
-            .join("checkpoints")
-            .join("one_shot");
+        let legacy_checkpoint_dir =
+            vault.root().join("operations").join(&legacy_id).join("checkpoints").join("one_shot");
         fs::create_dir_all(&legacy_checkpoint_dir)?;
         fs::write(legacy_checkpoint_dir.join("legacy.json"), b"{}")?;
 
@@ -2509,5 +2538,4 @@ mod tests {
         assert!(store.list().is_err());
         Ok(())
     }
-
 }

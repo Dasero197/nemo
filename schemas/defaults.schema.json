@@ -92,6 +92,30 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 86400
+            },
+            "max_requests_per_day": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 100000000
+            },
+            "max_tokens_per_day": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 1000000000000
+            },
+            "max_quota_wait_seconds": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 604800
             }
           },
           "additionalProperties": false,
@@ -781,6 +805,30 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 86400
+            },
+            "max_requests_per_day": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 100000000
+            },
+            "max_tokens_per_day": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 1000000000000
+            },
+            "max_quota_wait_seconds": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 604800
             }
           },
           "additionalProperties": false,

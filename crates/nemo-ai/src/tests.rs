@@ -9,20 +9,17 @@ fn capability_names_are_stable_and_functional() {
 }
 
 #[test]
-fn legacy_provider_profile_defaults_to_text_generation(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let profile: ProviderProfile = serde_json::from_str(
-        r#"{"id":"legacy-model","kind":"ollama","model":"qwen"}"#,
-    )?;
+fn legacy_provider_profile_defaults_to_text_generation() -> Result<(), Box<dyn std::error::Error>> {
+    let profile: ProviderProfile =
+        serde_json::from_str(r#"{"id":"legacy-model","kind":"ollama","model":"qwen"}"#)?;
     assert_eq!(profile.capabilities, vec![AiCapability::TextGeneration]);
     Ok(())
 }
 
 #[test]
 fn one_profile_can_declare_multiple_capabilities() {
-    let mut profile = ProviderProfile::new(
-        "local-model".to_owned(), ProviderKind::Ollama, "qwen".to_owned(),
-    );
+    let mut profile =
+        ProviderProfile::new("local-model".to_owned(), ProviderKind::Ollama, "qwen".to_owned());
     profile.capabilities = vec![AiCapability::TextGeneration, AiCapability::Decision];
     assert!(profile.supports(AiCapability::TextGeneration));
     assert!(profile.supports(AiCapability::Decision));
@@ -33,12 +30,13 @@ fn one_profile_can_declare_multiple_capabilities() {
 fn provider_defaults_are_independent_by_capability() {
     use crate::ProviderRegistry;
 
-    let mut text = ProviderProfile::new(
-        "text-main".to_owned(), ProviderKind::Ollama, "qwen-text".to_owned(),
-    );
+    let mut text =
+        ProviderProfile::new("text-main".to_owned(), ProviderKind::Ollama, "qwen-text".to_owned());
     text.capabilities = vec![AiCapability::TextGeneration];
     let mut judge = ProviderProfile::new(
-        "judge-main".to_owned(), ProviderKind::OpenAiCompatible, "judge-model".to_owned(),
+        "judge-main".to_owned(),
+        ProviderKind::OpenAiCompatible,
+        "judge-model".to_owned(),
     );
     judge.capabilities = vec![AiCapability::Decision];
 
@@ -55,7 +53,8 @@ fn provider_defaults_are_independent_by_capability() {
 }
 
 #[test]
-fn reduce_fan_in_is_derived_from_profile_ratios_and_has_a_safe_minimum() -> Result<(), Box<dyn std::error::Error>> {
+fn reduce_fan_in_is_derived_from_profile_ratios_and_has_a_safe_minimum()
+-> Result<(), Box<dyn std::error::Error>> {
     let mut profile = ProviderProfile::new(
         "reduce-budget".to_owned(),
         ProviderKind::Ollama,

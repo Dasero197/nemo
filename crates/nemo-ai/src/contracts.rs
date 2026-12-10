@@ -184,6 +184,17 @@ pub trait LlmProvider: Send + Sync {
         request: &StructuredRequest,
     ) -> Result<StructuredResponse, LlmError>;
 
+    /// Variante qui transmet la télémétrie (attentes, retries, tentatives HTTP) à
+    /// un observateur. Les décorateurs (quotas, retry, fallback) la surchargent
+    /// et la propagent ; un adaptateur direct peut garder l'implémentation par défaut.
+    fn generate_structured_observed(
+        &self,
+        request: &StructuredRequest,
+        _observer: &dyn AiCallObserver,
+    ) -> Result<StructuredResponse, LlmError> {
+        self.generate_structured(request)
+    }
+
     /// Valide l'identité de la réponse. Les routeurs multi-profils peuvent
     /// accepter un modèle secondaire après l'avoir vérifié sur sa route exacte.
     fn validate_response(
@@ -245,6 +256,15 @@ pub enum LlmError {
     InvalidResult(String),
     #[error("issue métier signalée par le modèle : {0}")]
     ModelOutcomeIssue(ModelOutcomeIssue),
+    #[error(
+        "limite locale {quota} du profil `{profile_id}` : attente estimée de {retry_after_ms} ms supérieure au maximum configuré"
+    )]
+    ProviderQuotaWaitExceeded { profile_id: String, quota: &'static str, retry_after_ms: u64 },
+    #[error("appel fournisseur annulé")]
+    Cancelled,
+    /// Le profil exige un identifiant qui n'a pas été fourni à l'adaptateur.
+    #[error("identifiant absent pour le profil fournisseur `{profile_id}`")]
+    MissingCredential { profile_id: String },
 }
 
 impl LlmError {
@@ -264,7 +284,10 @@ impl LlmError {
             | Self::ProviderQuotaExceeded { .. }
             | Self::InvalidResponse(_)
             | Self::InvalidResult(_)
-            | Self::ModelOutcomeIssue(_) => false,
+            | Self::ModelOutcomeIssue(_)
+            | Self::ProviderQuotaWaitExceeded { .. }
+            | Self::MissingCredential { .. }
+            | Self::Cancelled => false,
         }
     }
 
@@ -284,7 +307,10 @@ impl LlmError {
             Self::Timeout
             | Self::Transport(_)
             | Self::ProviderCoolingDown { .. }
-            | Self::ProviderQuotaExceeded { .. } => true,
+            | Self::ProviderQuotaExceeded { .. }
+            | Self::ProviderQuotaWaitExceeded { .. }
+            // Un profil sans identifiant n'empêche pas d'essayer une route indépendante.
+            | Self::MissingCredential { .. } => true,
             Self::ProviderHttpStatus { status, .. } => {
                 matches!(*status, 401 | 403 | 408 | 425 | 429 | 500 | 502 | 503 | 504)
             }
@@ -294,7 +320,8 @@ impl LlmError {
             | Self::ProviderFallbackExhausted { .. }
             | Self::InvalidResponse(_)
             | Self::InvalidResult(_)
-            | Self::ModelOutcomeIssue(_) => false,
+            | Self::ModelOutcomeIssue(_)
+            | Self::Cancelled => false,
         }
     }
 
@@ -319,8 +346,16 @@ impl LlmError {
             Self::Provider(_) => "erreur fournisseur non classée",
             Self::ProviderFallbackExhausted { .. } => "chaîne fallback épuisée",
             Self::ProviderCoolingDown { .. } => "cooldown actif",
-            Self::ProviderQuotaExceeded { quota, .. } if *quota == "RPM" => "quota RPM atteint",
-            Self::ProviderQuotaExceeded { .. } => "quota TPM atteint",
+            Self::ProviderQuotaExceeded { quota, .. } => match *quota {
+                "RPM" => "quota RPM atteint",
+                "TPM" => "quota TPM atteint",
+                "RPD" => "quota journalier de requêtes atteint",
+                "TPD" => "quota journalier de tokens atteint",
+                _ => "quota atteint",
+            },
+            Self::ProviderQuotaWaitExceeded { .. } => "attente de quota trop longue",
+            Self::Cancelled => "annulé",
+            Self::MissingCredential { .. } => "identifiant absent",
             Self::InvalidResponse(_) => "réponse invalide",
             Self::InvalidResult(_) => "résultat métier invalide",
             Self::ModelOutcomeIssue(_) => "issue métier du modèle",
@@ -332,3 +367,97 @@ impl LlmError {
         matches!(self, Self::ModelOutcomeIssue(_))
     }
 }
+
+/// Limite locale à l'origine d'une attente.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaKind {
+    RequestsPerMinute,
+    TokensPerMinute,
+    RequestsPerDay,
+    TokensPerDay,
+    Concurrency,
+    Cooldown,
+}
+
+impl QuotaKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RequestsPerMinute => "rpm",
+            Self::TokensPerMinute => "tpm",
+            Self::RequestsPerDay => "requests_per_day",
+            Self::TokensPerDay => "tokens_per_day",
+            Self::Concurrency => "concurrency",
+            Self::Cooldown => "cooldown",
+        }
+    }
+}
+
+/// Attente effective imposée par une limite locale avant un appel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuotaWaitNotice {
+    pub profile_id: String,
+    pub quota: QuotaKind,
+    /// Durée estimée de l'attente ; `None` lorsqu'elle est inconnue (attente
+    /// d'une place de concurrence libérée par un autre appel).
+    pub wait: Option<Duration>,
+}
+
+/// Nouvelle tentative programmée après un échec transitoire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryNotice {
+    pub model: String,
+    /// Numéro de la tentative qui vient d'échouer (à partir de 1).
+    pub failed_attempt: u32,
+    pub delay: Duration,
+    pub failure_code: &'static str,
+}
+
+/// Bascule vers la route suivante d'une chaîne fallback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FallbackNotice {
+    pub from_profile_id: String,
+    pub to_profile_id: String,
+    /// Modèle de la route suivante.
+    pub to_model: String,
+    pub failure_code: &'static str,
+}
+
+/// Mesure d'une tentative HTTP réellement envoyée à un fournisseur.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttemptReport {
+    pub profile_id: String,
+    pub provider_kind: &'static str,
+    pub model: String,
+    /// Entrée estimée localement (hors réserve de sortie).
+    pub estimated_input_tokens: u64,
+    /// Sortie maximale demandée, réservée auprès des quotas.
+    pub reserved_output_tokens: u64,
+    pub usage: Option<TokenUsage>,
+    pub duration: Duration,
+    /// Temps passé à attendre les quotas locaux avant cette tentative.
+    pub quota_wait: Duration,
+    /// `None` en cas de succès HTTP, sinon un code stable sans secret.
+    pub failure_code: Option<&'static str>,
+    pub finish_reason: Option<String>,
+}
+
+/// Observateur de la télémétrie d'un appel, propagé à travers les décorateurs.
+/// Toutes les méthodes sont optionnelles et ne doivent pas bloquer.
+pub trait AiCallObserver: Send + Sync {
+    /// Interrompt les attentes (quota, retry) lorsque l'appelant a annulé.
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+    fn quota_wait(&self, _notice: &QuotaWaitNotice) {}
+    fn retry_scheduled(&self, _notice: &RetryNotice) {}
+    fn fallback_switched(&self, _notice: &FallbackNotice) {}
+    fn attempt_finished(&self, _report: &AttemptReport) {}
+}
+
+/// Observateur sans effet.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoopCallObserver;
+
+impl AiCallObserver for NoopCallObserver {}

@@ -271,8 +271,8 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn outcome_schema_wraps_success_payload_and_describes_the_high_bar_for_blocking(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn outcome_schema_wraps_success_payload_and_describes_the_high_bar_for_blocking()
+    -> Result<(), Box<dyn std::error::Error>> {
         let schema = model_outcome_schema(&json!({
             "type": "object",
             "properties": {"items": {"type": "array"}},
@@ -294,8 +294,8 @@ mod tests {
     }
 
     #[test]
-    fn unwraps_success_and_keeps_legacy_success_payloads_compatible(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn unwraps_success_and_keeps_legacy_success_payloads_compatible()
+    -> Result<(), Box<dyn std::error::Error>> {
         let allowed_refs = vec!["source-1".to_owned()];
         let response = json!({
             "schema_version": 1,
@@ -349,7 +349,8 @@ mod tests {
     }
 
     #[test]
-    fn blocked_outcome_is_a_non_retryable_typed_business_issue() -> Result<(), Box<dyn std::error::Error>> {
+    fn blocked_outcome_is_a_non_retryable_typed_business_issue()
+    -> Result<(), Box<dyn std::error::Error>> {
         let allowed_refs = vec!["source-1".to_owned()];
         let response = json!({
             "schema_version": 1,
@@ -364,7 +365,9 @@ mod tests {
         });
         let error = match unwrap_model_outcome(&response.to_string(), &allowed_refs) {
             Err(error) => error,
-            Ok(_) => return Err(std::io::Error::other("une issue métier devait être remontée").into()),
+            Ok(_) => {
+                return Err(std::io::Error::other("une issue métier devait être remontée").into());
+            }
         };
 
         assert!(!error.is_retryable());

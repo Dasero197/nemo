@@ -8,7 +8,6 @@ mod model;
 mod profile;
 mod registry;
 
-
 pub use credentials::{
     CredentialKeyringStatus, CredentialResolver, CredentialSource, EnvironmentCredentialResolver,
     KeyringCredentialResolver, ProviderCredentialInspection, delete_provider_credential,
@@ -16,18 +15,18 @@ pub use credentials::{
 };
 pub(super) use model::percent_of;
 pub use model::{
-    ProviderContextAccounting, ProviderTokenBudgetRatios, ProviderTokenBudgets,
-    ProviderModelContract, ProviderMultimodalAccounting, ProviderOutputEstimation,
-    ProviderRequestAccounting, ProviderRuntimeConfig, ProviderTokenCountingScope,
+    ProviderContextAccounting, ProviderModelContract, ProviderMultimodalAccounting,
+    ProviderOutputEstimation, ProviderRequestAccounting, ProviderRuntimeConfig,
+    ProviderTokenBudgetRatios, ProviderTokenBudgets, ProviderTokenCountingScope,
     ProviderTokenizerBackend, ProviderTokenizerConfig,
 };
 pub use profile::{
-    ProviderKind, ProviderProfile, ProviderProtocol, ProviderStructuredOutputMode,
+    MAX_PROVIDER_TIMEOUT_SECONDS, ProviderKind, ProviderPricing, ProviderProfile, ProviderProtocol,
+    ProviderStructuredOutputMode,
 };
 pub use registry::{DefaultSource, ProviderRegistry, ResolvedDefault, ResolvedProvider};
 
 use thiserror::Error;
-
 
 /// Erreurs de configuration indépendantes du transport HTTP.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -38,9 +37,9 @@ pub enum ProviderConfigError {
     NotFound(String),
     #[error("identifiant absent ; définir la variable d'environnement `{0}`")]
     MissingCredential(String),
-    #[error(
-        "identifiant absent pour le profil `{0}` ; exécute `nemo config providers set-credential {0}` ou configure sa variable d'environnement"
-    )]
+    /// Aucun identifiant pour ce profil (ni trousseau, ni variable d'environnement).
+    /// L'interface appelante indique comment l'enregistrer.
+    #[error("identifiant absent pour le profil fournisseur `{0}`")]
     MissingProviderCredential(String),
     #[error("coffre système indisponible : {0}")]
     CredentialStore(String),

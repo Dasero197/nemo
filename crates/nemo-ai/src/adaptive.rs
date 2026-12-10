@@ -196,8 +196,9 @@ fn resolve_tokenizer_file(file: &str) -> Result<PathBuf, String> {
     if path.is_absolute() {
         return Ok(path.to_path_buf());
     }
-    let config_root = nemo_config::user_config_directory()
-        .map_err(|error| format!("répertoire de configuration Nemo indisponible pour le tokenizer : {error}"))?;
+    let config_root = nemo_config::user_config_directory().map_err(|error| {
+        format!("répertoire de configuration Nemo indisponible pour le tokenizer : {error}")
+    })?;
     Ok(config_root.join(path))
 }
 
@@ -503,7 +504,8 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     #[test]
-    fn relative_tokenizer_paths_are_resolved_from_nemo_config_directory() -> Result<(), Box<dyn std::error::Error>> {
+    fn relative_tokenizer_paths_are_resolved_from_nemo_config_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
         let root = nemo_config::user_config_directory()?;
         let resolved = super::resolve_tokenizer_file("models/tokenizer.json")?;
         assert_eq!(resolved, root.join("models").join("tokenizer.json"));
@@ -517,18 +519,20 @@ mod tests {
     }
 
     #[test]
-    fn percentiles_are_calculated_without_prompt_content() {
-        let Some(stats) = percentile_stats(&[10, 20, 30, 40, 50]) else {
-            panic!("les percentiles doivent être calculés pour un échantillon non vide");
-        };
+    fn percentiles_are_calculated_without_prompt_content() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let stats = percentile_stats(&[10, 20, 30, 40, 50])
+            .ok_or("les percentiles doivent être calculés pour un échantillon non vide")?;
         assert_eq!(stats.p50, 30);
         assert_eq!(stats.p90, 50);
         assert_eq!(stats.p95, 50);
         assert_eq!(stats.samples, 5);
+        Ok(())
     }
 
     #[test]
-    fn structured_request_accounting_includes_schema_and_declared_overhead() {
+    fn structured_request_accounting_includes_schema_and_declared_overhead()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut profile = ProviderProfile::new(
             "request-accounting-test".to_owned(),
             ProviderKind::OpenAiCompatible,
@@ -547,15 +551,15 @@ mod tests {
             temperature: 0.0,
             max_output_tokens: 16,
         };
-        let Ok(accounting) = account_structured_request(&request, &profile) else {
-            panic!("la requête structurée valide doit être comptabilisée");
-        };
+        let accounting = account_structured_request(&request, &profile)?;
         assert!(accounting.json_schema_tokens > 0);
         assert!(accounting.conversation_overhead_tokens >= 13);
+        Ok(())
     }
 
     #[test]
-    fn structured_request_budget_rejects_an_oversized_full_prompt() {
+    fn structured_request_budget_rejects_an_oversized_full_prompt()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut profile = ProviderProfile::new(
             "request-budget-test".to_owned(),
             ProviderKind::OpenAiCompatible,
@@ -572,14 +576,14 @@ mod tests {
             temperature: 0.0,
             max_output_tokens: 16,
         };
-        let Ok((safe, _, _)) = BudgetEngine::safe_structured_request(&profile, &request) else {
-            panic!("la requête doit être mesurée avant son rejet de budget");
-        };
+        let (safe, _, _) = BudgetEngine::safe_structured_request(&profile, &request)?;
         assert!(!safe);
+        Ok(())
     }
 
     #[test]
-    fn budget_engine_subtracts_configured_fixed_safety_reserves() {
+    fn budget_engine_subtracts_configured_fixed_safety_reserves()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut profile = ProviderProfile::new(
             "safety-reserve-test".to_owned(),
             ProviderKind::OpenAiCompatible,
@@ -589,15 +593,15 @@ mod tests {
         profile.max_supported_output_tokens = Some(512);
         profile.model_contract.context_safety_reserve_tokens = 128;
         profile.model_contract.output_safety_reserve_tokens = 32;
-        let Ok(budgets) = BudgetEngine::usable(&profile) else {
-            panic!("les réserves configurées doivent laisser un budget positif");
-        };
+        let budgets = BudgetEngine::usable(&profile)?;
         assert_eq!(budgets.safe_input_tokens, 1_612);
         assert_eq!(budgets.safe_output_tokens, 403);
+        Ok(())
     }
 
     #[test]
-    fn tiktoken_counts_offline_with_the_selected_encoding() {
+    fn tiktoken_counts_offline_with_the_selected_encoding() -> Result<(), Box<dyn std::error::Error>>
+    {
         let mut profile = ProviderProfile::new(
             "tokenizer-test".to_owned(),
             ProviderKind::OpenAiCompatible,
@@ -606,16 +610,16 @@ mod tests {
         profile.model_contract.tokenizer.backend = ProviderTokenizerBackend::Tiktoken;
         profile.model_contract.tokenizer.encoding = Some("cl100k_base".to_owned());
         let mut tokenizer = LocalTokenizer::new();
-        let Ok(count) = tokenizer.count_text(&profile, "hello world") else {
-            panic!("l'encodage tiktoken intégré doit fonctionner hors ligne");
-        };
+        let count = tokenizer.count_text(&profile, "hello world")?;
         assert_eq!(count.nominal, 2);
         assert_eq!(count.precision, TokenPrecision::Exact);
         assert_eq!(count.scope, "text_only");
+        Ok(())
     }
 
     #[test]
-    fn provider_reported_backend_requires_an_explicit_local_fallback() {
+    fn provider_reported_backend_requires_an_explicit_local_fallback()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut profile = ProviderProfile::new(
             "reported-tokenizer-test".to_owned(),
             ProviderKind::OpenAiCompatible,
@@ -627,12 +631,11 @@ mod tests {
         let mut tokenizer = LocalTokenizer::new();
         assert!(tokenizer.count_text(&profile, "hello").is_err());
         profile.model_contract.tokenizer.allow_estimator_fallback = true;
-        let Ok(count) = tokenizer.count_text(&profile, "hello") else {
-            panic!("le fallback local explicitement autorisé doit fonctionner");
-        };
+        let count = tokenizer.count_text(&profile, "hello")?;
         assert_eq!(count.precision, TokenPrecision::Approximate);
         assert_eq!(count.scope, "chat_messages");
         assert!(count.upper_bound >= count.nominal);
+        Ok(())
     }
 
     #[test]
@@ -649,8 +652,9 @@ mod tests {
     }
 
     #[test]
-    fn huggingface_tokenizer_json_is_hash_checked_and_cached() {
-        let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+    fn huggingface_tokenizer_json_is_hash_checked_and_cached()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
         let path = directory.path().join("tokenizer.json");
         let tokenizer_json = r#"{
           "version":"1.0",
@@ -663,7 +667,7 @@ mod tests {
           "decoder":null,
           "model":{"type":"WordLevel","vocab":{"[UNK]":0,"hello":1,"world":2},"unk_token":"[UNK]"}
         }"#;
-        std::fs::write(&path, tokenizer_json).unwrap_or_else(|error| panic!("{error}"));
+        std::fs::write(&path, tokenizer_json)?;
         let hash = format!("{:x}", Sha256::digest(tokenizer_json.as_bytes()));
         let mut profile = ProviderProfile::new(
             "tokenizer-test".to_owned(),
@@ -674,21 +678,21 @@ mod tests {
         profile.model_contract.tokenizer.tokenizer_file = Some(path.to_string_lossy().to_string());
         profile.model_contract.tokenizer.sha256 = Some(hash);
         let mut tokenizer = LocalTokenizer::new();
-        let Ok(count) = tokenizer.count_text(&profile, "hello world") else {
-            panic!("tokenizer.json valide doit être chargé");
-        };
+        let count = tokenizer.count_text(&profile, "hello world")?;
         assert_eq!(count.nominal, 2);
         assert_eq!(count.precision, TokenPrecision::Exact);
         profile.model_contract.tokenizer.sha256 = Some("0".repeat(64));
         assert!(tokenizer.count_text(&profile, "hello world").is_err());
+        Ok(())
     }
 
     #[test]
-    fn sentencepiece_model_is_loaded_locally_and_hash_checked() {
-        let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+    fn sentencepiece_model_is_loaded_locally_and_hash_checked()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
         let path = directory.path().join("tokenizer.model");
         let model = sentencepiece_test_model();
-        std::fs::write(&path, &model).unwrap_or_else(|error| panic!("{error}"));
+        std::fs::write(&path, &model)?;
         let hash = format!("{:x}", Sha256::digest(&model));
         let mut profile = ProviderProfile::new(
             "sentencepiece-test".to_owned(),
@@ -699,13 +703,12 @@ mod tests {
         profile.model_contract.tokenizer.tokenizer_file = Some(path.to_string_lossy().to_string());
         profile.model_contract.tokenizer.sha256 = Some(hash);
         let mut tokenizer = LocalTokenizer::new();
-        let Ok(count) = tokenizer.count_text(&profile, "hello") else {
-            panic!("modèle SentencePiece local valide doit être chargé");
-        };
+        let count = tokenizer.count_text(&profile, "hello")?;
         assert_eq!(count.nominal, 1);
         assert_eq!(count.precision, TokenPrecision::Exact);
         profile.model_contract.tokenizer.sha256 = Some("0".repeat(64));
         assert!(tokenizer.count_text(&profile, "hello").is_err());
+        Ok(())
     }
 
     fn sentencepiece_test_model() -> Vec<u8> {

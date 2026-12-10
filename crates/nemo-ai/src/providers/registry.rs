@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::AiCapability;
 use super::{ProviderConfigError, ProviderProfile};
+use crate::AiCapability;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DefaultSource {
@@ -84,7 +84,8 @@ impl ProviderRegistry {
         if !matches!(self.schema_version, 1 | 2 | Self::CURRENT_SCHEMA_VERSION) {
             return Err(ProviderConfigError::Invalid(format!(
                 "version du registre {} non prise en charge (attendues : 1, 2 ou {})",
-                self.schema_version, Self::CURRENT_SCHEMA_VERSION
+                self.schema_version,
+                Self::CURRENT_SCHEMA_VERSION
             )));
         }
         let mut ids = HashSet::with_capacity(self.providers.len());
@@ -92,15 +93,18 @@ impl ProviderRegistry {
             profile.validate()?;
             if !ids.insert(profile.id.as_str()) {
                 return Err(ProviderConfigError::Invalid(format!(
-                    "identifiant fournisseur dupliqué : `{}`", profile.id
+                    "identifiant fournisseur dupliqué : `{}`",
+                    profile.id
                 )));
             }
         }
+        self.validate_quota_groups(&ids)?;
         for profile in &self.providers {
             for fallback_id in &profile.fallback_profiles {
                 let candidate = self.get(fallback_id).ok_or_else(|| {
                     ProviderConfigError::Invalid(format!(
-                        "profil fallback `{fallback_id}` référencé par `{}` introuvable", profile.id
+                        "profil fallback `{fallback_id}` référencé par `{}` introuvable",
+                        profile.id
                     ))
                 })?;
                 if !profile.capabilities.iter().any(|capability| candidate.supports(*capability)) {
@@ -115,17 +119,63 @@ impl ProviderRegistry {
             }
         }
         if let Some(id) = &self.default_provider {
-            if !self.providers.iter().any(|profile| profile.id == *id && profile.supports(AiCapability::TextGeneration)) {
+            if !self
+                .providers
+                .iter()
+                .any(|profile| profile.id == *id && profile.supports(AiCapability::TextGeneration))
+            {
                 return Err(ProviderConfigError::Invalid(format!(
                     "le fournisseur historique par défaut `{id}` est absent ou ne supporte pas text_generation"
                 )));
             }
         }
         for (capability, id) in &self.default_providers {
-            if !self.providers.iter().any(|profile| profile.id == *id && profile.supports(*capability)) {
+            if !self
+                .providers
+                .iter()
+                .any(|profile| profile.id == *id && profile.supports(*capability))
+            {
                 return Err(ProviderConfigError::Invalid(format!(
                     "le fournisseur par défaut `{id}` ne supporte pas la capacité `{capability}`"
                 )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Un groupe de quotas partage un seul compteur : tous ses profils doivent
+    /// déclarer les mêmes limites, et son nom ne doit pas être celui d'un profil
+    /// (les compteurs du profil et du groupe seraient fusionnés).
+    fn validate_quota_groups(&self, ids: &HashSet<&str>) -> Result<(), ProviderConfigError> {
+        let mut groups: std::collections::HashMap<&str, &ProviderProfile> =
+            std::collections::HashMap::new();
+        for profile in &self.providers {
+            let Some(group) = profile.runtime.quota_group.as_deref() else { continue };
+            if ids.contains(group) {
+                return Err(ProviderConfigError::Invalid(format!(
+                    "le groupe de quotas `{group}` porte le nom d'un profil fournisseur"
+                )));
+            }
+            match groups.get(group) {
+                None => {
+                    groups.insert(group, profile);
+                }
+                Some(first) => {
+                    let (left, right) = (&first.runtime, &profile.runtime);
+                    if left.max_requests_per_minute != right.max_requests_per_minute
+                        || left.max_tokens_per_minute != right.max_tokens_per_minute
+                        || left.max_requests_per_day != right.max_requests_per_day
+                        || left.max_tokens_per_day != right.max_tokens_per_day
+                        || left.max_concurrent_requests != right.max_concurrent_requests
+                        || left.cooldown_base_seconds != right.cooldown_base_seconds
+                        || left.cooldown_max_seconds != right.cooldown_max_seconds
+                    {
+                        return Err(ProviderConfigError::Invalid(format!(
+                            "les profils `{}` et `{}` partagent le groupe de quotas `{group}` mais déclarent des limites différentes",
+                            first.id, profile.id
+                        )));
+                    }
+                }
             }
         }
         Ok(())
@@ -154,7 +204,11 @@ impl ProviderRegistry {
     }
 
     /// Définit un default pour une seule capacité sans affecter les autres.
-    pub fn set_default_for(&mut self, capability: AiCapability, id: &str) -> Result<(), ProviderConfigError> {
+    pub fn set_default_for(
+        &mut self,
+        capability: AiCapability,
+        id: &str,
+    ) -> Result<(), ProviderConfigError> {
         let profile = self.get(id).ok_or_else(|| ProviderConfigError::NotFound(id.to_owned()))?;
         if !profile.supports(capability) {
             return Err(ProviderConfigError::Invalid(format!(
@@ -204,7 +258,8 @@ impl ProviderRegistry {
         explicit_profile: Option<&str>,
     ) -> Result<ResolvedProvider<'_>, ProviderConfigError> {
         if let Some(id) = explicit_profile {
-            let profile = self.get(id).ok_or_else(|| ProviderConfigError::NotFound(id.to_owned()))?;
+            let profile =
+                self.get(id).ok_or_else(|| ProviderConfigError::NotFound(id.to_owned()))?;
             if !profile.supports(capability) {
                 return Err(ProviderConfigError::Invalid(format!(
                     "le profil `{id}` ne supporte pas la capacité demandée `{capability}`"
@@ -223,19 +278,28 @@ impl ProviderRegistry {
         }
         if capability == AiCapability::TextGeneration {
             if let Some(id) = &self.default_provider {
-                let profile = self.get(id).ok_or_else(|| ProviderConfigError::NotFound(id.clone()))?;
+                let profile =
+                    self.get(id).ok_or_else(|| ProviderConfigError::NotFound(id.clone()))?;
                 if !profile.supports(AiCapability::TextGeneration) {
                     return Err(ProviderConfigError::Invalid(format!(
                         "le fournisseur historique par défaut `{id}` ne supporte pas text_generation"
                     )));
                 }
-                return Ok(ResolvedProvider { profile, source: DefaultSource::LegacyTextGenerationDefault });
+                return Ok(ResolvedProvider {
+                    profile,
+                    source: DefaultSource::LegacyTextGenerationDefault,
+                });
             }
         }
-        let candidates: Vec<_> = self.providers.iter().filter(|profile| profile.supports(capability)).collect();
+        let candidates: Vec<_> =
+            self.providers.iter().filter(|profile| profile.supports(capability)).collect();
         match candidates.as_slice() {
-            [profile] => Ok(ResolvedProvider { profile, source: DefaultSource::UniqueCompatibleProfile }),
-            [] => Err(ProviderConfigError::NotFound(format!("aucun profil compatible avec `{capability}`"))),
+            [profile] => {
+                Ok(ResolvedProvider { profile, source: DefaultSource::UniqueCompatibleProfile })
+            }
+            [] => Err(ProviderConfigError::NotFound(format!(
+                "aucun profil compatible avec `{capability}`"
+            ))),
             _ => Err(ProviderConfigError::Invalid(format!(
                 "plusieurs profils supportent `{capability}` ; définir un provider par défaut ou choisir un profil explicitement"
             ))),
@@ -272,13 +336,22 @@ impl ProviderRegistry {
             output: &mut Vec<ProviderProfile>,
         ) -> Result<(), ProviderConfigError> {
             if visiting.contains(id) {
-                return Err(ProviderConfigError::Invalid("cycle détecté dans les profils fallback".to_owned()));
+                return Err(ProviderConfigError::Invalid(
+                    "cycle détecté dans les profils fallback".to_owned(),
+                ));
             }
-            if visited.contains(id) { return Ok(()); }
-            let profile = registry.get(id).cloned().ok_or_else(|| ProviderConfigError::NotFound(id.to_owned()))?;
+            if visited.contains(id) {
+                return Ok(());
+            }
+            let profile = registry
+                .get(id)
+                .cloned()
+                .ok_or_else(|| ProviderConfigError::NotFound(id.to_owned()))?;
             visiting.insert(id.to_owned());
             output.push(profile.clone());
-            for child in &profile.fallback_profiles { visit(registry, child, visiting, visited, output)?; }
+            for child in &profile.fallback_profiles {
+                visit(registry, child, visiting, visited, output)?;
+            }
             visiting.remove(id);
             visited.insert(id.to_owned());
             Ok(())
@@ -292,7 +365,8 @@ impl ProviderRegistry {
 
     #[must_use]
     pub fn default_profile(&self) -> Option<&ProviderProfile> {
-        self.default_providers.get(&AiCapability::TextGeneration)
+        self.default_providers
+            .get(&AiCapability::TextGeneration)
             .or(self.default_provider.as_ref())
             .and_then(|id| self.get(id))
     }

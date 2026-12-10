@@ -18,7 +18,6 @@ use crate::{
     QuotaManagedProvider, RetryStats, RetryingProvider, StructuredRequest, StructuredResponse,
 };
 
-
 /// Route fournisseur prête ou temporairement indisponible.
 ///
 /// Une route indisponible (par exemple une clé API absente) est ignorée sans
@@ -94,7 +93,9 @@ impl FallbackProvider {
         runtime_manager: ProviderRuntimeManager,
     ) -> Result<Self, LlmError> {
         if routes.is_empty() {
-            return Err(LlmError::InvalidRequest("une chaîne fallback doit contenir au moins un profil".to_owned()));
+            return Err(LlmError::InvalidRequest(
+                "une chaîne fallback doit contenir au moins un profil".to_owned(),
+            ));
         }
         let primary = &routes[0].profile;
         let mut identifiers = BTreeSet::new();
@@ -214,14 +215,20 @@ impl LlmProvider for FallbackProvider {
     }
 
     fn structured_output_mode(&self) -> Option<crate::ProviderStructuredOutputMode> {
-        self.routes
-            .first()
-            .map(|route| route.profile.effective_structured_output_mode())
+        self.routes.first().map(|route| route.profile.effective_structured_output_mode())
     }
 
     fn generate_structured(
         &self,
         request: &StructuredRequest,
+    ) -> Result<StructuredResponse, LlmError> {
+        self.generate_structured_observed(request, &crate::NoopCallObserver)
+    }
+
+    fn generate_structured_observed(
+        &self,
+        request: &StructuredRequest,
+        observer: &dyn crate::AiCallObserver,
     ) -> Result<StructuredResponse, LlmError> {
         request.validate()?;
         if request.model != self.routes[0].profile.model {
@@ -267,20 +274,28 @@ impl LlmProvider for FallbackProvider {
                 )));
             }
 
+            // Une route suivante disponible permet d'échouer vite sur un cooldown ;
+            // la dernière route attend plutôt que d'abandonner l'opération.
+            let is_last_route = index + 1 == self.routes.len();
             let quota_managed = QuotaManagedProvider::new_with_token_budget_ratios(
                 provider,
                 route.profile.id.clone(),
                 route.profile.runtime.clone(),
                 route.profile.token_budget_ratios.clone(),
                 self.runtime_manager.clone(),
-            )?;
+            )?
+            .with_cooldown_mode(if is_last_route {
+                crate::CooldownMode::Wait
+            } else {
+                crate::CooldownMode::Fail
+            });
             let retrying = RetryingProvider::new(&quota_managed, route.profile.retry_policy)?;
-            let result = retrying.generate_structured(&routed_request);
+            let result = retrying.generate_structured_observed(&routed_request, observer);
             self.add_retry_stats(retrying.stats());
 
             match result {
                 Ok(mut response) => {
-                    self.runtime_manager.record_success(&route.profile.id);
+                    self.runtime_manager.record_success(&route.profile.id, &route.profile.runtime);
                     response.validate_for_profile(
                         provider.id(),
                         &route.profile.id,
@@ -309,6 +324,12 @@ impl LlmProvider for FallbackProvider {
                         "route fournisseur abandonnée, fallback suivant"
                     );
                     self.failovers.fetch_add(1, Ordering::Relaxed);
+                    observer.fallback_switched(&crate::FallbackNotice {
+                        from_profile_id: route.profile.id.clone(),
+                        to_profile_id: self.routes[index + 1].profile.id.clone(),
+                        to_model: self.routes[index + 1].profile.model.clone(),
+                        failure_code: error.safe_failure_code(),
+                    });
                 }
                 Err(error) if error.is_fallback_eligible() => {
                     self.runtime_manager.record_failure(
@@ -382,32 +403,55 @@ impl LlmProvider for FallbackProvider {
     }
 
     fn routing_signature(&self) -> Option<String> {
-        // La signature décrit uniquement les profils et leur ordre. La disponibilité
-        // d'une route dépend du trousseau / de l'environnement au moment du lancement
-        // et ne constitue pas une modification de la configuration persistée.
-        let routes = self
-            .routes
-            .iter()
-            .map(|route| {
-                let mut profile = route.profile.clone();
-                // La signature retient le mode effectif, même lorsque le profil
-                // utilise `protocol_default`. Un changement du contrat de sortie
-                // invalide donc les checkpoints dépendants du routage.
-                profile.structured_output_mode = profile.effective_structured_output_mode();
-                (
-                    profile,
-                    route.profile.effective_base_url().to_owned(),
-                    route.profile.kind.protocol(),
-                )
-            })
-            .collect::<Vec<_>>();
+        // La signature décrit uniquement ce qui peut changer le résultat produit :
+        // profils ordonnés, modèle, endpoint effectif, protocole, contrat de sortie,
+        // température, contrat de capacité et ratios de budget. Les quotas, retries,
+        // tarifs, timeout, secrets et la disponibilité d'une route au lancement n'en
+        // font pas partie : les modifier ne doit pas invalider un travail déjà payé.
+        let routes =
+            self.routes.iter().map(|route| RouteSignature::of(&route.profile)).collect::<Vec<_>>();
         serde_json::to_string(&routes).ok()
+    }
+}
+
+/// Projection sémantique d'un profil pour les empreintes de requête.
+#[derive(serde::Serialize)]
+struct RouteSignature<'a> {
+    id: &'a str,
+    kind: crate::ProviderKind,
+    model: &'a str,
+    base_url: &'a str,
+    protocol: crate::ProviderProtocol,
+    structured_output_mode: crate::ProviderStructuredOutputMode,
+    temperature: f32,
+    max_context_tokens: Option<u32>,
+    max_input_tokens: Option<u32>,
+    max_supported_output_tokens: Option<u32>,
+    model_contract: &'a crate::ProviderModelContract,
+    token_budget_ratios: &'a crate::ProviderTokenBudgetRatios,
+}
+
+impl<'a> RouteSignature<'a> {
+    fn of(profile: &'a ProviderProfile) -> Self {
+        Self {
+            id: &profile.id,
+            kind: profile.kind,
+            model: &profile.model,
+            base_url: profile.effective_base_url(),
+            protocol: profile.kind.protocol(),
+            structured_output_mode: profile.effective_structured_output_mode(),
+            temperature: profile.temperature,
+            max_context_tokens: profile.max_context_tokens,
+            max_input_tokens: profile.max_input_tokens,
+            max_supported_output_tokens: profile.max_supported_output_tokens,
+            model_contract: &profile.model_contract,
+            token_budget_ratios: &profile.token_budget_ratios,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used)]
 
     use std::{
         collections::VecDeque,
@@ -504,7 +548,8 @@ mod tests {
     }
 
     #[test]
-    fn retries_are_per_profile_and_fallback_rewrites_the_requested_model() {
+    fn retries_are_per_profile_and_fallback_rewrites_the_requested_model()
+    -> Result<(), Box<dyn std::error::Error>> {
         let primary = ScriptedProvider::new(
             "openai",
             [Err(LlmError::ProviderHttpStatus {
@@ -519,44 +564,43 @@ mod tests {
             ProviderRoute::available(
                 profile("primary", ProviderKind::OpenAi, "primary-model"),
                 Box::new(primary),
-            )
-            .expect("route"),
+            )?,
             ProviderRoute::available(
                 profile("secondary", ProviderKind::Gemini, "secondary-model"),
                 Box::new(secondary),
-            )
-            .expect("route"),
-        ])
-        .expect("fallback chain");
+            )?,
+        ])?;
 
-        let result = provider.generate_structured(&request()).expect("secondary result");
+        let result = provider.generate_structured(&request())?;
         assert_eq!(result.provider_profile_id.as_deref(), Some("secondary"));
         assert_eq!(result.model, "secondary-model");
         assert_eq!(provider.stats().failovers, 1);
         assert_eq!(provider.provider_profiles_used(), vec!["secondary".to_owned()]);
-        provider.validate_response(&result, "primary-model").expect("route identity");
+        provider.validate_response(&result, "primary-model")?;
+        Ok(())
     }
 
     #[test]
-    fn routing_signature_is_deterministic_and_tracks_ordered_non_secret_profiles() {
-        let build = |secondary_model: &str| {
-            let mut primary_profile = profile("primary", ProviderKind::OpenAi, "primary-model");
-            primary_profile.credential_env = Some("NEMO_TEST_API_KEY".to_owned());
-            let secondary_profile = profile("secondary", ProviderKind::Gemini, secondary_model);
-            FallbackProvider::new(vec![
-                ProviderRoute::unavailable(primary_profile).expect("primary route"),
-                ProviderRoute::unavailable(secondary_profile).expect("secondary route"),
-            ])
-            .expect("fallback chain")
-        };
+    fn routing_signature_is_deterministic_and_tracks_ordered_non_secret_profiles()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let build =
+            |secondary_model: &str| -> Result<FallbackProvider, Box<dyn std::error::Error>> {
+                let mut primary_profile = profile("primary", ProviderKind::OpenAi, "primary-model");
+                primary_profile.credential_env = Some("NEMO_TEST_API_KEY".to_owned());
+                let secondary_profile = profile("secondary", ProviderKind::Gemini, secondary_model);
+                Ok(FallbackProvider::new(vec![
+                    ProviderRoute::unavailable(primary_profile)?,
+                    ProviderRoute::unavailable(secondary_profile)?,
+                ])?)
+            };
 
-        let first = build("secondary-model");
-        let repeated = build("secondary-model");
-        let changed = build("secondary-model-v2");
-        let first_signature = first.routing_signature().expect("routing signature");
+        let first = build("secondary-model")?;
+        let repeated = build("secondary-model")?;
+        let changed = build("secondary-model-v2")?;
+        let first_signature = first.routing_signature().ok_or("missing signature")?;
 
-        assert_eq!(first_signature, repeated.routing_signature().expect("same signature"));
-        assert_ne!(first_signature, changed.routing_signature().expect("changed signature"));
+        assert_eq!(Some(first_signature.clone()), repeated.routing_signature());
+        assert_ne!(Some(first_signature.clone()), changed.routing_signature());
         assert!(first_signature.contains(ProviderKind::OpenAi.default_base_url()));
 
         let mut endpoint_profile = profile("primary", ProviderKind::OpenAi, "primary-model");
@@ -570,7 +614,10 @@ mod tests {
             endpoint_changed_signature,
             "changing the effective provider endpoint must invalidate a routing signature",
         );
-        assert!(first_signature.contains("NEMO_TEST_API_KEY"));
+        assert!(
+            !first_signature.contains("NEMO_TEST_API_KEY"),
+            "le nom du secret ne change pas le résultat"
+        );
         assert!(!first_signature.contains("actual-secret-value"));
 
         let mut primary_profile = profile("primary", ProviderKind::OpenAi, "primary-model");
@@ -583,22 +630,79 @@ mod tests {
                     "openai",
                     std::iter::empty::<Result<StructuredResponse, LlmError>>(),
                 )),
-            )
-            .expect("available primary route"),
-            ProviderRoute::unavailable(secondary_profile.clone())
-                .expect("unavailable secondary route"),
-        ])
-        .expect("partially available fallback chain");
+            )?,
+            ProviderRoute::unavailable(secondary_profile.clone())?,
+        ])?;
         let unavailable_routes = FallbackProvider::new(vec![
-            ProviderRoute::unavailable(primary_profile).expect("unavailable primary route"),
-            ProviderRoute::unavailable(secondary_profile).expect("unavailable secondary route"),
-        ])
-        .expect("unavailable fallback chain");
+            ProviderRoute::unavailable(primary_profile)?,
+            ProviderRoute::unavailable(secondary_profile)?,
+        ])?;
         assert_eq!(
             available_primary.routing_signature(),
             unavailable_routes.routing_signature(),
             "credential availability must not alter the routing configuration signature",
         );
+        Ok(())
+    }
+
+    type Adjust = dyn Fn(&mut ProviderProfile);
+
+    /// Les réglages opérationnels (quotas, retries, tarifs, timeout, secrets,
+    /// HTTP non sécurisé, capacités déclarées, liste de fallback) ne doivent pas
+    /// invalider les checkpoints ; les paramètres qui changent le résultat, si.
+    #[test]
+    fn routing_signature_ignores_operational_settings_but_tracks_semantic_ones()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let signature =
+            |adjust: &dyn Fn(&mut ProviderProfile)| -> Result<String, Box<dyn std::error::Error>> {
+                let mut primary = profile("primary", ProviderKind::OpenAi, "primary-model");
+                adjust(&mut primary);
+                let provider = FallbackProvider::new(vec![
+                    ProviderRoute::unavailable(primary)?,
+                    ProviderRoute::unavailable(profile(
+                        "secondary",
+                        ProviderKind::Gemini,
+                        "secondary-model",
+                    ))?,
+                ])?;
+                Ok(provider.routing_signature().ok_or("signature absente")?)
+            };
+        let baseline = signature(&|_| {})?;
+        let operational: [(&str, &Adjust); 9] = [
+            ("rpm", &|p| p.runtime.max_requests_per_minute = Some(7)),
+            ("quota_group", &|p| p.runtime.quota_group = Some("compte".to_owned())),
+            ("quota_wait", &|p| p.runtime.max_quota_wait_seconds = Some(30)),
+            ("retry", &|p| p.retry_policy.max_attempts = 5),
+            ("timeout", &|p| p.timeout_seconds = 600),
+            ("credential_env", &|p| p.credential_env = Some("OTHER_KEY".to_owned())),
+            ("fallback_profiles", &|p| p.fallback_profiles = vec!["secondary".to_owned()]),
+            ("insecure_http", &|p| p.allow_insecure_http = true),
+            ("pricing", &|p| {
+                p.pricing = Some(crate::ProviderPricing {
+                    version: "2026-12".to_owned(),
+                    currency: "EUR".to_owned(),
+                    input_per_million: 1.0,
+                    output_per_million: 2.0,
+                });
+            }),
+        ];
+        for (label, adjust) in operational {
+            assert_eq!(
+                signature(adjust)?,
+                baseline,
+                "{label} ne doit pas invalider les checkpoints"
+            );
+        }
+        let semantic: [(&str, &Adjust); 4] = [
+            ("model", &|p| p.model = "other-model".to_owned()),
+            ("temperature", &|p| p.temperature = 0.9),
+            ("base_url", &|p| p.base_url = Some("https://gateway.example.invalid/v1".to_owned())),
+            ("context", &|p| p.max_context_tokens = Some(16_384)),
+        ];
+        for (label, adjust) in semantic {
+            assert_ne!(signature(adjust)?, baseline, "{label} doit invalider les checkpoints");
+        }
+        Ok(())
     }
 
     #[test]
@@ -660,7 +764,10 @@ mod tests {
             "le routeur expose le mode de la route primaire, même si le fallback secondaire en utilise un autre",
         );
         assert!(provider.capabilities().structured_json);
-        assert!(!provider.capabilities().json_schema, "toutes les routes ne garantissent pas JSON Schema");
+        assert!(
+            !provider.capabilities().json_schema,
+            "toutes les routes ne garantissent pas JSON Schema"
+        );
         Ok(())
     }
 
@@ -692,7 +799,8 @@ mod tests {
     }
 
     #[test]
-    fn authentication_failures_can_use_an_independent_profile() {
+    fn authentication_failures_can_use_an_independent_profile()
+    -> Result<(), Box<dyn std::error::Error>> {
         let primary = ScriptedProvider::new(
             "openai",
             [Err(LlmError::ProviderHttpStatus {
@@ -707,20 +815,18 @@ mod tests {
             ProviderRoute::available(
                 profile("primary", ProviderKind::OpenAi, "primary-model"),
                 Box::new(primary),
-            )
-            .expect("route"),
+            )?,
             ProviderRoute::available(
                 profile("secondary", ProviderKind::Gemini, "secondary-model"),
                 Box::new(secondary),
-            )
-            .expect("route"),
-        ])
-        .expect("fallback chain");
+            )?,
+        ])?;
         assert!(provider.generate_structured(&request()).is_ok());
+        Ok(())
     }
 
     #[test]
-    fn invalid_requests_do_not_trigger_fallback() {
+    fn invalid_requests_do_not_trigger_fallback() -> Result<(), Box<dyn std::error::Error>> {
         let primary = ScriptedProvider::new(
             "openai",
             [Err(LlmError::ProviderHttpStatus {
@@ -735,41 +841,39 @@ mod tests {
             ProviderRoute::available(
                 profile("primary", ProviderKind::OpenAi, "primary-model"),
                 Box::new(primary),
-            )
-            .expect("route"),
+            )?,
             ProviderRoute::available(
                 profile("secondary", ProviderKind::Gemini, "secondary-model"),
                 Box::new(secondary),
-            )
-            .expect("route"),
-        ])
-        .expect("fallback chain");
+            )?,
+        ])?;
         assert!(matches!(
             provider.generate_structured(&request()),
             Err(LlmError::ProviderHttpStatus { status: 400, .. })
         ));
+        Ok(())
     }
 
     #[test]
-    fn unavailable_routes_are_skipped_without_exposing_credentials() {
+    fn unavailable_routes_are_skipped_without_exposing_credentials()
+    -> Result<(), Box<dyn std::error::Error>> {
         let secondary =
             ScriptedProvider::new("gemini", [Ok(response("gemini", "secondary-model"))]);
         let provider = FallbackProvider::new(vec![
-            ProviderRoute::unavailable(profile("primary", ProviderKind::OpenAi, "primary-model"))
-                .expect("route"),
+            ProviderRoute::unavailable(profile("primary", ProviderKind::OpenAi, "primary-model"))?,
             ProviderRoute::available(
                 profile("secondary", ProviderKind::Gemini, "secondary-model"),
                 Box::new(secondary),
-            )
-            .expect("route"),
-        ])
-        .expect("fallback chain");
-        let result = provider.generate_structured(&request()).expect("secondary result");
+            )?,
+        ])?;
+        let result = provider.generate_structured(&request())?;
         assert_eq!(result.provider_profile_id.as_deref(), Some("secondary"));
+        Ok(())
     }
 
     #[test]
-    fn fallback_requires_explicit_context_limits_and_sufficient_output_capacity() {
+    fn fallback_requires_explicit_context_limits_and_sufficient_output_capacity()
+    -> Result<(), Box<dyn std::error::Error>> {
         let primary = ScriptedProvider::new("openai", []);
         let secondary = ScriptedProvider::new("gemini", []);
         let mut secondary_profile = profile("secondary", ProviderKind::Gemini, "secondary-model");
@@ -779,9 +883,8 @@ mod tests {
                 ProviderRoute::available(
                     profile("primary", ProviderKind::OpenAi, "primary-model"),
                     Box::new(primary)
-                )
-                .expect("route"),
-                ProviderRoute::available(secondary_profile, Box::new(secondary)).expect("route"),
+                )?,
+                ProviderRoute::available(secondary_profile, Box::new(secondary))?,
             ])
             .is_err()
         );
@@ -795,16 +898,17 @@ mod tests {
                 ProviderRoute::available(
                     profile("primary", ProviderKind::OpenAi, "primary-model"),
                     Box::new(primary)
-                )
-                .expect("route"),
-                ProviderRoute::available(secondary_profile, Box::new(secondary)).expect("route"),
+                )?,
+                ProviderRoute::available(secondary_profile, Box::new(secondary))?,
             ])
             .is_err()
         );
+        Ok(())
     }
 
     #[test]
-    fn cooldown_skips_a_profile_without_spending_an_http_attempt() {
+    fn cooldown_skips_a_profile_without_spending_an_http_attempt()
+    -> Result<(), Box<dyn std::error::Error>> {
         let manager = ProviderRuntimeManager::new();
         let primary_profile = profile("primary", ProviderKind::OpenAi, "primary-model");
         manager.record_failure(
@@ -826,27 +930,185 @@ mod tests {
             ScriptedProvider::new("gemini", [Ok(response("gemini", "secondary-model"))]);
         let provider = FallbackProvider::new_with_runtime_manager(
             vec![
-                ProviderRoute::available(primary_profile, Box::new(primary))
-                    .expect("primary route"),
+                ProviderRoute::available(primary_profile, Box::new(primary))?,
                 ProviderRoute::available(
                     profile("secondary", ProviderKind::Gemini, "secondary-model"),
                     Box::new(secondary),
-                )
-                .expect("secondary route"),
+                )?,
             ],
             manager,
-        )
-        .expect("fallback chain");
+        )?;
 
-        let result = provider.generate_structured(&request()).expect("secondary response");
+        let result = provider.generate_structured(&request())?;
         assert_eq!(result.provider_profile_id.as_deref(), Some("secondary"));
         assert_eq!(primary_calls.load(Ordering::Relaxed), 0);
         assert_eq!(provider.retry_stats().attempts, 2);
         assert_eq!(provider.retry_stats().failovers, 1);
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct RecordingObserver {
+        retries: Mutex<Vec<crate::RetryNotice>>,
+        fallbacks: Mutex<Vec<crate::FallbackNotice>>,
+        attempts: Mutex<Vec<crate::AttemptReport>>,
+    }
+
+    impl crate::AiCallObserver for RecordingObserver {
+        fn retry_scheduled(&self, notice: &crate::RetryNotice) {
+            if let Ok(mut retries) = self.retries.lock() {
+                retries.push(notice.clone());
+            }
+        }
+        fn fallback_switched(&self, notice: &crate::FallbackNotice) {
+            if let Ok(mut fallbacks) = self.fallbacks.lock() {
+                fallbacks.push(notice.clone());
+            }
+        }
+        fn attempt_finished(&self, report: &crate::AttemptReport) {
+            if let Ok(mut attempts) = self.attempts.lock() {
+                attempts.push(report.clone());
+            }
+        }
+    }
+
+    fn rate_limited(retry_after: std::time::Duration) -> LlmError {
+        LlmError::ProviderHttpStatus {
+            status: 429,
+            retry_after: Some(retry_after),
+            message: "quota exceeded for key sk-secret-value".to_owned(),
+        }
+    }
+
+    /// Bout en bout (fallback → retry → quotas → fournisseur) : un Retry-After
+    /// court est respecté sur le même profil, sans bascule ni double réservation.
+    #[test]
+    fn short_retry_after_is_honoured_on_the_same_profile_end_to_end()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let manager = ProviderRuntimeManager::new();
+        let mut primary_profile = profile("primary", ProviderKind::OpenAi, "primary-model");
+        primary_profile.retry_policy.max_attempts = 3;
+        primary_profile.retry_policy.base_delay_ms = 10;
+        primary_profile.retry_policy.max_delay_ms = 20;
+        primary_profile.retry_policy.max_retry_after_seconds = 5;
+        let primary_calls = Arc::new(AtomicUsize::new(0));
+        let primary = ScriptedProvider::with_counter(
+            "openai",
+            [
+                Err(rate_limited(std::time::Duration::from_secs(1))),
+                Ok(response("openai", "primary-model")),
+            ],
+            Arc::clone(&primary_calls),
+        );
+        let secondary_calls = Arc::new(AtomicUsize::new(0));
+        let secondary = ScriptedProvider::with_counter(
+            "gemini",
+            [Ok(response("gemini", "secondary-model"))],
+            Arc::clone(&secondary_calls),
+        );
+        let provider = FallbackProvider::new_with_runtime_manager(
+            vec![
+                ProviderRoute::available(primary_profile, Box::new(primary))?,
+                ProviderRoute::available(
+                    profile("secondary", ProviderKind::Gemini, "secondary-model"),
+                    Box::new(secondary),
+                )?,
+            ],
+            manager.clone(),
+        )?;
+        let observer = RecordingObserver::default();
+
+        let started = std::time::Instant::now();
+        let result = provider.generate_structured_observed(&request(), &observer)?;
+
+        assert!(started.elapsed() >= std::time::Duration::from_secs(1), "retry prématuré");
+        assert_eq!(result.provider_profile_id.as_deref(), Some("primary"));
+        assert_eq!(primary_calls.load(Ordering::Relaxed), 2);
+        assert_eq!(secondary_calls.load(Ordering::Relaxed), 0);
+        let retries = observer.retries.lock().map_err(|_| "mutex")?.clone();
+        assert_eq!(retries.len(), 1);
+        assert!(retries[0].delay >= std::time::Duration::from_secs(1));
+        assert_eq!(retries[0].failure_code, "HTTP 429");
+        assert!(observer.fallbacks.lock().map_err(|_| "mutex")?.is_empty());
+        let attempts = observer.attempts.lock().map_err(|_| "mutex")?.clone();
+        let codes: Vec<_> = attempts.iter().map(|attempt| attempt.failure_code).collect();
+        assert_eq!(codes, [Some("HTTP 429"), None]);
+        // Une réservation par tentative HTTP, toutes libérées ; succès = pas de cooldown.
+        assert_eq!(manager.reservation_counts("primary")?, (2, 0));
+        assert_eq!(manager.cooldown_remaining("primary"), None);
+        Ok(())
+    }
+
+    /// Bout en bout : un Retry-After trop long n'est jamais violé par un retry
+    /// local ; la chaîne bascule, mémorise le cooldown et ne rappelle plus le
+    /// profil limité tant qu'il dure.
+    #[test]
+    fn long_retry_after_switches_route_and_keeps_the_profile_cooling_down()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let manager = ProviderRuntimeManager::new();
+        let mut primary_profile = profile("primary", ProviderKind::OpenAi, "primary-model");
+        primary_profile.retry_policy.max_attempts = 3;
+        primary_profile.retry_policy.max_retry_after_seconds = 5;
+        let primary_calls = Arc::new(AtomicUsize::new(0));
+        let primary = ScriptedProvider::with_counter(
+            "openai",
+            [
+                Err(rate_limited(std::time::Duration::from_secs(600))),
+                Ok(response("openai", "primary-model")),
+            ],
+            Arc::clone(&primary_calls),
+        );
+        let secondary = ScriptedProvider::new(
+            "gemini",
+            [Ok(response("gemini", "secondary-model")), Ok(response("gemini", "secondary-model"))],
+        );
+        let provider = FallbackProvider::new_with_runtime_manager(
+            vec![
+                ProviderRoute::available(primary_profile, Box::new(primary))?,
+                ProviderRoute::available(
+                    profile("secondary", ProviderKind::Gemini, "secondary-model"),
+                    Box::new(secondary),
+                )?,
+            ],
+            manager.clone(),
+        )?;
+        let observer = RecordingObserver::default();
+
+        let first = provider.generate_structured_observed(&request(), &observer)?;
+        assert_eq!(first.provider_profile_id.as_deref(), Some("secondary"));
+        assert_eq!(primary_calls.load(Ordering::Relaxed), 1, "aucun retry avant Retry-After");
+        assert!(observer.retries.lock().map_err(|_| "mutex")?.is_empty());
+        let fallbacks = observer.fallbacks.lock().map_err(|_| "mutex")?.clone();
+        assert_eq!(fallbacks.len(), 1);
+        assert_eq!(fallbacks[0].from_profile_id, "primary");
+        assert_eq!(fallbacks[0].to_profile_id, "secondary");
+        assert_eq!(fallbacks[0].failure_code, "HTTP 429");
+        let cooldown = manager.cooldown_remaining("primary").ok_or("cooldown absent")?;
+        assert!(
+            cooldown > std::time::Duration::from_secs(590),
+            "Retry-After ignoré : {cooldown:?}"
+        );
+
+        // Seconde requête : le profil en cooldown est sauté sans tentative HTTP.
+        let second = provider.generate_structured_observed(&request(), &observer)?;
+        assert_eq!(second.provider_profile_id.as_deref(), Some("secondary"));
+        assert_eq!(primary_calls.load(Ordering::Relaxed), 1);
+        let attempts = observer.attempts.lock().map_err(|_| "mutex")?.clone();
+        let sent: Vec<_> = attempts
+            .iter()
+            .map(|attempt| (attempt.profile_id.as_str(), attempt.failure_code))
+            .collect();
+        assert_eq!(sent, [("primary", Some("HTTP 429")), ("secondary", None), ("secondary", None)]);
+        assert_eq!(manager.reservation_counts("primary")?, (1, 0));
+        assert_eq!(manager.reservation_counts("secondary")?, (2, 0));
+        // Aucun détail fournisseur (ni secret) dans les notices.
+        assert!(fallbacks.iter().all(|notice| !notice.failure_code.contains("sk-")));
+        Ok(())
     }
 
     #[test]
-    fn exhausted_fallback_summary_never_includes_provider_error_bodies() {
+    fn exhausted_fallback_summary_never_includes_provider_error_bodies()
+    -> Result<(), Box<dyn std::error::Error>> {
         let primary = ScriptedProvider::new(
             "openai",
             [Err(LlmError::ProviderHttpStatus {
@@ -867,21 +1129,21 @@ mod tests {
             ProviderRoute::available(
                 profile("primary", ProviderKind::OpenAi, "primary-model"),
                 Box::new(primary),
-            )
-            .expect("route"),
+            )?,
             ProviderRoute::available(
                 profile("secondary", ProviderKind::Gemini, "secondary-model"),
                 Box::new(secondary),
-            )
-            .expect("route"),
-        ])
-        .expect("fallback chain");
+            )?,
+        ])?;
 
-        let error = provider.generate_structured(&request()).expect_err("chain exhausted");
+        let Err(error) = provider.generate_structured(&request()) else {
+            return Err("chain should be exhausted".into());
+        };
         let message = error.to_string();
         assert!(message.contains("HTTP 401"));
         assert!(message.contains("HTTP 503"));
         assert!(!message.contains("secret-token-must-not-appear"));
         assert!(!message.contains("private-response-body"));
+        Ok(())
     }
 }

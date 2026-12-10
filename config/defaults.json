@@ -73,7 +73,10 @@
       "max_tokens_per_minute": null,
       "max_concurrent_requests": 1,
       "cooldown_base_seconds": 30,
-      "cooldown_max_seconds": 300
+      "cooldown_max_seconds": 300,
+      "max_requests_per_day": null,
+      "max_tokens_per_day": null,
+      "max_quota_wait_seconds": 900
     },
     "tokenizer": {
       "backend": "provider_estimate",

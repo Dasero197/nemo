@@ -286,7 +286,6 @@ fn find_unquoted_value_end(input: &str, from: usize) -> usize {
         .map_or(input.len(), |(offset, _)| from + offset)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,5 +382,4 @@ mod tests {
         assert!(redacted.contains("\"api_key\":\"fir***123\""));
         assert!(redacted.contains("\"password\":\"sec***456\""));
     }
-
 }
