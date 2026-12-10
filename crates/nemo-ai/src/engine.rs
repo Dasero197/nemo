@@ -30,12 +30,15 @@ impl AiEngine {
         config: AiConfig,
         credentials: Arc<dyn CredentialResolver>,
     ) -> Result<Self, AiError> {
+        config
+            .validate()
+            .map_err(|error| AiError::Configuration(error.to_string()))?;
         let runtime_manager = ProviderRuntimeManager::global();
         let data_root = nemo_config::user_data_directory()
             .map_err(|error| AiError::Configuration(error.to_string()))?;
         let usage_store = Arc::new(
             AiUsageStore::open(data_root.join("ai").join("usage.sqlite3"))
-                .map_err(AiError::Core)?,
+                .map_err(AiError::Storage)?,
         );
         let execution = AiExecutionEngine::new(runtime_manager.clone())
             .with_usage_store(Arc::clone(&usage_store));
@@ -88,13 +91,12 @@ impl AiEngine {
             )));
         }
         let selected = self.resolve_profile(capability, explicit_profile)?;
-        let chain = self.registry.fallback_chain(&selected.profile.id)
+        let chain = self
+            .registry
+            .fallback_chain_for(&selected.profile.id, capability)
             .map_err(|error| AiError::Configuration(error.to_string()))?;
         let mut routes = Vec::with_capacity(chain.len());
         for profile in chain {
-            if !profile.supports(capability) {
-                continue;
-            }
             let credential = match self.credentials.resolve(&profile) {
                 Ok(secret) => secret,
                 Err(crate::ProviderConfigError::MissingCredential(_)

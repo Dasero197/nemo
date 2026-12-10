@@ -21,7 +21,9 @@ pub use model::{
     ProviderRequestAccounting, ProviderRuntimeConfig, ProviderTokenCountingScope,
     ProviderTokenizerBackend, ProviderTokenizerConfig,
 };
-pub use profile::{ProviderKind, ProviderProfile, ProviderProtocol};
+pub use profile::{
+    ProviderKind, ProviderProfile, ProviderProtocol, ProviderStructuredOutputMode,
+};
 pub use registry::{DefaultSource, ProviderRegistry, ResolvedDefault, ResolvedProvider};
 
 use thiserror::Error;
@@ -43,3 +45,6 @@ pub enum ProviderConfigError {
     #[error("coffre système indisponible : {0}")]
     CredentialStore(String),
 }
+
+#[cfg(test)]
+mod tests;

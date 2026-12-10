@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{ProviderKind, ProviderProfile, StructuredRequest};
+use crate::{ProviderKind, ProviderProfile, ProviderStructuredOutputMode, StructuredRequest};
 
 pub(super) fn endpoint(profile: &ProviderProfile) -> String {
     let base = profile.effective_base_url();
@@ -24,7 +24,14 @@ pub(super) fn request_payload(
     profile: &ProviderProfile,
     request: &StructuredRequest,
     schema: &Value,
+    output_mode: ProviderStructuredOutputMode,
 ) -> Value {
+    let output_mode = match output_mode {
+        ProviderStructuredOutputMode::ProtocolDefault => {
+            profile.kind.default_structured_output_mode()
+        }
+        explicit => explicit,
+    };
     match profile.kind {
         ProviderKind::Anthropic => json!({
             "model": request.model,
@@ -39,85 +46,103 @@ pub(super) fn request_payload(
                 }
             }
         }),
-        ProviderKind::Gemini => json!({
-            "systemInstruction": {"parts": [{"text": request.system_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": request.user_prompt}]}],
-            "generationConfig": {
+        ProviderKind::Gemini => {
+            let mut generation_config = json!({
                 "temperature": request.temperature,
                 "maxOutputTokens": request.max_output_tokens,
-                "responseFormat": {
-                    "text": {
-                        "mimeType": "APPLICATION_JSON",
-                        "schema": schema
-                    }
-                }
+                "responseMimeType": "application/json"
+            });
+            if output_mode == ProviderStructuredOutputMode::JsonSchema {
+                generation_config["responseJsonSchema"] = schema.clone();
             }
-        }),
+            json!({
+                "systemInstruction": {"parts": [{"text": system_prompt(request, output_mode)}]},
+                "contents": [{"role": "user", "parts": [{"text": request.user_prompt}]}],
+                "generationConfig": generation_config
+            })
+        }
         ProviderKind::OpenAi => json!({
             "model": request.model,
             "messages": [
-                {"role": "system", "content": request.system_prompt},
+                {"role": "system", "content": system_prompt(request, output_mode)},
                 {"role": "user", "content": request.user_prompt}
             ],
             "temperature": request.temperature,
             "max_completion_tokens": request.max_output_tokens,
             "stream": false,
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "nemo_structured_output",
-                    "strict": true,
-                    "schema": schema
-                }
-            }
+            "response_format": chat_response_format(output_mode, schema)
         }),
         ProviderKind::LlamaCpp => json!({
             "model": request.model,
             "messages": [
-                {"role": "system", "content": request.system_prompt},
+                {"role": "system", "content": system_prompt(request, output_mode)},
                 {"role": "user", "content": request.user_prompt}
             ],
             "temperature": request.temperature,
             "max_tokens": request.max_output_tokens,
             "stream": false,
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "nemo_structured_output",
-                    "strict": true,
-                    "schema": schema
-                }
-            }
+            "response_format": chat_response_format(output_mode, schema)
         }),
-        ProviderKind::OpenAiCompatible => {
-            let system = format!(
-                "{}\n\nLe JSON doit respecter ce schéma JSON. Nemo validera aussi localement chaque champ et chaque provenance :\n{}",
-                request.system_prompt, request.response_schema
-            );
-            json!({
-                "model": request.model,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": request.user_prompt}
-                ],
-                "temperature": request.temperature,
-                "max_tokens": request.max_output_tokens,
-                "stream": false,
-                "response_format": {"type": "json_object"}
-            })
-        }
+        ProviderKind::OpenAiCompatible => json!({
+            "model": request.model,
+            "messages": [
+                {"role": "system", "content": system_prompt(request, output_mode)},
+                {"role": "user", "content": request.user_prompt}
+            ],
+            "temperature": request.temperature,
+            "max_tokens": request.max_output_tokens,
+            "stream": false,
+            "response_format": chat_response_format(output_mode, schema)
+        }),
         ProviderKind::Ollama => json!({
             "model": request.model,
             "messages": [
-                {"role": "system", "content": request.system_prompt},
+                {"role": "system", "content": system_prompt(request, output_mode)},
                 {"role": "user", "content": request.user_prompt}
             ],
-            "format": schema,
+            "format": match output_mode {
+                ProviderStructuredOutputMode::JsonSchema => schema.clone(),
+                ProviderStructuredOutputMode::JsonObject => Value::String("json".to_owned()),
+                ProviderStructuredOutputMode::ProtocolDefault => schema.clone(),
+            },
             "stream": false,
             "options": {
                 "temperature": request.temperature,
                 "num_predict": request.max_output_tokens
             }
         }),
+    }
+}
+
+fn chat_response_format(output_mode: ProviderStructuredOutputMode, schema: &Value) -> Value {
+    match output_mode {
+        ProviderStructuredOutputMode::JsonSchema => json!({
+            "type": "json_schema",
+            "json_schema": {
+                "name": "nemo_structured_output",
+                "strict": true,
+                "schema": schema
+            }
+        }),
+        ProviderStructuredOutputMode::JsonObject => json!({"type": "json_object"}),
+        ProviderStructuredOutputMode::ProtocolDefault => json!({
+            "type": "json_schema",
+            "json_schema": {
+                "name": "nemo_structured_output",
+                "strict": true,
+                "schema": schema
+            }
+        }),
+    }
+}
+
+fn system_prompt(request: &StructuredRequest, output_mode: ProviderStructuredOutputMode) -> String {
+    if output_mode == ProviderStructuredOutputMode::JsonObject {
+        format!(
+            "{}\n\nLe JSON doit respecter ce schéma JSON. Le consommateur reste responsable de la validation sémantique du résultat :\n{}",
+            request.system_prompt, request.response_schema
+        )
+    } else {
+        request.system_prompt.clone()
     }
 }

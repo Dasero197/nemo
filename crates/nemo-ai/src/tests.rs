@@ -53,3 +53,26 @@ fn provider_defaults_are_independent_by_capability() {
     assert!(matches!(text_default, Ok(value) if value.profile.id == "text-main"));
     assert!(matches!(decision_default, Ok(value) if value.profile.id == "judge-main"));
 }
+
+#[test]
+fn reduce_fan_in_is_derived_from_profile_ratios_and_has_a_safe_minimum() -> Result<(), Box<dyn std::error::Error>> {
+    let mut profile = ProviderProfile::new(
+        "reduce-budget".to_owned(),
+        ProviderKind::Ollama,
+        "test-model".to_owned(),
+    );
+    profile.max_context_tokens = Some(1_048_576);
+    profile.max_input_tokens = Some(1_048_576);
+    profile.max_supported_output_tokens = Some(65_536);
+    profile.token_budget_ratios.reduce_input_context_divisor = 8;
+
+    // Contrat des ratios : (32 * 2) / 8 / 2 = 4.
+    assert_eq!(profile.token_budgets()?.reduce_max_children, 4);
+
+    profile.token_budget_ratios.reduce_input_context_divisor = 4;
+    assert_eq!(profile.token_budgets()?.reduce_max_children, 8);
+
+    profile.token_budget_ratios.reduce_fan_in_divisor = u32::MAX;
+    assert_eq!(profile.token_budgets()?.reduce_max_children, 2);
+    Ok(())
+}

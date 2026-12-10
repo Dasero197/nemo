@@ -19,6 +19,7 @@
 
 - [Guide du développeur](./developer-guide.md)
 - [Architecture](./architecture.md)
+- [Nouveau moteur IA `nemo-ai` — état et contrats](./nemo-ai-engine.md)
 - [Valeurs par défaut de l'application](./defaults-configuration.md)
 - [Dépendances et licences](./dependencies.md)
 - [Budgets adaptatifs des digests](./digest-adaptive-budget.md)

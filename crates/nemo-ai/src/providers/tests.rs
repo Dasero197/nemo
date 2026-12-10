@@ -1,0 +1,389 @@
+//! Tests de contrat des profils, credentials, capacités et routes.
+
+use std::str::FromStr;
+
+use super::credentials::{credential_inspection_from_sources, resolve_credential_sources};
+use super::*;
+use crate::AiCapability;
+
+fn profile(id: &str, kind: ProviderKind) -> ProviderProfile {
+    ProviderProfile::new(id.to_owned(), kind, "test-model".to_owned())
+}
+
+#[test]
+fn protocol_mapping_keeps_all_six_adapters_distinct() {
+    assert_eq!(ProviderKind::Anthropic.protocol(), ProviderProtocol::AnthropicMessages);
+    assert_eq!(ProviderKind::Gemini.protocol(), ProviderProtocol::GeminiGenerateContent);
+    assert_eq!(ProviderKind::OpenAi.protocol(), ProviderProtocol::OpenAiChatCompletions);
+    assert_eq!(ProviderKind::OpenAiCompatible.protocol(), ProviderProtocol::OpenAiChatCompletions);
+    assert_eq!(ProviderKind::LlamaCpp.protocol(), ProviderProtocol::OpenAiChatCompletions);
+    assert_eq!(ProviderKind::Ollama.protocol(), ProviderProtocol::OllamaChat);
+}
+
+#[test]
+fn provider_kind_serde_and_aliases_are_stable() -> Result<(), Box<dyn std::error::Error>> {
+    for (kind, identifier) in [
+        (ProviderKind::Anthropic, "anthropic"),
+        (ProviderKind::Gemini, "gemini"),
+        (ProviderKind::OpenAi, "openai"),
+        (ProviderKind::OpenAiCompatible, "openai-compatible"),
+        (ProviderKind::Ollama, "ollama"),
+        (ProviderKind::LlamaCpp, "llama-cpp"),
+    ] {
+        let serialized = serde_json::to_string(&kind)?;
+        assert_eq!(serialized, format!("\"{identifier}\""));
+        let parsed: ProviderKind = serde_json::from_str(&serialized)?;
+        assert_eq!(parsed, kind);
+        assert_eq!(ProviderKind::from_str(identifier)?, kind);
+    }
+    assert_eq!(ProviderKind::from_str("claude")?, ProviderKind::Anthropic);
+    assert_eq!(ProviderKind::from_str("google")?, ProviderKind::Gemini);
+    assert_eq!(ProviderKind::from_str("llama.cpp")?, ProviderKind::LlamaCpp);
+    Ok(())
+}
+
+#[test]
+fn historical_profiles_default_to_text_generation_and_retry_defaults() -> Result<(), Box<dyn std::error::Error>> {
+    let raw = r#"{"id":"openai-main","kind":"openai","model":"test-model"}"#;
+    let parsed: ProviderProfile = serde_json::from_str(raw)?;
+    assert_eq!(parsed.capabilities, vec![AiCapability::TextGeneration]);
+    assert_eq!(parsed.retry_policy, crate::RetryPolicy::default());
+    assert_eq!(
+        parsed.structured_output_mode,
+        ProviderStructuredOutputMode::ProtocolDefault
+    );
+    assert_eq!(
+        parsed.effective_structured_output_mode(),
+        ProviderStructuredOutputMode::JsonSchema
+    );
+    parsed.validate()?;
+    Ok(())
+}
+
+
+#[test]
+fn schema_v2_registry_migrates_to_v3_with_the_historical_protocol_default()
+-> Result<(), Box<dyn std::error::Error>> {
+    let raw = r#"{
+        "schema_version": 2,
+        "default_provider": "openai-main",
+        "default_providers": {"text_generation": "openai-main"},
+        "providers": [{"id": "openai-main", "kind": "openai", "model": "test-model"}]
+    }"#;
+    let mut registry: ProviderRegistry = serde_json::from_str(raw)?;
+    registry.migrate_legacy_schema()?;
+    assert_eq!(registry.schema_version, ProviderRegistry::CURRENT_SCHEMA_VERSION);
+    let provider = registry.get("openai-main").ok_or("profile migrated but not found")?;
+    assert_eq!(
+        provider.structured_output_mode,
+        ProviderStructuredOutputMode::ProtocolDefault,
+    );
+    assert_eq!(
+        provider.effective_structured_output_mode(),
+        ProviderStructuredOutputMode::JsonSchema,
+    );
+    Ok(())
+}
+
+#[test]
+fn structured_output_mode_defaults_are_protocol_specific_and_can_be_declared_per_model() {
+    let anthropic = profile("anthropic-main", ProviderKind::Anthropic);
+    let compatible = profile("compatible-main", ProviderKind::OpenAiCompatible);
+    assert_eq!(
+        anthropic.effective_structured_output_mode(),
+        ProviderStructuredOutputMode::JsonSchema
+    );
+    assert_eq!(
+        compatible.effective_structured_output_mode(),
+        ProviderStructuredOutputMode::JsonObject
+    );
+
+    let mut compatible_schema = compatible;
+    compatible_schema.structured_output_mode = ProviderStructuredOutputMode::JsonSchema;
+    assert_eq!(
+        compatible_schema.effective_structured_output_mode(),
+        ProviderStructuredOutputMode::JsonSchema
+    );
+    assert!(compatible_schema.validate().is_ok());
+
+    let mut openai_json = profile("openai-json", ProviderKind::OpenAi);
+    openai_json.structured_output_mode = ProviderStructuredOutputMode::JsonObject;
+    assert_eq!(
+        openai_json.effective_structured_output_mode(),
+        ProviderStructuredOutputMode::JsonObject
+    );
+    assert!(openai_json.validate().is_ok());
+}
+
+#[test]
+fn structured_output_mode_rejects_modes_not_supported_by_the_adapter_protocol() {
+    let mut anthropic = profile("anthropic-main", ProviderKind::Anthropic);
+    anthropic.structured_output_mode = ProviderStructuredOutputMode::JsonObject;
+    let result = anthropic.validate();
+    assert!(matches!(result, Err(ProviderConfigError::Invalid(message)) if message.contains("json_object")));
+}
+
+#[test]
+fn structured_output_mode_round_trips_through_provider_toml() -> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    let mut provider = profile("compatible-schema", ProviderKind::OpenAiCompatible);
+    provider.structured_output_mode = ProviderStructuredOutputMode::JsonSchema;
+    registry.upsert(provider)?;
+
+    let serialized = toml::to_string(&registry)?;
+    let parsed: ProviderRegistry = toml::from_str(&serialized)?;
+    let restored = parsed.get("compatible-schema").ok_or("provider missing after TOML round-trip")?;
+    assert_eq!(restored.structured_output_mode, ProviderStructuredOutputMode::JsonSchema);
+    assert_eq!(restored.effective_structured_output_mode(), ProviderStructuredOutputMode::JsonSchema);
+    Ok(())
+}
+
+#[test]
+fn structured_output_mode_serde_names_are_stable() -> Result<(), Box<dyn std::error::Error>> {
+    for (mode, expected) in [
+        (ProviderStructuredOutputMode::ProtocolDefault, "protocol_default"),
+        (ProviderStructuredOutputMode::JsonSchema, "json_schema"),
+        (ProviderStructuredOutputMode::JsonObject, "json_object"),
+    ] {
+        assert_eq!(serde_json::to_string(&mode)?, format!("\"{expected}\""));
+        let parsed: ProviderStructuredOutputMode = serde_json::from_str(&format!("\"{expected}\""))?;
+        assert_eq!(parsed, mode);
+    }
+    Ok(())
+}
+
+#[test]
+fn token_budgets_apply_context_and_output_capacity_ratios() -> Result<(), Box<dyn std::error::Error>> {
+    let mut selected = profile("budget-profile", ProviderKind::Ollama);
+    selected.max_context_tokens = Some(100_000);
+    selected.max_input_tokens = Some(80_000);
+    selected.max_supported_output_tokens = Some(20_000);
+    selected.model_contract.context_utilization_percent = 100;
+    selected.model_contract.output_utilization_percent = 100;
+    selected.model_contract.context_safety_reserve_tokens = 0;
+    selected.model_contract.output_safety_reserve_tokens = 0;
+    selected.model_contract.output_estimation.single_shot_output_percent = 50;
+    selected.model_contract.output_estimation.map_output_percent = 100;
+    selected.model_contract.output_estimation.reduce_output_percent = 100;
+    selected.token_budget_ratios.context_overhead_divisor = 100;
+    selected.token_budget_ratios.single_shot_input_context_divisor = 10;
+    selected.token_budget_ratios.single_shot_output_capacity_divisor = 2;
+    selected.token_budget_ratios.map_input_context_divisor = 20;
+    selected.token_budget_ratios.map_output_capacity_divisor = 4;
+    selected.token_budget_ratios.reduce_input_context_divisor = 5;
+    selected.token_budget_ratios.reduce_output_capacity_divisor = 5;
+    selected.token_budget_ratios.reduce_output_group_balance_divisor = 2;
+    selected.token_budget_ratios.reduce_fan_in_divisor = 2;
+
+    let budgets = selected.token_budgets()?;
+    assert_eq!(budgets.single_shot_input_tokens, 8_000);
+    assert_eq!(budgets.single_shot_output_tokens, 10_000);
+    assert_eq!(budgets.map_input_tokens, 4_000);
+    assert_eq!(budgets.map_output_tokens, 5_000);
+    assert_eq!(budgets.reduce_input_tokens, 16_000);
+    assert_eq!(budgets.reduce_output_tokens, 4_000);
+    assert_eq!(budgets.reduce_max_children, 4);
+    assert_eq!(budgets.single_shot_output_retry_cap, 20_000);
+    assert_eq!(budgets.map_output_retry_cap, 20_000);
+    assert_eq!(budgets.reduce_output_retry_cap, 20_000);
+    Ok(())
+}
+
+#[test]
+fn profiles_reject_duplicate_capabilities_and_invalid_remote_http() {
+    let mut duplicate = profile("duplicate", ProviderKind::OpenAi);
+    duplicate.capabilities = vec![AiCapability::TextGeneration, AiCapability::TextGeneration];
+    assert!(duplicate.validate().is_err());
+
+    let mut insecure = profile("remote", ProviderKind::OpenAiCompatible);
+    insecure.base_url = Some("http://api.example.invalid".to_owned());
+    assert!(insecure.validate().is_err());
+    insecure.allow_insecure_http = true;
+    assert!(insecure.validate().is_ok());
+
+    let mut loopback = profile("local", ProviderKind::Ollama);
+    loopback.base_url = Some("http://127.0.0.1:11434".to_owned());
+    assert!(loopback.validate().is_ok());
+}
+
+#[test]
+fn capability_defaults_are_independent_and_resolution_is_deterministic() -> Result<(), Box<dyn std::error::Error>> {
+    let mut text = profile("text-main", ProviderKind::OpenAi);
+    text.capabilities = vec![AiCapability::TextGeneration];
+    let mut decision = profile("decision-main", ProviderKind::Anthropic);
+    decision.capabilities = vec![AiCapability::Decision];
+
+    let mut registry = ProviderRegistry {
+        schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
+        default_provider: None,
+        default_providers: Default::default(),
+        providers: vec![text, decision],
+    };
+    registry.set_default_for(AiCapability::TextGeneration, "text-main")?;
+    registry.set_default_for(AiCapability::Decision, "decision-main")?;
+    registry.validate()?;
+
+    assert_eq!(
+        registry.resolve_for(AiCapability::TextGeneration, None)?.profile.id,
+        "text-main"
+    );
+    assert_eq!(
+        registry.resolve_for(AiCapability::Decision, None)?.profile.id,
+        "decision-main"
+    );
+    assert!(registry.resolve_for(AiCapability::Embeddings, None).is_err());
+    Ok(())
+}
+
+#[test]
+fn explicit_and_unique_profile_resolution_respect_the_requested_capability() -> Result<(), Box<dyn std::error::Error>> {
+    let text = profile("text-main", ProviderKind::OpenAi);
+    let mut decision = profile("decision-main", ProviderKind::Anthropic);
+    decision.capabilities = vec![AiCapability::Decision];
+    let registry = ProviderRegistry {
+        schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
+        default_provider: None,
+        default_providers: Default::default(),
+        providers: vec![text, decision],
+    };
+
+    let explicit = registry.resolve_for(AiCapability::TextGeneration, Some("text-main"))?;
+    assert_eq!(explicit.source, DefaultSource::Explicit);
+    assert_eq!(explicit.profile.id, "text-main");
+
+    let unique = registry.resolve_for(AiCapability::Decision, None)?;
+    assert_eq!(unique.source, DefaultSource::UniqueCompatibleProfile);
+    assert_eq!(unique.profile.id, "decision-main");
+    assert!(registry.resolve_for(AiCapability::Decision, Some("text-main")).is_err());
+    Ok(())
+}
+
+#[test]
+fn resolution_rejects_a_programmatically_invalid_capability_default() {
+    let text = profile("text-main", ProviderKind::OpenAi);
+    let decision = {
+        let mut value = profile("decision-main", ProviderKind::Anthropic);
+        value.capabilities = vec![AiCapability::Decision];
+        value
+    };
+    let registry = ProviderRegistry {
+        schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
+        default_provider: None,
+        default_providers: [(AiCapability::TextGeneration, "decision-main".to_owned())]
+            .into_iter()
+            .collect(),
+        providers: vec![text, decision],
+    };
+    assert!(registry.resolve_for(AiCapability::TextGeneration, None).is_err());
+}
+
+#[test]
+fn capability_fallback_chain_skips_profiles_without_the_requested_capability() -> Result<(), Box<dyn std::error::Error>> {
+    let mut primary = profile("primary", ProviderKind::OpenAi);
+    primary.capabilities = vec![AiCapability::TextGeneration, AiCapability::Decision];
+    primary.fallback_profiles = vec!["decision-fallback".to_owned()];
+
+    let mut decision_fallback = profile("decision-fallback", ProviderKind::Anthropic);
+    decision_fallback.capabilities = vec![AiCapability::Decision];
+
+    let text_fallback = profile("text-fallback", ProviderKind::Ollama);
+    primary.fallback_profiles.push("text-fallback".to_owned());
+    let registry = ProviderRegistry {
+        schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
+        default_provider: None,
+        default_providers: Default::default(),
+        providers: vec![primary, decision_fallback, text_fallback],
+    };
+    registry.validate()?;
+
+    let text_chain = registry.fallback_chain_for("primary", AiCapability::TextGeneration)?;
+    assert_eq!(
+        text_chain.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+        vec!["primary", "text-fallback"]
+    );
+    let decision_chain = registry.fallback_chain_for("primary", AiCapability::Decision)?;
+    assert_eq!(
+        decision_chain.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+        vec!["primary", "decision-fallback"]
+    );
+    Ok(())
+}
+
+#[test]
+fn fallback_validation_rejects_missing_profiles_and_cycles() {
+    let mut primary = profile("primary", ProviderKind::OpenAi);
+    primary.fallback_profiles = vec!["missing".to_owned()];
+    let mut registry = ProviderRegistry {
+        schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
+        default_provider: None,
+        default_providers: Default::default(),
+        providers: vec![primary],
+    };
+    assert!(registry.validate().is_err());
+
+    let mut primary = profile("primary", ProviderKind::OpenAi);
+    primary.fallback_profiles = vec!["secondary".to_owned()];
+    let mut secondary = profile("secondary", ProviderKind::Gemini);
+    secondary.fallback_profiles = vec!["primary".to_owned()];
+    registry.providers = vec![primary, secondary];
+    assert!(registry.validate().is_err());
+}
+
+#[test]
+fn credential_resolution_prefers_keyring_then_environment_fallback() -> Result<(), ProviderConfigError> {
+    let mut profile = profile("openai-main", ProviderKind::OpenAi);
+    profile.credential_env = Some("OPENAI_API_KEY".to_owned());
+
+    assert_eq!(
+        resolve_credential_sources(
+            &profile,
+            Ok(Some("keyring-secret".to_owned())),
+            Some("environment-secret".to_owned()),
+        )?,
+        Some("keyring-secret".to_owned()),
+    );
+    assert_eq!(
+        resolve_credential_sources(&profile, Ok(None), Some("environment-secret".to_owned()))?,
+        Some("environment-secret".to_owned()),
+    );
+    assert_eq!(
+        resolve_credential_sources(
+            &profile,
+            Err("keyring inaccessible".to_owned()),
+            Some("environment-secret".to_owned()),
+        )?,
+        Some("environment-secret".to_owned()),
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_native_credentials_are_reported_and_local_credentials_remain_optional() {
+    let openai = profile("openai-main", ProviderKind::OpenAi);
+    assert_eq!(
+        resolve_credential_sources(&openai, Ok(None), None),
+        Err(ProviderConfigError::MissingProviderCredential("openai-main".to_owned()))
+    );
+
+    let local = profile("ollama-local", ProviderKind::Ollama);
+    assert_eq!(resolve_credential_sources(&local, Ok(None), None), Ok(None));
+    assert_eq!(
+        resolve_credential_sources(&local, Err("keyring inaccessible".to_owned()), None),
+        Ok(None)
+    );
+}
+
+#[test]
+fn credential_inspection_never_serializes_secret_values() -> Result<(), Box<dyn std::error::Error>> {
+    let inspection = credential_inspection_from_sources(
+        Ok(Some("private-test-secret".to_owned())),
+        true,
+        Some("NEMO_TEST_KEY".to_owned()),
+    );
+    assert_eq!(inspection.source, CredentialSource::SystemKeyring);
+    assert_eq!(inspection.keyring, CredentialKeyringStatus::Present);
+    let serialized = serde_json::to_string(&inspection)?;
+    assert!(serialized.contains("system_keyring"));
+    assert!(!serialized.contains("private-test-secret"));
+    Ok(())
+}

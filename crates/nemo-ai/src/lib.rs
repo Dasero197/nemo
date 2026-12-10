@@ -10,6 +10,7 @@ mod capability;
 mod checkpoints;
 mod config;
 mod engine;
+mod errors;
 mod events;
 mod execution;
 mod operations;
@@ -24,20 +25,23 @@ pub mod runtime;
 mod contracts;
 mod fallback;
 mod outcome;
+mod security;
 
 pub use capability::AiCapability;
 pub use checkpoints::{AiCheckpoint, AiCheckpointStore, fingerprint};
 pub use config::{AiConfig, AiConfigStore};
 pub use engine::AiEngine;
 pub use events::{AiEvent, AiEventKind, AiEventSink, NoopAiEventSink};
+pub use errors::AiStorageError;
 pub use execution::{
-    AiError, AiExecutionEngine, AiExecutionMode, AiExecutionReport, AiExecutionRequest, AiOperationStrategy,
-    AiPromptTemplate, AiStageResult, AiWorkItem,
+    AiError, AiExecutionEngine, AiExecutionMode, AiExecutionReport, AiExecutionRequest,
+    AiOperationStrategy, AiPromptTemplate, AiStageResult, AiWorkItem,
 };
 pub use operations::{
     AiOperationAttempt, AiOperationCorrectionArtifact, AiOperationError,
     AiOperationEvaluation, AiOperationEvaluationInspection, AiOperationInspection,
-    AiOperationIntermediateArtifact, AiOperationRecord, AiOperationState, AiOperationStore,
+    AiOperationIdentity, AiOperationIntermediateArtifact, AiOperationRecord, AiOperationState,
+    AiOperationStore,
 };
 pub use usage::{AiUsageEvent, AiUsageStore, AiUsageSummary};
 
@@ -60,6 +64,7 @@ pub use providers::{
     KeyringCredentialResolver, ProviderConfigError, ProviderContextAccounting,
     ProviderKind, ProviderModelContract, ProviderMultimodalAccounting, ProviderOutputEstimation,
     ProviderProfile, ProviderProtocol, ProviderRegistry, ProviderRequestAccounting,
+    ProviderStructuredOutputMode,
     ProviderRuntimeConfig, ProviderTokenBudgetRatios, ProviderTokenBudgets,
     ProviderTokenCountingScope, ProviderTokenizerBackend, ProviderTokenizerConfig,
     ResolvedDefault, ResolvedProvider, DefaultSource, delete_provider_credential,

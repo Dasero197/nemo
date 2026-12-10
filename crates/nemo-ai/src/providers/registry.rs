@@ -55,24 +55,35 @@ impl Default for ProviderRegistry {
 }
 
 impl ProviderRegistry {
-    /// Version 1 reste lisible : les profils historiques sont text-generation par défaut.
-    pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+    /// Version 1 reste lisible avec un défaut unique ; la version 2 introduit
+    /// les defaults par capacité. La version 3 ajoute le mode de sortie structuré.
+    pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
-    /// Migre en mémoire les registres v1 vers les defaults par capacité.
+    /// Migre les registres v1/v2 vers le schéma courant sans perdre les profils.
     pub fn migrate_legacy_schema(&mut self) -> Result<(), ProviderConfigError> {
-        if self.schema_version == 1 {
-            if let Some(id) = self.default_provider.clone() {
-                self.default_providers.entry(AiCapability::TextGeneration).or_insert(id);
+        match self.schema_version {
+            1 => {
+                if let Some(id) = self.default_provider.clone() {
+                    self.default_providers.entry(AiCapability::TextGeneration).or_insert(id);
+                }
+                self.schema_version = Self::CURRENT_SCHEMA_VERSION;
             }
-            self.schema_version = Self::CURRENT_SCHEMA_VERSION;
+            2 => self.schema_version = Self::CURRENT_SCHEMA_VERSION,
+            Self::CURRENT_SCHEMA_VERSION => {}
+            other => {
+                return Err(ProviderConfigError::Invalid(format!(
+                    "version du registre {other} non prise en charge (attendues : 1, 2 ou {})",
+                    Self::CURRENT_SCHEMA_VERSION
+                )));
+            }
         }
         self.validate()
     }
 
     pub fn validate(&self) -> Result<(), ProviderConfigError> {
-        if !matches!(self.schema_version, 1 | Self::CURRENT_SCHEMA_VERSION) {
+        if !matches!(self.schema_version, 1 | 2 | Self::CURRENT_SCHEMA_VERSION) {
             return Err(ProviderConfigError::Invalid(format!(
-                "version du registre {} non prise en charge (attendues : 1 ou {})",
+                "version du registre {} non prise en charge (attendues : 1, 2 ou {})",
                 self.schema_version, Self::CURRENT_SCHEMA_VERSION
             )));
         }
@@ -203,11 +214,21 @@ impl ProviderRegistry {
         }
         if let Some(id) = self.default_providers.get(&capability) {
             let profile = self.get(id).ok_or_else(|| ProviderConfigError::NotFound(id.clone()))?;
+            if !profile.supports(capability) {
+                return Err(ProviderConfigError::Invalid(format!(
+                    "le fournisseur par défaut `{id}` ne supporte pas la capacité demandée `{capability}`"
+                )));
+            }
             return Ok(ResolvedProvider { profile, source: DefaultSource::CapabilityDefault });
         }
         if capability == AiCapability::TextGeneration {
             if let Some(id) = &self.default_provider {
                 let profile = self.get(id).ok_or_else(|| ProviderConfigError::NotFound(id.clone()))?;
+                if !profile.supports(AiCapability::TextGeneration) {
+                    return Err(ProviderConfigError::Invalid(format!(
+                        "le fournisseur historique par défaut `{id}` ne supporte pas text_generation"
+                    )));
+                }
                 return Ok(ResolvedProvider { profile, source: DefaultSource::LegacyTextGenerationDefault });
             }
         }
@@ -219,6 +240,27 @@ impl ProviderRegistry {
                 "plusieurs profils supportent `{capability}` ; définir un provider par défaut ou choisir un profil explicitement"
             ))),
         }
+    }
+
+    /// Retourne uniquement les routes de la chaîne qui déclarent la capacité demandée.
+    /// Les profils configurés pour d'autres capacités sont ignorés sans modifier
+    /// l'ordre relatif des routes compatibles.
+    pub fn fallback_chain_for(
+        &self,
+        id: &str,
+        capability: AiCapability,
+    ) -> Result<Vec<ProviderProfile>, ProviderConfigError> {
+        let primary = self.get(id).ok_or_else(|| ProviderConfigError::NotFound(id.to_owned()))?;
+        if !primary.supports(capability) {
+            return Err(ProviderConfigError::Invalid(format!(
+                "le profil `{id}` ne supporte pas la capacité demandée `{capability}`"
+            )));
+        }
+        Ok(self
+            .fallback_chain(id)?
+            .into_iter()
+            .filter(|profile| profile.supports(capability))
+            .collect())
     }
 
     pub fn fallback_chain(&self, id: &str) -> Result<Vec<ProviderProfile>, ProviderConfigError> {

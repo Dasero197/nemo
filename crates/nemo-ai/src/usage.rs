@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use nemo_core::CoreError;
+use crate::AiStorageError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,10 +45,10 @@ pub struct AiUsageStore {
 }
 
 impl AiUsageStore {
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, AiStorageError> {
         if let Some(parent) = path.as_ref().parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
-                CoreError::Persistence(format!("création du répertoire de consommation IA : {error}"))
+                AiStorageError::Persistence(format!("création du répertoire de consommation IA : {error}"))
             })?;
         }
         let connection = Connection::open(path.as_ref()).map_err(sql_error)?;
@@ -80,9 +80,9 @@ impl AiUsageStore {
         Ok(Self { connection: Mutex::new(connection) })
     }
 
-    pub fn record(&self, event: &AiUsageEvent) -> Result<(), CoreError> {
+    pub fn record(&self, event: &AiUsageEvent) -> Result<(), AiStorageError> {
         let connection = self.connection.lock().map_err(|_| {
-            CoreError::Persistence("verrou du catalogue de consommation IA indisponible".to_owned())
+            AiStorageError::Persistence("verrou du catalogue de consommation IA indisponible".to_owned())
         })?;
         connection.execute(
             "INSERT INTO ai_usage_events (
@@ -108,9 +108,9 @@ impl AiUsageStore {
         since: DateTime<Utc>,
         provider_profile_id: Option<&str>,
         capability: Option<&str>,
-    ) -> Result<AiUsageSummary, CoreError> {
+    ) -> Result<AiUsageSummary, AiStorageError> {
         let connection = self.connection.lock().map_err(|_| {
-            CoreError::Persistence("verrou du catalogue de consommation IA indisponible".to_owned())
+            AiStorageError::Persistence("verrou du catalogue de consommation IA indisponible".to_owned())
         })?;
         let mut statement = connection.prepare(
             "SELECT COUNT(*),
@@ -145,6 +145,6 @@ impl AiUsageStore {
 
 fn to_i64(value: u64) -> i64 { i64::try_from(value).unwrap_or(i64::MAX) }
 fn from_i64(value: i64) -> u64 { u64::try_from(value).unwrap_or(0) }
-fn sql_error(error: rusqlite::Error) -> CoreError {
-    CoreError::Persistence(format!("catalogue de consommation IA : {error}"))
+fn sql_error(error: rusqlite::Error) -> AiStorageError {
+    AiStorageError::Persistence(format!("catalogue de consommation IA : {error}"))
 }

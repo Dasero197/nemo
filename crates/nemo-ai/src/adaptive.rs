@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::{
     ProviderContextAccounting, ProviderProfile, ProviderTokenCountingScope,
@@ -107,10 +107,12 @@ impl LocalTokenizer {
                 (bpe.encode_ordinary(text).len() as u64, TokenPrecision::Exact, encoding.to_owned())
             }
             ProviderTokenizerBackend::HuggingFace | ProviderTokenizerBackend::SentencePiece => {
-                let file = tokenizer
+                let configured_file = tokenizer
                     .tokenizer_file
                     .as_deref()
                     .ok_or_else(|| "fichier de tokenizer absent".to_owned())?;
+                let resolved_file = resolve_tokenizer_file(configured_file)?;
+                let file = resolved_file.to_string_lossy().into_owned();
                 let expected_hash = tokenizer
                     .sha256
                     .as_deref()
@@ -122,15 +124,15 @@ impl LocalTokenizer {
                 };
                 let cache_key = format!("{backend_name}:{file}:{expected_hash}");
                 if !self.backends.contains_key(&cache_key) {
-                    self.verify_vocab(file, expected_hash)?;
+                    self.verify_vocab(&file, expected_hash)?;
                     let backend = if tokenizer.backend == ProviderTokenizerBackend::HuggingFace {
                         LocalTokenizerBackend::HuggingFace(Box::new(
-                            Tokenizer::from_file(file).map_err(|error| {
+                            Tokenizer::from_file(&file).map_err(|error| {
                                 format!("chargement du tokenizer.json `{file}` impossible: {error}")
                             })?,
                         ))
                     } else {
-                        let bytes = fs::read(Path::new(file)).map_err(|error| {
+                        let bytes = fs::read(Path::new(&file)).map_err(|error| {
                             format!("impossible de lire le modèle SentencePiece `{file}`: {error}")
                         })?;
                         LocalTokenizerBackend::SentencePiece(
@@ -187,6 +189,16 @@ impl LocalTokenizer {
         }
         Ok(())
     }
+}
+
+fn resolve_tokenizer_file(file: &str) -> Result<PathBuf, String> {
+    let path = Path::new(file);
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+    let config_root = nemo_config::user_config_directory()
+        .map_err(|error| format!("répertoire de configuration Nemo indisponible pour le tokenizer : {error}"))?;
+    Ok(config_root.join(path))
 }
 
 pub fn estimate_utf8(text: &str) -> u64 {
@@ -489,6 +501,14 @@ mod tests {
         StructuredRequest,
     };
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn relative_tokenizer_paths_are_resolved_from_nemo_config_directory() -> Result<(), Box<dyn std::error::Error>> {
+        let root = nemo_config::user_config_directory()?;
+        let resolved = super::resolve_tokenizer_file("models/tokenizer.json")?;
+        assert_eq!(resolved, root.join("models").join("tokenizer.json"));
+        Ok(())
+    }
 
     #[test]
     fn local_estimator_is_deterministic_and_nonzero_for_nonempty_text() {

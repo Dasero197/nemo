@@ -15,7 +15,8 @@ Sans tâche, exécute la suite CI locale. Plusieurs tâches peuvent être combin
 
 Tâches:
   bootstrap        Vérifie les outils Rust et les prérequis locaux
-  contracts        Vérifie les contrats CLI et observabilité
+  contracts        Vérifie les contrats CLI, observabilité et architecture IA
+  ai-architecture  Vérifie l'autonomie architecturale de nemo-ai
   lab              Teste le bundle local et l’orchestration du laboratoire Docker (Docker simulé)
   format           Vérifie rustfmt
   check            cargo check --workspace --all-targets --all-features
@@ -43,7 +44,7 @@ if (($# == 1)); then
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --list)
-      printf '%s\n' bootstrap contracts lab format check clippy test docs licenses crate-names diff rust quality ci all
+      printf '%s\n' bootstrap contracts ai-architecture lab format check clippy test docs licenses crate-names diff rust quality ci all
       exit 0
       ;;
   esac
@@ -60,8 +61,12 @@ add_task() {
 
 add_group() {
   case "$1" in
-    bootstrap|contracts|lab|format|check|clippy|test|docs|licenses|crate-names|diff)
+    bootstrap|ai-architecture|lab|format|check|clippy|test|docs|licenses|crate-names|diff)
       add_task "$1"
+      ;;
+    contracts)
+      add_task contracts
+      add_task ai-architecture
       ;;
     rust)
       add_task format
@@ -108,7 +113,7 @@ needs_clippy=false
 for task in "${TASKS[@]}"; do
   case "$task" in
     format) needs_cargo=true; needs_rustfmt=true ;;
-    check|test|docs|licenses) needs_cargo=true ;;
+    ai-architecture|check|test|docs|licenses) needs_cargo=true ;;
     clippy) needs_cargo=true; needs_clippy=true ;;
   esac
 done
@@ -140,6 +145,10 @@ for task in "${TASKS[@]}"; do
       ./scripts/check-observability.sh
       section "Développement local du worker faster-whisper"
       ./scripts/test-worker-source.sh
+      ;;
+    ai-architecture)
+      section "Autonomie architecturale de nemo-ai"
+      ./scripts/check-nemo-ai-architecture.sh
       ;;
     lab)
       section "Laboratoire Docker multi-distribution"

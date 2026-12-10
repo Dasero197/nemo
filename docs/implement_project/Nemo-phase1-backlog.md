@@ -1,0 +1,619 @@
+# Nemo — Backlog vivant de la phase 1 de `nemo-ai`
+
+Dernière mise à jour : 10 décembre 2026 — P1 à P4 validés côté `nemo-ai` ; patch 012 appliqué, ses tests ciblés, les 158 tests de `nemo-ai`, le test de compatibilité `nemo-app` et le contrôle d’architecture passent. Clippy strict et `verify.sh` sont momentanément bloqués par un `unused_mut` dans un test ajouté par 012 ; patch 012a préparé, validation locale en attente.  
+Dépôt audité : `Dasero197/nemo`, archive `nemo-code-docs_20261209_143701.tar.gz`  
+Référence fonctionnelle : « Nemo — Plan d’implémentation et d’audit de `nemo-ai` » (document fourni dans la conversation).
+
+## Règle de périmètre
+
+Ce backlog couvre exclusivement la **phase 1 : construction, autonomie et validation de `nemo-ai`** (fondations, moteur d’exécution générique, runtime, usage, persistance et checkpoints). Aucun consommateur ne doit être rebranché avant clôture de tous les points bloquants et validation complète.
+
+Sont donc hors de ce backlog : migration de Digest, Questions, Topics, Quiz et CLI ; retrait de `nemo-llm` ou de `ai_operations.rs` ; correction métier des questions ouvertes ; changement de `nemo-asr` ou du pipeline de transcription locale ; implémentations spécialisées d’adaptateurs distants transcription/embeddings prévues dans l’étape ultérieure du programme.
+
+### Statuts
+
+- `[ ]` À faire / non démontré.
+- `[~]` Partiel ou couvert par un patch en attente de validation locale.
+- `[x]` Validé par code, tests et vérification locale.
+
+**Important :** aucun point n’est considéré `[x]` tant que le patch concerné n’a pas été appliqué et vérifié dans le dépôt réel. L’audit de cette archive est statique ; l’environnement d’audit ne dispose pas de `rustc` ni de `cargo`.
+
+---
+
+## P1 — Configuration, migration et intégrité
+
+- `[x] P1.1` Migrer automatiquement l’ancien `providers.toml` vers `ai/providers.toml`, en préservant profils, defaults, capacités implicites, alias de champs historiques et chaînes de fallback. **Patchs 001/001a :** migration du registre v1, conservation de `max_output_tokens` historique en mémoire et réouverture. Validation locale confirmée verte par l’utilisateur.
+- `[x] P1.2` Migration idempotente et non destructive : ne jamais écraser une configuration cible existante ; garder le fichier historique intact ; une cible présente mais invalide doit produire une erreur, pas une restauration silencieuse. **Patch 001 :** règles et tests de non-écrasement. Validation locale confirmée verte par l’utilisateur.
+- `[x] P1.3` Valider tout le bloc `ai` dans `DefaultsFile::validate()`, y compris enums, valeurs numériques, budgets, retry, tokenizer et URLs. **Patch 001 :** validation ajoutée. Validation locale confirmée verte par l’utilisateur.
+- `[x] P1.4` Migrer explicitement les valeurs personnalisées historiques du bloc `llm` vers le bloc `ai` lorsque le bloc `ai` est absent, sans écraser les valeurs `ai` explicites et sans perte de personnalisation. **Patch 002 :** copie des paramètres historiques, renommage `digest_budget` → `token_budget`, test de priorité du bloc `ai` explicite. Validation locale confirmée verte par l’utilisateur.
+- `[x] P1.5` Durcir la lecture et l’écriture de `providers.toml` : fichier régulier, taille bornée, validation de chaque composant de chemin, lecture réellement bornée, écriture atomique, permissions privées, synchronisation et nettoyage sûr des temporaires. **Patch 003 :** durcissement des répertoires parents (y compris les parents intermédiaires), lecture plafonnée après ouverture, publication atomique et tests de permissions/réécriture. Validation locale confirmée verte par l’utilisateur.
+- `[x] P1.6` Résoudre les chemins relatifs de tokenizers Hugging Face et SentencePiece depuis le répertoire de configuration Nemo, et non depuis le répertoire courant. **Patch 001 :** résolution ajoutée et test unitaire. Validation locale confirmée verte par l’utilisateur.
+- `[x] P1.7` Ajouter les tests de migration, de réouverture, de configurations absentes/invalides, de compatibilité historique et de rejet des chemins non réguliers. **Patchs 001/001a/003 :** migration historique, réouverture, absence, TOML invalide, taille excessive, fichiers/répertoires non réguliers, symlinks sur fichier et parent, publication/réécriture. Validation locale confirmée verte par l’utilisateur.
+
+## P2 — Autonomie architecturale
+
+- `[x] P2.1` Supprimer la dépendance directe de `nemo-ai` à `nemo-core` et les dépendances métier transitives qu’elle entraînait (`nemo-quiz`, `nemo-domain`). **Patch 004 :** dépendance retirée de `Cargo.toml` et de l’entrée `nemo-ai` dans `Cargo.lock`. Validation locale complète confirmée verte par l’utilisateur.
+- `[x] P2.2` Introduire des erreurs propres à `nemo-ai` pour ses stockages, opérations, checkpoints et conflits ; ne pas exposer `CoreError`. **Patch 004 :** `AiStorageError` public et traduction vers le `CoreError` historique uniquement à la frontière de `nemo-app`. Validation locale complète confirmée verte par l’utilisateur.
+- `[x] P2.3` Remplacer la dépendance à `nemo_core::redact_secrets` par une implémentation appartenant à `nemo-ai`, sans réduire la protection des secrets. **Patch 004 :** redaction locale et tests de masquage des clés sensibles, en-têtes, Bearer, JSON et Unicode. Validation locale complète confirmée verte par l’utilisateur.
+- `[x] P2.4` Prouver l’autonomie par compilation ciblée et contrôle du graphe de dépendances : aucun lien vers `nemo-llm`, `nemo-app`, `nemo-cli`, `nemo-quiz` ou les crates métier. **Patch 005 :** contrôle `cargo tree` toutes features/types/cibles et `cargo check -p nemo-ai --all-targets --all-features`. L’utilisateur a confirmé le script, `cargo tree`, le contrôle ciblé et `verify.sh` verts.
+- `[x] P2.5` Ajouter des contrôles d’architecture automatiques au script de vérification du dépôt. **Patch 005 :** seules `nemo-config` et `nemo-vault` sont autorisées parmi les crates internes Nemo ; toute autre crate `nemo-*` est rejetée, même si elle est ajoutée plus tard. Le contrôle des imports Rust est intégré à `verify.sh contracts` (donc `quality`/`ci`). Validation locale complète confirmée verte par l’utilisateur.
+
+## P3 — Providers, capacités, profils et routage
+
+- `[x] P3.1` Auditer individuellement les six protocoles/adaptateurs : Anthropic, Gemini, OpenAI, OpenAI-compatible, Ollama et llama.cpp. **Patch 006 :** chemins, endpoints et payloads relus ; correction du payload Gemini `generateContent` vers `generationConfig.responseMimeType` + `responseJsonSchema` ; tests de contrat par protocole. Validation locale complète confirmée verte par l’utilisateur après 006a/006b.
+- `[x] P3.2` Tester avec serveurs HTTP simulés les payloads, authentifications, JSON structuré, en-têtes, timeouts, erreurs HTTP, corps invalides et réponses partielles. **Patch 006/006a/006b :** tests HTTP pour les six adaptateurs, credentials/en-têtes, HTTP 401/302, timeout, réponse 200 non JSON, détection `MAX_TOKENS`, `Retry-After`, absence de fuite des corps d’erreur ; 21 tests adaptateurs passent et les 123 tests de la crate passent. Clippy strict et `verify.sh` confirmés verts par l’utilisateur.
+- `[x] P3.3` Vérifier les capacités effectives annoncées par chaque adaptateur et distinguer capacités fonctionnelles et capacités techniques réelles par modèle/endpoint. **Patch 006 :** capacité agrégée déclarée par l’adaptateur et tests `structured_json`, `json_schema`, `streaming`. **Patch 007 :** ajoute `structured_output_mode` au profil (`protocol_default`, `json_schema`, `json_object`), avec compatibilité des profils historiques, choix explicite par modèle/endpoint, rejet des combinaisons non encodables, payloads adaptés et tests. Il n’y a pas de négociation distante commune ; le mode est une déclaration de configuration vérifiable par l’opérateur, pas une détection automatique. Validation locale du patch 007 confirmée verte par l’utilisateur.
+- `[x] P3.4` Garantir que la résolution explicite, le défaut et toute la chaîne fallback respectent la capacité demandée à chaque étape. **Patch 006 :** vérification des defaults même si le registre est construit en mémoire sans validation, résolution explicite/unique/par défaut et filtrage de la chaîne fallback par capacité. Validation locale confirmée verte par l’utilisateur.
+- `[x] P3.5` Vérifier les préconditions de capacité et de budget avant tout appel réseau ; un profil incomplet doit échouer clairement avant facturation. **Patch 006 :** validation du `AiConfig` dans le constructeur de `AiEngine`, vérifications des capacités via le registre et contrôles de budget/capacité du `FallbackProvider`. Tests et `verify.sh` confirmés verts par l’utilisateur.
+- `[x] P3.6` Auditer les credentials, keyring, variables d’environnement, erreurs, logs, spans et métadonnées pour exclure toute fuite de secrets. **Patch 006 :** tests de priorité keyring/env, identifiants absents, secrets absents des inspections sérialisées, en-têtes d’authentification et corps d’erreur masqués. Tests, Clippy et `verify.sh` confirmés verts par l’utilisateur.
+- `[x] P3.7` Vérifier la stabilité et l’exhaustivité des signatures de routage et des empreintes d’opération, y compris pour un provider unique. **Patch 006 :** signature fallback avec profils ordonnés, protocole et URL effective. **Patch 007 :** ajoute le mode de sortie effectif et l’URL effective au fingerprint de chaque requête, même sans fallback ; teste l’équivalence `protocol_default`/mode explicite identique, et l’invalidation quand le mode ou l’endpoint change. Validation locale du patch 007 confirmée verte par l’utilisateur.
+
+## P4 — Moteur d’exécution universel
+
+- `[x] P4.1` Vérifier que `AiOperationStrategy` permet à un consommateur d’exprimer la sémantique métier sans exposer providers, runtime, budgets ou détails de stockage. **Patch 008 :** retrait du paramètre `safe_input_tokens` de `split_oversized_item` ; la stratégie ne reçoit aucun budget ni détail technique. La scission reste sémantique et le moteur re-mesure les prompts. Validation locale complète du patch 008/008a confirmée verte par l’utilisateur.
+- `[x] P4.2` Tester la décision automatique One-Shot / Map-Reduce à partir du contexte, du budget d’entrée, de la sortie attendue et des capacités du provider. **Patch 011/011b :** le choix One-Shot vérifie simultanément le prompt complet comptabilisé et la sortie prévue ; Map et Reduce appliquent également la prévision de sortie avant de former leurs lots/groupes. `AiPromptTemplate.output_estimation_input` permet de cibler le contenu sémantique qui prédit la longueur de sortie sans modifier le prompt réseau. Les ratios de capacité du profil sont réellement appliqués : réserve de contexte, budgets d’entrée par étape, budgets de sortie par étape, fenêtre partagée et accounting. Le mode structuré exact et la limite de contexte provider sont vérifiés avant le réseau ; le fallback expose le mode primaire et valide ses routes individuellement. **Patch 011b** corrige l’attente du test : les deux unités sémantiques tiennent dans un lot Map unique (`map_units == 1`, `reduce_levels == 0`), donc aucune réduction artificielle n’est demandée. Validation locale : `cargo test -p nemo-ai` 156/156, Clippy strict et contrôle d’architecture verts.
+- `[x] P4.3` Tester le découpage des unités, le batching basé sur les budgets réels, l’overlap et la scission des unités trop volumineuses. **Patch 008 :** IDs Map non vides/uniques, collisions détectées y compris avec les unités sources, subdivision d’au moins deux éléments et diminution stricte du contenu sérialisé. **Patch 011 :** chaque candidat Map et groupe Reduce est réévalué sur le prompt complet réellement construit, incluant le contexte/overlap sémantique ajouté par la stratégie ; l’acceptation vérifie les budgets d’entrée et de sortie prévus. **Décision d’architecture :** aucun overlap générique n’est fabriqué en dupliquant arbitrairement des tokens ou des unités ; la stratégie exprime le contexte voisin dans le payload/la provenance des `AiWorkItem` et dans `build_map`, sans recevoir de budget technique. Les champs historiques `map_overlap_percent`, `map_overlap_divisor` et `token_budget_ratios.output_escalation_multiplier` restent lisibles pour compatibilité, mais ne pilotent pas les mécanismes génériques actifs. Les formules et budgets par défaut sont documentés et testés. Validation locale : tests `execution_planning_tests` (5), `map_packing_tests` (4), `stage_budget_tests` (1), `output_escalation_tests` (14), `fallback::tests` (11) et suite `nemo-ai` 156/156 verts ; Clippy strict et contrôle d’architecture verts.
+- `[x] P4.4` Tester l’escalade de sortie et la replanification adaptative de Reduce, y compris les réponses tronquées. **Patch 008 :** escalade monotone et replanification Reduce ; troncature structurée avec conservation des artefacts bruts et de l’accounting avant retry. Tous les tests `nemo-ai` concernés et la vérification globale ont été confirmés verts par l’utilisateur.
+- `[x] P4.5` Auditer les empreintes : type/version sémantique, entrées, prompts/schémas, profil, modèle, provider, capacité et route effective ; exclure les paramètres qui ne doivent pas invalider un résultat (ex. quotas/retry). **Patchs 006/007/008 :** signatures de routage, URL effective, mode de sortie structurée et capacité métier dans les empreintes ; les quotas RPM/TPM et politiques de retry n’invalident pas inutilement un résultat. Tests locaux confirmés verts.
+- `[x] P4.6` Préserver les réponses brutes et leur usage quand un provider signale une troncature ; le parseur ne doit pas jeter ces données avant leur persistance. **Patch 008 :** les six parseurs d’adaptateurs retournent une réponse partielle (même vide), le corps brut, le `finish_reason` et l’usage ; le moteur persiste la tentative et les tokens fournisseur avant l’escalade. **Patch 008a :** corrige le sélecteur du test d’intégration (`run_id` + `operation_type`). Tests ciblés, tests complets et vérification globale confirmés verts par l’utilisateur.
+- `[x] P4.7` Tester les erreurs de réseau, parsing JSON, validation métier, Map, Reduce et finalisation, sans perdre les étapes déjà validées. **Patch 009 :** un échec de n’importe quelle étape après `operation_started` produit exactement un événement terminal `operation_failed` avec un code stable non sensible ; les émissions locales redondantes sont supprimées. Les scénarios de reprise Map après échec réseau et de reprise locale après échec de `finalize` sont verts. **Patch 010 :** tests moteur JSON invalide (réponse brute conservée, état `ValidationFailed`, aucun résultat parsé/checkpointé), validation sémantique (résultat parsé conservé, rejet non checkpointé, secret redigé et régénération au retry), et panne du deuxième groupe Reduce après checkpoint du premier (Map et premier Reduce réutilisés à la reprise). L’utilisateur a confirmé les patchs 009 et 010 validés. **Hors de P4 :** la récupération locale après réponse brute mais avant checkpoint relève de P5.3/P5.4.
+
+## P5 — Opérations, checkpoints et reprise après interruption
+
+- `[~] P5.1` Définir une identité stable par opération, étape et unité ; réutiliser la même identité lors d’une reprise au lieu de créer de nouveaux appels logiques sans retrouver les anciens. **Patch 012 :** `AiOperationIdentity` combine run, type métier, stage, unit, empreinte d’entrée, version sémantique et fingerprint de requête. Un UUID déterministe (SHA-256 tronqué, bits UUID v5) identifie le manifeste enfant ; `create_execution_call` publie atomiquement un manifeste complet par staging/rename et retrouve le même enregistrement après réouverture ou concurrence de création. `call_and_checkpoint` utilise cette identité et enregistre les retries/évaluations dans le même manifeste ; les états actifs ou `RetryPending` issus d’une interruption sont refusés plutôt que de lancer aveuglément un nouvel appel. Tests de stabilité/réouverture, d’invalidation quand la requête change et de migration du manifeste v3 vers v4 ajoutés. Patch généré, application et diff check vérifiés sur copie ; compilation Rust à confirmer.
+- `[~] P5.2` Persister les empreintes de requête, versions, stage/unit et informations de routage associées à chaque appel. **Patch 012 :** stockage durable de `input_fingerprint`, `semantic_version`, `request_fingerprint`, `stage`, `unit_id`, `operation_type` et `run_id` dans `AiOperationRecord.execution_identity`. Les empreintes et la route sont calculées par le moteur et intégrées à l'identité stable. Validation locale en attente.
+- `[ ] P5.3` Brancher réellement la récupération des réponses brutes déjà persistées sur le chemin d’exécution normal.
+- `[ ] P5.4` Après un crash entre la persistance de la réponse brute et celle du checkpoint, reprendre parsing/validation/checkpoint localement sans rappeler le fournisseur.
+- `[ ] P5.5` Garantir la même réutilisation et reprise pour One-Shot et Map-Reduce.
+- `[ ] P5.6` Invalider uniquement les résultats dépendants d’une donnée modifiée ; préserver les résultats indépendants dont la provenance reste valide.
+- `[ ] P5.7` Ajouter des tests de panne injectée entre réponse, accounting, parsing, validation, checkpoint, réduction et finalisation.
+- `[ ] P5.8` Tester réouverture, inspection, reprise et cohérence après redémarrage du processus.
+
+## P6 — Runtime, quotas, concurrence et cooldown
+
+- `[ ] P6.1` Persister les réservations RPM/TPM avant chaque requête sortante.
+- `[ ] P6.2` Finaliser, libérer ou réconcilier les réservations après succès, erreur, timeout, annulation et crash.
+- `[ ] P6.3` Ajouter les limites journalières requêtes/tokens uniquement lorsqu’elles sont configurées ; une limite inconnue reste inconnue.
+- `[ ] P6.4` Ajouter les groupes de quotas partagés entre profils qui utilisent le même compte fournisseur.
+- `[ ] P6.5` Garantir la cohérence multi-processus et multi-Vaults du compteur et des réservations via transactions/coordination persistante.
+- `[ ] P6.6` Persister les cooldowns et restaurer correctement leur état après redémarrage.
+- `[ ] P6.7` Faire attendre le moteur lorsqu’une limite locale est atteinte, avec attente observable et sans contournement.
+- `[ ] P6.8` Respecter `Retry-After`, cooldown, retries et fallbacks compatibles, sans retry prématuré ni double réservation.
+- `[ ] P6.9` Définir l’annulation/interruption des attentes et appels et éviter les réservations orphelines.
+
+## P7 — Usage, accounting et événements
+
+- `[ ] P7.1` Enregistrer chaque tentative HTTP réellement envoyée séparément, pas seulement un appel logique avec un compteur agrégé de retries.
+- `[ ] P7.2` Conserver par tentative : provider, profil, modèle, capacité, opération, tokens estimés et rapportés, durée, statut et erreur structurée.
+- `[ ] P7.3` Comptabiliser attente, retry, fallback, succès et échec sans doublons, y compris après reprise.
+- `[ ] P7.4` Calculer les coûts uniquement avec des tarifs explicitement configurés et versionnés ; ne jamais inventer un coût fournisseur.
+- `[ ] P7.5` Fournir des API de consultation, filtrage et agrégation par période, profil/provider, modèle, capacité et opération.
+- `[ ] P7.6` Ajouter des événements distincts pour attente de quota et retry programmé ; ne pas présenter `request_queued` comme une vraie attente si aucune attente n’a eu lieu.
+- `[~] P7.7` Émettre les événements d’interruption et d’échec à chaque frontière pertinente, avec assez d’informations pour reprendre. **Patch 009 :** événement terminal d’échec centralisé pour toutes les erreurs remontées par `AiExecutionEngine::execute`, avec code sans secret et sans doublons. `operation_interrupted` reste à traiter avec une véritable API d’annulation/interruption (P6.9) ; ne pas l’émettre artificiellement pour un timeout ou une erreur réseau.
+- `[ ] P7.8` Stabiliser les événements sérialisés pour les futurs clients : versionnement/compatibilité, identifiants et tests de sérialisation.
+
+## P8 — Qualité, vérification, tests et documentation
+
+**Anomalie externe actuellement observée :** `cargo test -p nemo-ai` (156/156), Clippy strict et `check-nemo-ai-architecture.sh` passent après 011b. Le `verify.sh` workspace échoue néanmoins sur `nemo-asr::faster_whisper::tests::process_runner_requires_jsonl_stdout_to_be_opted_in` (assertion `stdout non vide`), test inchangé par les patchs `nemo-ai` et déjà rencontré avant P4. Conformément au périmètre, aucun correctif ASR n’est inclus dans ce backlog ; le feu vert global du workspace reste à rétablir ou à classer comme anomalie externe avant la clôture définitive de phase 1.
+
+- `[ ] P8.1` Supprimer les `#[allow]` qui masquent Clippy dans `nemo-ai` et traiter les causes.
+- `[ ] P8.2` Remplacer les APIs à trop nombreux arguments par des structures de contexte typées.
+- `[ ] P8.3` Éliminer `expect()`/`unwrap()` dans le code et les tests concernés ; propager les erreurs explicitement conformément aux règles du dépôt.
+- `[ ] P8.4` Compléter les tests unitaires, HTTP simulés, intégration, migration, persistance, reprise, concurrence et multi-processus.
+- `[ ] P8.5` Intégrer les contrôles d’architecture au workflow de vérification.
+- `[ ] P8.6` Mettre à jour README et documentation technique pour décrire uniquement les garanties réellement testées.
+- `[ ] P8.7` Obtenir sur la machine du dépôt : `cargo check -p nemo-ai`, tests `nemo-ai`/`nemo-config`, Clippy strict (`--all-targets -- -D warnings`), `NEMO_SKIP_FORMAT=1 ./scripts/verify.sh`, et les validations globales requises par le dépôt (Docker/faster-whisper inclus si elles font partie de la vérification prévue).
+
+---
+
+## Journal des patchs
+
+### Patch 001 — Configuration et intégrité initiales
+
+**Statut :** appliqué et validé localement par l’utilisateur ; tous les tests, Clippy et `verify.sh` demandés sont verts après le correctif 001a.  
+**Fichiers :**
+- `crates/nemo-ai/src/config.rs`
+- `crates/nemo-ai/src/adaptive.rs`
+- `crates/nemo-config/src/lib.rs`
+
+**Contenu :**
+- migration du registre historique `providers.toml` vers `ai/providers.toml`, sans toucher au fichier historique ;
+- pas de fallback silencieux vers l’ancien fichier lorsqu’une nouvelle configuration existe mais est invalide ;
+- migration persistée du schéma v1 dans le nouvel emplacement ;
+- lecture bornée et refus des liens symboliques pour les fichiers de configuration ; nettoyage du fichier temporaire en cas d’échec d’écriture/publication ;
+- validation effective du bloc `ai` dans les defaults, sans réintroduire le plafond historique de dix retries ;
+- résolution des chemins relatifs des tokenizers depuis le répertoire de configuration utilisateur ;
+- premiers tests de migration historique, de non-régression et de validation des defaults.
+
+**Validation à effectuer après application :**
+```bash
+cargo test -p nemo-ai
+cargo test -p nemo-config
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+cargo clippy -p nemo-config --all-targets -- -D warnings
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+Le test signalé a montré que `legacy_max_output_tokens` n’était pas récupéré dans le chemin de migration du registre historique. Le patch 001a explicite l’extraction du champ ancien avant désérialisation, puis vérifie qu’il n’est pas réécrit dans la configuration courante (il est désormais obsolète et les budgets sont calculés). Aucune compilation Rust n’a pu être exécutée dans l’environnement de préparation, car `rustc` et `cargo` n’y sont pas installés.
+
+### Patch 001a — Correction de lecture du plafond historique
+
+**Statut :** appliqué après le patch 001 et validé localement par l’utilisateur ; tests Rust, Clippy et `verify.sh` confirmés verts pour le lot 001/001a.  
+**Fichier :** `crates/nemo-ai/src/config.rs`
+
+**Contenu :**
+- extrait explicitement `max_output_tokens` / `legacy_max_output_tokens` des tables TOML de profils avant la désérialisation ;
+- réinjecte la valeur dans le profil en mémoire pour conserver la lecture du format historique ;
+- applique le même traitement à un registre historique racine et à un registre v1 déjà placé dans `ai/providers.toml` ;
+- rejette les champs contradictoires, non entiers ou hors plage `u32` ;
+- vérifie que le champ historique n’est pas recopié dans le nouveau fichier, puis que le profil, le modèle et la capacité par défaut sont conservés après réouverture.
+
+[Patch 001a — correction de migration historique](sandbox:/mnt/data/nemo-ai-phase1-001a-legacy-token-migration.patch)
+
+Vérification d’application effectuée dans l’environnement de préparation : `git apply --check`, application sur une copie du code après patch 001 et `git diff --check` réussis. La compilation, les tests Rust et Clippy ont ensuite été exécutés sur la machine du dépôt et confirmés verts par l’utilisateur.
+
+### Patch 002 — Migration des defaults historiques `llm` vers `ai`
+
+**Statut :** appliqué et validé localement par l’utilisateur ; tests et vérification demandés confirmés verts.
+**Fichier :** `crates/nemo-config/src/lib.rs`
+
+**Contenu :**
+- lorsqu’un ancien `defaults.json` ne contient pas `ai`, construit le bloc `ai` à partir du bloc `llm` existant ;
+- conserve les valeurs personnalisées de génération, URLs, runtime, tokenizer, accounting, estimation, contrat de modèle, budget et retries ;
+- renomme uniquement `digest_budget` en `token_budget` dans le bloc migré ;
+- n’écrase jamais un bloc `ai` explicite, même si `llm` contient des valeurs différentes ;
+- étend les tests de compatibilité pour vérifier plusieurs personnalisations historiques et la priorité de `ai`.
+
+Vérification statique complémentaire dans l’environnement de préparation : un fixture JSON modifié confirme la conservation des champs personnalisés et le renommage du budget. L’environnement ne dispose pas de `cargo` ni de `rustc` : la compilation Rust n’a pas été exécutée ici.
+
+[Patch 002 — migration des defaults historiques](sandbox:/mnt/data/nemo-ai-phase1-002-legacy-defaults-migration.patch)
+
+
+### Patch 003 — Durcissement des fichiers de configuration et tests P1.5/P1.7
+
+**Statut :** appliqué et validé localement par l’utilisateur ; vérification des tests ciblés, Clippy et `verify.sh` confirmée verte.
+**Fichier :** `crates/nemo-ai/src/config.rs`
+
+**Contenu :**
+- vérifie chaque composant du chemin parent et refuse les répertoires symboliques ou non réels, y compris lorsqu’un symlink est un parent intermédiaire ;
+- ne crée les répertoires manquants qu’un par un après validation de leur parent ;
+- borne aussi la lecture effective à `MAX_AI_CONFIG_BYTES + 1`, et pas uniquement la taille observée avant ouverture ;
+- compare l’identité du fichier inspecté et du fichier ouvert sur Unix afin de détecter un remplacement par course avant ouverture ;
+- publie via fichier temporaire `create_new`, permissions Unix demandées en `0600` (sans lecture groupe/autres), `sync_all`, renommage atomique et tentative best-effort de synchronisation du répertoire sur Unix ;
+- ne supprime un fichier temporaire en erreur que si l’opération l’a effectivement créé (évite de supprimer un fichier préexistant en cas de collision) ;
+- ajoute des tests pour configuration absente, taille dépassée, TOML invalide, registre historique invalide sans écrasement, chemin final non régulier, symlink de fichier et de parent, création/réécriture, absence de résidu temporaire et absence de permissions groupe/autres sur Unix.
+
+**Tests à exécuter :**
+```bash
+cargo test -p nemo-ai config::tests
+cargo test -p nemo-ai
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+L’environnement de préparation ne dispose pas de `cargo` ni de `rustc` ; aucune compilation Rust n’a été exécutée ici. Le patch est prêt à être validé localement.
+
+
+### Patch 004 — Autonomie de `nemo-ai` vis-à-vis de `nemo-core`
+
+**Statut :** appliqué et validé localement par l’utilisateur ; tests ciblés, Clippy, `cargo tree` et `verify.sh` confirmés verts.
+
+**Fichiers :**
+- `crates/nemo-ai/Cargo.toml` et entrée `nemo-ai` de `Cargo.lock` ;
+- `crates/nemo-ai/src/errors.rs` (nouveau) ;
+- `crates/nemo-ai/src/security.rs` (nouveau) ;
+- `crates/nemo-ai/src/{lib,engine,execution,operations,checkpoints,usage}.rs` ;
+- `crates/nemo-app/src/error.rs` ;
+- `crates/nemo-ai/README.md`.
+
+**Contenu :**
+- retire la dépendance directe de `nemo-ai` à `nemo-core` ;
+- remplace les retours des magasins d'opérations, de checkpoints et d'usage par `AiStorageError` (`NotFound`, `Conflict`, `Persistence`) ;
+- remplace `AiError::Core` par `AiError::Storage` ;
+- maintient le contrat applicatif historique en traduisant `AiStorageError` vers `CoreError` uniquement dans `nemo-app` ;
+- déplace la redaction utilisée par les messages et événements IA dans `nemo-ai`, avec les tests de protection des valeurs sensibles, des Bearer, des en-têtes, du JSON, de l'Unicode et des champs voisins ;
+- actualise la documentation et l'entrée Cargo.lock.
+
+**Contrôles de préparation :** parsing TOML des manifests et de `Cargo.lock`, vérification statique de l'absence de `CoreError`/`nemo_core` dans les sources Rust de `nemo-ai`, absence de dépendance `nemo-core` dans les manifests de `nemo-config` et `nemo-vault`, `git apply --check` et application réelle après le lot 003. Validation de compilation, graphe Cargo, tests et `verify.sh` confirmée verte par l’utilisateur.
+
+**Validation demandée :**
+```bash
+cargo check -p nemo-ai
+cargo test -p nemo-ai
+cargo test -p nemo-app ai_operations
+cargo test -p nemo-app error::tests
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+cargo clippy -p nemo-app --all-targets -- -D warnings
+cargo tree -p nemo-ai
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+
+### Patch 005 — Garde-fou d’autonomie architecturale
+
+**Statut :** appliqué et validé localement par l’utilisateur ; script, graphe Cargo, compilation ciblée et vérification globale confirmés verts.
+
+**Fichiers :**
+- `scripts/check-nemo-ai-architecture.sh` (nouveau, exécutable) ;
+- `scripts/verify.sh` ;
+- `crates/nemo-ai/README.md`.
+
+**Contenu :**
+- parcourt les dépendances transitives avec `cargo tree --all-features --edges all --target all` ;
+- n’autorise que `nemo-config` et `nemo-vault` parmi les dépendances internes Nemo (toute autre crate `nemo-*` est rejetée, y compris une future crate ajoutée au workspace) ;
+- scanne les sources Rust de `nemo-ai` pour interdire les imports/références vers ces crates et `CoreError` ;
+- compile uniquement `nemo-ai` avec tous ses targets et features via `cargo check --package nemo-ai --all-targets --all-features` ;
+- expose la tâche `ai-architecture` et l’intègre à `verify.sh contracts`, donc aux groupes `quality`, `ci` et `all`.
+
+**Validation à effectuer après application :**
+```bash
+./scripts/check-nemo-ai-architecture.sh
+cargo check -p nemo-ai --all-targets --all-features
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh contracts
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+
+### Patch 006 — Contrats providers, capacités et routage
+
+**Statut :** patchs 006, 006a et 006b appliqués et entièrement validés localement par l’utilisateur. `adapters::tests` 21/21, `providers::tests` 12/12, `fallback::tests` 8/8, `cargo test -p nemo-ai` 123/123 ; Clippy strict, contrôle d’architecture, compilation isolée et `NEMO_SKIP_FORMAT=1 ./scripts/verify.sh` verts.
+
+**Fichiers :**
+- `crates/nemo-ai/src/adapters.rs` et `adapters/payload.rs` ;
+- `crates/nemo-ai/src/adapters/tests.rs` (nouveau) ;
+- `crates/nemo-ai/src/contracts.rs` ;
+- `crates/nemo-ai/src/providers.rs` et `providers/registry.rs` ;
+- `crates/nemo-ai/src/providers/tests.rs` (nouveau) ;
+- `crates/nemo-ai/src/engine.rs` et `fallback.rs` ;
+- `crates/nemo-ai/README.md`.
+
+**Contenu :**
+- corrige le payload Gemini `generateContent` : `generationConfig.responseMimeType = "application/json"` et `generationConfig.responseJsonSchema`, à la place de l’ancienne structure `responseFormat.text` ;
+- ne normalise plus un JSON Schema pour l’adaptateur OpenAI-compatible, qui ne l’envoie pas au protocole : il transmet le schéma complet dans le prompt et conserve la validation locale comme autorité ;
+- vérifie les defaults par capacité dans `resolve_for`, y compris lorsqu’un registre invalide est fourni directement en mémoire ;
+- expose `fallback_chain_for` et ne construit que les routes qui déclarent la capacité demandée ;
+- vérifie le `AiConfig` dans `AiEngine::with_credential_resolver` avant d’ouvrir le runtime et le catalogue d’usage ;
+- inclut l’URL de base effective et le protocole dans la signature de routage pour invalider un checkpoint si un endpoint par défaut change ;
+- ajoute des tests HTTP simulés pour les six protocoles, les en-têtes/credentials, les formats JSON, les erreurs HTTP, les redirections, les timeouts, les réponses non JSON, la troncature et la non-divulgation des corps d’erreur ;
+- ajoute des tests de profils, de credentials, de defaults indépendants par capacité, de filtrage des fallbacks, de sérialisation et de validation des URLs ;
+- documente les contrats de capacité par protocole et les limites de compatibilité modèle/serveur.
+
+**Contrôles de préparation :** `git diff --check`, application du patch et correctifs sur copie, fixtures HTTP relues. Les tests, Clippy strict, compilation isolée, garde-fou d’architecture et `verify.sh` ont été exécutés avec succès sur le dépôt local de l’utilisateur. L’environnement de préparation ne dispose pas de `cargo` ni de `rustc`.
+
+**Défaut découvert lors de la première compilation locale :** les tests du module `adapters/tests.rs` appellent `output_limit_finish_reason`, fonction visible depuis le module parent, mais ne l’importaient pas explicitement. Le correctif 006a ajoute uniquement `use super::response::output_limit_finish_reason;`. Il ne change ni le code de production, ni la visibilité de la fonction.
+
+### Patch 006a — Import manquant dans les tests d’adaptateurs
+
+**Statut :** appliqué et validé localement. `cargo test -p nemo-ai adapters::tests` : 21/21 ; `providers::tests` : 12/12 ; `fallback::tests` : 8/8 ; `cargo test -p nemo-ai` : 123/123. La compilation isolée, le contrôle d’architecture, Clippy strict et `verify.sh` sont désormais tous verts après le correctif 006b.
+
+**Fichier :** `crates/nemo-ai/src/adapters/tests.rs`.
+
+**Modification :** import explicite du helper `output_limit_finish_reason` utilisé par les sept assertions du test `output_limit_finish_reasons_are_detected_for_native_and_compatible_protocols`.
+
+[Patch 006a — correction de l’import des tests](sandbox:/mnt/data/nemo-ai-phase1-006a-adapter-test-import.patch)
+
+**Vérifications confirmées par l’utilisateur :**
+```bash
+cargo test -p nemo-ai adapters::tests
+cargo test -p nemo-ai providers::tests
+cargo test -p nemo-ai fallback::tests
+cargo test -p nemo-ai
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+./scripts/check-nemo-ai-architecture.sh
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+
+### Patch 006b — Correction Clippy du serveur HTTP de test
+
+**Statut :** appliqué et validé localement par l’utilisateur ; Clippy strict et vérification globale confirmés verts.
+
+**Fichier :** `crates/nemo-ai/src/adapters/tests.rs`.
+
+**Défaut corrigé :** `clippy::manual_unwrap_or_default` sur la conversion du `Content-Length` optionnel. Le `match Some(length)/None => 0` est remplacé par `content_length.unwrap_or_default()`. Le type reste inféré comme `usize` à partir de `parse::<usize>()`. Aucun code de production, test ou comportement HTTP n’est changé.
+
+[Patch 006b — correction Clippy du serveur de test](sandbox:/mnt/data/nemo-ai-phase1-006b-clippy-test-server.patch)
+
+**Vérifications confirmées par l’utilisateur :**
+```bash
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+cargo test -p nemo-ai
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+
+### Patch 007 — Capacités de sortie structurée par modèle/endpoint et empreintes cohérentes
+
+**Statut :** généré ; `git apply --check`, application réelle sur une copie de l’état après 006b et `git diff --check` vérifiés. Compilation Rust, tests, Clippy et `verify.sh` à confirmer sur le dépôt local.
+
+[Patch 007 — modes de sortie structurée et empreintes](sandbox:/mnt/data/nemo-ai-phase1-007-model-output-capabilities.patch)
+
+**Fichiers (13) :**
+- `crates/nemo-ai/src/providers/profile.rs`, `providers.rs`, `providers/registry.rs`, `providers/tests.rs` et `lib.rs` ;
+- `crates/nemo-ai/src/adapters.rs`, `adapters/payload.rs` et `adapters/tests.rs` ;
+- `crates/nemo-ai/src/fallback.rs`, `execution.rs`, `contracts.rs` et `config.rs` ;
+- `crates/nemo-ai/README.md`.
+
+**Contenu :**
+- ajoute le contrat public `ProviderStructuredOutputMode` : `protocol_default`, `json_schema`, `json_object` ;
+- ajoute `structured_output_mode` à chaque `ProviderProfile`, avec un défaut sérialisé rétrocompatible pour les anciens profils ; fait évoluer le schéma interne du registre de v2 à v3 et migre durablement v1/v2 à l'ouverture ;
+- garde les modes historiques par protocole, tout en autorisant une déclaration explicite par modèle/endpoint ; les combinaisons non encodables par l’adaptateur (par exemple JSON Object pour Anthropic) sont rejetées avant réseau ;
+- adapte les payloads Gemini, OpenAI, OpenAI-compatible, Ollama et llama.cpp au mode déclaré ; le mode JSON Object conserve le schéma dans le prompt, sans prétendre que le fournisseur garantit l’adhérence au schéma ;
+- fait refléter le mode effectif dans `ProviderCapabilities`, vérifie qu'un adaptateur disponible annonce le même mode que son profil et inclut le mode dans la signature des routes fallback ;
+- ajoute le mode de sortie effectif et l’URL effective au fingerprint de chaque requête, y compris lorsqu’un seul provider est utilisé. `protocol_default` et son mode explicite équivalent gardent la même empreinte ; un changement de mode ou d’endpoint invalide les checkpoints dépendants ;
+- teste la migration durable d'un registre v2 vers v3, la compatibilité TOML des nouveaux profils, le mode JSON Object natif d'Ollama et les refus de modes non encodables ;
+- documente l’absence de négociation commune des capacités propres à tous les modèles/serveurs : le mode est une déclaration explicite de configuration, jamais une détection distante simulée et jamais un downgrade automatique ;
+- ajoute des tests sur les payloads par mode, la sérialisation rétrocompatible, les capacités exposées, les routes et les empreintes.
+
+**Références protocolaires consultées :** OpenAI distingue JSON mode (JSON valide sans garantie de conformité au schéma) et Structured Outputs JSON Schema, avec compatibilité dépendant des modèles ; Anthropic documente `output_config.format` et la migration vers le champ stable ; Gemini documente `responseMimeType` pour les réponses JSON ; Ollama documente les sorties contraintes par un schéma ou par le mode `json`.
+
+**Validation locale demandée :**
+```bash
+cargo test -p nemo-ai providers::tests
+cargo test -p nemo-ai adapters::tests
+cargo test -p nemo-ai fallback::tests
+cargo test -p nemo-ai execution::output_escalation_tests
+cargo test -p nemo-ai
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+./scripts/check-nemo-ai-architecture.sh
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+L’environnement de préparation ne dispose pas de `cargo` ni de `rustc` ; aucune compilation Rust n’a été exécutée ici.
+
+### Patch 008 — Contrat métier sans budgets, subdivision progressive et conservation des troncatures
+
+**Statut :** généré ; application vérifiée avec `git apply --check` et application réelle sur une copie propre construite à partir de l’archive puis des patchs 001 à 007. `git diff --check` passe. Aucune compilation Rust n’a été exécutée dans l’environnement de préparation (pas de `cargo`/`rustc`) ; validation locale à effectuer.
+
+[Patch 008 — durcissement du moteur d’exécution](sandbox:/mnt/data/nemo-ai-phase1-008-execution-engine-hardening.patch)
+
+**Fichiers (8) :**
+- `crates/nemo-ai/src/execution.rs`, `lib.rs` ;
+- `crates/nemo-ai/src/adapters.rs`, `adapters/response.rs`, `adapters/tests.rs` ;
+- `crates/nemo-ai/src/contracts.rs` ;
+- `crates/nemo-ai/README.md` et `docs/nemo-ai-engine.md`.
+
+**Contenu :**
+- retire `safe_input_tokens` de `AiOperationStrategy::split_oversized_item` : conformément au contrat de référence, la stratégie métier n’accède pas aux budgets techniques ; elle propose une subdivision sémantique et le moteur continue à mesurer les prompts ;
+- vérifie les identifiants Map initiaux et issus des subdivisions : non vides, uniques à l’échelle de l’opération et sans collision avec une autre unité source ;
+- impose au découpage de produire au moins deux enfants et une diminution stricte du contenu sérialisé (`payload` + `provenance`) pour chaque enfant, afin d’interdire les stratégies qui bouclent sans progrès ;
+- refuse un `operation_type` ou un `semantic_version` vide ;
+- ajoute la capacité métier demandée au fingerprint d’une requête et des tests montrant qu’un changement de capacité invalide les checkpoints, mais que les quotas RPM/TPM et les paramètres de retry n’invalident pas un résultat ;
+- corrige le chemin de troncature : les adaptateurs ne lèvent plus une erreur avant de produire `StructuredResponse` ; ils conservent le texte partiel (ou vide), le corps HTTP brut, le `finish_reason` et les tokens rapportés ;
+- autorise explicitement une sortie vide uniquement lorsqu’un finish reason reconnu indique une limite de sortie ; le moteur peut alors persister la tentative comme échec, compter les tokens et augmenter le budget avant de réessayer ;
+- ajoute tests parseurs pour les six protocoles et un test moteur contrôlant la persistance du brut et l’accounting d’une réponse tronquée avant l’appel réussi suivant ;
+- met à jour la documentation pour refléter la véritable frontière stratégie/moteur.
+
+**Réserve non masquée :** `map_overlap_percent` est conservé pour compatibilité, mais son résultat n’est actuellement pas appliqué. Le transmettre sous forme de nombre de tokens à `AiOperationStrategy` violerait l’invariant architectural validé. Il reste à décider d’un mécanisme générique qui respecte la sémantique des unités ou de retirer proprement ce réglage s’il n’a pas de consommateur légitime.
+
+**Contrôles statiques de préparation :** validation JSON du fixture Gemini tronqué, recherche des anciennes signatures `AiMapContext`/`map_items_with_context`, vérification de toutes les occurrences `parse_response` et `split_oversized_item`, `git diff --check`, puis `git apply --check` et application effective du patch sur l’état exact après 007. Les tests Rust et Clippy ne sont pas exécutables ici.
+
+**Validation locale demandée :**
+```bash
+cargo test -p nemo-ai adapters::tests
+cargo test -p nemo-ai execution::output_escalation_tests
+cargo test -p nemo-ai
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+./scripts/check-nemo-ai-architecture.sh
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+### Patch 008a — Correction de l’identification de l’opération dans le test de troncature
+
+**Statut :** correctif ciblé généré ; application à vérifier sur le dépôt local. Le patch 008 a introduit un test d’intégration qui cherchait à tort un enregistrement dont `operation_id` serait égal à l’identifiant du run fourni à `AiExecutionRequest`. Or `call_and_checkpoint()` crée une opération persistée avec son propre UUID et utilise l’identifiant de run comme `run_id`. Le comportement du moteur et le modèle de stockage sont cohérents ; c’est la sélection de l’enregistrement dans le nouveau test qui était erronée.
+
+[Patch 008a — correction de la recherche par run_id](sandbox:/mnt/data/nemo-ai-phase1-008a-operation-run-lookup.patch)
+
+**Fichier (1) :** `crates/nemo-ai/src/execution.rs`.
+
+**Correction :** le test récupère désormais l’unique opération enfant liée au run via `record.run_id == Some(operation_id)`, puis vérifie son `operation_type` (`output_escalation_test:one_shot`) avant d’inspecter les deux tentatives, la réponse brute tronquée et les tokens rapportés. Aucun code de production n’est modifié ; aucun test n’est supprimé ou assoupli.
+
+**Validation locale demandée :**
+```bash
+cargo test -p nemo-ai execution::output_escalation_tests::structured_truncation_persists_the_raw_response_and_reported_usage_before_retry
+cargo test -p nemo-ai execution::output_escalation_tests
+cargo test -p nemo-ai
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+
+
+### Patch 009 — Échecs d’exécution et reprise des checkpoints Map/Reduce
+
+**Statut :** appliqué et validé localement par l’utilisateur ; les tests d’intégration Map/Reduce et `finalize`, les tests de la crate et la vérification générale sont verts.
+
+[Patch 009 — échecs d’exécution et reprise](sandbox:/mnt/data/nemo-ai-phase1-009-execution-failure-resume.patch)
+
+**Fichier (1) :** `crates/nemo-ai/src/execution.rs`.
+
+**Contenu :**
+- centralise l’événement terminal `OperationFailed` dans `AiExecutionEngine::execute`, pour couvrir également les erreurs de préparation, construction du provider géré, Map, Reduce, validation et finalisation ;
+- supprime les émissions terminales locales redondantes, afin qu’un run en échec ne publie qu’un seul événement `operation_failed` ;
+- n’inclut dans l’événement qu’un code d’échec stable (catégorie stockage, provider, configuration, stratégie ou réduction), jamais le message brut susceptible de contenir un secret ;
+- ajoute un test d’intégration où le deuxième appel Map échoue sur erreur réseau : le premier checkpoint reste disponible et une nouvelle exécution avec le même `operation_id` le réutilise avant de terminer Map/Reduce ;
+- ajoute un test d’intégration où `finalize` échoue après le succès One-Shot : une nouvelle exécution réutilise le checkpoint final et n’effectue aucun nouvel appel fournisseur ;
+- vérifie le comportement des événements : un événement terminal d’échec exactement une fois sur erreur, puis `operation_completed` sur la reprise réussie.
+
+**Limites non masquées :** ce patch ne réalise pas encore la récupération locale d’une réponse brute entre son écriture et le checkpoint (P5.3/P5.4). Il ne met pas en place l’annulation, donc `operation_interrupted` reste lié au futur contrat d’interruption (P6.9). Les trois scénarios de tests moteur initialement restants (JSON invalide, validation sémantique, panne Reduce après checkpoint) sont ajoutés dans le patch 010, encore en attente de validation locale. Une reprise par checkpoint suppose de réutiliser le même `operation_id` fourni par l’appelant.
+
+**Validation locale demandée :**
+```bash
+cargo test -p nemo-ai execution::output_escalation_tests::resume_reuses_successful_map_checkpoints_after_a_later_map_failure
+cargo test -p nemo-ai execution::output_escalation_tests::finalization_failure_emits_one_terminal_event_and_retry_reuses_the_provider_checkpoint
+cargo test -p nemo-ai execution::output_escalation_tests
+cargo test -p nemo-ai
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+./scripts/check-nemo-ai-architecture.sh
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+
+### Patch 010 — Parsing JSON, validation sémantique et reprise après échec Reduce
+
+**Statut :** généré ; `git apply --check` et application effective vérifiés sur une copie reconstruite du commit de travail contenant l’état validé après 009 ; `git diff --check` passe. Aucun compilateur Rust (`cargo`/`rustc`) n’est disponible dans l’environnement de préparation : les tests et Clippy restent à confirmer localement.
+
+[Patch 010 — validation JSON et reprise Reduce](sandbox:/mnt/data/nemo-ai-phase1-010-json-validation-reduce-resume.patch)
+
+**Fichier (1) :** `crates/nemo-ai/src/execution.rs` (tests d’intégration du moteur uniquement ; aucun code de production modifié).
+
+**Contenu :**
+- test d’une réponse fournisseur contenant du texte JSON invalide : vérifier que la réponse brute et l’évaluation sont persistées, que l’état final est `ValidationFailed`, que l’erreur structurée est `invalid_json`, qu’aucun résultat parsé/validé ni checkpoint n’est créé et qu’un seul événement terminal d’échec est émis ;
+- test d’un rejet de validation sémantique : conserver le résultat parsé et l’erreur `semantic_validation`, ne pas créer de checkpoint, protéger les messages persistés contre la fuite d’une clé factice et vérifier qu’une nouvelle exécution avec le même `operation_id` déclenche un nouvel appel fournisseur au lieu de réutiliser le résultat rejeté ;
+- test Map/Reduce avec douze unités Map indépendantes et deux groupes Reduce au premier niveau : le fournisseur échoue sur le deuxième groupe après que le premier a été checkpointé ; à la reprise avec le même `operation_id`, les douze checkpoints Map et le premier checkpoint Reduce doivent être réutilisés, seul le groupe échoué est rejoué, puis le niveau Reduce suivant termine l’opération ;
+- vérification des comptes d’appels et des tailles de groupes Reduce (`8, 4, 4, 2`) pour démontrer que le premier groupe checkpointé n’a pas été recalculé.
+
+**Validation locale demandée :**
+```bash
+cargo test -p nemo-ai execution::output_escalation_tests::invalid_json_is_persisted_as_a_validation_failure_without_a_checkpoint
+cargo test -p nemo-ai execution::output_escalation_tests::semantic_validation_failure_is_preserved_and_retry_regenerates_without_reusing_invalid_result
+cargo test -p nemo-ai execution::output_escalation_tests::reduce_failure_after_a_checkpoint_reuses_the_successful_group_on_resume
+cargo test -p nemo-ai execution::output_escalation_tests
+cargo test -p nemo-ai
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+./scripts/check-nemo-ai-architecture.sh
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+### Patch 011 — Planification One-Shot/Map-Reduce et application effective des budgets
+
+**Statut :** patch 011 et correctif 011a appliqués localement. La compilation workspace, Clippy strict et le contrôle d’architecture passent. Les tests ciblés budgets, Map, étape, Reduce, troncature, reprises et fallback passent. `cargo test -p nemo-ai` rapporte 155/156 tests verts ; le test `one_shot_decision_requires_both_input_and_expected_output_budgets` échoue parce qu’il attend un Reduce alors que les deux unités sont légitimement regroupées en un seul lot Map. **Patch 011b** corrige uniquement cette assertion de test ; aucune logique de production n’est changée. La validation globale reste en attente.
+
+**Fichiers (11) :**
+- `crates/nemo-ai/src/execution.rs` ;
+- `crates/nemo-ai/src/contracts.rs` ;
+- `crates/nemo-ai/src/adapters.rs` ;
+- `crates/nemo-ai/src/fallback.rs` ;
+- `crates/nemo-ai/src/runtime.rs` ;
+- `crates/nemo-ai/src/retry.rs` ;
+- `crates/nemo-ai/src/providers/model.rs` ;
+- `crates/nemo-ai/src/providers/profile.rs` ;
+- `crates/nemo-ai/src/providers/tests.rs` ;
+- `crates/nemo-ai/README.md` ;
+- `docs/nemo-ai-engine.md`.
+
+**Contenu :**
+- ajoute `AiPromptTemplate.output_estimation_input`, facultatif et non transmis au provider, pour prévoir la taille de sortie à partir du contenu sémantique pertinent ; le prompt réel continue d’être mesuré intégralement et une valeur explicite vide retombe sur le prompt complet ;
+- rend le choix One-Shot dépendant à la fois de l’entrée comptabilisée et d’une prévision de sortie issue de `single_shot_output_compression_divisor` et de l’incertitude configurée ;
+- applique la prévision Map/Reduce à chaque prompt candidat, en plus de la mesure complète du prompt et des budgets de sortie par étape ;
+- **corrige l’inertie de configuration des ratios** : `context_overhead_divisor`, les trois diviseurs d’entrée et les trois diviseurs de sortie influencent désormais réellement les budgets dérivés ; les pourcentages du contrat modèle et les diviseurs du profil constituent deux plafonds, le plus prudent étant retenu ; les fenêtres partagées soustraient les coûts de requête et la sortie réservée ;
+- ajoute un test numérique déterministe sur les budgets d’entrée/sortie et le fan-in, ainsi que des tests d’intégration du choix One-Shot/Map-Reduce, du batching avec contexte sémantique, des groupes Reduce limités par la sortie attendue et des préconditions provider ;
+- déclare le mode de sortie effectif exact dans `LlmProvider` par une méthode par défaut (compatibilité avec les implémentations personnalisées existantes), exposé par l’adaptateur direct et transmis par les wrappers runtime/retry ;
+- le fallback expose le mode de sa route primaire pour le préflight initial ; ses routes secondaires sont vérifiées individuellement à la construction. Cela évite de confondre le booléen `json_schema` agrégé (`AND` de toutes les routes) avec le mode exact de la route primaire lorsqu’une chaîne est mixte ;
+- retire `map_overlap_tokens` de `ProviderTokenBudgets` : l’overlap appartient aux données sémantiques `AiWorkItem` et au prompt `build_map`, pas à une duplication générique de tokens/unités par le moteur ; les champs historiques `map_overlap_percent`, `map_overlap_divisor` et `token_budget_ratios.output_escalation_multiplier` restent lisibles pour la coexistence, mais ne pilotent plus les mécanismes génériques ;
+- documente la formule des budgets, les valeurs par défaut calculées pour un exemple de capacité, la séparation entre sémantique métier et budgets techniques, et la déterminisme attendue des builders/`map_items`.
+
+**Validation locale demandée :**
+```bash
+cargo test -p nemo-ai providers::tests::token_budgets_apply_context_and_output_capacity_ratios
+cargo test -p nemo-ai execution::execution_planning_tests
+cargo test -p nemo-ai execution::map_packing_tests
+cargo test -p nemo-ai execution::stage_budget_tests
+cargo test -p nemo-ai execution::output_escalation_tests
+cargo test -p nemo-ai fallback::tests
+cargo test -p nemo-ai
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+./scripts/check-nemo-ai-architecture.sh
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+
+### Patch 011a — Partage du collecteur d’événements entre modules de tests
+
+**Statut :** correctif généré ; `git apply --check`, application effective et `git diff --check` vérifiés sur une copie reconstruite contenant le patch 011. Compilation Rust et tests à confirmer localement (l’environnement de préparation ne dispose pas de `cargo` ni de `rustc`).
+
+**Fichier (1) :** `crates/nemo-ai/src/execution.rs` (code de test uniquement).
+
+**Cause :** deux tests ajoutés dans `execution_planning_tests` utilisent `CollectingEventSink`, mais ce type était défini à l’intérieur du module frère `output_escalation_tests`. Les items privés d’un module frère ne sont pas accessibles depuis `execution_planning_tests`.
+
+**Correction :** déplace le collecteur dans le module parent `execution.rs`, sous `#[cfg(test)]`. Les deux sous-modules de tests peuvent alors le voir via `use super::*`. La définition locale de `output_escalation_tests` est supprimée pour éviter le doublon. Aucun type de production ni aucune visibilité de production ne change.
+
+**Validation demandée :**
+```bash
+cargo test -p nemo-ai execution::execution_planning_tests
+cargo test -p nemo-ai providers::tests::token_budgets_apply_context_and_output_capacity_ratios
+cargo test -p nemo-ai execution::map_packing_tests
+cargo test -p nemo-ai execution::stage_budget_tests
+cargo test -p nemo-ai execution::output_escalation_tests
+cargo test -p nemo-ai fallback::tests
+cargo test -p nemo-ai
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+./scripts/check-nemo-ai-architecture.sh
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+
+### Patch 011b — Correction de l’attente du test de sélection One-Shot/Map-Reduce
+
+**Statut :** correctif généré ; `git apply --check`, application réelle et `git diff --check` vérifiés sur une copie contenant 011 et 011a. Compilation Rust à confirmer localement.
+
+**Fichier (1) :** `crates/nemo-ai/src/execution.rs` (module de tests uniquement).
+
+**Cause :** `ModeSelectionStrategy::map_items` fournit deux petites unités. Le budget Map les regroupe correctement dans un seul lot. Le moteur produit donc un seul résultat Map (`map_units == 1`, `reduce_levels == 0`) et n’effectue pas de requête Reduce, qui serait inutile avec un seul enfant. Le test `one_shot_decision_requires_both_input_and_expected_output_budgets` vérifiait correctement le choix du chemin MapReduce, mais exigeait à tort une requête `reduce`.
+
+**Correction :** remplacer l’attente d’un prompt `reduce` par les assertions explicites `map_units == 1`, `reduce_levels == 0` et absence de requête Reduce, tout en conservant la présence de Map et l’absence de One-Shot. Cela teste précisément la décision de basculer vers MapReduce quand le budget de sortie One-Shot ne suffit pas, sans imposer une réduction inutile. Aucun code de production n’est modifié.
+
+**Validation demandée :**
+```bash
+cargo test -p nemo-ai execution::execution_planning_tests
+cargo test -p nemo-ai
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+./scripts/check-nemo-ai-architecture.sh
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+
+### Patch 012 — Identité stable des appels et empreintes persistées
+
+**Statut :** patch généré ; application effective et `git diff --check` vérifiés sur une copie reconstruite après les patchs 001 à 011b. Aucun `cargo`/`rustc` dans l’environnement de préparation : tests et Clippy à confirmer localement.
+
+**Fichiers (4) :** `crates/nemo-ai/src/operations.rs`, `crates/nemo-ai/src/execution.rs`, `crates/nemo-ai/src/lib.rs`, `crates/nemo-app/src/ai_operations.rs` (mise à jour de l’attente de migration du manifeste v3 vers v4).
+
+**Contenu :**
+- ajoute le contrat `AiOperationIdentity` avec `run_id`, type métier, étape, unité, fingerprint d’entrée, version sémantique et fingerprint de requête ;
+- calcule un identifiant de manifeste déterministe à partir de l’identité complète ; collision éventuelle vérifiée par comparaison de l’identité stockée ;
+- publie le manifeste complet par staging et renommage atomique dans le Vault, au lieu de générer un nouvel UUID à chaque reprise ;
+- fait utiliser cette identité par `call_and_checkpoint` ; un retry après un échec explicite poursuit le même manifeste avec une nouvelle tentative/évaluation ; un état actif ou `RetryPending` qui nécessite encore une récupération locale est refusé, pour éviter un appel fournisseur aveugle ;
+- versionne le manifeste d’opération en v4 ; les manifestes v1/v2/v3 sont lus puis migrés sans identité d’exécution (`None`) ;
+- teste la stabilité d’identité après réouverture, le changement de fingerprint qui produit une nouvelle identité, et la migration d’un manifeste v3.
+
+**Validation locale demandée :**
+```bash
+cargo test -p nemo-ai operations::tests::execution_call_identity_is_stable_across_store_reopen_and_tracks_request_changes
+cargo test -p nemo-ai operations::tests::schema_v3_operation_manifest_migrates_with_empty_execution_identity
+cargo test -p nemo-ai execution::output_escalation_tests::semantic_validation_failure_is_preserved_and_retry_regenerates_without_reusing_invalid_result
+cargo test -p nemo-ai
+cargo test -p nemo-app ai_operations::tests::app_facade_reads_existing_schema_v3_operation_manifests
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+./scripts/check-nemo-ai-architecture.sh
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```
+
+
+### Patch 012a — Correction Clippy du test de migration v3
+
+**Statut :** correctif généré ; `git apply --check`, application effective puis application inverse vérifiés sur une copie reconstruite après les patchs 001 à 012. Compilation Rust non exécutée dans l’environnement de préparation ; la correction est directement fondée sur le diagnostic Clippy fourni par l’utilisateur.
+
+**Fichier (1) :** `crates/nemo-ai/src/operations.rs` (test uniquement).
+
+**Cause :** dans `schema_v3_operation_manifest_migrates_with_empty_execution_identity`, `AiOperationStore::open` est lié à `let mut store`, mais les méthodes `create`, `record_path` et `inspect` utilisées par le test ne nécessitent pas de référence mutable. Clippy strict bloque donc avec `unused_mut`.
+
+**Correction :** retirer `mut` de cette seule liaison. Aucun code de production, aucune logique de migration et aucune assertion ne changent.
+
+**Résultats locaux communiqués avant 012a :**
+- `execution_call_identity_is_stable_across_store_reopen_and_tracks_request_changes` : passe ;
+- `schema_v3_operation_manifest_migrates_with_empty_execution_identity` : passe ;
+- `semantic_validation_failure_is_preserved_and_retry_regenerates_without_reusing_invalid_result` : passe ;
+- `cargo test -p nemo-ai` : 158/158 ;
+- test de compatibilité `nemo-app` pour les manifestes schema v3 : passe ;
+- `check-nemo-ai-architecture.sh` : passe ;
+- `cargo clippy -p nemo-ai --all-targets -- -D warnings` : échoue uniquement sur ce `unused_mut` ; `verify.sh` s’arrête sur le même diagnostic.
+
+**Validation après application de 012a :**
+```bash
+cargo clippy -p nemo-ai --all-targets -- -D warnings
+cargo test -p nemo-ai
+cargo test -p nemo-app ai_operations::tests::app_facade_reads_existing_schema_v3_operation_manifests
+./scripts/check-nemo-ai-architecture.sh
+NEMO_SKIP_FORMAT=1 ./scripts/verify.sh
+```

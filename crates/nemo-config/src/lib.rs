@@ -411,10 +411,47 @@ fn valid_program_name(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control)
 }
 
+/// Normalise les anciens fichiers de defaults qui ne déclarent que `llm`.
+///
+/// `AiDefaults` reprend la structure historique `LlmDefaults`, à l'exception
+/// du nom du budget (`digest_budget` devient `token_budget`). Il faut copier
+/// toutes les valeurs personnalisées plutôt que désérialiser `ai` avec ses
+/// valeurs par défaut, ce qui masquerait les réglages installés par l'utilisateur.
+fn migrate_legacy_llm_defaults(value: &mut serde_json::Value) -> Result<(), DefaultsError> {
+    let Some(root) = value.as_object_mut() else {
+        return Err(DefaultsError::Invalid(
+            "la racine des valeurs par défaut doit être un objet JSON".to_owned(),
+        ));
+    };
+    if root.contains_key("ai") {
+        return Ok(());
+    }
+
+    let legacy = root.get("llm").ok_or_else(|| {
+        DefaultsError::Invalid(
+            "les valeurs par défaut historiques doivent déclarer le bloc `llm`".to_owned(),
+        )
+    })?;
+    let mut migrated = legacy.as_object().cloned().ok_or_else(|| {
+        DefaultsError::Invalid("le bloc historique `llm` doit être un objet JSON".to_owned())
+    })?;
+    let token_budget = migrated.remove("digest_budget").ok_or_else(|| {
+        DefaultsError::Invalid(
+            "le bloc historique `llm` ne contient pas `digest_budget`".to_owned(),
+        )
+    })?;
+    migrated.insert("token_budget".to_owned(), token_budget);
+    root.insert("ai".to_owned(), serde_json::Value::Object(migrated));
+    Ok(())
+}
+
 impl DefaultsFile {
     /// Parse un JSON et valide l'ensemble des valeurs avant de le rendre accessible.
     pub fn parse(source: &str) -> Result<Self, DefaultsError> {
-        let defaults: Self = serde_json::from_str(source)
+        let mut value: serde_json::Value = serde_json::from_str(source)
+            .map_err(|error| DefaultsError::Invalid(error.to_string()))?;
+        migrate_legacy_llm_defaults(&mut value)?;
+        let defaults: Self = serde_json::from_value(value)
             .map_err(|error| DefaultsError::Invalid(error.to_string()))?;
         defaults.validate()?;
         Ok(defaults)
@@ -499,6 +536,7 @@ impl DefaultsFile {
         if !(1..=10).contains(&self.processing.max_job_attempts) {
             return Err(invalid("processing.max_job_attempts doit être compris entre 1 et 10"));
         }
+        self.validate_ai()?;
         self.validate_llm()?;
         self.validate_pdf_theme()?;
         for key in [
@@ -537,6 +575,184 @@ impl DefaultsFile {
         Ok(())
     }
 
+    fn validate_ai(&self) -> Result<(), DefaultsError> {
+        let ai = &self.ai;
+        if !(1..=600).contains(&ai.generation.timeout_seconds)
+            || !ai.generation.temperature.is_finite()
+            || !(0.0..=2.0).contains(&ai.generation.temperature)
+        {
+            return Err(DefaultsError::Invalid(
+                "ai.generation contient une valeur hors limites".to_owned(),
+            ));
+        }
+
+        let runtime = &ai.runtime;
+        if runtime.max_requests_per_minute.is_some_and(|value| !(1..=10_000).contains(&value))
+            || runtime.max_tokens_per_minute.is_some_and(|value| !(1..=1_000_000_000).contains(&value))
+            || !(1..=128).contains(&runtime.max_concurrent_requests)
+            || !(1..=3_600).contains(&runtime.cooldown_base_seconds)
+            || runtime.cooldown_max_seconds < runtime.cooldown_base_seconds
+            || runtime.cooldown_max_seconds > 86_400
+        {
+            return Err(DefaultsError::Invalid(
+                "ai.runtime contient une valeur hors limites".to_owned(),
+            ));
+        }
+
+        let tokenizer = &ai.tokenizer;
+        if !matches!(
+            tokenizer.backend.as_str(),
+            "provider_estimate" | "provider-estimate" | "tiktoken" | "hugging_face"
+                | "hugging-face" | "sentence_piece" | "sentencepiece" | "provider_reported"
+                | "provider-reported"
+        ) || !matches!(
+            tokenizer.counting_scope.as_str(),
+            "text_only" | "text-only" | "chat_messages" | "chat-messages"
+                | "chat_messages_and_tools" | "chat-messages-and-tools" | "provider_specific"
+                | "provider-specific"
+        ) || tokenizer.uncertainty_percent > 100
+        {
+            return Err(DefaultsError::Invalid(
+                "ai.tokenizer contient une valeur inconnue ou hors limites".to_owned(),
+            ));
+        }
+        for (name, value) in [
+            ("encoding", tokenizer.encoding.as_deref()),
+            ("tokenizer_file", tokenizer.tokenizer_file.as_deref()),
+            ("revision", tokenizer.revision.as_deref()),
+        ] {
+            if value.is_some_and(|value| {
+                value.trim().is_empty() || value.len() > 4_096 || value.chars().any(char::is_control)
+            }) {
+                return Err(DefaultsError::Invalid(format!("ai.tokenizer.{name} est invalide")));
+            }
+        }
+        if tokenizer.sha256.as_deref().is_some_and(|hash| {
+            hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }) {
+            return Err(DefaultsError::Invalid(
+                "ai.tokenizer.sha256 doit contenir 64 caractères hexadécimaux".to_owned(),
+            ));
+        }
+        if tokenizer.backend == "tiktoken"
+            && !matches!(
+                tokenizer.encoding.as_deref(),
+                Some("cl100k_base" | "p50k_base" | "p50k_edit" | "r50k_base" | "o200k_base")
+            )
+        {
+            return Err(DefaultsError::Invalid(
+                "ai.tokenizer.encoding doit désigner un encodage tiktoken pris en charge".to_owned(),
+            ));
+        }
+        if matches!(
+            tokenizer.backend.as_str(),
+            "hugging_face" | "hugging-face" | "sentence_piece" | "sentencepiece"
+        ) && (tokenizer.tokenizer_file.as_deref().is_none_or(str::is_empty)
+                || tokenizer.sha256.as_deref().is_none_or(|hash| {
+                    hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                }))
+        {
+            return Err(DefaultsError::Invalid(
+                "ai.tokenizer exige tokenizer_file et une empreinte SHA-256 valide pour ce backend".to_owned(),
+            ));
+        }
+
+        if !matches!(
+            ai.request_accounting.multimodal_accounting.as_str(),
+            "unsupported" | "provider_reported" | "provider-reported" | "configured_estimate"
+                | "configured-estimate"
+        ) {
+            return Err(DefaultsError::Invalid(
+                "ai.request_accounting.multimodal_accounting est invalide".to_owned(),
+            ));
+        }
+
+        let estimation = &ai.output_estimation;
+        if [
+            estimation.single_shot_output_percent,
+            estimation.map_output_percent,
+            estimation.reduce_output_percent,
+            estimation.expected_output_percent_of_input,
+            estimation.map_overlap_percent,
+            estimation.reduce_group_shrink_percent,
+        ]
+        .into_iter()
+        .any(|value| value > 100)
+            || estimation.output_escalation_multiplier <= 1
+        {
+            return Err(DefaultsError::Invalid(
+                "ai.output_estimation contient une valeur hors limites".to_owned(),
+            ));
+        }
+
+        if ai.model_contract.schema_version != 1
+            || !matches!(
+                ai.model_contract.context_accounting.as_str(),
+                "shared_window" | "shared-window" | "separate_input_output" | "separate-input-output"
+            )
+            || !(1..=100).contains(&ai.model_contract.context_utilization_percent)
+            || !(1..=100).contains(&ai.model_contract.output_utilization_percent)
+            || ai.model_contract.max_estimation_error_percent > 100
+            || ((matches!(tokenizer.backend.as_str(), "provider_estimate" | "provider-estimate")
+                || tokenizer.allow_estimator_fallback)
+                && tokenizer.uncertainty_percent > ai.model_contract.max_estimation_error_percent)
+        {
+            return Err(DefaultsError::Invalid(
+                "ai.model_contract contient une valeur hors limites ou incompatible avec l'incertitude du tokenizer".to_owned(),
+            ));
+        }
+
+        let budget = &ai.token_budget;
+        let divisors = [
+            budget.context_overhead_divisor,
+            budget.single_shot_input_context_divisor,
+            budget.single_shot_output_capacity_divisor,
+            budget.single_shot_output_compression_divisor,
+            budget.map_input_context_divisor,
+            budget.map_overlap_divisor,
+            budget.map_output_capacity_divisor,
+            budget.reduce_input_context_divisor,
+            budget.reduce_output_capacity_divisor,
+            budget.reduce_output_group_balance_divisor,
+            budget.reduce_fan_in_divisor,
+            budget.tokens_per_byte_numerator,
+            budget.tokens_per_byte_denominator,
+        ];
+        if divisors.contains(&0) || budget.output_escalation_multiplier <= 1 {
+            return Err(DefaultsError::Invalid(
+                "ai.token_budget exige des diviseurs positifs et un multiplicateur supérieur à 1".to_owned(),
+            ));
+        }
+
+        let retry = &ai.retry;
+        if retry.max_attempts == 0
+            || retry.base_delay_ms == 0
+            || retry.base_delay_ms > retry.max_delay_ms
+            || retry.max_retry_after_seconds > 86_400
+            || retry.jitter_percent > 50
+        {
+            return Err(DefaultsError::Invalid(
+                "ai.retry contient une valeur hors limites".to_owned(),
+            ));
+        }
+
+        for (name, value) in [
+            ("anthropic", &ai.base_urls.anthropic),
+            ("gemini", &ai.base_urls.gemini),
+            ("openai", &ai.base_urls.openai),
+            ("openai_compatible", &ai.base_urls.openai_compatible),
+            ("ollama", &ai.base_urls.ollama),
+            ("llama_cpp", &ai.base_urls.llama_cpp),
+        ] {
+            if !(value.starts_with("http://") || value.starts_with("https://"))
+                || value.chars().any(char::is_control)
+            {
+                return Err(DefaultsError::Invalid(format!("ai.base_urls.{name} est invalide")));
+            }
+        }
+        Ok(())
+    }
+
     fn validate_llm(&self) -> Result<(), DefaultsError> {
         let llm = &self.llm;
         if !(1..=600).contains(&llm.generation.timeout_seconds)
@@ -571,7 +787,9 @@ impl DefaultsFile {
                 | "provider_reported"
         ) || !matches!(
             tokenizer.counting_scope.as_str(),
-            "text_only" | "chat_messages" | "chat_messages_and_tools" | "provider_specific"
+            "text_only" | "text-only" | "chat_messages" | "chat-messages"
+                | "chat_messages_and_tools" | "chat-messages-and-tools" | "provider_specific"
+                | "provider-specific"
         ) || tokenizer.uncertainty_percent > 100
         {
             return Err(DefaultsError::Invalid(
@@ -581,7 +799,7 @@ impl DefaultsFile {
         if llm.model_contract.schema_version != 1
             || !matches!(
                 llm.model_contract.context_accounting.as_str(),
-                "shared_window" | "separate_input_output"
+                "shared_window" | "shared-window" | "separate_input_output" | "separate-input-output"
             )
             || !(1..=100).contains(&llm.model_contract.context_utilization_percent)
             || !(1..=100).contains(&llm.model_contract.output_utilization_percent)
@@ -940,9 +1158,79 @@ mod tests {
             .unwrap_or_else(|error| panic!("JSON historique invalide : {error}"));
         let root = legacy.as_object_mut().unwrap_or_else(|| panic!("racine JSON invalide"));
         root.remove("ai");
+        legacy["llm"]["generation"]["timeout_seconds"] = serde_json::json!(245);
+        legacy["llm"]["generation"]["temperature"] = serde_json::json!(0.75);
+        legacy["llm"]["base_urls"]["ollama"] =
+            serde_json::json!("http://127.0.0.1:11435");
+        legacy["llm"]["runtime"]["max_requests_per_minute"] = serde_json::json!(73);
+        legacy["llm"]["runtime"]["max_concurrent_requests"] = serde_json::json!(4);
+        legacy["llm"]["tokenizer"]["backend"] = serde_json::json!("tiktoken");
+        legacy["llm"]["tokenizer"]["encoding"] = serde_json::json!("cl100k_base");
+        legacy["llm"]["request_accounting"]["fixed_overhead_tokens"] =
+            serde_json::json!(12);
+        legacy["llm"]["output_estimation"]["map_output_percent"] =
+            serde_json::json!(31);
+        legacy["llm"]["model_contract"]["context_utilization_percent"] =
+            serde_json::json!(72);
+        legacy["llm"]["model_contract"]["max_estimation_error_percent"] =
+            serde_json::json!(25);
+        legacy["llm"]["digest_budget"]["map_input_context_divisor"] =
+            serde_json::json!(19);
+        legacy["llm"]["retry"]["max_attempts"] = serde_json::json!(8);
+        legacy["llm"]["retry"]["base_delay_ms"] = serde_json::json!(700);
+
         let old_defaults = DefaultsFile::parse(&legacy.to_string())
             .unwrap_or_else(|error| panic!("anciens defaults non migrables : {error}"));
-        assert_eq!(old_defaults.ai.generation.timeout_seconds, 120);
+        assert_eq!(old_defaults.ai.generation.timeout_seconds, 245);
+        assert!((old_defaults.ai.generation.temperature - 0.75).abs() < f32::EPSILON);
+        assert_eq!(old_defaults.ai.base_urls.ollama, "http://127.0.0.1:11435");
+        assert_eq!(old_defaults.ai.runtime.max_requests_per_minute, Some(73));
+        assert_eq!(old_defaults.ai.runtime.max_concurrent_requests, 4);
+        assert_eq!(old_defaults.ai.tokenizer.backend, "tiktoken");
+        assert_eq!(old_defaults.ai.tokenizer.encoding.as_deref(), Some("cl100k_base"));
+        assert_eq!(old_defaults.ai.request_accounting.fixed_overhead_tokens, 12);
+        assert_eq!(old_defaults.ai.output_estimation.map_output_percent, 31);
+        assert_eq!(old_defaults.ai.model_contract.context_utilization_percent, 72);
+        assert_eq!(old_defaults.ai.token_budget.map_input_context_divisor, 19);
+        assert_eq!(old_defaults.ai.retry.max_attempts, 8);
+        assert_eq!(old_defaults.ai.retry.base_delay_ms, 700);
+    }
+
+    #[test]
+    fn explicit_ai_defaults_are_not_overwritten_by_legacy_llm_values()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+        value["llm"]["generation"]["timeout_seconds"] = serde_json::json!(240);
+        value["ai"]["generation"]["timeout_seconds"] = serde_json::json!(90);
+
+        let defaults = DefaultsFile::parse(&value.to_string())?;
+        assert_eq!(defaults.ai.generation.timeout_seconds, 90);
+        assert_eq!(defaults.llm.generation.timeout_seconds, 240);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_ai_runtime_defaults_are_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+        value["ai"]["runtime"]["max_concurrent_requests"] = serde_json::json!(0);
+        assert!(DefaultsFile::parse(&value.to_string()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn ai_retry_defaults_do_not_have_the_legacy_ten_attempt_ceiling() -> Result<(), Box<dyn std::error::Error>> {
+        let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+        value["ai"]["retry"]["max_attempts"] = serde_json::json!(11);
+        assert!(DefaultsFile::parse(&value.to_string()).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_ai_token_budget_defaults_are_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+        value["ai"]["token_budget"]["map_input_context_divisor"] = serde_json::json!(0);
+        assert!(DefaultsFile::parse(&value.to_string()).is_err());
+        Ok(())
     }
 
     #[test]

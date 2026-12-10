@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+nemo-ai.workspace = true
 nemo-config.workspace = true
 chrono.workspace = true
 fs2.workspace = true

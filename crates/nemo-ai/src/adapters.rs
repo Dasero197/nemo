@@ -92,9 +92,16 @@ impl ProviderAdapter {
 
     fn send(&self, request: &StructuredRequest) -> Result<(String, Value), LlmError> {
         let url = payload::endpoint(&self.profile);
-        let gemini_schema = self.profile.kind == ProviderKind::Gemini;
-        let schema = normalized_provider_schema(&request.response_schema, gemini_schema)?;
-        let payload = payload::request_payload(&self.profile, request, &schema);
+        let output_mode = self.profile.effective_structured_output_mode();
+        let schema = if output_mode == crate::ProviderStructuredOutputMode::JsonSchema {
+            let gemini_schema = self.profile.kind == ProviderKind::Gemini;
+            normalized_provider_schema(&request.response_schema, gemini_schema)?
+        } else {
+            // En JSON mode, le fournisseur ne reçoit pas le schéma natif : Nemo
+            // le conserve dans le prompt ; la validation sémantique reste métier.
+            request.response_schema.clone()
+        };
+        let payload = payload::request_payload(&self.profile, request, &schema, output_mode);
         let mut builder = self.client.post(&url).header(CONTENT_TYPE, "application/json");
 
         match self.profile.kind {
@@ -159,13 +166,18 @@ impl LlmProvider for ProviderAdapter {
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
-        let json_schema = !matches!(self.profile.kind, ProviderKind::OpenAiCompatible);
+        let json_schema = self.profile.effective_structured_output_mode()
+            == crate::ProviderStructuredOutputMode::JsonSchema;
         ProviderCapabilities {
             structured_json: true,
             json_schema,
             streaming: false,
             max_context_tokens: self.profile.max_context_tokens,
         }
+    }
+
+    fn structured_output_mode(&self) -> Option<crate::ProviderStructuredOutputMode> {
+        Some(self.profile.effective_structured_output_mode())
     }
 
     fn validate_response(
@@ -199,7 +211,7 @@ impl LlmProvider for ProviderAdapter {
 
         let request_started = std::time::Instant::now();
         let result = self.send(request).and_then(|(raw, value)| {
-            parse_response(&self.profile, raw, &value, request.max_output_tokens)
+            parse_response(&self.profile, raw, &value)
         });
         let duration_ms = u64::try_from(request_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match &result {
@@ -217,3 +229,6 @@ impl LlmProvider for ProviderAdapter {
         result
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -164,6 +164,10 @@ impl LlmProvider for RetryingProvider<'_> {
         self.inner.capabilities()
     }
 
+    fn structured_output_mode(&self) -> Option<crate::ProviderStructuredOutputMode> {
+        self.inner.structured_output_mode()
+    }
+
     fn generate_structured(
         &self,
         request: &StructuredRequest,

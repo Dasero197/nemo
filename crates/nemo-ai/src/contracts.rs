@@ -13,7 +13,11 @@ const MAX_MODEL_ID_CHARS: usize = 256;
 pub(crate) const MAX_STRUCTURED_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RAW_PROVIDER_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
-/// Capacités réellement annoncées par un adaptateur, pas supposées par Nemo.
+/// Capacités techniques actives du fournisseur. Pour un adaptateur direct,
+/// `json_schema` indique que le profil utilise le mode JSON Schema natif. Pour un
+/// routeur multi-profils, il indique que toutes les routes peuvent le garantir.
+/// Cette compatibilité doit être déclarée par profil, elle n'est pas découverte
+/// automatiquement auprès des serveurs distants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderCapabilities {
@@ -110,7 +114,14 @@ impl StructuredResponse {
                 "l'identité du fournisseur ou du modèle ne correspond pas à la requête".to_owned(),
             ));
         }
-        if self.output_text.trim().is_empty() || self.output_text.len() > MAX_STRUCTURED_RESPONSE_BYTES
+        let output_limit_reached = self.finish_reason.as_deref().is_some_and(|reason| {
+            matches!(
+                reason.trim().to_ascii_lowercase().as_str(),
+                "max_tokens" | "maxtokens" | "max_output_tokens" | "length"
+            )
+        });
+        if (self.output_text.trim().is_empty() && !output_limit_reached)
+            || self.output_text.len() > MAX_STRUCTURED_RESPONSE_BYTES
         {
             return Err(LlmError::InvalidResponse(format!(
                 "sortie vide ou supérieure à la limite de {MAX_STRUCTURED_RESPONSE_BYTES} octets"
@@ -157,6 +168,15 @@ pub trait LlmProvider: Send + Sync {
 
     /// Capacités déclarées par l'adaptateur sélectionné.
     fn capabilities(&self) -> ProviderCapabilities;
+
+    /// Mode exact utilisé par la route primaire pour la requête initiale. Un
+    /// fournisseur multi-routes comme le fallback expose le mode de sa route
+    /// primaire ; ses routes secondaires sont validées individuellement à leur
+    /// construction. `None` est la valeur de compatibilité pour les implémentations
+    /// personnalisées historiques qui ne déclarent pas ce détail.
+    fn structured_output_mode(&self) -> Option<crate::ProviderStructuredOutputMode> {
+        None
+    }
 
     /// Exécute une génération structurée sans modifier ni persister la requête.
     fn generate_structured(

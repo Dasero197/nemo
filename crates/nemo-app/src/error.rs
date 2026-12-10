@@ -24,6 +24,23 @@ pub enum AppError {
     Export(#[from] nemo_export::ExportError),
 }
 
+impl From<nemo_ai::AiStorageError> for AppError {
+    fn from(error: nemo_ai::AiStorageError) -> Self {
+        let core_error = match error {
+            nemo_ai::AiStorageError::NotFound { entity, reference } => {
+                nemo_core::CoreError::NotFound { entity, reference }
+            }
+            nemo_ai::AiStorageError::Conflict(message) => {
+                nemo_core::CoreError::Conflict(message)
+            }
+            nemo_ai::AiStorageError::Persistence(message) => {
+                nemo_core::CoreError::Persistence(message)
+            }
+        };
+        Self::Core(core_error)
+    }
+}
+
 impl AppError {
     /// Produit une erreur stable destinée aux interfaces externes.
     ///
@@ -91,6 +108,21 @@ mod tests {
         assert_eq!(failure.retryable, Some(false));
         assert!(failure.message.contains("Deux passages essentiels"));
         assert!(failure.message.contains("Vérifier la source"));
+    }
+
+    #[test]
+    fn ai_storage_errors_keep_the_historical_app_error_boundary() {
+        let conflict = AppError::from(nemo_ai::AiStorageError::Conflict("collision".to_owned()));
+        assert!(matches!(conflict, AppError::Core(nemo_core::CoreError::Conflict(message)) if message == "collision"));
+
+        let persistence = AppError::from(nemo_ai::AiStorageError::Persistence("disk".to_owned()));
+        assert!(matches!(persistence, AppError::Core(nemo_core::CoreError::Persistence(message)) if message == "disk"));
+
+        let not_found = AppError::from(nemo_ai::AiStorageError::NotFound {
+            entity: "opération IA",
+            reference: "operation-1".to_owned(),
+        });
+        assert!(matches!(not_found, AppError::Core(nemo_core::CoreError::NotFound { entity: "opération IA", reference }) if reference == "operation-1"));
     }
 
     #[test]

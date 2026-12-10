@@ -7,7 +7,6 @@ rust-version.workspace = true
 
 [dependencies]
 nemo-config.workspace = true
-nemo-core = { path = "../nemo-core" }
 nemo-vault = { path = "../nemo-vault" }
 chrono.workspace = true
 hex.workspace = true

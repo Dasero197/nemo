@@ -7,14 +7,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use nemo_core::CoreError;
 use nemo_vault::Vault;
 
 use crate::{
     AiCapability, AiCheckpoint, AiCheckpointStore, AiEvent, AiEventKind, AiEventSink,
-    AiOperationError, AiOperationStore, BudgetEngine, LlmError, LlmProvider, LocalTokenizer,
+    AiOperationError, AiOperationIdentity, AiOperationState, AiOperationStore, AiStorageError,
+    AiUsageEvent, AiUsageStore, BudgetEngine,
+    LlmError, LlmProvider, LocalTokenizer,
     ManagedProvider, ProviderProfile, ProviderRuntimeManager, StructuredRequest,
-    StructuredResponse, AiUsageEvent, AiUsageStore, account_structured_request, fingerprint,
+    StructuredResponse, account_structured_request, fingerprint,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,6 +25,11 @@ pub struct AiPromptTemplate {
     pub system_prompt: String,
     pub user_prompt: String,
     pub response_schema: Value,
+    /// Sous-ensemble sémantique du contenu utilisateur utilisé uniquement pour
+    /// prévoir la taille de sortie. Il n'est pas ajouté une seconde fois au prompt.
+    /// À défaut, le moteur estime depuis `user_prompt` en entier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_estimation_input: Option<String>,
     pub temperature: f32,
 }
 
@@ -44,6 +50,7 @@ impl AiPromptTemplate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiWorkItem {
+    /// Identifiant stable et unique dans l'ensemble des unités d'une opération.
     pub id: String,
     pub payload: Value,
     #[serde(default)]
@@ -79,7 +86,7 @@ pub struct AiExecutionReport {
 #[derive(Debug, thiserror::Error)]
 pub enum AiError {
     #[error(transparent)]
-    Core(#[from] CoreError),
+    Storage(#[from] AiStorageError),
     #[error(transparent)]
     Provider(#[from] LlmError),
     #[error("configuration IA invalide : {0}")]
@@ -90,11 +97,30 @@ pub enum AiError {
     CannotReduce(String),
 }
 
+impl AiError {
+    /// Code stable et sans contenu potentiellement sensible pour les événements.
+    fn safe_failure_code(&self) -> &'static str {
+        match self {
+            Self::Storage(AiStorageError::NotFound { .. }) => "storage_not_found",
+            Self::Storage(AiStorageError::Conflict(_)) => "storage_conflict",
+            Self::Storage(AiStorageError::Persistence(_)) => "storage_failure",
+            Self::Provider(error) => error.safe_failure_code(),
+            Self::Configuration(_) => "invalid_configuration",
+            Self::Strategy(_) => "invalid_strategy",
+            Self::CannotReduce(_) => "cannot_reduce",
+        }
+    }
+}
+
 /// Contrat d'extension métier du moteur IA.
 ///
 /// Les méthodes construisent les requêtes sémantiques et décrivent les entrées
 /// atomiques. Elles ne choisissent pas les budgets, le nombre de lots, le mode
-/// One-Shot/Map-Reduce, le provider, les retries ou la persistance.
+/// One-Shot/Map-Reduce, le provider, les retries ou la persistance. Les méthodes
+/// de construction et `map_items` doivent être déterministes pour des entrées et
+/// une `semantic_version` identiques : le moteur les consulte pendant la
+/// planification puis pour exécuter et empreinter exactement les mêmes contenus.
+/// Toute modification de leur sémantique exige une nouvelle `semantic_version`.
 pub trait AiOperationStrategy: Send + Sync {
     fn operation_type(&self) -> &'static str;
     fn capability(&self) -> AiCapability;
@@ -103,22 +129,28 @@ pub trait AiOperationStrategy: Send + Sync {
     fn semantic_version(&self) -> &'static str;
 
     fn build_one_shot(&self, input: &Value) -> Result<AiPromptTemplate, AiError>;
+    /// Décrit les unités métier. Si le domaine a besoin d'un contexte chevauchant,
+    /// il l'intègre dans le payload/la provenance des unités ; le moteur ne duplique
+    /// pas arbitrairement des tokens ou des unités sans en connaître la sémantique.
     fn map_items(&self, input: &Value) -> Result<Vec<AiWorkItem>, AiError>;
+
+    /// Construit le prompt Map complet, contexte sémantique inclus. Le moteur mesure
+    /// exactement ce prompt rendu avant de regrouper ou subdiviser les unités.
     fn build_map(&self, items: &[AiWorkItem]) -> Result<AiPromptTemplate, AiError>;
     fn build_reduce(&self, children: &[AiStageResult]) -> Result<AiPromptTemplate, AiError>;
     fn finalize(&self, root: AiStageResult) -> Result<Value, AiError>;
 
-    /// Permet au métier de découper un élément indivisible trop volumineux.
-    /// Le moteur ne découpe pas arbitrairement du JSON dont il ignore la sémantique.
+    /// Permet au métier de subdiviser sémantiquement une unité trop volumineuse.
+    /// La stratégie ne reçoit aucun budget ni seuil technique ; le moteur mesure
+    /// chaque subdivision et continue tant que le prompt dépasse ses limites.
     fn split_oversized_item(
         &self,
         _item: &AiWorkItem,
-        _safe_input_tokens: u32,
     ) -> Result<Option<Vec<AiWorkItem>>, AiError> {
         Ok(None)
     }
 
-    /// Validation sémantique optionnelle des réponses Map/Reduce avant checkpoint.
+    /// Validation sémantique optionnelle des réponses One-Shot, Map et Reduce avant checkpoint.
     fn validate_stage_result(&self, _stage: &str, _value: &Value) -> Result<(), AiError> {
         Ok(())
     }
@@ -139,6 +171,15 @@ pub struct AiExecutionRequest<'a> {
     pub strategy: &'a dyn AiOperationStrategy,
     pub input: &'a Value,
     pub events: &'a dyn AiEventSink,
+}
+
+fn work_item_content_size(item: &AiWorkItem) -> Result<usize, AiError> {
+    serde_json::to_vec(&(&item.payload, &item.provenance))
+        .map(|serialized| serialized.len())
+        .map_err(|error| AiError::Strategy(format!(
+            "impossible de mesurer le contenu de l'unité `{}` : {error}",
+            item.id
+        )))
 }
 
 pub struct AiExecutionEngine {
@@ -187,27 +228,65 @@ impl AiExecutionEngine {
                 "la capacité `{}` n'utilise pas encore le contrat de génération JSON", strategy.capability()
             )));
         }
-        if !provider.capabilities().structured_json {
+        let provider_capabilities = provider.capabilities();
+        if !provider_capabilities.structured_json {
             return Err(LlmError::Unsupported("le provider sélectionné ne supporte pas JSON structuré".to_owned()).into());
+        }
+        if provider
+            .structured_output_mode()
+            .is_some_and(|provider_mode| provider_mode != profile.effective_structured_output_mode())
+        {
+            return Err(LlmError::InvalidRequest(
+                "le mode de sortie structurée du provider ne correspond pas au mode déclaré dans le profil".to_owned(),
+            ).into());
+        }
+        if provider_capabilities.max_context_tokens.is_some_and(|provider_context| {
+            profile.max_context_tokens.is_some_and(|profile_context| provider_context < profile_context)
+        }) {
+            return Err(LlmError::Unsupported(
+                "la fenêtre de contexte du provider est inférieure à celle déclarée dans le profil".to_owned(),
+            ).into());
+        }
+        if strategy.operation_type().trim().is_empty() {
+            return Err(AiError::Strategy("operation_type ne peut pas être vide".to_owned()));
+        }
+        if strategy.semantic_version().trim().is_empty() {
+            return Err(AiError::Strategy("semantic_version ne peut pas être vide".to_owned()));
         }
         let operation_id = operation_id.map(str::to_owned).unwrap_or_else(|| Uuid::now_v7().to_string());
         Uuid::parse_str(&operation_id).map_err(|_| AiError::Configuration("identifiant d'opération invalide".to_owned()))?;
         let store = AiCheckpointStore::open(vault);
         events.emit(event(&operation_id, AiEventKind::OperationStarted, None, None, profile, None));
 
-        if provider.manages_retry_policy() {
-            self.execute_inner(vault, &store, &operation_id, profile, provider, strategy, input, events)
-        } else {
-            let managed = ManagedProvider::new_with_token_budget_ratios(
-                provider,
-                profile.id.clone(),
-                profile.runtime.clone(),
-                profile.retry_policy,
-                profile.token_budget_ratios.clone(),
-                self.runtime_manager.clone(),
-            )?;
-            self.execute_inner(vault, &store, &operation_id, profile, &managed, strategy, input, events)
+        let result = (|| {
+            if provider.manages_retry_policy() {
+                self.execute_inner(vault, &store, &operation_id, profile, provider, strategy, input, events)
+            } else {
+                let managed = ManagedProvider::new_with_token_budget_ratios(
+                    provider,
+                    profile.id.clone(),
+                    profile.runtime.clone(),
+                    profile.retry_policy,
+                    profile.token_budget_ratios.clone(),
+                    self.runtime_manager.clone(),
+                )?;
+                self.execute_inner(vault, &store, &operation_id, profile, &managed, strategy, input, events)
+            }
+        })();
+        if let Err(error) = &result {
+            // Un seul événement terminal est émis ici, quelle que soit l'étape
+            // qui échoue (préparation, Map, Reduce, validation ou finalisation).
+            // Le code est volontairement stable et ne contient aucun détail secret.
+            events.emit(event(
+                &operation_id,
+                AiEventKind::OperationFailed,
+                None,
+                None,
+                profile,
+                Some(error.safe_failure_code()),
+            ));
         }
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -225,7 +304,20 @@ impl AiExecutionEngine {
         let one_shot_template = strategy.build_one_shot(input)?;
         let budgets = profile.token_budgets().map_err(|error| AiError::Configuration(error.to_string()))?;
         let one_shot_request = one_shot_template.clone().into_request(profile, budgets.single_shot_output_tokens);
-        let one_shot_fits = safe_request(profile, &one_shot_request)?;
+        let mut one_shot_tokenizer = LocalTokenizer::new();
+        let one_shot_estimation_input = output_estimation_input(&one_shot_template);
+        let expected_one_shot_output = estimate_output_by_compression(
+            profile,
+            one_shot_estimation_input,
+            &mut one_shot_tokenizer,
+        )?;
+        let one_shot_fits = safe_request_with_stage_budgets(
+            profile,
+            &one_shot_request,
+            &mut one_shot_tokenizer,
+            budgets.single_shot_input_tokens,
+            expected_one_shot_output,
+        )?;
         let started = Instant::now();
         let mut reused = 0_u64;
         let (mode, root, map_units, reduce_levels) = if one_shot_fits {
@@ -238,6 +330,7 @@ impl AiExecutionEngine {
             )? {
                 reused = reused.saturating_add(1);
                 events.emit(event(operation_id, AiEventKind::CheckpointReused, Some("one_shot"), Some("result"), profile, None));
+                strategy.validate_stage_result("one_shot", &checkpoint.result)?;
                 (AiExecutionMode::OneShot, AiStageResult { id: "result".to_owned(), value: checkpoint.result }, 0, 0)
             } else {
                 let output = self.call_and_checkpoint(
@@ -267,6 +360,7 @@ impl AiExecutionEngine {
                 )? {
                     reused = reused.saturating_add(1);
                     events.emit(event(operation_id, AiEventKind::CheckpointReused, Some("map"), Some(&unit_id), profile, None));
+                    strategy.validate_stage_result("map", &checkpoint.result)?;
                     checkpoint.result
                 } else {
                     self.call_and_checkpoint(
@@ -274,11 +368,11 @@ impl AiExecutionEngine {
                         "map", &unit_id, &input_fingerprint, &request_fp, request, events,
                     )?
                 };
-                strategy.validate_stage_result("map", &output)?;
                 map_results.push(AiStageResult { id: unit_id, value: output });
                 events.emit(progress_event(operation_id, AiEventKind::Progress, "map", &map_results.len(), &batches.len(), profile));
             }
             let map_count = map_results.len() as u64;
+            events.emit(event(operation_id, AiEventKind::StageCompleted, Some("map"), None, profile, None));
             let (root, levels) = self.reduce_results(
                 vault, checkpoints, operation_id, profile, provider, strategy,
                 map_results, budgets.reduce_input_tokens, budgets.reduce_output_tokens,
@@ -287,6 +381,9 @@ impl AiExecutionEngine {
             (AiExecutionMode::MapReduce, root, map_count, levels)
         };
 
+        if mode == AiExecutionMode::OneShot {
+            events.emit(event(operation_id, AiEventKind::StageCompleted, Some("one_shot"), None, profile, None));
+        }
         let result = strategy.finalize(root)?;
         events.emit(event(operation_id, AiEventKind::OperationCompleted, None, None, profile, None));
         let report = AiExecutionReport {
@@ -337,7 +434,7 @@ impl AiExecutionEngine {
             duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
             retry_count,
         };
-        store.record(&event).map_err(AiError::Core)?;
+        store.record(&event).map_err(AiError::Storage)?;
         Ok(())
     }
 
@@ -346,20 +443,41 @@ impl AiExecutionEngine {
         profile: &ProviderProfile,
         strategy: &dyn AiOperationStrategy,
         source: &[AiWorkItem],
-        _input_budget: u32,
+        input_budget: u32,
         output_budget: u32,
     ) -> Result<Vec<Vec<AiWorkItem>>, AiError> {
         let mut batches = Vec::new();
         let mut current: Vec<AiWorkItem> = Vec::new();
         let mut tokenizer = LocalTokenizer::new();
+        let mut reserved_ids = HashSet::with_capacity(source.len());
+        for item in source {
+            if item.id.trim().is_empty() || !reserved_ids.insert(item.id.clone()) {
+                return Err(AiError::Strategy(
+                    "les unités Map doivent avoir des identifiants non vides et uniques".to_owned(),
+                ));
+            }
+        }
         let mut pending: Vec<AiWorkItem> = source.to_vec();
         let mut cursor = 0;
         while cursor < pending.len() {
             let item = pending[cursor].clone();
             let mut candidate = current.clone();
             candidate.push(item.clone());
-            let request = strategy.build_map(&candidate)?.into_request(profile, output_budget);
-            if safe_request_with_tokenizer(profile, &request, &mut tokenizer)? {
+            let template = strategy.build_map(&candidate)?;
+            let estimation_input = output_estimation_input(&template).to_owned();
+            let request = template.into_request(profile, output_budget);
+            let expected_output = estimate_output_by_percent(
+                profile,
+                &estimation_input,
+                &mut tokenizer,
+            )?;
+            if safe_request_with_stage_budgets(
+                profile,
+                &request,
+                &mut tokenizer,
+                input_budget,
+                expected_output,
+            )? {
                 current = candidate;
                 cursor += 1;
                 continue;
@@ -368,19 +486,32 @@ impl AiExecutionEngine {
                 batches.push(std::mem::take(&mut current));
                 continue;
             }
-            if let Some(mut split) = strategy.split_oversized_item(&item, _input_budget)? {
-                let mut split_ids = HashSet::with_capacity(split.len());
-                if split.len() < 2
-                    || split.iter().any(|part| {
-                        part.id.trim().is_empty()
-                            || part.id == item.id
-                            || !split_ids.insert(part.id.as_str())
-                    })
-                {
+            if let Some(mut split) = strategy.split_oversized_item(&item)? {
+                let original_content_size = work_item_content_size(&item)?;
+                reserved_ids.remove(&item.id);
+                if split.len() < 2 {
                     return Err(AiError::Strategy(format!(
-                        "le découpage métier de `{}` doit produire au moins deux éléments avec des identifiants non vides, uniques et différents de l'original",
+                        "le découpage métier de `{}` doit produire au moins deux éléments",
                         item.id
                     )));
+                }
+                for part in &split {
+                    if part.id.trim().is_empty()
+                        || part.id == item.id
+                        || !reserved_ids.insert(part.id.clone())
+                    {
+                        return Err(AiError::Strategy(format!(
+                            "le découpage métier de `{}` doit produire des identifiants non vides, uniques et nouveaux",
+                            item.id
+                        )));
+                    }
+                    let part_content_size = work_item_content_size(part)?;
+                    if part_content_size >= original_content_size {
+                        return Err(AiError::Strategy(format!(
+                            "le découpage métier de `{}` ne réduit pas strictement la taille du contenu ; la subdivision doit progresser à chaque niveau",
+                            item.id
+                        )));
+                    }
                 }
                 drop(pending.splice(cursor..=cursor, split.drain(..)));
                 continue;
@@ -408,42 +539,107 @@ impl AiExecutionEngine {
         events: &dyn AiEventSink,
         reused: &mut u64,
     ) -> Result<(AiStageResult, u32), AiError> {
+        let budgets = profile
+            .token_budgets()
+            .map_err(|error| AiError::Configuration(error.to_string()))?;
+        let mut max_children = usize::try_from(budgets.reduce_max_children).unwrap_or(usize::MAX);
+        let shrink_percent = profile.model_contract.output_estimation.reduce_group_shrink_percent;
         let mut level = 0_u32;
+
         while children.len() > 1 {
             level = level.saturating_add(1);
             let stage = format!("reduce-{level:04}");
             events.emit(event(operation_id, AiEventKind::StageStarted, Some(&stage), None, profile, None));
-            let groups = self.pack_reduce_children(profile, strategy, &children, input_budget, output_budget)?;
-            if groups.len() >= children.len() {
-                return Err(AiError::CannotReduce(format!(
-                    "aucun regroupement ne réduit le nombre de résultats au niveau {level}"
-                )));
+
+            // Si une sortie Reduce reste tronquée après toutes les escalades de
+            // tokens, on replanifie tout le niveau avec un fan-in plus faible.
+            // Les checkpoints déjà réussis restent immuables et sont réutilisés
+            // lorsque le nouveau regroupement conserve exactement leurs entrées.
+            loop {
+                let groups = self.pack_reduce_children(
+                    profile,
+                    strategy,
+                    &children,
+                    input_budget,
+                    output_budget,
+                    max_children,
+                )?;
+                if groups.len() >= children.len() {
+                    return Err(AiError::CannotReduce(format!(
+                        "aucun regroupement ne réduit le nombre de résultats au niveau {level}"
+                    )));
+                }
+
+                let mut next = Vec::with_capacity(groups.len());
+                let mut replan_with = None;
+                for (index, group) in groups.iter().enumerate() {
+                    let unit_id = format!("{stage}-{:06}", index + 1);
+                    let template = strategy.build_reduce(group)?;
+                    let request = template.into_request(profile, output_budget);
+                    let input_fingerprint = fingerprint(&(strategy.semantic_version(), group))?;
+                    let request_fp = request_fingerprint(&request, profile, provider, strategy)?;
+                    let output = if let Some(checkpoint) = checkpoints.load(
+                        operation_id, &stage, &unit_id, &input_fingerprint,
+                        strategy.semantic_version(), &request_fp,
+                    )? {
+                        *reused = reused.saturating_add(1);
+                        events.emit(event(operation_id, AiEventKind::CheckpointReused, Some(&stage), Some(&unit_id), profile, None));
+                        strategy.validate_stage_result("reduce", &checkpoint.result)?;
+                        checkpoint.result
+                    } else {
+                        match self.call_and_checkpoint(
+                            vault, checkpoints, operation_id, profile, provider, strategy,
+                            &stage, &unit_id, &input_fingerprint, &request_fp, request, events,
+                        ) {
+                            Ok(output) => output,
+                            Err(AiError::Provider(error)) if is_output_truncation(&error) => {
+                                if let Some(next_max_children) = shrink_reduce_fan_in(
+                                    max_children,
+                                    group.len(),
+                                    shrink_percent,
+                                ) {
+                                    replan_with = Some(next_max_children);
+                                    tracing::warn!(
+                                        operation_id,
+                                        stage,
+                                        unit_id,
+                                        failed_group_children = group.len(),
+                                        previous_max_children = max_children,
+                                        next_max_children,
+                                        shrink_percent,
+                                        "réponse Reduce toujours tronquée ; replanification avec des groupes plus petits"
+                                    );
+                                    let message = format!(
+                                        "reduce_group_shrunk:max_children={next_max_children}"
+                                    );
+                                    events.emit(event(
+                                        operation_id,
+                                        AiEventKind::Progress,
+                                        Some(&stage),
+                                        Some(&unit_id),
+                                        profile,
+                                        Some(&message),
+                                    ));
+                                    break;
+                                }
+                                return Err(AiError::Provider(error));
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    };
+                    next.push(AiStageResult { id: unit_id, value: output });
+                    events.emit(progress_event(operation_id, AiEventKind::Progress, &stage, &next.len(), &groups.len(), profile));
+                }
+
+                if let Some(next_max_children) = replan_with {
+                    max_children = next_max_children;
+                    continue;
+                }
+
+                children = next;
+                events.emit(event(operation_id, AiEventKind::StageCompleted, Some(&stage), None, profile, None));
+                break;
             }
-            let mut next = Vec::with_capacity(groups.len());
-            for (index, group) in groups.iter().enumerate() {
-                let unit_id = format!("{stage}-{:06}", index + 1);
-                let template = strategy.build_reduce(group)?;
-                let request = template.into_request(profile, output_budget);
-                let input_fingerprint = fingerprint(&(strategy.semantic_version(), group))?;
-                let request_fp = request_fingerprint(&request, profile, provider, strategy)?;
-                let output = if let Some(checkpoint) = checkpoints.load(
-                    operation_id, &stage, &unit_id, &input_fingerprint,
-                    strategy.semantic_version(), &request_fp,
-                )? {
-                    *reused = reused.saturating_add(1);
-                    events.emit(event(operation_id, AiEventKind::CheckpointReused, Some(&stage), Some(&unit_id), profile, None));
-                    checkpoint.result
-                } else {
-                    self.call_and_checkpoint(
-                        vault, checkpoints, operation_id, profile, provider, strategy,
-                        &stage, &unit_id, &input_fingerprint, &request_fp, request, events,
-                    )?
-                };
-                strategy.validate_stage_result("reduce", &output)?;
-                next.push(AiStageResult { id: unit_id, value: output });
-                events.emit(progress_event(operation_id, AiEventKind::Progress, &stage, &next.len(), &groups.len(), profile));
-            }
-            children = next;
         }
         let root = children.into_iter().next().ok_or_else(|| AiError::CannotReduce("aucun résultat Map".to_owned()))?;
         Ok((root, level))
@@ -454,8 +650,9 @@ impl AiExecutionEngine {
         profile: &ProviderProfile,
         strategy: &dyn AiOperationStrategy,
         source: &[AiStageResult],
-        _input_budget: u32,
+        input_budget: u32,
         output_budget: u32,
+        max_children: usize,
     ) -> Result<Vec<Vec<AiStageResult>>, AiError> {
         let mut groups = Vec::new();
         let mut current: Vec<AiStageResult> = Vec::new();
@@ -463,8 +660,24 @@ impl AiExecutionEngine {
         for child in source {
             let mut candidate = current.clone();
             candidate.push(child.clone());
-            let request = strategy.build_reduce(&candidate)?.into_request(profile, output_budget);
-            if safe_request_with_tokenizer(profile, &request, &mut tokenizer)? {
+            let within_fan_in = candidate.len() <= max_children;
+            let template = strategy.build_reduce(&candidate)?;
+            let estimation_input = output_estimation_input(&template).to_owned();
+            let request = template.into_request(profile, output_budget);
+            let expected_output = estimate_output_by_percent(
+                profile,
+                &estimation_input,
+                &mut tokenizer,
+            )?;
+            if within_fan_in
+                && safe_request_with_stage_budgets(
+                    profile,
+                    &request,
+                    &mut tokenizer,
+                    input_budget,
+                    expected_output,
+                )?
+            {
                 current = candidate;
             } else if current.is_empty() {
                 return Err(AiError::CannotReduce(format!(
@@ -473,8 +686,21 @@ impl AiExecutionEngine {
             } else {
                 groups.push(std::mem::take(&mut current));
                 let single = vec![child.clone()];
-                let request = strategy.build_reduce(&single)?.into_request(profile, output_budget);
-                if !safe_request_with_tokenizer(profile, &request, &mut tokenizer)? {
+                let template = strategy.build_reduce(&single)?;
+                let estimation_input = output_estimation_input(&template).to_owned();
+                let request = template.into_request(profile, output_budget);
+                let expected_output = estimate_output_by_percent(
+                    profile,
+                    &estimation_input,
+                    &mut tokenizer,
+                )?;
+                if !safe_request_with_stage_budgets(
+                    profile,
+                    &request,
+                    &mut tokenizer,
+                    input_budget,
+                    expected_output,
+                )? {
                     return Err(AiError::CannotReduce(format!(
                         "le résultat `{}` ne tient pas seul dans le budget Reduce", child.id
                     )));
@@ -499,72 +725,384 @@ impl AiExecutionEngine {
         unit_id: &str,
         input_fingerprint: &str,
         request_fp: &str,
-        request: StructuredRequest,
+        mut request: StructuredRequest,
         events: &dyn AiEventSink,
     ) -> Result<Value, AiError> {
         request.validate()?;
-        let mut operation_store = AiOperationStore::open(vault);
-        let call_record = operation_store.create(
-            format!("{}:{stage}", strategy.operation_type()),
-            Some(operation_id), Some(&profile.id), Some(&profile.model),
-        )?;
-        let call_id = call_record.operation_id;
-        operation_store.mark_state(&call_id, crate::AiOperationState::Preparing)?;
-        operation_store.mark_state(&call_id, crate::AiOperationState::Generating)?;
-        operation_store.start_attempt(&call_id, Some(provider.id()), Some(&profile.model))?;
-        events.emit(event(operation_id, AiEventKind::RequestQueued, Some(stage), Some(unit_id), profile, None));
-        events.emit(event(operation_id, AiEventKind::RequestStarted, Some(stage), Some(unit_id), profile, None));
-        let estimated_input_tokens = account_structured_request(&request, profile)
-            .map(|accounting| accounting.upper_bound_total_tokens)
-            .unwrap_or(0);
-        let retries_before = provider.retry_stats().retries;
-        let started = Instant::now();
-        let response = match provider.generate_structured(&request) {
-            Ok(response) => response,
-            Err(error) => {
-                self.record_usage(
-                    operation_id, strategy, profile, &request, None, "failed",
-                    estimated_input_tokens, started.elapsed(),
-                    provider.retry_stats().retries.saturating_sub(retries_before),
-                )?;
-                let _ = operation_store.record_error(&call_id, crate::AiOperationState::Failed, AiOperationError {
-                    step: stage.to_owned(), kind: error.safe_failure_code().to_owned(),
-                    message: nemo_core::redact_secrets(&error.to_string()), fields: vec![unit_id.to_owned()],
-                });
-                events.emit(event(operation_id, AiEventKind::OperationFailed, Some(stage), Some(unit_id), profile, Some(error.safe_failure_code())));
-                return Err(error.into());
+        let budgets = profile
+            .token_budgets()
+            .map_err(|error| AiError::Configuration(error.to_string()))?;
+        let stage_output_retry_cap = match stage {
+            "one_shot" => budgets.single_shot_output_retry_cap,
+            "map" => budgets.map_output_retry_cap,
+            value if value.starts_with("reduce-") => budgets.reduce_output_retry_cap,
+            _ => {
+                return Err(AiError::Configuration(format!(
+                    "étape IA inconnue pour le budget de sortie : `{stage}`"
+                )));
             }
         };
-        // La réponse brute est rendue durable avant les opérations locales qui peuvent échouer.
-        persist_raw_call_response(&mut operation_store, &call_id, &response)?;
-        self.record_usage(
-            operation_id, strategy, profile, &request, Some(&response), "succeeded",
-            estimated_input_tokens, started.elapsed(),
-            provider.retry_stats().retries.saturating_sub(retries_before),
-        )?;
-        provider.validate_response(&response, &profile.model)?;
-        persist_parsed_call_response(&mut operation_store, &call_id, &response)?;
-        let value: Value = serde_json::from_str(&response.output_text)
-            .map_err(|error| AiError::Provider(LlmError::InvalidResponse(format!("JSON du résultat `{unit_id}` invalide : {error}"))))?;
-        strategy.validate_stage_result(stage, &value)?;
-        let checkpoint = AiCheckpoint {
-            schema_version: 1,
-            operation_id: operation_id.to_owned(),
+        let output_retry_cap =
+            output_retry_cap_for_request(profile, &request, stage_output_retry_cap)?;
+        let output_escalation_multiplier = budgets.output_escalation_multiplier;
+
+        let mut operation_store = AiOperationStore::open(vault);
+        let call_identity = AiOperationIdentity {
+            run_id: operation_id.to_owned(),
+            operation_type: strategy.operation_type().to_owned(),
             stage: stage.to_owned(),
-            checkpoint_key: unit_id.to_owned(),
+            unit_id: unit_id.to_owned(),
             input_fingerprint: input_fingerprint.to_owned(),
             semantic_version: strategy.semantic_version().to_owned(),
             request_fingerprint: request_fp.to_owned(),
-            provider_profile_id: profile.id.clone(),
-            model: profile.model.clone(),
-            result: value.clone(),
-            created_at: chrono::Utc::now(),
         };
-        checkpoints.save(&checkpoint)?;
-        events.emit(event(operation_id, AiEventKind::CheckpointSaved, Some(stage), Some(unit_id), profile, None));
-        tracing::debug!(operation_id, call_id, stage, unit_id, elapsed_ms = started.elapsed().as_millis() as u64, "étape IA checkpointée");
-        Ok(value)
+        let call_record = operation_store.create_execution_call(
+            call_identity,
+            Some(&profile.id),
+            Some(&profile.model),
+        )?;
+        let call_id = call_record.operation_id;
+        match call_record.state {
+            AiOperationState::Created => {}
+            AiOperationState::Failed | AiOperationState::ValidationFailed => {
+                operation_store.mark_state(&call_id, AiOperationState::RetryPending)?;
+            }
+            state => {
+                return Err(AiStorageError::Conflict(format!(
+                    "l'appel IA stable existe déjà dans l'état {state:?} ; une reprise locale est nécessaire avant tout nouvel appel fournisseur"
+                )).into());
+            }
+        }
+        let started = Instant::now();
+        let mut output_escalation_retries = 0_u64;
+
+        loop {
+            request.validate()?;
+            operation_store.mark_state(&call_id, crate::AiOperationState::Preparing)?;
+            operation_store.mark_state(&call_id, crate::AiOperationState::Generating)?;
+            operation_store.start_attempt(&call_id, Some(provider.id()), Some(&profile.model))?;
+            operation_store.persist_intermediate_json(&call_id, "request", &request)?;
+
+            let event_message =
+                (output_escalation_retries > 0).then_some("output_budget_escalated");
+            events.emit(event(
+                operation_id,
+                AiEventKind::RequestQueued,
+                Some(stage),
+                Some(unit_id),
+                profile,
+                event_message,
+            ));
+            events.emit(event(
+                operation_id,
+                AiEventKind::RequestStarted,
+                Some(stage),
+                Some(unit_id),
+                profile,
+                event_message,
+            ));
+
+            let estimated_input_tokens = account_structured_request(&request, profile)
+                .map(|accounting| accounting.upper_bound_total_tokens)
+                .unwrap_or(0);
+            let retries_before = provider.retry_stats().retries;
+            let attempt_started = Instant::now();
+            let response = match provider.generate_structured(&request) {
+                Ok(response) => response,
+                Err(error) => {
+                    operation_store.record_error(
+                        &call_id,
+                        crate::AiOperationState::Failed,
+                        AiOperationError {
+                            step: stage.to_owned(),
+                            kind: error.safe_failure_code().to_owned(),
+                            message: crate::security::redact_secrets(&error.to_string()),
+                            fields: vec![unit_id.to_owned()],
+                        },
+                    )?;
+                    self.record_usage(
+                        operation_id,
+                        strategy,
+                        profile,
+                        &request,
+                        None,
+                        "failed",
+                        estimated_input_tokens,
+                        attempt_started.elapsed(),
+                        provider
+                            .retry_stats()
+                            .retries
+                            .saturating_sub(retries_before)
+                            .saturating_add(output_escalation_retries),
+                    )?;
+
+                    if is_output_truncation(&error)
+                        && let Some(next_budget) = escalate_output_budget(
+                            request.max_output_tokens,
+                            output_retry_cap,
+                            output_escalation_multiplier,
+                        )
+                    {
+                        tracing::warn!(
+                            operation_id,
+                            call_id,
+                            stage,
+                            unit_id,
+                            previous_output_tokens = request.max_output_tokens,
+                            next_output_tokens = next_budget,
+                            output_retry_cap,
+                            "réponse IA tronquée ; nouvelle tentative avec un budget de sortie augmenté"
+                        );
+                        request.max_output_tokens = next_budget;
+                        output_escalation_retries = output_escalation_retries.saturating_add(1);
+                        operation_store.mark_state(&call_id, crate::AiOperationState::RetryPending)?;
+                        continue;
+                    }
+
+                    return Err(error.into());
+                }
+            };
+
+            // Certains providers peuvent retourner une réponse structurée avec un
+            // finish_reason de troncature au lieu de transformer ce signal en erreur.
+            // Conserver la réponse brute avant de fermer cette tentative.
+            if response.finish_reason.as_deref().is_some_and(is_output_finish_reason) {
+                persist_raw_call_response(&mut operation_store, &call_id, &response)?;
+                let reason = response.finish_reason.as_deref().unwrap_or("unknown");
+                let error = LlmError::InvalidResponse(format!(
+                    "réponse tronquée par le fournisseur (finish reason `{reason}` ; max_output_tokens demandé : {}). Augmenter max_output_tokens dans les limites du modèle ou réduire la taille des unités Map/Reduce",
+                    request.max_output_tokens
+                ));
+                operation_store.record_error(
+                    &call_id,
+                    crate::AiOperationState::Failed,
+                    AiOperationError {
+                        step: stage.to_owned(),
+                        kind: error.safe_failure_code().to_owned(),
+                        message: crate::security::redact_secrets(&error.to_string()),
+                        fields: vec![unit_id.to_owned()],
+                    },
+                )?;
+                self.record_usage(
+                    operation_id,
+                    strategy,
+                    profile,
+                    &request,
+                    Some(&response),
+                    "failed",
+                    estimated_input_tokens,
+                    attempt_started.elapsed(),
+                    provider
+                        .retry_stats()
+                        .retries
+                        .saturating_sub(retries_before)
+                        .saturating_add(output_escalation_retries),
+                )?;
+
+                if let Some(next_budget) = escalate_output_budget(
+                    request.max_output_tokens,
+                    output_retry_cap,
+                    output_escalation_multiplier,
+                ) {
+                    tracing::warn!(
+                        operation_id,
+                        call_id,
+                        stage,
+                        unit_id,
+                        previous_output_tokens = request.max_output_tokens,
+                        next_output_tokens = next_budget,
+                        output_retry_cap,
+                        "réponse IA tronquée ; nouvelle tentative avec un budget de sortie augmenté"
+                    );
+                    request.max_output_tokens = next_budget;
+                    output_escalation_retries = output_escalation_retries.saturating_add(1);
+                    operation_store.mark_state(&call_id, crate::AiOperationState::RetryPending)?;
+                    continue;
+                }
+
+                return Err(error.into());
+            }
+
+            // La réponse brute est rendue durable avant les opérations locales qui peuvent échouer.
+            persist_raw_call_response(&mut operation_store, &call_id, &response)?;
+            self.record_usage(
+                operation_id,
+                strategy,
+                profile,
+                &request,
+                Some(&response),
+                "succeeded",
+                estimated_input_tokens,
+                attempt_started.elapsed(),
+                provider
+                    .retry_stats()
+                    .retries
+                    .saturating_sub(retries_before)
+                    .saturating_add(output_escalation_retries),
+            )?;
+            if let Err(error) = provider.validate_response(&response, &profile.model) {
+                operation_store.record_error(
+                    &call_id,
+                    crate::AiOperationState::Failed,
+                    crate::AiOperationError {
+                        step: stage.to_owned(),
+                        kind: error.safe_failure_code().to_owned(),
+                        message: crate::security::redact_secrets(&error.to_string()),
+                        fields: vec![unit_id.to_owned()],
+                    },
+                )?;
+                return Err(error.into());
+            }
+            let validation_stage = match stage {
+                "one_shot" => "one_shot",
+                "map" => "map",
+                _ => "reduce",
+            };
+            let value = match persist_parsed_call_response(
+                &mut operation_store,
+                &call_id,
+                &response,
+                strategy,
+                validation_stage,
+                unit_id,
+            ) {
+                Ok(value) => value,
+                Err(error) => {
+                    return Err(error);
+                }
+            };
+            let checkpoint = AiCheckpoint {
+                schema_version: 1,
+                operation_id: operation_id.to_owned(),
+                stage: stage.to_owned(),
+                checkpoint_key: unit_id.to_owned(),
+                input_fingerprint: input_fingerprint.to_owned(),
+                semantic_version: strategy.semantic_version().to_owned(),
+                request_fingerprint: request_fp.to_owned(),
+                provider_profile_id: profile.id.clone(),
+                model: profile.model.clone(),
+                result: value.clone(),
+                created_at: chrono::Utc::now(),
+            };
+            checkpoints.save(&checkpoint)?;
+            events.emit(event(
+                operation_id,
+                AiEventKind::CheckpointSaved,
+                Some(stage),
+                Some(unit_id),
+                profile,
+                None,
+            ));
+            tracing::debug!(
+                operation_id,
+                call_id,
+                stage,
+                unit_id,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                output_escalation_retries,
+                "étape IA checkpointée"
+            );
+            return Ok(value);
+        }
     }
+}
+
+
+
+fn output_retry_cap_for_request(
+    profile: &ProviderProfile,
+    request: &StructuredRequest,
+    stage_output_cap: u32,
+) -> Result<u32, AiError> {
+    let (safe, accounting, usable) =
+        BudgetEngine::safe_structured_request(profile, request).map_err(AiError::Configuration)?;
+    if !safe {
+        return Err(AiError::Configuration(
+            "la requête initiale dépasse les capacités sûres du profil IA".to_owned(),
+        ));
+    }
+
+    let mut cap = stage_output_cap.min(usable.safe_output_tokens);
+    if profile.model_contract.context_accounting
+        == crate::ProviderContextAccounting::SharedWindow
+    {
+        let context = profile.max_context_tokens.ok_or_else(|| {
+            AiError::Configuration("max_context_tokens requis pour un contexte partagé".to_owned())
+        })?;
+        let usable_context = (u64::from(context)
+            .saturating_mul(u64::from(profile.model_contract.context_utilization_percent))
+            / 100)
+            .saturating_sub(u64::from(profile.model_contract.context_safety_reserve_tokens));
+        let remaining_context = usable_context.saturating_sub(accounting.upper_bound_total_tokens);
+        cap = cap.min(u32::try_from(remaining_context).unwrap_or(u32::MAX));
+    }
+
+    if cap < request.max_output_tokens {
+        return Err(AiError::Configuration(
+            "le plafond de retry calculé est inférieur au budget initial de sortie".to_owned(),
+        ));
+    }
+    Ok(cap)
+}
+
+fn is_output_finish_reason(reason: &str) -> bool {
+    matches!(
+        reason.trim().to_ascii_lowercase().as_str(),
+        "max_tokens" | "maxtokens" | "max_output_tokens" | "length"
+    )
+}
+
+fn is_output_truncation(error: &LlmError) -> bool {
+    let LlmError::InvalidResponse(message) = error else {
+        return false;
+    };
+    let message = message.to_lowercase();
+    if message.contains("réponse tronquée par le fournisseur") {
+        return true;
+    }
+    let Some((_, reason_text)) = message.split_once("finish reason") else {
+        return false;
+    };
+    let reason = reason_text
+        .trim_start_matches(|character: char| {
+            !character.is_ascii_alphanumeric() && character != '_'
+        })
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .next()
+        .unwrap_or_default();
+    is_output_finish_reason(reason)
+}
+
+fn escalate_output_budget(current: u32, cap: u32, multiplier: u32) -> Option<u32> {
+    if current >= cap || multiplier <= 1 {
+        return None;
+    }
+    let next = current.saturating_mul(multiplier).min(cap);
+    (next > current).then_some(next)
+}
+
+/// Calcule un fan-in strictement plus petit après une troncature Reduce.
+/// Deux enfants constituent le minimum permettant de réduire l'arbre ; une
+/// paire qui reste tronquée produit donc une erreur explicite plutôt qu'une
+/// boucle de replanification sans progrès.
+fn shrink_reduce_fan_in(
+    current_max_children: usize,
+    failed_group_size: usize,
+    shrink_percent: u8,
+) -> Option<usize> {
+    if shrink_percent == 0 || failed_group_size <= 2 {
+        return None;
+    }
+    let shrink_count = failed_group_size
+        .saturating_mul(usize::from(shrink_percent))
+        .div_ceil(100)
+        .max(1);
+    let next_max_children = failed_group_size
+        .saturating_sub(shrink_count)
+        .max(2);
+    (next_max_children < failed_group_size
+        && next_max_children < current_max_children)
+        .then_some(next_max_children)
 }
 
 fn persist_raw_call_response(
@@ -582,31 +1120,136 @@ fn persist_parsed_call_response(
     store: &mut AiOperationStore,
     call_id: &str,
     response: &StructuredResponse,
-) -> Result<(), AiError> {
+    strategy: &dyn AiOperationStrategy,
+    validation_stage: &str,
+    unit_id: &str,
+) -> Result<Value, AiError> {
     store.mark_state(call_id, crate::AiOperationState::Parsing)?;
-    let parsed: Value = serde_json::from_str(&response.output_text)
-        .map_err(|error| AiError::Provider(LlmError::InvalidResponse(format!("JSON de sortie invalide : {error}"))))?;
+    let parsed: Value = match serde_json::from_str(&response.output_text) {
+        Ok(value) => value,
+        Err(error) => {
+            let failure = AiError::Provider(LlmError::InvalidResponse(format!(
+                "JSON de sortie invalide : {error}"
+            )));
+            store.record_error(
+                call_id,
+                crate::AiOperationState::ValidationFailed,
+                crate::AiOperationError {
+                    step: "json_parse".to_owned(),
+                    kind: "invalid_json".to_owned(),
+                    message: crate::security::redact_secrets(&failure.to_string()),
+                    fields: vec![unit_id.to_owned()],
+                },
+            )?;
+            return Err(failure);
+        }
+    };
     store.persist_parsed(call_id, &parsed)?;
     store.mark_state(call_id, crate::AiOperationState::Validating)?;
+    if let Err(error) = strategy.validate_stage_result(validation_stage, &parsed) {
+        store.record_error(
+            call_id,
+            crate::AiOperationState::ValidationFailed,
+            crate::AiOperationError {
+                step: validation_stage.to_owned(),
+                kind: "semantic_validation".to_owned(),
+                message: crate::security::redact_secrets(&error.to_string()),
+                fields: vec![unit_id.to_owned()],
+            },
+        )?;
+        return Err(error);
+    }
     store.persist_validated(call_id, &parsed)?;
     store.mark_state(call_id, crate::AiOperationState::Completed)?;
-    Ok(())
+    Ok(parsed)
 }
 
-fn safe_request(profile: &ProviderProfile, request: &StructuredRequest) -> Result<bool, AiError> {
-    BudgetEngine::safe_structured_request(profile, request)
-        .map(|(safe, _, _)| safe)
-        .map_err(AiError::Configuration)
-}
-
-fn safe_request_with_tokenizer(
+/// Applique le budget d'entrée propre à l'étape en plus des limites globales du modèle.
+fn safe_request_with_stage_budgets(
     profile: &ProviderProfile,
     request: &StructuredRequest,
     tokenizer: &mut LocalTokenizer,
+    input_budget: u32,
+    expected_output_tokens: u64,
 ) -> Result<bool, AiError> {
-    BudgetEngine::safe_structured_request_with_tokenizer(profile, request, tokenizer)
-        .map(|(safe, _, _)| safe)
-        .map_err(AiError::Configuration)
+    let (safe, accounting, _) =
+        BudgetEngine::safe_structured_request_with_tokenizer(profile, request, tokenizer)
+            .map_err(AiError::Configuration)?;
+    Ok(
+        safe
+            && accounting.upper_bound_total_tokens <= u64::from(input_budget)
+            && expected_output_tokens <= u64::from(request.max_output_tokens),
+    )
+}
+
+/// Sélectionne le texte utilisé pour prévoir la taille de sortie. Une valeur
+/// explicite vide n'est pas considérée comme une estimation valide : le moteur
+/// retombe alors sur le prompt rendu afin de ne pas sous-estimer silencieusement.
+fn output_estimation_input(template: &AiPromptTemplate) -> &str {
+    template
+        .output_estimation_input
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(&template.user_prompt)
+}
+
+/// Estime la sortie One-Shot à partir du contenu sémantique fourni par la
+/// stratégie. Le tokenizer renvoie déjà une borne supérieure tenant compte de
+/// l'incertitude de comptage ; le diviseur exprime le taux de compression attendu.
+fn estimate_output_by_compression(
+    profile: &ProviderProfile,
+    estimation_input: &str,
+    tokenizer: &mut LocalTokenizer,
+) -> Result<u64, AiError> {
+    let input_tokens = tokenizer
+        .count_text(profile, estimation_input)
+        .map_err(AiError::Configuration)?
+        .upper_bound;
+    let divisor = u64::from(profile.token_budget_ratios.single_shot_output_compression_divisor);
+    if divisor == 0 {
+        return Err(AiError::Configuration(
+            "single_shot_output_compression_divisor doit être strictement positif".to_owned(),
+        ));
+    }
+    let expected = div_ceil(input_tokens, divisor);
+    let uncertainty_multiplier = 100_u64.saturating_add(u64::from(
+        profile.model_contract.max_estimation_error_percent,
+    ));
+    Ok(div_ceil(expected.saturating_mul(uncertainty_multiplier), 100))
+}
+
+/// Estime la sortie Map/Reduce selon le pourcentage de sortie du contrat modèle,
+/// en ajoutant la marge d'erreur d'estimation configurée pour ce modèle.
+fn estimate_output_by_percent(
+    profile: &ProviderProfile,
+    estimation_input: &str,
+    tokenizer: &mut LocalTokenizer,
+) -> Result<u64, AiError> {
+    let input_tokens = tokenizer
+        .count_text(profile, estimation_input)
+        .map_err(AiError::Configuration)?
+        .upper_bound;
+    let estimation = &profile.model_contract.output_estimation;
+    let expected = div_ceil(
+        input_tokens.saturating_mul(u64::from(estimation.expected_output_percent_of_input)),
+        100,
+    );
+    let uncertainty_multiplier = 100_u64.saturating_add(u64::from(
+        profile.model_contract.max_estimation_error_percent,
+    ));
+    Ok(div_ceil(expected.saturating_mul(uncertainty_multiplier), 100))
+}
+
+fn div_ceil(value: u64, divisor: u64) -> u64 {
+    if divisor == 0 {
+        return u64::MAX;
+    }
+    let quotient = value / divisor;
+    if value % divisor == 0 {
+        quotient
+    } else {
+        quotient.saturating_add(1)
+    }
 }
 
 fn request_fingerprint(
@@ -614,10 +1257,11 @@ fn request_fingerprint(
     profile: &ProviderProfile,
     provider: &dyn LlmProvider,
     strategy: &dyn AiOperationStrategy,
-) -> Result<String, CoreError> {
+) -> Result<String, AiStorageError> {
     fingerprint(&(
-        strategy.operation_type(), strategy.semantic_version(), request,
-        profile.id.as_str(), profile.kind, provider.routing_signature(), provider.id(),
+        strategy.operation_type(), strategy.semantic_version(), strategy.capability(), request,
+        profile.id.as_str(), profile.kind, profile.effective_base_url(),
+        profile.effective_structured_output_mode(), provider.routing_signature(), provider.id(),
     ))
 }
 
@@ -646,4 +1290,2188 @@ fn progress_event(
     event.completed_units = Some(*completed as u64);
     event.total_units = Some(*total as u64);
     event
+}
+
+#[cfg(test)]
+mod stage_budget_tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn stage_specific_input_budget_is_enforced() {
+        let mut profile = ProviderProfile::new(
+            "test-profile".to_owned(),
+            crate::ProviderKind::Ollama,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(8_192);
+        profile.max_input_tokens = Some(8_192);
+        profile.max_supported_output_tokens = Some(2_048);
+
+        let request = StructuredRequest {
+            model: "test-model".to_owned(),
+            prompt_version: "test-v1".to_owned(),
+            system_prompt: "You are a careful structured-output assistant.".to_owned(),
+            user_prompt: "Analyse the supplied material. ".repeat(128),
+            response_schema: serde_json::json!({"type": "object"}),
+            temperature: 0.0,
+            max_output_tokens: 128,
+        };
+        let (_, accounting, _) = BudgetEngine::safe_structured_request(&profile, &request)
+            .expect("la requête doit tenir dans la capacité globale du modèle");
+        let required = u32::try_from(accounting.upper_bound_total_tokens)
+            .expect("le comptage doit tenir dans un u32");
+        assert!(required > 1);
+
+        let mut tokenizer = LocalTokenizer::new();
+        assert!(!safe_request_with_stage_budgets(
+            &profile,
+            &request,
+            &mut tokenizer,
+            required - 1,
+            0,
+        )
+        .expect("le contrôle de budget doit réussir"));
+
+        let mut tokenizer = LocalTokenizer::new();
+        assert!(safe_request_with_stage_budgets(
+            &profile,
+            &request,
+            &mut tokenizer,
+            required,
+            0,
+        )
+        .expect("le contrôle de budget doit réussir"));
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct CollectingEventSink(std::sync::Mutex<Vec<AiEvent>>);
+
+#[cfg(test)]
+impl AiEventSink for CollectingEventSink {
+    fn emit(&self, event: AiEvent) {
+        if let Ok(mut events) = self.0.lock() {
+            events.push(event);
+        }
+    }
+}
+
+#[cfg(test)]
+mod execution_planning_tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::ProviderCapabilities;
+
+    #[derive(Default)]
+    struct PlanningProvider {
+        requests: Mutex<Vec<String>>,
+        structured_json: bool,
+        json_schema: bool,
+        structured_output_mode: Option<crate::ProviderStructuredOutputMode>,
+        max_context_tokens: Option<u32>,
+    }
+
+    impl LlmProvider for PlanningProvider {
+        fn id(&self) -> &'static str {
+            "planning-provider"
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                structured_json: self.structured_json,
+                json_schema: self.json_schema,
+                streaming: false,
+                max_context_tokens: self.max_context_tokens,
+            }
+        }
+
+        fn structured_output_mode(&self) -> Option<crate::ProviderStructuredOutputMode> {
+            self.structured_output_mode
+        }
+
+        fn generate_structured(
+            &self,
+            request: &StructuredRequest,
+        ) -> Result<StructuredResponse, LlmError> {
+            self.requests
+                .lock()
+                .map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))?
+                .push(request.prompt_version.clone());
+            Ok(StructuredResponse {
+                provider_id: self.id().to_owned(),
+                provider_profile_id: Some("planning-profile".to_owned()),
+                model: request.model.clone(),
+                output_text: r#"{"ok":true}"#.to_owned(),
+                raw_response: Some(r#"{"ok":true}"#.to_owned()),
+                usage: None,
+                finish_reason: Some("stop".to_owned()),
+            })
+        }
+
+        fn manages_retry_policy(&self) -> bool {
+            true
+        }
+    }
+
+    struct ModeSelectionStrategy {
+        one_shot_source: String,
+    }
+
+    impl AiOperationStrategy for ModeSelectionStrategy {
+        fn operation_type(&self) -> &'static str {
+            "mode_selection_test"
+        }
+
+        fn capability(&self) -> AiCapability {
+            AiCapability::TextGeneration
+        }
+
+        fn semantic_version(&self) -> &'static str {
+            "mode-selection-v1"
+        }
+
+        fn build_one_shot(&self, _input: &Value) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "one-shot".to_owned(),
+                system_prompt: "Return a JSON object.".to_owned(),
+                user_prompt: format!("Analyse la source suivante : {}", self.one_shot_source),
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: Some(self.one_shot_source.clone()),
+                temperature: 0.0,
+            })
+        }
+
+        fn map_items(&self, _input: &Value) -> Result<Vec<AiWorkItem>, AiError> {
+            Ok(vec![
+                AiWorkItem {
+                    id: "source-a".to_owned(),
+                    payload: serde_json::json!({"content": "first small part"}),
+                    provenance: Value::Null,
+                },
+                AiWorkItem {
+                    id: "source-b".to_owned(),
+                    payload: serde_json::json!({"content": "second small part"}),
+                    provenance: Value::Null,
+                },
+            ])
+        }
+
+        fn build_map(&self, items: &[AiWorkItem]) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "map".to_owned(),
+                system_prompt: "Map the supplied items.".to_owned(),
+                user_prompt: serde_json::to_string(items)
+                    .map_err(|error| AiError::Strategy(error.to_string()))?,
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: None,
+                temperature: 0.0,
+            })
+        }
+
+        fn build_reduce(&self, children: &[AiStageResult]) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "reduce".to_owned(),
+                system_prompt: "Reduce the mapped results.".to_owned(),
+                user_prompt: serde_json::to_string(children)
+                    .map_err(|error| AiError::Strategy(error.to_string()))?,
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: None,
+                temperature: 0.0,
+            })
+        }
+
+        fn finalize(&self, root: AiStageResult) -> Result<Value, AiError> {
+            Ok(root.value)
+        }
+    }
+
+    fn profile() -> Result<ProviderProfile, AiError> {
+        let mut profile = ProviderProfile::new(
+            "planning-profile".to_owned(),
+            crate::ProviderKind::Ollama,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(16_384);
+        profile.max_input_tokens = Some(16_384);
+        profile.max_supported_output_tokens = Some(4_096);
+        profile.structured_output_mode = crate::ProviderStructuredOutputMode::JsonObject;
+        profile.token_budget_ratios.single_shot_input_context_divisor = 1;
+        profile.token_budget_ratios.single_shot_output_compression_divisor = 1;
+        profile.model_contract.output_estimation.expected_output_percent_of_input = 0;
+        profile.validate().map_err(|error| AiError::Configuration(error.to_string()))?;
+        Ok(profile)
+    }
+
+    #[test]
+    fn empty_output_estimation_input_falls_back_to_the_rendered_user_prompt() {
+        let template = AiPromptTemplate {
+            prompt_version: "test".to_owned(),
+            system_prompt: String::new(),
+            user_prompt: "rendered source".to_owned(),
+            response_schema: serde_json::json!({"type": "object"}),
+            output_estimation_input: Some("  ".to_owned()),
+            temperature: 0.0,
+        };
+
+        assert_eq!(output_estimation_input(&template), "rendered source");
+    }
+
+    #[test]
+    fn one_shot_decision_requires_both_input_and_expected_output_budgets() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path().join("vault"), "UTC")?;
+        let profile = profile()?;
+        let budgets = profile.token_budgets()?;
+        let provider = PlanningProvider {
+            requests: Mutex::new(Vec::new()),
+            structured_json: true,
+            json_schema: false,
+            structured_output_mode: Some(crate::ProviderStructuredOutputMode::JsonObject),
+            max_context_tokens: Some(16_384),
+        };
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let input = serde_json::json!({"source": "planning"});
+
+        for (source_size, expected_mode) in [
+            (1_200_usize, AiExecutionMode::OneShot),
+            (8_000_usize, AiExecutionMode::MapReduce),
+        ] {
+            let strategy = ModeSelectionStrategy {
+                one_shot_source: "x".repeat(source_size),
+            };
+            let operation_id = Uuid::now_v7().to_string();
+            let events = CollectingEventSink::default();
+            let (_, report) = engine.execute(AiExecutionRequest {
+                vault: &vault,
+                operation_id: Some(&operation_id),
+                profile: &profile,
+                provider: &provider,
+                strategy: &strategy,
+                input: &input,
+                events: &events,
+            })?;
+            assert_eq!(report.mode, expected_mode);
+            assert!(budgets.single_shot_input_tokens > 0);
+            assert!(budgets.single_shot_output_tokens > 0);
+            let mut requests = provider
+                .requests
+                .lock()
+                .map_err(|_| std::io::Error::other("test mutex poisoned"))?;
+            let observed_prompts = std::mem::take(&mut *requests);
+            match expected_mode {
+                AiExecutionMode::OneShot => {
+                    assert_eq!(observed_prompts, vec!["one-shot"]);
+                }
+                AiExecutionMode::MapReduce => {
+                    assert!(observed_prompts.iter().any(|prompt| prompt == "map"));
+                    // Les deux petites unités métier tiennent dans un seul lot Map :
+                    // le moteur n'a qu'un résultat Map et ne doit pas lancer un Reduce
+                    // artificiel sur un enfant unique. Ce test porte sur le choix du
+                    // chemin MapReduce lorsque le budget de sortie One-Shot est dépassé.
+                    assert_eq!(report.map_units, 1);
+                    assert_eq!(report.reduce_levels, 0);
+                    assert!(!observed_prompts.iter().any(|prompt| prompt == "reduce"));
+                    assert!(!observed_prompts.iter().any(|prompt| prompt == "one-shot"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn map_batching_accounts_for_strategy_supplied_overlap_and_expected_output() -> Result<(), AiError> {
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let mut profile = profile()?;
+        profile.token_budget_ratios.map_input_context_divisor = 1;
+        profile.token_budget_ratios.map_output_capacity_divisor = 4;
+        profile.model_contract.output_estimation.expected_output_percent_of_input = 100;
+        profile.validate().map_err(|error| AiError::Configuration(error.to_string()))?;
+        let strategy = ModeSelectionStrategy {
+            one_shot_source: String::new(),
+        };
+        let items = ["first", "second"]
+            .into_iter()
+            .map(|id| AiWorkItem {
+                id: id.to_owned(),
+                payload: serde_json::json!({"content": "n".repeat(800)}),
+                // L'overlap sémantique est produit par la stratégie ; il fait
+                // partie de l'unité sérialisée et du prompt réellement mesuré.
+                provenance: serde_json::json!({"overlap_context": "p".repeat(400)}),
+            })
+            .collect::<Vec<_>>();
+        let budgets = profile.token_budgets().map_err(|error| AiError::Configuration(error.to_string()))?;
+        let batches = engine.pack_map_items(
+            &profile,
+            &strategy,
+            &items,
+            budgets.map_input_tokens,
+            budgets.map_output_tokens,
+        )?;
+        assert_eq!(batches.len(), 2);
+        assert!(batches.iter().all(|batch| batch.len() == 1));
+        Ok(())
+    }
+
+    #[test]
+    fn reduce_grouping_accounts_for_expected_output_budget() -> Result<(), AiError> {
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let mut profile = profile()?;
+        profile.token_budget_ratios.reduce_output_capacity_divisor = 3;
+        profile.model_contract.output_estimation.expected_output_percent_of_input = 100;
+        profile.validate().map_err(|error| AiError::Configuration(error.to_string()))?;
+        let strategy = ModeSelectionStrategy {
+            one_shot_source: String::new(),
+        };
+        let children = (0..3)
+            .map(|index| AiStageResult {
+                id: format!("child-{index}"),
+                value: serde_json::json!({"summary": "r".repeat(1_100)}),
+            })
+            .collect::<Vec<_>>();
+        let budgets = profile.token_budgets().map_err(|error| AiError::Configuration(error.to_string()))?;
+        let groups = engine.pack_reduce_children(
+            &profile,
+            &strategy,
+            &children,
+            budgets.reduce_input_tokens,
+            budgets.reduce_output_tokens,
+            8,
+        )?;
+        assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 1]);
+        Ok(())
+    }
+
+    #[test]
+    fn execution_rejects_missing_structured_json_or_incompatible_declared_mode_before_network_access() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path().join("vault"), "UTC")?;
+        let profile = profile()?;
+        let provider = PlanningProvider {
+            requests: Mutex::new(Vec::new()),
+            structured_json: false,
+            json_schema: false,
+            structured_output_mode: None,
+            max_context_tokens: Some(16_384),
+        };
+        let strategy = ModeSelectionStrategy {
+            one_shot_source: "short source".to_owned(),
+        };
+        let operation_id = Uuid::now_v7().to_string();
+        let events = CollectingEventSink::default();
+        let result = AiExecutionEngine::new(ProviderRuntimeManager::new()).execute(
+            AiExecutionRequest {
+                vault: &vault,
+                operation_id: Some(&operation_id),
+                profile: &profile,
+                provider: &provider,
+                strategy: &strategy,
+                input: &serde_json::json!({}),
+                events: &events,
+            },
+        );
+        assert!(matches!(result, Err(AiError::Provider(LlmError::Unsupported(_)))));
+        let requests = provider
+            .requests
+            .lock()
+            .map_err(|_| std::io::Error::other("test mutex poisoned"))?;
+        assert!(requests.is_empty());
+        drop(requests);
+
+        let schema_provider = PlanningProvider {
+            requests: Mutex::new(Vec::new()),
+            structured_json: true,
+            json_schema: true,
+            structured_output_mode: Some(crate::ProviderStructuredOutputMode::JsonSchema),
+            max_context_tokens: Some(16_384),
+        };
+        let schema_result = AiExecutionEngine::new(ProviderRuntimeManager::new()).execute(
+            AiExecutionRequest {
+                vault: &vault,
+                operation_id: Some(&operation_id),
+                profile: &profile,
+                provider: &schema_provider,
+                strategy: &strategy,
+                input: &serde_json::json!({}),
+                events: &events,
+            },
+        );
+        assert!(matches!(schema_result, Err(AiError::Provider(LlmError::InvalidRequest(_)))));
+        assert!(schema_provider
+            .requests
+            .lock()
+            .map_err(|_| std::io::Error::other("test mutex poisoned"))?
+            .is_empty());
+
+        let limited_context_provider = PlanningProvider {
+            requests: Mutex::new(Vec::new()),
+            structured_json: true,
+            json_schema: false,
+            structured_output_mode: Some(crate::ProviderStructuredOutputMode::JsonObject),
+            max_context_tokens: Some(4_096),
+        };
+        let context_result = AiExecutionEngine::new(ProviderRuntimeManager::new()).execute(
+            AiExecutionRequest {
+                vault: &vault,
+                operation_id: Some(&operation_id),
+                profile: &profile,
+                provider: &limited_context_provider,
+                strategy: &strategy,
+                input: &serde_json::json!({}),
+                events: &events,
+            },
+        );
+        assert!(matches!(context_result, Err(AiError::Provider(LlmError::Unsupported(_)))));
+        assert!(limited_context_provider
+            .requests
+            .lock()
+            .map_err(|_| std::io::Error::other("test mutex poisoned"))?
+            .is_empty());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod output_escalation_tests {
+    #![allow(clippy::expect_used)]
+
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::ProviderCapabilities;
+
+    struct TruncatesOnceProvider {
+        requested_output_tokens: Mutex<Vec<u32>>,
+    }
+
+    impl LlmProvider for TruncatesOnceProvider {
+        fn id(&self) -> &'static str {
+            "test-provider"
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                structured_json: true,
+                json_schema: false,
+                streaming: false,
+                max_context_tokens: Some(16_384),
+            }
+        }
+
+        fn generate_structured(
+            &self,
+            request: &StructuredRequest,
+        ) -> Result<StructuredResponse, LlmError> {
+            let attempt = {
+                let mut requested = self
+                    .requested_output_tokens
+                    .lock()
+                    .map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))?;
+                requested.push(request.max_output_tokens);
+                requested.len()
+            };
+            if attempt == 1 {
+                return Err(LlmError::InvalidResponse(
+                    "réponse tronquée par le fournisseur (finish reason `MAX_TOKENS`)".to_owned(),
+                ));
+            }
+
+            Ok(StructuredResponse {
+                provider_id: self.id().to_owned(),
+                provider_profile_id: Some("test-profile".to_owned()),
+                model: request.model.clone(),
+                output_text: r#"{"ok":true}"#.to_owned(),
+                raw_response: Some(r#"{"result":"ok"}"#.to_owned()),
+                usage: None,
+                finish_reason: Some("stop".to_owned()),
+            })
+        }
+
+        fn manages_retry_policy(&self) -> bool {
+            true
+        }
+    }
+
+    struct StructuredFinishReasonTruncatesOnceProvider {
+        requested_output_tokens: Mutex<Vec<u32>>,
+    }
+
+    impl LlmProvider for StructuredFinishReasonTruncatesOnceProvider {
+        fn id(&self) -> &'static str {
+            "test-provider"
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                structured_json: true,
+                json_schema: false,
+                streaming: false,
+                max_context_tokens: Some(16_384),
+            }
+        }
+
+        fn generate_structured(
+            &self,
+            request: &StructuredRequest,
+        ) -> Result<StructuredResponse, LlmError> {
+            let attempt = {
+                let mut requested = self
+                    .requested_output_tokens
+                    .lock()
+                    .map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))?;
+                requested.push(request.max_output_tokens);
+                requested.len()
+            };
+            if attempt == 1 {
+                return Ok(StructuredResponse {
+                    provider_id: self.id().to_owned(),
+                    provider_profile_id: Some("test-profile".to_owned()),
+                    model: request.model.clone(),
+                    output_text: r#"{"partial":"#.to_owned(),
+                    raw_response: Some(r#"{"candidate":"truncated"}"#.to_owned()),
+                    usage: Some(crate::TokenUsage {
+                        input_tokens: Some(11),
+                        output_tokens: Some(128),
+                        total_tokens: Some(139),
+                        reasoning_tokens: None,
+                    }),
+                    finish_reason: Some("length".to_owned()),
+                });
+            }
+
+            Ok(StructuredResponse {
+                provider_id: self.id().to_owned(),
+                provider_profile_id: Some("test-profile".to_owned()),
+                model: request.model.clone(),
+                output_text: r#"{"ok":true}"#.to_owned(),
+                raw_response: Some(r#"{"candidate":"complete"}"#.to_owned()),
+                usage: Some(crate::TokenUsage {
+                    input_tokens: Some(13),
+                    output_tokens: Some(17),
+                    total_tokens: Some(30),
+                    reasoning_tokens: None,
+                }),
+                finish_reason: Some("stop".to_owned()),
+            })
+        }
+
+        fn manages_retry_policy(&self) -> bool {
+            true
+        }
+    }
+
+    struct EscalationTestStrategy {
+        capability: AiCapability,
+    }
+
+    impl AiOperationStrategy for EscalationTestStrategy {
+        fn operation_type(&self) -> &'static str {
+            "output_escalation_test"
+        }
+
+        fn capability(&self) -> AiCapability {
+            self.capability
+        }
+
+        fn semantic_version(&self) -> &'static str {
+            "test-v1"
+        }
+
+        fn build_one_shot(&self, _input: &Value) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "test-v1".to_owned(),
+                system_prompt: "Return a small JSON object.".to_owned(),
+                user_prompt: "Return {ok:true}.".to_owned(),
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: None,
+                temperature: 0.0,
+            })
+        }
+
+        fn map_items(&self, _input: &Value) -> Result<Vec<AiWorkItem>, AiError> {
+            Ok(vec![AiWorkItem {
+                id: "test-item".to_owned(),
+                payload: serde_json::json!({"value": 1}),
+                provenance: Value::Null,
+            }])
+        }
+
+        fn build_map(&self, _items: &[AiWorkItem]) -> Result<AiPromptTemplate, AiError> {
+            self.build_one_shot(&Value::Null)
+        }
+
+        fn build_reduce(&self, _children: &[AiStageResult]) -> Result<AiPromptTemplate, AiError> {
+            self.build_one_shot(&Value::Null)
+        }
+
+        fn finalize(&self, root: AiStageResult) -> Result<Value, AiError> {
+            Ok(root.value)
+        }
+    }
+
+    #[test]
+    fn request_fingerprint_tracks_endpoint_and_effective_structured_output_mode()
+    -> Result<(), AiStorageError> {
+        let profile = ProviderProfile::new(
+            "test-profile".to_owned(),
+            crate::ProviderKind::OpenAi,
+            "test-model".to_owned(),
+        );
+        let request = StructuredRequest {
+            model: "test-model".to_owned(),
+            prompt_version: "test-v1".to_owned(),
+            system_prompt: "Return JSON.".to_owned(),
+            user_prompt: "Return a small object.".to_owned(),
+            response_schema: serde_json::json!({"type": "object"}),
+            temperature: 0.0,
+            max_output_tokens: 128,
+        };
+        let provider = TruncatesOnceProvider {
+            requested_output_tokens: Mutex::new(Vec::new()),
+        };
+        let strategy = EscalationTestStrategy { capability: AiCapability::TextGeneration };
+
+        let default_fingerprint = request_fingerprint(&request, &profile, &provider, &strategy)?;
+
+        let mut explicit_schema = profile.clone();
+        explicit_schema.structured_output_mode =
+            crate::ProviderStructuredOutputMode::JsonSchema;
+        assert_eq!(
+            default_fingerprint,
+            request_fingerprint(&request, &explicit_schema, &provider, &strategy)?,
+            "protocol_default and its effective mode must remain backward compatible",
+        );
+
+        let mut json_object = profile.clone();
+        json_object.structured_output_mode = crate::ProviderStructuredOutputMode::JsonObject;
+        assert_ne!(
+            default_fingerprint,
+            request_fingerprint(&request, &json_object, &provider, &strategy)?,
+            "changing the structured output contract must invalidate the request checkpoint",
+        );
+
+        let mut changed_endpoint = profile.clone();
+        changed_endpoint.base_url = Some("http://127.0.0.1:9999/v1".to_owned());
+        assert_ne!(
+            default_fingerprint,
+            request_fingerprint(&request, &changed_endpoint, &provider, &strategy)?,
+            "changing the effective endpoint must invalidate the request checkpoint",
+        );
+
+        let decision_strategy = EscalationTestStrategy { capability: AiCapability::Decision };
+        assert_ne!(
+            default_fingerprint,
+            request_fingerprint(&request, &profile, &provider, &decision_strategy)?,
+            "changing the requested business capability must invalidate the request checkpoint",
+        );
+
+        let mut operational_limits = profile.clone();
+        operational_limits.runtime.max_requests_per_minute = Some(12);
+        operational_limits.runtime.max_tokens_per_minute = Some(20_000);
+        operational_limits.retry_policy.max_attempts = 7;
+        assert_eq!(
+            default_fingerprint,
+            request_fingerprint(&request, &operational_limits, &provider, &strategy)?,
+            "changing quotas and retry policy must not invalidate a valid result",
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn detects_provider_output_truncation_errors_only() {
+        assert!(is_output_truncation(&LlmError::InvalidResponse(
+            "réponse tronquée par le fournisseur (finish reason `MAX_TOKENS`)".to_owned()
+        )));
+        assert!(is_output_truncation(&LlmError::InvalidResponse(
+            "provider returned finish reason length".to_owned()
+        )));
+        assert!(!is_output_truncation(&LlmError::InvalidResponse(
+            "JSON de sortie invalide".to_owned()
+        )));
+        assert!(!is_output_truncation(&LlmError::InvalidResponse(
+            "finish reason normal with output length mismatch".to_owned()
+        )));
+        assert!(!is_output_truncation(&LlmError::Transport(
+            "connection reset".to_owned()
+        )));
+    }
+
+    #[test]
+    fn recognizes_only_documented_output_limit_finish_reasons() {
+        for reason in ["max_tokens", "MAX_TOKENS", "maxtokens", "max_output_tokens", "length"] {
+            assert!(is_output_finish_reason(reason));
+        }
+        for reason in ["stop", "end_turn", "content_filter", "tool_calls", "unknown"] {
+            assert!(!is_output_finish_reason(reason));
+        }
+    }
+
+    #[test]
+    fn reduce_fan_in_shrinks_monotonically_and_stops_at_two_children() {
+        assert_eq!(shrink_reduce_fan_in(8, 6, 25), Some(4));
+        assert_eq!(shrink_reduce_fan_in(4, 4, 25), Some(3));
+        assert_eq!(shrink_reduce_fan_in(3, 3, 25), Some(2));
+        assert_eq!(shrink_reduce_fan_in(2, 2, 25), None);
+        assert_eq!(shrink_reduce_fan_in(8, 6, 0), None);
+        assert_eq!(shrink_reduce_fan_in(2, 6, 25), None);
+    }
+
+    #[test]
+    fn escalates_output_budget_monotonically_and_respects_cap() {
+        assert_eq!(escalate_output_budget(128, 1_024, 2), Some(256));
+        assert_eq!(escalate_output_budget(768, 1_024, 2), Some(1_024));
+        assert_eq!(escalate_output_budget(1_024, 1_024, 2), None);
+        assert_eq!(escalate_output_budget(1_100, 1_024, 2), None);
+        assert_eq!(escalate_output_budget(128, 1_024, 1), None);
+        assert_eq!(escalate_output_budget(u32::MAX - 10, u32::MAX, 4), Some(u32::MAX));
+    }
+
+    #[test]
+    fn output_retry_cap_never_exceeds_remaining_shared_context() {
+        let mut profile = ProviderProfile::new(
+            "test-profile".to_owned(),
+            crate::ProviderKind::Ollama,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(8_192);
+        profile.max_input_tokens = Some(8_192);
+        profile.max_supported_output_tokens = Some(2_048);
+
+        let request = StructuredRequest {
+            model: "test-model".to_owned(),
+            prompt_version: "test-v1".to_owned(),
+            system_prompt: "Be precise.".to_owned(),
+            user_prompt: "Analyse this material.".repeat(80),
+            response_schema: serde_json::json!({"type": "object"}),
+            temperature: 0.0,
+            max_output_tokens: 128,
+        };
+        let (_, accounting, _) = BudgetEngine::safe_structured_request(&profile, &request)
+            .expect("le budget global doit pouvoir être calculé");
+        let stage_output_cap = profile
+            .token_budgets()
+            .expect("les budgets du profil doivent être calculés")
+            .single_shot_output_retry_cap;
+        assert!(stage_output_cap > request.max_output_tokens);
+        let cap = output_retry_cap_for_request(&profile, &request, stage_output_cap)
+            .expect("le plafond spécifique à la requête doit être calculé");
+        let safe_context = (u64::from(profile.max_context_tokens.expect("context"))
+            * u64::from(profile.model_contract.context_utilization_percent)
+            / 100)
+            .saturating_sub(u64::from(profile.model_contract.context_safety_reserve_tokens));
+        let remaining = u32::try_from(
+            safe_context.saturating_sub(accounting.upper_bound_total_tokens)
+        ).unwrap_or(u32::MAX);
+
+        assert!(cap >= request.max_output_tokens);
+        assert!(cap <= remaining);
+        assert!(cap <= profile.max_supported_output_tokens.expect("output capacity"));
+    }
+
+    #[test]
+    fn output_truncation_creates_a_new_persisted_attempt_and_reuses_the_operation() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path().join("vault"), "UTC")?;
+        let mut profile = ProviderProfile::new(
+            "test-profile".to_owned(),
+            crate::ProviderKind::Ollama,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(16_384);
+        profile.max_input_tokens = Some(16_384);
+        profile.max_supported_output_tokens = Some(4_096);
+        profile.structured_output_mode = crate::ProviderStructuredOutputMode::JsonObject;
+        profile.model_contract.output_estimation.single_shot_output_percent = 10;
+        profile.model_contract.output_estimation.output_escalation_multiplier = 2;
+        profile.validate()?;
+        let budgets = profile.token_budgets()?;
+        let initial_budget = budgets.single_shot_output_tokens;
+        assert!(budgets.single_shot_output_retry_cap > initial_budget);
+
+        let provider = TruncatesOnceProvider {
+            requested_output_tokens: Mutex::new(Vec::new()),
+        };
+        let strategy = EscalationTestStrategy { capability: AiCapability::TextGeneration };
+        let input = serde_json::json!({"source": "test"});
+        let operation_id = Uuid::now_v7().to_string();
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let (result, report) = engine.execute(AiExecutionRequest {
+            vault: &vault,
+            operation_id: Some(&operation_id),
+            profile: &profile,
+            provider: &provider,
+            strategy: &strategy,
+            input: &input,
+            events: &crate::NoopAiEventSink,
+        })?;
+
+        assert_eq!(result["ok"].as_bool(), Some(true));
+        assert_eq!(report.mode, AiExecutionMode::OneShot);
+        let requested = provider
+            .requested_output_tokens
+            .lock()
+            .map_err(|_| std::io::Error::other("test mutex poisoned"))?
+            .clone();
+        assert_eq!(requested.len(), 2);
+        assert_eq!(requested[0], initial_budget);
+        assert!(requested[1] > requested[0]);
+
+        let store = AiOperationStore::open(&vault);
+        let records = store.list()?;
+        assert_eq!(records.len(), 1);
+        let record = records.first().ok_or_else(|| std::io::Error::other("opération d'exécution absente"))?;
+        assert_eq!(record.state, crate::AiOperationState::Completed);
+        assert_eq!(record.attempts.len(), 2);
+        assert!(record.attempts[0].error.is_some());
+        assert!(record.attempts[1].error.is_none());
+
+        let inspection = store.inspect(&record.operation_id)?;
+        assert_eq!(inspection.intermediate_results.len(), 2);
+        let mut persisted_budgets = Vec::new();
+        for artifact in &inspection.intermediate_results {
+            let value = artifact.value["max_output_tokens"]
+                .as_u64()
+                .ok_or_else(|| std::io::Error::other("max_output_tokens absent de request.json"))?;
+            persisted_budgets.push(u32::try_from(value)?);
+        }
+        persisted_budgets.sort_unstable();
+        assert_eq!(persisted_budgets, requested);
+        Ok(())
+    }
+
+    #[test]
+    fn structured_truncation_persists_the_raw_response_and_reported_usage_before_retry()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path().join("vault"), "UTC")?;
+        let mut profile = ProviderProfile::new(
+            "test-profile".to_owned(),
+            crate::ProviderKind::Ollama,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(16_384);
+        profile.max_input_tokens = Some(16_384);
+        profile.max_supported_output_tokens = Some(4_096);
+        profile.structured_output_mode = crate::ProviderStructuredOutputMode::JsonObject;
+        profile.model_contract.output_estimation.single_shot_output_percent = 10;
+        profile.model_contract.output_estimation.output_escalation_multiplier = 2;
+        profile.validate()?;
+
+        let usage_store = Arc::new(AiUsageStore::open(directory.path().join("usage.sqlite"))?);
+        let provider = StructuredFinishReasonTruncatesOnceProvider {
+            requested_output_tokens: Mutex::new(Vec::new()),
+        };
+        let strategy = EscalationTestStrategy { capability: AiCapability::TextGeneration };
+        let input = serde_json::json!({"source": "test"});
+        let operation_id = Uuid::now_v7().to_string();
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new())
+            .with_usage_store(Arc::clone(&usage_store));
+        let (result, report) = engine.execute(AiExecutionRequest {
+            vault: &vault,
+            operation_id: Some(&operation_id),
+            profile: &profile,
+            provider: &provider,
+            strategy: &strategy,
+            input: &input,
+            events: &crate::NoopAiEventSink,
+        })?;
+
+        assert_eq!(result["ok"].as_bool(), Some(true));
+        assert_eq!(report.mode, AiExecutionMode::OneShot);
+        let records = AiOperationStore::open(&vault).list()?;
+        assert_eq!(records.len(), 1);
+        let record = records
+            .into_iter()
+            .find(|record| record.run_id.as_deref() == Some(operation_id.as_str()))
+            .ok_or_else(|| std::io::Error::other("appel IA absent pour le run demandé"))?;
+        assert_eq!(record.operation_type, "output_escalation_test:one_shot");
+        assert_eq!(record.attempts.len(), 2);
+        let truncated_attempt = record.attempts.first()
+            .ok_or_else(|| std::io::Error::other("première tentative absente"))?;
+        assert!(truncated_attempt.error.is_some());
+        let raw_path = truncated_attempt.raw_response_path.as_deref()
+            .ok_or_else(|| std::io::Error::other("la réponse tronquée brute n'a pas été indexée"))?;
+        let raw_path = vault.root().join(raw_path);
+        let persisted: StructuredResponse = serde_json::from_slice(&std::fs::read(raw_path)?)?;
+        assert_eq!(persisted.finish_reason.as_deref(), Some("length"));
+        assert_eq!(persisted.output_text, r#"{"partial":"#);
+        assert_eq!(persisted.raw_response.as_deref(), Some(r#"{"candidate":"truncated"}"#));
+        let usage = persisted.usage.ok_or_else(|| std::io::Error::other("usage de réponse tronquée absent"))?;
+        assert_eq!(usage.input_tokens, Some(11));
+        assert_eq!(usage.output_tokens, Some(128));
+        assert_eq!(usage.total_tokens, Some(139));
+
+        let summary = usage_store.summary_since(
+            chrono::Utc::now() - chrono::Duration::minutes(1),
+            Some("test-profile"),
+            Some("text_generation"),
+        )?;
+        assert_eq!(summary.request_count, 2);
+        assert_eq!(summary.failed_count, 1);
+        assert_eq!(summary.succeeded_count, 1);
+        assert_eq!(summary.reported_input_tokens, 24);
+        assert_eq!(summary.reported_output_tokens, 145);
+        assert_eq!(summary.reported_total_tokens, 169);
+        Ok(())
+    }
+
+    struct AdaptiveReduceProvider {
+        observed_reduce_group_sizes: Mutex<Vec<usize>>,
+    }
+
+    impl LlmProvider for AdaptiveReduceProvider {
+        fn id(&self) -> &'static str {
+            "adaptive-test-provider"
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                structured_json: true,
+                json_schema: false,
+                streaming: false,
+                max_context_tokens: Some(400_000),
+            }
+        }
+
+        fn generate_structured(
+            &self,
+            request: &StructuredRequest,
+        ) -> Result<StructuredResponse, LlmError> {
+            let output_text = match request.prompt_version.as_str() {
+                "map-v1" => r#"{"mapped":true}"#.to_owned(),
+                "reduce-v1" => {
+                    let payload: Value = serde_json::from_str(&request.user_prompt)
+                        .map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
+                    let children = payload["children"]
+                        .as_array()
+                        .map_or(0, Vec::len);
+                    self.observed_reduce_group_sizes
+                        .lock()
+                        .map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))?
+                        .push(children);
+                    if children > 4 {
+                        return Err(LlmError::InvalidResponse(
+                            "réponse tronquée par le fournisseur (finish reason `MAX_TOKENS`)".to_owned(),
+                        ));
+                    }
+                    format!(r#"{{"reduced":true,"children":{children}}}"#)
+                }
+                other => {
+                    return Err(LlmError::InvalidRequest(format!(
+                        "prompt de test inattendu : {other}"
+                    )));
+                }
+            };
+            Ok(StructuredResponse {
+                provider_id: self.id().to_owned(),
+                provider_profile_id: Some("adaptive-reduce-profile".to_owned()),
+                model: request.model.clone(),
+                output_text,
+                raw_response: Some(r#"{"result":"ok"}"#.to_owned()),
+                usage: None,
+                finish_reason: Some("stop".to_owned()),
+            })
+        }
+
+        fn manages_retry_policy(&self) -> bool {
+            true
+        }
+    }
+
+    struct AdaptiveReduceStrategy;
+
+    impl AiOperationStrategy for AdaptiveReduceStrategy {
+        fn operation_type(&self) -> &'static str {
+            "adaptive_reduce_test"
+        }
+
+        fn capability(&self) -> AiCapability {
+            AiCapability::TextGeneration
+        }
+
+        fn semantic_version(&self) -> &'static str {
+            "adaptive-reduce-v1"
+        }
+
+        fn build_one_shot(&self, _input: &Value) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "one-shot-v1".to_owned(),
+                system_prompt: "Return a concise JSON result.".to_owned(),
+                user_prompt: "source ".repeat(100_000),
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: None,
+                temperature: 0.0,
+            })
+        }
+
+        fn map_items(&self, _input: &Value) -> Result<Vec<AiWorkItem>, AiError> {
+            Ok((0..6)
+                .map(|index| AiWorkItem {
+                    id: format!("item-{index:02}"),
+                    payload: serde_json::json!({"content": "x".repeat(20_000)}),
+                    provenance: Value::Null,
+                })
+                .collect())
+        }
+
+        fn build_map(&self, items: &[AiWorkItem]) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "map-v1".to_owned(),
+                system_prompt: "Map the supplied items.".to_owned(),
+                user_prompt: serde_json::to_string(items)
+                    .map_err(|error| AiError::Strategy(error.to_string()))?,
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: None,
+                temperature: 0.0,
+            })
+        }
+
+        fn build_reduce(&self, children: &[AiStageResult]) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "reduce-v1".to_owned(),
+                system_prompt: "Reduce the supplied children.".to_owned(),
+                user_prompt: serde_json::json!({"children": children}).to_string(),
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: None,
+                temperature: 0.0,
+            })
+        }
+
+        fn finalize(&self, root: AiStageResult) -> Result<Value, AiError> {
+            Ok(root.value)
+        }
+    }
+
+    #[test]
+    fn reduce_replans_groups_after_output_escalation_is_exhausted() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path().join("vault"), "UTC")?;
+        let mut profile = ProviderProfile::new(
+            "adaptive-reduce-profile".to_owned(),
+            crate::ProviderKind::Ollama,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(400_000);
+        profile.max_input_tokens = Some(400_000);
+        profile.max_supported_output_tokens = Some(65_536);
+        profile.structured_output_mode = crate::ProviderStructuredOutputMode::JsonObject;
+        profile.model_contract.output_estimation.expected_output_percent_of_input = 5;
+        profile.model_contract.output_estimation.output_escalation_multiplier = 2;
+        profile.model_contract.output_estimation.reduce_group_shrink_percent = 25;
+        profile.validate()?;
+        let budgets = profile.token_budgets()?;
+        assert!(budgets.reduce_max_children >= 6);
+
+        let provider = AdaptiveReduceProvider {
+            observed_reduce_group_sizes: Mutex::new(Vec::new()),
+        };
+        let strategy = AdaptiveReduceStrategy;
+        let input = serde_json::json!({"source": "large"});
+        let operation_id = Uuid::now_v7().to_string();
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let events = CollectingEventSink::default();
+        let (result, report) = engine.execute(AiExecutionRequest {
+            vault: &vault,
+            operation_id: Some(&operation_id),
+            profile: &profile,
+            provider: &provider,
+            strategy: &strategy,
+            input: &input,
+            events: &events,
+        })?;
+
+        assert_eq!(report.mode, AiExecutionMode::MapReduce);
+        assert_eq!(report.map_units, 6);
+        assert_eq!(result["reduced"].as_bool(), Some(true));
+        assert_eq!(result["children"].as_u64(), Some(2));
+
+        let observed = provider
+            .observed_reduce_group_sizes
+            .lock()
+            .map_err(|_| std::io::Error::other("test mutex poisoned"))?
+            .clone();
+        assert!(observed.contains(&6));
+        assert!(observed.contains(&4));
+        assert!(observed.contains(&2));
+        assert!(observed.iter().all(|size| *size <= 6));
+
+        let emitted = events
+            .0
+            .lock()
+            .map_err(|_| std::io::Error::other("test event mutex poisoned"))?;
+        assert!(emitted.iter().any(|event| {
+            event.kind == AiEventKind::Progress
+                && event.message.as_deref().is_some_and(|message| {
+                    message.starts_with("reduce_group_shrunk:")
+                })
+        }));
+        assert!(emitted.iter().any(|event| event.kind == AiEventKind::OperationCompleted));
+        assert!(!emitted.iter().any(|event| event.kind == AiEventKind::OperationFailed));
+        Ok(())
+    }
+
+    struct MapFailsOnceProvider {
+        map_calls: Mutex<u32>,
+        reduce_calls: Mutex<u32>,
+        failure_used: Mutex<bool>,
+    }
+
+    impl LlmProvider for MapFailsOnceProvider {
+        fn id(&self) -> &'static str { "map-resume-test-provider" }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                structured_json: true,
+                json_schema: false,
+                streaming: false,
+                max_context_tokens: Some(16_384),
+            }
+        }
+
+        fn generate_structured(
+            &self,
+            request: &StructuredRequest,
+        ) -> Result<StructuredResponse, LlmError> {
+            let output_text = match request.prompt_version.as_str() {
+                "map-v1" => {
+                    *self.map_calls.lock().map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))? += 1;
+                    let should_fail = {
+                        let map_calls = *self.map_calls.lock().map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))?;
+                        let mut failure_used = self.failure_used.lock().map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))?;
+                        if map_calls == 2 && !*failure_used {
+                            *failure_used = true;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if should_fail {
+                        return Err(LlmError::Transport("simulated map interruption".to_owned()));
+                    }
+                    r#"{"mapped":true}"#.to_owned()
+                }
+                "reduce-v1" => {
+                    *self.reduce_calls.lock().map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))? += 1;
+                    r#"{"reduced":true}"#.to_owned()
+                }
+                other => return Err(LlmError::InvalidRequest(format!("prompt inattendu : {other}"))),
+            };
+            Ok(StructuredResponse {
+                provider_id: self.id().to_owned(),
+                provider_profile_id: Some("map-resume-profile".to_owned()),
+                model: request.model.clone(),
+                output_text,
+                raw_response: Some(r#"{"result":"ok"}"#.to_owned()),
+                usage: None,
+                finish_reason: Some("stop".to_owned()),
+            })
+        }
+
+        fn manages_retry_policy(&self) -> bool { true }
+    }
+
+    struct MapResumeStrategy;
+
+    impl AiOperationStrategy for MapResumeStrategy {
+        fn operation_type(&self) -> &'static str { "map_resume_failure_test" }
+        fn capability(&self) -> AiCapability { AiCapability::TextGeneration }
+        fn semantic_version(&self) -> &'static str { "map-resume-v1" }
+
+        fn build_one_shot(&self, _input: &Value) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "one-shot-v1".to_owned(),
+                system_prompt: "Return a concise JSON result.".to_owned(),
+                user_prompt: "source ".repeat(20_000),
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: None,
+                temperature: 0.0,
+            })
+        }
+
+        fn map_items(&self, _input: &Value) -> Result<Vec<AiWorkItem>, AiError> {
+            Ok((0..3).map(|index| AiWorkItem {
+                id: format!("source-{index:02}"),
+                payload: serde_json::json!({"content": "x".repeat(7_000)}),
+                provenance: Value::Null,
+            }).collect())
+        }
+
+        fn build_map(&self, items: &[AiWorkItem]) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "map-v1".to_owned(),
+                system_prompt: "Map these source items.".to_owned(),
+                user_prompt: serde_json::to_string(items).map_err(|error| AiError::Strategy(error.to_string()))?,
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: None,
+                temperature: 0.0,
+            })
+        }
+
+        fn build_reduce(&self, children: &[AiStageResult]) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "reduce-v1".to_owned(),
+                system_prompt: "Reduce these mapped results.".to_owned(),
+                user_prompt: serde_json::to_string(children).map_err(|error| AiError::Strategy(error.to_string()))?,
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: None,
+                temperature: 0.0,
+            })
+        }
+
+        fn finalize(&self, root: AiStageResult) -> Result<Value, AiError> { Ok(root.value) }
+    }
+
+    #[test]
+    fn resume_reuses_successful_map_checkpoints_after_a_later_map_failure() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path().join("vault"), "UTC")?;
+        let mut profile = ProviderProfile::new(
+            "map-resume-profile".to_owned(),
+            crate::ProviderKind::Ollama,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(16_384);
+        profile.max_input_tokens = Some(4_096);
+        profile.max_supported_output_tokens = Some(4_096);
+        profile.structured_output_mode = crate::ProviderStructuredOutputMode::JsonObject;
+        profile.token_budget_ratios.map_input_context_divisor = 1;
+        profile.token_budget_ratios.map_output_capacity_divisor = 4;
+        profile.model_contract.output_estimation.expected_output_percent_of_input = 15;
+        profile.validate()?;
+        let strategy = MapResumeStrategy;
+        let input = serde_json::json!({"source": "large"});
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let batches = engine.pack_map_items(
+            &profile,
+            &strategy,
+            &strategy.map_items(&input)?,
+            profile.token_budgets()?.map_input_tokens,
+            profile.token_budgets()?.map_output_tokens,
+        )?;
+        assert_eq!(batches.len(), 3, "chaque lot doit être une unité Map indépendante");
+
+        let provider = MapFailsOnceProvider {
+            map_calls: Mutex::new(0),
+            reduce_calls: Mutex::new(0),
+            failure_used: Mutex::new(false),
+        };
+        let operation_id = Uuid::now_v7().to_string();
+        let first_events = CollectingEventSink::default();
+        let first = engine.execute(AiExecutionRequest {
+            vault: &vault,
+            operation_id: Some(&operation_id),
+            profile: &profile,
+            provider: &provider,
+            strategy: &strategy,
+            input: &input,
+            events: &first_events,
+        });
+        assert!(matches!(first, Err(AiError::Provider(LlmError::Transport(_)))));
+        assert_eq!(*provider.map_calls.lock().map_err(|_| std::io::Error::other("test mutex poisoned"))?, 2);
+        {
+            let emitted = first_events.0.lock().map_err(|_| std::io::Error::other("test event mutex poisoned"))?;
+            assert_eq!(emitted.iter().filter(|event| event.kind == AiEventKind::OperationFailed).count(), 1);
+            assert!(!emitted.iter().any(|event| event.kind == AiEventKind::OperationCompleted));
+        }
+
+        let retry_events = CollectingEventSink::default();
+        let (result, report) = engine.execute(AiExecutionRequest {
+            vault: &vault,
+            operation_id: Some(&operation_id),
+            profile: &profile,
+            provider: &provider,
+            strategy: &strategy,
+            input: &input,
+            events: &retry_events,
+        })?;
+        assert_eq!(report.mode, AiExecutionMode::MapReduce);
+        assert_eq!(report.map_units, 3);
+        assert_eq!(report.reused_checkpoints, 1);
+        assert_eq!(result["reduced"].as_bool(), Some(true));
+        assert_eq!(*provider.map_calls.lock().map_err(|_| std::io::Error::other("test mutex poisoned"))?, 4);
+        assert!(*provider.reduce_calls.lock().map_err(|_| std::io::Error::other("test mutex poisoned"))? >= 1);
+        {
+            let emitted = retry_events.0.lock().map_err(|_| std::io::Error::other("test event mutex poisoned"))?;
+            assert!(emitted.iter().any(|event| event.kind == AiEventKind::CheckpointReused));
+            assert!(emitted.iter().any(|event| event.kind == AiEventKind::OperationCompleted));
+            assert!(!emitted.iter().any(|event| event.kind == AiEventKind::OperationFailed));
+        }
+        Ok(())
+    }
+
+    struct CountingSuccessProvider(Mutex<u32>);
+
+    impl LlmProvider for CountingSuccessProvider {
+        fn id(&self) -> &'static str { "finalize-retry-provider" }
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities { structured_json: true, json_schema: false, streaming: false, max_context_tokens: Some(16_384) }
+        }
+        fn generate_structured(&self, request: &StructuredRequest) -> Result<StructuredResponse, LlmError> {
+            *self.0.lock().map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))? += 1;
+            Ok(StructuredResponse {
+                provider_id: self.id().to_owned(),
+                provider_profile_id: Some("finalize-retry-profile".to_owned()),
+                model: request.model.clone(),
+                output_text: r#"{"final":true}"#.to_owned(),
+                raw_response: Some(r#"{"result":"ok"}"#.to_owned()),
+                usage: None,
+                finish_reason: Some("stop".to_owned()),
+            })
+        }
+        fn manages_retry_policy(&self) -> bool { true }
+    }
+
+    struct FinalizeFailsOnceStrategy(Mutex<bool>);
+
+    impl AiOperationStrategy for FinalizeFailsOnceStrategy {
+        fn operation_type(&self) -> &'static str { "finalize_retry_test" }
+        fn capability(&self) -> AiCapability { AiCapability::TextGeneration }
+        fn semantic_version(&self) -> &'static str { "finalize-retry-v1" }
+        fn build_one_shot(&self, _input: &Value) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "finalize-retry-v1".to_owned(),
+                system_prompt: "Return a JSON object.".to_owned(),
+                user_prompt: "Return final true.".to_owned(),
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: None,
+                temperature: 0.0,
+            })
+        }
+        fn map_items(&self, _input: &Value) -> Result<Vec<AiWorkItem>, AiError> { Ok(Vec::new()) }
+        fn build_map(&self, _items: &[AiWorkItem]) -> Result<AiPromptTemplate, AiError> { self.build_one_shot(&Value::Null) }
+        fn build_reduce(&self, _children: &[AiStageResult]) -> Result<AiPromptTemplate, AiError> { self.build_one_shot(&Value::Null) }
+        fn finalize(&self, root: AiStageResult) -> Result<Value, AiError> {
+            let mut failed = self.0.lock().map_err(|_| AiError::Strategy("test mutex poisoned".to_owned()))?;
+            if !*failed {
+                *failed = true;
+                return Err(AiError::Strategy("synthetic finalization failure".to_owned()));
+            }
+            Ok(root.value)
+        }
+    }
+
+    #[test]
+    fn finalization_failure_emits_one_terminal_event_and_retry_reuses_the_provider_checkpoint() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path().join("vault"), "UTC")?;
+        let mut profile = ProviderProfile::new(
+            "finalize-retry-profile".to_owned(),
+            crate::ProviderKind::Ollama,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(16_384);
+        profile.max_input_tokens = Some(16_384);
+        profile.max_supported_output_tokens = Some(4_096);
+        profile.structured_output_mode = crate::ProviderStructuredOutputMode::JsonObject;
+        profile.validate()?;
+        let provider = CountingSuccessProvider(Mutex::new(0));
+        let strategy = FinalizeFailsOnceStrategy(Mutex::new(false));
+        let input = serde_json::json!({"source": "small"});
+        let operation_id = Uuid::now_v7().to_string();
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let first_events = CollectingEventSink::default();
+        let first = engine.execute(AiExecutionRequest {
+            vault: &vault,
+            operation_id: Some(&operation_id),
+            profile: &profile,
+            provider: &provider,
+            strategy: &strategy,
+            input: &input,
+            events: &first_events,
+        });
+        assert!(matches!(first, Err(AiError::Strategy(_))));
+        assert_eq!(*provider.0.lock().map_err(|_| std::io::Error::other("test mutex poisoned"))?, 1);
+        {
+            let emitted = first_events.0.lock().map_err(|_| std::io::Error::other("test event mutex poisoned"))?;
+            assert_eq!(emitted.iter().filter(|event| event.kind == AiEventKind::OperationFailed).count(), 1);
+        }
+
+        let retry_events = CollectingEventSink::default();
+        let (result, report) = engine.execute(AiExecutionRequest {
+            vault: &vault,
+            operation_id: Some(&operation_id),
+            profile: &profile,
+            provider: &provider,
+            strategy: &strategy,
+            input: &input,
+            events: &retry_events,
+        })?;
+        assert_eq!(result["final"].as_bool(), Some(true));
+        assert_eq!(report.mode, AiExecutionMode::OneShot);
+        assert_eq!(report.reused_checkpoints, 1);
+        assert_eq!(*provider.0.lock().map_err(|_| std::io::Error::other("test mutex poisoned"))?, 1);
+        {
+            let emitted = retry_events.0.lock().map_err(|_| std::io::Error::other("test event mutex poisoned"))?;
+            assert!(emitted.iter().any(|event| event.kind == AiEventKind::CheckpointReused));
+            assert!(emitted.iter().any(|event| event.kind == AiEventKind::OperationCompleted));
+            assert!(!emitted.iter().any(|event| event.kind == AiEventKind::OperationFailed));
+        }
+        Ok(())
+    }
+
+    struct FixedOutputProvider {
+        output_text: String,
+        calls: Mutex<u32>,
+    }
+
+    impl LlmProvider for FixedOutputProvider {
+        fn id(&self) -> &'static str {
+            "execution-failure-test-provider"
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                structured_json: true,
+                json_schema: false,
+                streaming: false,
+                max_context_tokens: Some(16_384),
+            }
+        }
+
+        fn generate_structured(
+            &self,
+            request: &StructuredRequest,
+        ) -> Result<StructuredResponse, LlmError> {
+            let mut calls = self
+                .calls
+                .lock()
+                .map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))?;
+            *calls = (*calls).saturating_add(1);
+            Ok(StructuredResponse {
+                provider_id: self.id().to_owned(),
+                provider_profile_id: Some("execution-failure-profile".to_owned()),
+                model: request.model.clone(),
+                output_text: self.output_text.clone(),
+                raw_response: Some(r#"{"transport":"preserved"}"#.to_owned()),
+                usage: Some(crate::TokenUsage {
+                    input_tokens: Some(9),
+                    output_tokens: Some(7),
+                    total_tokens: Some(16),
+                    reasoning_tokens: None,
+                }),
+                finish_reason: Some("stop".to_owned()),
+            })
+        }
+
+        fn manages_retry_policy(&self) -> bool {
+            true
+        }
+    }
+
+    fn failure_test_profile() -> Result<ProviderProfile, crate::ProviderConfigError> {
+        let mut profile = ProviderProfile::new(
+            "execution-failure-profile".to_owned(),
+            crate::ProviderKind::Ollama,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(16_384);
+        profile.max_input_tokens = Some(16_384);
+        profile.max_supported_output_tokens = Some(4_096);
+        profile.structured_output_mode = crate::ProviderStructuredOutputMode::JsonObject;
+        profile.validate()?;
+        Ok(profile)
+    }
+
+    fn operation_for_run(
+        vault: &Vault,
+        operation_id: &str,
+    ) -> Result<crate::AiOperationRecord, crate::AiStorageError> {
+        AiOperationStore::open(vault)
+            .list()?
+            .into_iter()
+            .find(|record| record.run_id.as_deref() == Some(operation_id))
+            .ok_or_else(|| crate::AiStorageError::NotFound {
+                entity: "opération IA de test",
+                reference: operation_id.to_owned(),
+            })
+    }
+
+    #[test]
+    fn invalid_json_is_persisted_as_a_validation_failure_without_a_checkpoint()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path().join("vault"), "UTC")?;
+        let profile = failure_test_profile()?;
+        let provider = FixedOutputProvider {
+            output_text: r#"{"unfinished":"#.to_owned(),
+            calls: Mutex::new(0),
+        };
+        let strategy = EscalationTestStrategy {
+            capability: AiCapability::TextGeneration,
+        };
+        let input = serde_json::json!({"source": "invalid-json"});
+        let operation_id = Uuid::now_v7().to_string();
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let events = CollectingEventSink::default();
+
+        let result = engine.execute(AiExecutionRequest {
+            vault: &vault,
+            operation_id: Some(&operation_id),
+            profile: &profile,
+            provider: &provider,
+            strategy: &strategy,
+            input: &input,
+            events: &events,
+        });
+
+        assert!(matches!(
+            result,
+            Err(AiError::Provider(LlmError::InvalidResponse(message)))
+                if message.starts_with("JSON de sortie invalide :")
+        ));
+        assert_eq!(
+            *provider.calls.lock().map_err(|_| std::io::Error::other("test mutex poisoned"))?,
+            1
+        );
+
+        let record = operation_for_run(&vault, &operation_id)?;
+        assert_eq!(record.state, crate::AiOperationState::ValidationFailed);
+        assert_eq!(record.attempts.len(), 1);
+        assert_eq!(record.evaluations.len(), 1);
+        let evaluation = record.evaluations.first().ok_or_else(|| {
+            std::io::Error::other("évaluation JSON invalide absente")
+        })?;
+        assert_eq!(evaluation.error.as_ref().map(|error| error.kind.as_str()), Some("invalid_json"));
+        assert!(evaluation.parsed_result_path.is_none());
+        assert!(evaluation.validated_result_path.is_none());
+
+        let inspection = AiOperationStore::open(&vault).inspect(&record.operation_id)?;
+        assert!(inspection.raw_response.is_some());
+        let evaluation_inspection = inspection.evaluation_results.first().ok_or_else(|| {
+            std::io::Error::other("inspection de l'évaluation JSON invalide absente")
+        })?;
+        assert!(evaluation_inspection.parsed_result.is_none());
+        assert!(evaluation_inspection.validated_result.is_none());
+
+        let emitted = events
+            .0
+            .lock()
+            .map_err(|_| std::io::Error::other("test event mutex poisoned"))?;
+        assert_eq!(emitted.iter().filter(|event| event.kind == AiEventKind::OperationFailed).count(), 1);
+        assert!(!emitted.iter().any(|event| event.kind == AiEventKind::OperationCompleted));
+        Ok(())
+    }
+
+    struct SemanticValidationFailsOnceStrategy(Mutex<bool>);
+
+    impl AiOperationStrategy for SemanticValidationFailsOnceStrategy {
+        fn operation_type(&self) -> &'static str {
+            "semantic_validation_retry_test"
+        }
+
+        fn capability(&self) -> AiCapability {
+            AiCapability::TextGeneration
+        }
+
+        fn semantic_version(&self) -> &'static str {
+            "semantic-validation-retry-v1"
+        }
+
+        fn build_one_shot(&self, _input: &Value) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "semantic-validation-retry-v1".to_owned(),
+                system_prompt: "Return a JSON object.".to_owned(),
+                user_prompt: "Return an object with ok=true.".to_owned(),
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: None,
+                temperature: 0.0,
+            })
+        }
+
+        fn map_items(&self, _input: &Value) -> Result<Vec<AiWorkItem>, AiError> {
+            Ok(Vec::new())
+        }
+
+        fn build_map(&self, _items: &[AiWorkItem]) -> Result<AiPromptTemplate, AiError> {
+            self.build_one_shot(&Value::Null)
+        }
+
+        fn build_reduce(&self, _children: &[AiStageResult]) -> Result<AiPromptTemplate, AiError> {
+            self.build_one_shot(&Value::Null)
+        }
+
+        fn validate_stage_result(&self, stage: &str, value: &Value) -> Result<(), AiError> {
+            if stage != "one_shot" || value.get("ok").and_then(Value::as_bool) != Some(true) {
+                return Err(AiError::Strategy("résultat inattendu".to_owned()));
+            }
+            let mut failed = self
+                .0
+                .lock()
+                .map_err(|_| AiError::Strategy("test mutex poisoned".to_owned()))?;
+            if !*failed {
+                *failed = true;
+                return Err(AiError::Strategy(
+                    "validation sémantique refusée api_key=semantic-test-secret".to_owned(),
+                ));
+            }
+            Ok(())
+        }
+
+        fn finalize(&self, root: AiStageResult) -> Result<Value, AiError> {
+            Ok(root.value)
+        }
+    }
+
+    #[test]
+    fn semantic_validation_failure_is_preserved_and_retry_regenerates_without_reusing_invalid_result()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path().join("vault"), "UTC")?;
+        let profile = failure_test_profile()?;
+        let provider = FixedOutputProvider {
+            output_text: r#"{"ok":true}"#.to_owned(),
+            calls: Mutex::new(0),
+        };
+        let strategy = SemanticValidationFailsOnceStrategy(Mutex::new(false));
+        let input = serde_json::json!({"source": "semantic-validation"});
+        let operation_id = Uuid::now_v7().to_string();
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let first_events = CollectingEventSink::default();
+
+        let first = engine.execute(AiExecutionRequest {
+            vault: &vault,
+            operation_id: Some(&operation_id),
+            profile: &profile,
+            provider: &provider,
+            strategy: &strategy,
+            input: &input,
+            events: &first_events,
+        });
+        assert!(matches!(first, Err(AiError::Strategy(_))));
+        assert_eq!(
+            *provider.calls.lock().map_err(|_| std::io::Error::other("test mutex poisoned"))?,
+            1
+        );
+
+        let failed_record = operation_for_run(&vault, &operation_id)?;
+        assert_eq!(failed_record.state, crate::AiOperationState::ValidationFailed);
+        let failed_inspection = AiOperationStore::open(&vault).inspect(&failed_record.operation_id)?;
+        let failed_evaluation = failed_inspection.evaluation_results.first().ok_or_else(|| {
+            std::io::Error::other("évaluation sémantique absente")
+        })?;
+        assert_eq!(failed_evaluation.evaluation.error.as_ref().map(|error| error.kind.as_str()), Some("semantic_validation"));
+        assert_eq!(
+            failed_evaluation.parsed_result.as_ref().and_then(|value| value.get("ok")).and_then(Value::as_bool),
+            Some(true)
+        );
+        assert!(failed_evaluation.validated_result.is_none());
+        let stored_error = failed_evaluation
+            .evaluation
+            .error
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("erreur sémantique absente"))?;
+        assert!(!stored_error.message.contains("semantic-test-secret"));
+
+        let retry_events = CollectingEventSink::default();
+        let (result, report) = engine.execute(AiExecutionRequest {
+            vault: &vault,
+            operation_id: Some(&operation_id),
+            profile: &profile,
+            provider: &provider,
+            strategy: &strategy,
+            input: &input,
+            events: &retry_events,
+        })?;
+        assert_eq!(result, serde_json::json!({"ok": true}));
+        assert_eq!(report.mode, AiExecutionMode::OneShot);
+        assert_eq!(report.reused_checkpoints, 0);
+        assert_eq!(
+            *provider.calls.lock().map_err(|_| std::io::Error::other("test mutex poisoned"))?,
+            2,
+            "un résultat rejeté sémantiquement ne doit jamais devenir un checkpoint réutilisable",
+        );
+        let records = AiOperationStore::open(&vault).list()?;
+        let run_records: Vec<_> = records
+            .into_iter()
+            .filter(|record| record.run_id.as_deref() == Some(operation_id.as_str()))
+            .collect();
+        assert_eq!(run_records.len(), 1, "un même appel logique conserve un seul manifeste stable");
+        let retried_record = run_records.first().ok_or_else(|| {
+            std::io::Error::other("manifeste stable de l'appel IA absent")
+        })?;
+        assert_eq!(retried_record.state, crate::AiOperationState::Completed);
+        assert_eq!(retried_record.attempts.len(), 2);
+        assert_eq!(retried_record.evaluations.len(), 2);
+        assert_eq!(
+            retried_record.evaluations.first().and_then(|evaluation| evaluation.error.as_ref()).map(|error| error.kind.as_str()),
+            Some("semantic_validation"),
+        );
+        assert!(retried_record.evaluations.last().is_some_and(|evaluation| {
+            evaluation.error.is_none() && evaluation.validated_result_path.is_some()
+        }));
+        assert!(retried_record.execution_identity.is_some());
+        {
+            let emitted = first_events
+                .0
+                .lock()
+                .map_err(|_| std::io::Error::other("test event mutex poisoned"))?;
+            assert_eq!(emitted.iter().filter(|event| event.kind == AiEventKind::OperationFailed).count(), 1);
+        }
+        {
+            let emitted = retry_events
+                .0
+                .lock()
+                .map_err(|_| std::io::Error::other("test event mutex poisoned"))?;
+            assert!(emitted.iter().any(|event| event.kind == AiEventKind::OperationCompleted));
+            assert!(!emitted.iter().any(|event| event.kind == AiEventKind::OperationFailed));
+        }
+        Ok(())
+    }
+
+    struct ReduceFailsOnceAfterCheckpointProvider {
+        map_calls: Mutex<u32>,
+        reduce_calls: Mutex<u32>,
+        failed_once: Mutex<bool>,
+        reduce_group_sizes: Mutex<Vec<usize>>,
+    }
+
+    impl LlmProvider for ReduceFailsOnceAfterCheckpointProvider {
+        fn id(&self) -> &'static str {
+            "reduce-resume-test-provider"
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                structured_json: true,
+                json_schema: false,
+                streaming: false,
+                max_context_tokens: Some(16_384),
+            }
+        }
+
+        fn generate_structured(
+            &self,
+            request: &StructuredRequest,
+        ) -> Result<StructuredResponse, LlmError> {
+            let output_text = match request.prompt_version.as_str() {
+                "reduce-resume-map-v1" => {
+                    let mut calls = self
+                        .map_calls
+                        .lock()
+                        .map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))?;
+                    *calls = (*calls).saturating_add(1);
+                    r#"{"mapped":true}"#.to_owned()
+                }
+                "reduce-resume-reduce-v1" => {
+                    let payload: Value = serde_json::from_str(&request.user_prompt)
+                        .map_err(|error| LlmError::InvalidRequest(error.to_string()))?;
+                    let group_size = payload["children"].as_array().map_or(0, Vec::len);
+                    self.reduce_group_sizes
+                        .lock()
+                        .map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))?
+                        .push(group_size);
+                    let reduce_call = {
+                        let mut calls = self
+                            .reduce_calls
+                            .lock()
+                            .map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))?;
+                        *calls = (*calls).saturating_add(1);
+                        *calls
+                    };
+                    if reduce_call == 2 {
+                        let mut failed = self
+                            .failed_once
+                            .lock()
+                            .map_err(|_| LlmError::Provider("test mutex poisoned".to_owned()))?;
+                        if !*failed {
+                            *failed = true;
+                            return Err(LlmError::Transport(
+                                "synthetic reduce interruption after first group".to_owned(),
+                            ));
+                        }
+                    }
+                    serde_json::json!({
+                        "reduced": true,
+                        "children": group_size,
+                    })
+                    .to_string()
+                }
+                other => {
+                    return Err(LlmError::InvalidRequest(format!(
+                        "prompt de test inattendu : {other}"
+                    )));
+                }
+            };
+
+            Ok(StructuredResponse {
+                provider_id: self.id().to_owned(),
+                provider_profile_id: Some("reduce-resume-profile".to_owned()),
+                model: request.model.clone(),
+                output_text,
+                raw_response: Some(r#"{"transport":"ok"}"#.to_owned()),
+                usage: None,
+                finish_reason: Some("stop".to_owned()),
+            })
+        }
+
+        fn manages_retry_policy(&self) -> bool {
+            true
+        }
+    }
+
+    struct ReduceResumeStrategy;
+
+    impl AiOperationStrategy for ReduceResumeStrategy {
+        fn operation_type(&self) -> &'static str {
+            "reduce_resume_failure_test"
+        }
+
+        fn capability(&self) -> AiCapability {
+            AiCapability::TextGeneration
+        }
+
+        fn semantic_version(&self) -> &'static str {
+            "reduce-resume-v1"
+        }
+
+        fn build_one_shot(&self, _input: &Value) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "reduce-resume-one-shot-v1".to_owned(),
+                system_prompt: "Return a concise JSON result.".to_owned(),
+                user_prompt: "source ".repeat(20_000),
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: None,
+                temperature: 0.0,
+            })
+        }
+
+        fn map_items(&self, _input: &Value) -> Result<Vec<AiWorkItem>, AiError> {
+            Ok((0..12)
+                .map(|index| AiWorkItem {
+                    id: format!("reduce-source-{index:02}"),
+                    payload: serde_json::json!({"content": "x".repeat(7_000)}),
+                    provenance: Value::Null,
+                })
+                .collect())
+        }
+
+        fn build_map(&self, items: &[AiWorkItem]) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "reduce-resume-map-v1".to_owned(),
+                system_prompt: "Map the supplied source items.".to_owned(),
+                user_prompt: serde_json::to_string(items)
+                    .map_err(|error| AiError::Strategy(error.to_string()))?,
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: None,
+                temperature: 0.0,
+            })
+        }
+
+        fn build_reduce(&self, children: &[AiStageResult]) -> Result<AiPromptTemplate, AiError> {
+            Ok(AiPromptTemplate {
+                prompt_version: "reduce-resume-reduce-v1".to_owned(),
+                system_prompt: "Reduce the supplied mapped children.".to_owned(),
+                user_prompt: serde_json::json!({"children": children}).to_string(),
+                response_schema: serde_json::json!({"type": "object"}),
+                output_estimation_input: None,
+                temperature: 0.0,
+            })
+        }
+
+        fn finalize(&self, root: AiStageResult) -> Result<Value, AiError> {
+            Ok(root.value)
+        }
+    }
+
+    #[test]
+    fn reduce_failure_after_a_checkpoint_reuses_the_successful_group_on_resume()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let vault = Vault::initialize(directory.path().join("vault"), "UTC")?;
+        let mut profile = ProviderProfile::new(
+            "reduce-resume-profile".to_owned(),
+            crate::ProviderKind::Ollama,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(16_384);
+        profile.max_input_tokens = Some(4_096);
+        profile.max_supported_output_tokens = Some(4_096);
+        profile.structured_output_mode = crate::ProviderStructuredOutputMode::JsonObject;
+        profile.token_budget_ratios.map_input_context_divisor = 1;
+        profile.token_budget_ratios.map_output_capacity_divisor = 4;
+        profile.token_budget_ratios.reduce_input_context_divisor = 4;
+        profile.token_budget_ratios.reduce_output_group_balance_divisor = 32;
+        profile.token_budget_ratios.reduce_fan_in_divisor = 1;
+        profile.model_contract.output_estimation.expected_output_percent_of_input = 15;
+        profile.validate()?;
+        let strategy = ReduceResumeStrategy;
+        let input = serde_json::json!({"source": "large"});
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let map_batches = engine.pack_map_items(
+            &profile,
+            &strategy,
+            &strategy.map_items(&input)?,
+            profile.token_budgets()?.map_input_tokens,
+            profile.token_budgets()?.map_output_tokens,
+        )?;
+        assert_eq!(map_batches.len(), 12, "chaque source doit devenir une unité Map indépendante");
+        assert_eq!(profile.token_budgets()?.reduce_max_children, 8);
+
+        let provider = ReduceFailsOnceAfterCheckpointProvider {
+            map_calls: Mutex::new(0),
+            reduce_calls: Mutex::new(0),
+            failed_once: Mutex::new(false),
+            reduce_group_sizes: Mutex::new(Vec::new()),
+        };
+        let operation_id = Uuid::now_v7().to_string();
+        let first_events = CollectingEventSink::default();
+        let first = engine.execute(AiExecutionRequest {
+            vault: &vault,
+            operation_id: Some(&operation_id),
+            profile: &profile,
+            provider: &provider,
+            strategy: &strategy,
+            input: &input,
+            events: &first_events,
+        });
+        assert!(matches!(first, Err(AiError::Provider(LlmError::Transport(_)))));
+        assert_eq!(
+            *provider.map_calls.lock().map_err(|_| std::io::Error::other("test mutex poisoned"))?,
+            12
+        );
+        assert_eq!(
+            *provider.reduce_calls.lock().map_err(|_| std::io::Error::other("test mutex poisoned"))?,
+            2
+        );
+        let first_record = operation_for_run(&vault, &operation_id)?;
+        assert_eq!(first_record.state, crate::AiOperationState::Failed);
+        {
+            let emitted = first_events
+                .0
+                .lock()
+                .map_err(|_| std::io::Error::other("test event mutex poisoned"))?;
+            assert_eq!(emitted.iter().filter(|event| event.kind == AiEventKind::OperationFailed).count(), 1);
+            assert!(!emitted.iter().any(|event| event.kind == AiEventKind::OperationCompleted));
+        }
+
+        let retry_events = CollectingEventSink::default();
+        let (result, report) = engine.execute(AiExecutionRequest {
+            vault: &vault,
+            operation_id: Some(&operation_id),
+            profile: &profile,
+            provider: &provider,
+            strategy: &strategy,
+            input: &input,
+            events: &retry_events,
+        })?;
+        assert_eq!(result["reduced"].as_bool(), Some(true));
+        assert_eq!(report.mode, AiExecutionMode::MapReduce);
+        assert_eq!(report.map_units, 12);
+        assert_eq!(report.reduce_levels, 2);
+        assert_eq!(report.reused_checkpoints, 13);
+        assert_eq!(
+            *provider.map_calls.lock().map_err(|_| std::io::Error::other("test mutex poisoned"))?,
+            12,
+            "les checkpoints Map doivent tous être réutilisés après l'échec Reduce",
+        );
+        assert_eq!(
+            *provider.reduce_calls.lock().map_err(|_| std::io::Error::other("test mutex poisoned"))?,
+            4,
+            "le premier groupe Reduce checkpointé ne doit pas être recalculé",
+        );
+        assert_eq!(
+            *provider
+                .reduce_group_sizes
+                .lock()
+                .map_err(|_| std::io::Error::other("test mutex poisoned"))?,
+            vec![8, 4, 4, 2]
+        );
+        {
+            let emitted = retry_events
+                .0
+                .lock()
+                .map_err(|_| std::io::Error::other("test event mutex poisoned"))?;
+            assert!(emitted.iter().any(|event| {
+                event.kind == AiEventKind::CheckpointReused
+                    && event.stage.as_deref() == Some("reduce-0001")
+                    && event.unit_id.as_deref() == Some("reduce-0001-000001")
+            }));
+            assert!(emitted.iter().any(|event| event.kind == AiEventKind::OperationCompleted));
+            assert!(!emitted.iter().any(|event| event.kind == AiEventKind::OperationFailed));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod map_packing_tests {
+    use super::*;
+
+    #[derive(Clone, Copy)]
+    enum SplitBehavior {
+        NoProgress,
+        Progress,
+    }
+
+    struct PackingStrategy {
+        split_behavior: Option<SplitBehavior>,
+    }
+
+    impl AiOperationStrategy for PackingStrategy {
+        fn operation_type(&self) -> &'static str { "map_packing_test" }
+        fn capability(&self) -> AiCapability { AiCapability::TextGeneration }
+        fn semantic_version(&self) -> &'static str { "map-packing-v1" }
+
+        fn build_one_shot(&self, _input: &Value) -> Result<AiPromptTemplate, AiError> {
+            Ok(template("one-shot", "small input"))
+        }
+
+        fn map_items(&self, _input: &Value) -> Result<Vec<AiWorkItem>, AiError> {
+            Ok(Vec::new())
+        }
+
+        fn build_map(&self, items: &[AiWorkItem]) -> Result<AiPromptTemplate, AiError> {
+            let user_prompt = serde_json::to_string(items)
+                .map_err(|error| AiError::Strategy(error.to_string()))?;
+            Ok(template("map", &user_prompt))
+        }
+
+        fn build_reduce(&self, children: &[AiStageResult]) -> Result<AiPromptTemplate, AiError> {
+            let user_prompt = serde_json::to_string(children)
+                .map_err(|error| AiError::Strategy(error.to_string()))?;
+            Ok(template("reduce", &user_prompt))
+        }
+
+        fn finalize(&self, root: AiStageResult) -> Result<Value, AiError> {
+            Ok(root.value)
+        }
+
+        fn split_oversized_item(
+            &self,
+            item: &AiWorkItem,
+        ) -> Result<Option<Vec<AiWorkItem>>, AiError> {
+            match self.split_behavior {
+                None => Ok(None),
+                Some(SplitBehavior::NoProgress) => Ok(Some(vec![
+                    AiWorkItem {
+                        id: "child-a".to_owned(),
+                        payload: item.payload.clone(),
+                        provenance: item.provenance.clone(),
+                    },
+                    AiWorkItem {
+                        id: "child-b".to_owned(),
+                        payload: item.payload.clone(),
+                        provenance: item.provenance.clone(),
+                    },
+                ])),
+                Some(SplitBehavior::Progress) => Ok(Some(vec![
+                    AiWorkItem {
+                        id: "child-a".to_owned(),
+                        payload: serde_json::json!({"content": "x".repeat(1_000)}),
+                        provenance: Value::Null,
+                    },
+                    AiWorkItem {
+                        id: "child-b".to_owned(),
+                        payload: serde_json::json!({"content": "y".repeat(1_000)}),
+                        provenance: Value::Null,
+                    },
+                ])),
+            }
+        }
+    }
+
+    fn template(version: &str, prompt: &str) -> AiPromptTemplate {
+        AiPromptTemplate {
+            prompt_version: version.to_owned(),
+            system_prompt: "Return a JSON object.".to_owned(),
+            user_prompt: prompt.to_owned(),
+            response_schema: serde_json::json!({"type": "object"}),
+            output_estimation_input: None,
+            temperature: 0.0,
+        }
+    }
+
+    fn profile() -> ProviderProfile {
+        let mut profile = ProviderProfile::new(
+            "map-packing-profile".to_owned(),
+            crate::ProviderKind::Ollama,
+            "test-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(16_384);
+        profile.max_input_tokens = Some(16_384);
+        profile.max_supported_output_tokens = Some(4_096);
+        profile
+    }
+
+    fn oversized_item(id: &str) -> AiWorkItem {
+        AiWorkItem {
+            id: id.to_owned(),
+            payload: serde_json::json!({"content": "x".repeat(40_000)}),
+            provenance: Value::Null,
+        }
+    }
+
+    #[test]
+    fn map_batches_reject_empty_or_duplicate_work_item_ids() -> Result<(), AiError> {
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let profile = profile();
+        let strategy = PackingStrategy { split_behavior: None };
+        let duplicate_items = vec![
+            AiWorkItem { id: "same".to_owned(), payload: Value::Null, provenance: Value::Null },
+            AiWorkItem { id: "same".to_owned(), payload: Value::Null, provenance: Value::Null },
+        ];
+        let duplicate_result = engine.pack_map_items(&profile, &strategy, &duplicate_items, 1_024, 256);
+        assert!(matches!(duplicate_result, Err(AiError::Strategy(_))));
+
+        let empty_id_items = vec![AiWorkItem {
+            id: "  ".to_owned(), payload: Value::Null, provenance: Value::Null,
+        }];
+        let empty_id_result = engine.pack_map_items(&profile, &strategy, &empty_id_items, 1_024, 256);
+        assert!(matches!(empty_id_result, Err(AiError::Strategy(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_split_must_make_strict_content_progress() -> Result<(), AiError> {
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let profile = profile();
+        let strategy = PackingStrategy { split_behavior: Some(SplitBehavior::NoProgress) };
+        let result = engine.pack_map_items(
+            &profile,
+            &strategy,
+            &[oversized_item("large")],
+            1_024,
+            256,
+        );
+        assert!(matches!(result, Err(AiError::Strategy(message)) if message.contains("ne réduit pas strictement")));
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_split_accepts_smaller_parts_and_packs_them() -> Result<(), AiError> {
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let profile = profile();
+        let strategy = PackingStrategy { split_behavior: Some(SplitBehavior::Progress) };
+        let batches = engine.pack_map_items(
+            &profile,
+            &strategy,
+            &[oversized_item("large")],
+            1_024,
+            256,
+        )?;
+        assert_eq!(batches.len(), 1);
+        let batch = batches.first().ok_or_else(|| AiError::Strategy("batch absent".to_owned()))?;
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].id, "child-a");
+        assert_eq!(batch[1].id, "child-b");
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_split_cannot_reuse_another_source_item_id() -> Result<(), AiError> {
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let profile = profile();
+        let strategy = PackingStrategy { split_behavior: Some(SplitBehavior::Progress) };
+        let items = vec![oversized_item("large"), AiWorkItem {
+            id: "child-a".to_owned(),
+            payload: serde_json::json!({"content": "small"}),
+            provenance: Value::Null,
+        }];
+        let result = engine.pack_map_items(&profile, &strategy, &items, 1_024, 256);
+        assert!(matches!(result, Err(AiError::Strategy(message)) if message.contains("identifiants")));
+        Ok(())
+    }
 }

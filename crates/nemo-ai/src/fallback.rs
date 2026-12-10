@@ -40,9 +40,17 @@ impl ProviderRoute {
                 "l'adaptateur ne correspond pas au type du profil fallback".to_owned(),
             ));
         }
-        if !provider.capabilities().structured_json {
+        let capabilities = provider.capabilities();
+        if !capabilities.structured_json {
             return Err(LlmError::Unsupported(
                 "un profil fallback ne prend pas en charge les sorties JSON structurées".to_owned(),
+            ));
+        }
+        let profile_uses_json_schema = profile.effective_structured_output_mode()
+            == crate::ProviderStructuredOutputMode::JsonSchema;
+        if capabilities.json_schema != profile_uses_json_schema {
+            return Err(LlmError::InvalidRequest(
+                "le mode JSON Schema effectif du fournisseur ne correspond pas au mode déclaré dans son profil".to_owned(),
             ));
         }
         Ok(Self { profile, provider: Some(provider) })
@@ -150,8 +158,10 @@ impl FallbackProvider {
                 json_schema &= capabilities.json_schema;
                 streaming &= capabilities.streaming;
             } else {
-                // Une route non construite reste connue par son type de protocole.
-                json_schema &= !matches!(route.profile.kind, crate::ProviderKind::OpenAiCompatible);
+                // Une route non construite reste connue via le contrat technique
+                // déclaré pour ce modèle et son endpoint.
+                json_schema &= route.profile.effective_structured_output_mode()
+                    == crate::ProviderStructuredOutputMode::JsonSchema;
                 streaming = false;
             }
         }
@@ -201,6 +211,12 @@ impl LlmProvider for FallbackProvider {
 
     fn capabilities(&self) -> ProviderCapabilities {
         self.capabilities
+    }
+
+    fn structured_output_mode(&self) -> Option<crate::ProviderStructuredOutputMode> {
+        self.routes
+            .first()
+            .map(|route| route.profile.effective_structured_output_mode())
     }
 
     fn generate_structured(
@@ -369,7 +385,22 @@ impl LlmProvider for FallbackProvider {
         // La signature décrit uniquement les profils et leur ordre. La disponibilité
         // d'une route dépend du trousseau / de l'environnement au moment du lancement
         // et ne constitue pas une modification de la configuration persistée.
-        let routes = self.routes.iter().map(|route| &route.profile).collect::<Vec<_>>();
+        let routes = self
+            .routes
+            .iter()
+            .map(|route| {
+                let mut profile = route.profile.clone();
+                // La signature retient le mode effectif, même lorsque le profil
+                // utilise `protocol_default`. Un changement du contrat de sortie
+                // invalide donc les checkpoints dépendants du routage.
+                profile.structured_output_mode = profile.effective_structured_output_mode();
+                (
+                    profile,
+                    route.profile.effective_base_url().to_owned(),
+                    route.profile.kind.protocol(),
+                )
+            })
+            .collect::<Vec<_>>();
         serde_json::to_string(&routes).ok()
     }
 }
@@ -526,6 +557,19 @@ mod tests {
 
         assert_eq!(first_signature, repeated.routing_signature().expect("same signature"));
         assert_ne!(first_signature, changed.routing_signature().expect("changed signature"));
+        assert!(first_signature.contains(ProviderKind::OpenAi.default_base_url()));
+
+        let mut endpoint_profile = profile("primary", ProviderKind::OpenAi, "primary-model");
+        endpoint_profile.base_url = Some("https://gateway.example.invalid/v1".to_owned());
+        let endpoint_changed_signature = ProviderRoute::unavailable(endpoint_profile)
+            .and_then(|route| FallbackProvider::new(vec![route]))
+            .ok()
+            .and_then(|provider| provider.routing_signature());
+        assert_ne!(
+            Some(first_signature.clone()),
+            endpoint_changed_signature,
+            "changing the effective provider endpoint must invalidate a routing signature",
+        );
         assert!(first_signature.contains("NEMO_TEST_API_KEY"));
         assert!(!first_signature.contains("actual-secret-value"));
 
@@ -555,6 +599,96 @@ mod tests {
             unavailable_routes.routing_signature(),
             "credential availability must not alter the routing configuration signature",
         );
+    }
+
+    #[test]
+    fn route_signature_and_capabilities_track_the_effective_output_mode()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ProviderStructuredOutputMode;
+
+        let build = |mode: ProviderStructuredOutputMode| -> Result<FallbackProvider, LlmError> {
+            let mut selected = profile("primary", ProviderKind::OpenAi, "primary-model");
+            selected.structured_output_mode = mode;
+            FallbackProvider::new(vec![ProviderRoute::unavailable(selected)?])
+        };
+
+        let protocol_default = build(ProviderStructuredOutputMode::ProtocolDefault)?;
+        let explicit_schema = build(ProviderStructuredOutputMode::JsonSchema)?;
+        let json_object = build(ProviderStructuredOutputMode::JsonObject)?;
+        assert!(protocol_default.capabilities().json_schema);
+        assert!(explicit_schema.capabilities().json_schema);
+        assert!(!json_object.capabilities().json_schema);
+        assert_eq!(
+            protocol_default.structured_output_mode(),
+            Some(ProviderStructuredOutputMode::JsonSchema),
+        );
+        assert_eq!(
+            json_object.structured_output_mode(),
+            Some(ProviderStructuredOutputMode::JsonObject),
+        );
+        assert_eq!(
+            protocol_default.routing_signature(),
+            explicit_schema.routing_signature(),
+            "protocol_default and its effective explicit mode describe the same route",
+        );
+        assert_ne!(
+            protocol_default.routing_signature(),
+            json_object.routing_signature(),
+            "switching JSON Schema to JSON mode must invalidate route-dependent checkpoints",
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_fallback_modes_expose_the_primary_mode_and_validate_routes_individually()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ProviderStructuredOutputMode;
+
+        let mut primary = profile("primary", ProviderKind::OpenAi, "primary-model");
+        primary.structured_output_mode = ProviderStructuredOutputMode::JsonSchema;
+        let mut secondary = profile("secondary", ProviderKind::Gemini, "secondary-model");
+        secondary.structured_output_mode = ProviderStructuredOutputMode::JsonObject;
+
+        let provider = FallbackProvider::new(vec![
+            ProviderRoute::unavailable(primary)?,
+            ProviderRoute::unavailable(secondary)?,
+        ])?;
+
+        assert_eq!(
+            provider.structured_output_mode(),
+            Some(ProviderStructuredOutputMode::JsonSchema),
+            "le routeur expose le mode de la route primaire, même si le fallback secondaire en utilise un autre",
+        );
+        assert!(provider.capabilities().structured_json);
+        assert!(!provider.capabilities().json_schema, "toutes les routes ne garantissent pas JSON Schema");
+        Ok(())
+    }
+
+    #[test]
+    fn available_route_checks_the_provider_output_mode_against_its_profile()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{ProviderAdapter, ProviderStructuredOutputMode};
+
+        let mut selected = profile("primary", ProviderKind::OpenAi, "primary-model");
+        selected.structured_output_mode = ProviderStructuredOutputMode::JsonObject;
+        let mismatched_provider = ScriptedProvider::new(
+            "openai",
+            std::iter::empty::<Result<StructuredResponse, LlmError>>(),
+        );
+        let result = ProviderRoute::available(selected.clone(), Box::new(mismatched_provider));
+        assert!(matches!(
+            result,
+            Err(LlmError::InvalidRequest(message))
+                if message.contains("ne correspond pas au mode déclaré")
+        ));
+
+        let adapter = ProviderAdapter::new(selected.clone(), None)?;
+        let route = ProviderRoute::available(selected, Box::new(adapter))?;
+        assert_eq!(
+            route.profile().effective_structured_output_mode(),
+            ProviderStructuredOutputMode::JsonObject,
+        );
+        Ok(())
     }
 
     #[test]

@@ -294,6 +294,9 @@ pub struct ProviderOutputEstimation {
     pub map_output_percent: u8,
     pub reduce_output_percent: u8,
     pub expected_output_percent_of_input: u8,
+    /// Ancien réglage Digest conservé pour le round-trip des profils historiques.
+    /// Le moteur générique délègue l'overlap à la stratégie, qui encode ce contexte
+    /// dans les unités sémantiques réellement utilisées par `build_map`.
     pub map_overlap_percent: u8,
     pub output_escalation_multiplier: u32,
     pub reduce_group_shrink_percent: u8,
@@ -425,7 +428,9 @@ pub struct ProviderTokenBudgetRatios {
     pub single_shot_output_compression_divisor: u32,
     /// Fraction du contexte allouée au contenu d'une unité Map.
     pub map_input_context_divisor: u32,
-    /// Fraction du budget Map réutilisée comme overlap sémantique.
+    /// Ratio historique conservé pour lire les profils existants.
+    /// Le moteur générique ne fabrique pas d'overlap à partir d'un ratio technique :
+    /// les stratégies ajoutent tout contexte sémantique nécessaire à leurs unités.
     pub map_overlap_divisor: u32,
     /// Fraction de la capacité de sortie allouée à une réponse Map.
     pub map_output_capacity_divisor: u32,
@@ -437,7 +442,8 @@ pub struct ProviderTokenBudgetRatios {
     pub reduce_output_group_balance_divisor: u32,
     /// Diviseur du fan-in théorique pour limiter dynamiquement la taille des groupes Reduce.
     pub reduce_fan_in_divisor: u32,
-    /// Multiplicateur commun d'escalade de sortie pour one-shot, Map et Reduce.
+    /// Ancien champ conservé pour le round-trip des profils ; le multiplicateur actif
+    /// est `model_contract.output_estimation.output_escalation_multiplier`.
     pub output_escalation_multiplier: u32,
     /// Numérateur du ratio tokens estimés par octet UTF-8.
     pub tokens_per_byte_numerator: u32,
@@ -605,13 +611,13 @@ pub struct ProviderTokenBudgets {
     pub single_shot_output_tokens: u32,
     pub single_shot_output_retry_cap: u32,
     pub map_input_tokens: u32,
-    pub map_overlap_tokens: u32,
     pub map_output_tokens: u32,
     pub reduce_input_tokens: u32,
     pub reduce_output_tokens: u32,
     pub max_supported_output_tokens: u32,
     pub map_output_retry_cap: u32,
     pub reduce_output_retry_cap: u32,
+    /// Fan-in initial théorique Reduce, toujours supérieur ou égal à deux.
     pub reduce_max_children: u32,
     pub output_escalation_multiplier: u32,
 }

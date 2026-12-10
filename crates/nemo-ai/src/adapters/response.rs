@@ -5,8 +5,8 @@ use serde_json::Value;
 use crate::{LlmError, ProviderKind, ProviderProfile, StructuredResponse, TokenUsage};
 
 /// Repère les terminaisons indiquant que le fournisseur a atteint son plafond
-/// de sortie. Ces réponses ne doivent pas être présentées comme de simples JSON
-/// malformés : elles nécessitent un budget supérieur ou une unité plus petite.
+/// de sortie. Le corps et l'usage doivent être conservés pour que le moteur
+/// puisse persister la tentative avant de l'escalader ou de la replanifier.
 pub(super) fn output_limit_finish_reason(kind: ProviderKind, value: &Value) -> Option<&str> {
     let reason = response_finish_reason(kind, value)?;
     matches!(
@@ -31,16 +31,17 @@ pub(super) fn parse_response(
     profile: &ProviderProfile,
     raw: String,
     value: &Value,
-    requested_max_output_tokens: u32,
 ) -> Result<StructuredResponse, LlmError> {
-    if let Some(reason) = output_limit_finish_reason(profile.kind, value) {
-        return Err(LlmError::InvalidResponse(format!(
-            "réponse tronquée par le fournisseur (finish reason `{reason}` ; max_output_tokens demandé : {requested_max_output_tokens}). Augmenter max_output_tokens dans les limites du modèle ou réduire la taille des unités Map/Reduce"
-        )));
-    }
+    // Une terminaison par limite de sortie n'est pas une erreur de transport :
+    // le moteur doit recevoir le corps brut et les compteurs de tokens pour les
+    // persister avant de décider d'escalader le budget ou de replanifier Reduce.
+    let truncated = output_limit_finish_reason(profile.kind, value).is_some();
     let (output_text, usage) = match profile.kind {
         ProviderKind::Anthropic => (
-            collect_text(value["content"].as_array().map(Vec::as_slice))?,
+            output_or_empty_when_truncated(
+                collect_text(value["content"].as_array().map(Vec::as_slice)),
+                truncated,
+            )?,
             usage_from_fields(
                 value["usage"]["input_tokens"].as_u64(),
                 value["usage"]["output_tokens"].as_u64(),
@@ -48,7 +49,7 @@ pub(super) fn parse_response(
             ),
         ),
         ProviderKind::Gemini => (
-            collect_gemini_text(&value["candidates"][0]["content"]["parts"])?,
+            output_or_empty_when_truncated(collect_gemini_text(&value["candidates"][0]["content"]["parts"]), truncated)?,
             usage_from_fields(
                 value["usageMetadata"]["promptTokenCount"].as_u64(),
                 value["usageMetadata"]["candidatesTokenCount"].as_u64(),
@@ -56,7 +57,7 @@ pub(super) fn parse_response(
             ),
         ),
         ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::LlamaCpp => (
-            collect_content_value(&value["choices"][0]["message"]["content"])?,
+            output_or_empty_when_truncated(collect_content_value(&value["choices"][0]["message"]["content"]), truncated)?,
             usage_from_fields(
                 value["usage"]["prompt_tokens"].as_u64(),
                 value["usage"]["completion_tokens"].as_u64(),
@@ -64,13 +65,16 @@ pub(super) fn parse_response(
             ),
         ),
         ProviderKind::Ollama => (
-            value["message"]["content"]
-                .as_str()
-                .filter(|text| !text.trim().is_empty())
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    LlmError::InvalidResponse("contenu de réponse Ollama absent".to_owned())
-                })?,
+            output_or_empty_when_truncated(
+                value["message"]["content"]
+                    .as_str()
+                    .filter(|text| !text.trim().is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        LlmError::InvalidResponse("contenu de réponse Ollama absent".to_owned())
+                    }),
+                truncated,
+            )?,
             usage_from_fields(
                 value["prompt_eval_count"].as_u64(),
                 value["eval_count"].as_u64(),
@@ -92,6 +96,17 @@ pub(super) fn parse_response(
     };
     response.validate_for_profile(profile.kind.as_str(), &profile.id, &profile.model)?;
     Ok(response)
+}
+
+fn output_or_empty_when_truncated(
+    output: Result<String, LlmError>,
+    truncated: bool,
+) -> Result<String, LlmError> {
+    match output {
+        Ok(text) => Ok(text),
+        Err(_) if truncated => Ok(String::new()),
+        Err(error) => Err(error),
+    }
 }
 
 fn collect_text(blocks: Option<&[Value]>) -> Result<String, LlmError> {

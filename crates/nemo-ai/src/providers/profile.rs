@@ -28,6 +28,21 @@ pub enum ProviderProtocol {
     OllamaChat,
 }
 
+/// Mode de sortie structurée déclaré pour un couple modèle/endpoint.
+///
+/// `ProtocolDefault` conserve le comportement historique de l'adaptateur. Les
+/// deux autres variantes sont des déclarations explicites de compatibilité :
+/// Nemo ne sonde pas les modèles distants et ne rétrograde jamais silencieusement
+/// de JSON Schema vers JSON mode après une erreur fournisseur.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderStructuredOutputMode {
+    #[default]
+    ProtocolDefault,
+    JsonSchema,
+    JsonObject,
+}
+
 /// Famille d'API ou runtime sélectionnable sans exposer ses types au domaine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -76,6 +91,32 @@ impl ProviderKind {
         }
     }
 
+    /// Mode structuré historique utilisé lorsque le profil ne surcharge pas le protocole.
+    #[must_use]
+    pub const fn default_structured_output_mode(self) -> ProviderStructuredOutputMode {
+        match self {
+            Self::OpenAiCompatible => ProviderStructuredOutputMode::JsonObject,
+            Self::Anthropic
+            | Self::Gemini
+            | Self::OpenAi
+            | Self::Ollama
+            | Self::LlamaCpp => ProviderStructuredOutputMode::JsonSchema,
+        }
+    }
+
+    /// Indique si ce protocole sait encoder le mode demandé par l'adaptateur actuel.
+    #[must_use]
+    pub const fn supports_structured_output_mode(
+        self,
+        mode: ProviderStructuredOutputMode,
+    ) -> bool {
+        match mode {
+            ProviderStructuredOutputMode::ProtocolDefault
+            | ProviderStructuredOutputMode::JsonSchema => true,
+            ProviderStructuredOutputMode::JsonObject => !matches!(self, Self::Anthropic),
+        }
+    }
+
     /// Identifiant stable destiné à la CLI.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -119,6 +160,10 @@ pub struct ProviderProfile {
     /// Fonctions métier que ce profil est déclaré capable de remplir.
     #[serde(default = "crate::capability::default_capabilities")]
     pub capabilities: Vec<AiCapability>,
+    /// Mode de sortie structurée déclaré pour ce modèle et cet endpoint.
+    /// `protocol_default` conserve le comportement historique par type de protocole.
+    #[serde(default)]
+    pub structured_output_mode: ProviderStructuredOutputMode,
     /// URL racine ; `None` signifie que l'URL par défaut du type est utilisée.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
@@ -173,6 +218,7 @@ impl ProviderProfile {
             kind,
             model,
             capabilities: crate::capability::default_capabilities(),
+            structured_output_mode: ProviderStructuredOutputMode::ProtocolDefault,
             base_url: None,
             allow_insecure_http: false,
             credential_env: None,
@@ -194,6 +240,17 @@ impl ProviderProfile {
     #[must_use]
     pub fn supports(&self, capability: AiCapability) -> bool {
         self.capabilities.contains(&capability)
+    }
+
+    /// Mode de sortie réellement utilisé après résolution du défaut de protocole.
+    #[must_use]
+    pub const fn effective_structured_output_mode(&self) -> ProviderStructuredOutputMode {
+        match self.structured_output_mode {
+            ProviderStructuredOutputMode::ProtocolDefault => {
+                self.kind.default_structured_output_mode()
+            }
+            explicit => explicit,
+        }
     }
 
     /// URL racine effective sans slash terminal.
@@ -242,10 +299,13 @@ impl ProviderProfile {
                 self.id
             ))
         })?;
+        let ratios = &self.token_budget_ratios;
         let contract = &self.model_contract;
         let input_capacity = self.max_input_tokens.unwrap_or(context).min(context);
+        let context_overhead = context / ratios.context_overhead_divisor;
         let context_window_usable = percent_of(context, contract.context_utilization_percent)
-            .saturating_sub(contract.context_safety_reserve_tokens);
+            .saturating_sub(contract.context_safety_reserve_tokens)
+            .saturating_sub(context_overhead);
         let input_usable = percent_of(input_capacity, contract.context_utilization_percent)
             .min(context_window_usable);
         let output_usable = percent_of(output, contract.output_utilization_percent)
@@ -256,27 +316,45 @@ impl ProviderProfile {
             .saturating_add(accounting.per_message_overhead_tokens)
             .saturating_add(accounting.per_tool_overhead_tokens);
         let output_policy = &contract.output_estimation;
-        let single_output =
-            percent_of(output_usable, output_policy.single_shot_output_percent).max(1);
-        let map_output = percent_of(output_usable, output_policy.map_output_percent).max(1);
-        let reduce_output = percent_of(output_usable, output_policy.reduce_output_percent).max(1);
+
+        // Les pourcentages du contrat modèle et les diviseurs du profil sont deux
+        // plafonds indépendants : le budget actif retient toujours le plus prudent.
+        let output_budget = |percentage: u8, divisor: u32| {
+            percent_of(output_usable, percentage)
+                .min(output_usable / divisor)
+                .max(1)
+        };
+        let single_output = output_budget(
+            output_policy.single_shot_output_percent,
+            ratios.single_shot_output_capacity_divisor,
+        );
+        let map_output = output_budget(
+            output_policy.map_output_percent,
+            ratios.map_output_capacity_divisor,
+        );
+        let reduce_output = output_budget(
+            output_policy.reduce_output_percent,
+            ratios.reduce_output_capacity_divisor,
+        );
 
         let shared_context = contract.context_accounting == ProviderContextAccounting::SharedWindow;
-        let input_budget = |reserved_output: u32| {
-            let input_cap = input_usable.saturating_sub(request_overhead);
+        let input_budget = |divisor: u32, reserved_output: u32| {
+            let ratio_limit = input_usable
+                .saturating_sub(request_overhead)
+                / divisor;
             if shared_context {
-                input_cap.min(
+                ratio_limit.min(
                     context_window_usable
                         .saturating_sub(request_overhead)
                         .saturating_sub(reserved_output),
                 )
             } else {
-                input_cap
+                ratio_limit
             }
         };
-        let single_input = input_budget(single_output);
-        let map_input = input_budget(map_output);
-        let reduce_input = input_budget(reduce_output);
+        let single_input = input_budget(ratios.single_shot_input_context_divisor, single_output);
+        let map_input = input_budget(ratios.map_input_context_divisor, map_output);
+        let reduce_input = input_budget(ratios.reduce_input_context_divisor, reduce_output);
 
         if [single_input, single_output, map_input, map_output, reduce_input, reduce_output]
             .into_iter()
@@ -288,10 +366,14 @@ impl ProviderProfile {
             )));
         }
 
+        // Le plafond de retry est borné par la sortie exploitable et, lorsque
+        // entrée/sortie partagent la fenêtre, par le contexte restant après l'entrée.
         let output_retry_cap = |input: u32| {
             if shared_context {
                 output_usable.min(
-                    context_window_usable.saturating_sub(request_overhead).saturating_sub(input),
+                    context_window_usable
+                        .saturating_sub(request_overhead)
+                        .saturating_sub(input),
                 )
             } else {
                 output_usable
@@ -309,15 +391,22 @@ impl ProviderProfile {
                 self.id
             )));
         }
-        let map_overlap = percent_of(map_input, output_policy.map_overlap_percent);
-        let reduce_max_children = u32::MAX;
+        // Le fan-in théorique compare la profondeur d'entrée Reduce à celle de
+        // Map, puis applique les facteurs d'équilibrage configurés. Les ratios
+        // sont évalués en u64 pour éviter tout débordement avant conversion.
+        let reduce_fan_in = u64::from(ratios.map_input_context_divisor)
+            .saturating_mul(u64::from(ratios.reduce_output_group_balance_divisor))
+            / u64::from(ratios.reduce_input_context_divisor)
+            / u64::from(ratios.reduce_fan_in_divisor);
+        let reduce_max_children = u32::try_from(reduce_fan_in)
+            .unwrap_or(u32::MAX)
+            .max(2);
 
         Ok(ProviderTokenBudgets {
             single_shot_input_tokens: single_input,
             single_shot_output_tokens: single_output,
             single_shot_output_retry_cap,
             map_input_tokens: map_input,
-            map_overlap_tokens: map_overlap,
             map_output_tokens: map_output,
             reduce_input_tokens: reduce_input,
             reduce_output_tokens: reduce_output,
@@ -335,6 +424,17 @@ impl ProviderProfile {
             return Err(ProviderConfigError::Invalid(
                 "un profil doit déclarer au moins une capacité fonctionnelle".to_owned(),
             ));
+        }
+        if !self.kind.supports_structured_output_mode(self.structured_output_mode) {
+            return Err(ProviderConfigError::Invalid(format!(
+                "le protocole `{}` ne prend pas en charge le mode de sortie structurée `{}`",
+                self.kind.as_str(),
+                match self.structured_output_mode {
+                    ProviderStructuredOutputMode::ProtocolDefault => "protocol_default",
+                    ProviderStructuredOutputMode::JsonSchema => "json_schema",
+                    ProviderStructuredOutputMode::JsonObject => "json_object",
+                }
+            )));
         }
         let mut unique_capabilities = HashSet::new();
         if self.capabilities.iter().any(|capability| !unique_capabilities.insert(*capability)) {
