@@ -104,6 +104,34 @@ pub(super) fn plan_stage_request(
     })
 }
 
+/// Estime une requête d'unité Map ou Reduce. Le ratio du profil dimensionne le
+/// **contenu** de l'unité (`content` : le prompt utilisateur) ; les instructions
+/// fixes de l'étape (prompt système, schéma, enveloppe), payées par chaque unité
+/// quelle que soit sa taille, s'ajoutent au budget. Sans cela, un prompt fixe plus grand que le budget
+/// rendrait toute unité impossible, même réduite à quelques mots. Le budget
+/// d'une unité ne dépasse jamais celui d'une requête One-Shot.
+pub(super) fn plan_content_stage_request(
+    profile: &ProviderProfile,
+    request: &StructuredRequest,
+    tokenizer: &mut LocalTokenizer,
+    content: &str,
+    content_budget: u32,
+    expected_output_tokens: u64,
+) -> Result<AiPlannedRequest, AiError> {
+    let planned =
+        plan_stage_request(profile, request, tokenizer, content_budget, expected_output_tokens)?;
+    let content_tokens =
+        tokenizer.count_text(profile, content).map_err(AiError::Configuration)?.upper_bound;
+    let fixed_overhead = planned.input_tokens_upper_bound.saturating_sub(content_tokens);
+    let ceiling = profile
+        .token_budgets()
+        .map_err(|error| AiError::Configuration(error.to_string()))?
+        .single_shot_input_tokens
+        .max(content_budget);
+    let budget = u64::from(content_budget).saturating_add(fixed_overhead).min(u64::from(ceiling));
+    Ok(AiPlannedRequest { input_budget: u32::try_from(budget).unwrap_or(ceiling), ..planned })
+}
+
 /// Niveaux Reduce minimaux pour consolider `units` résultats par groupes de
 /// `max_children` au plus.
 fn minimum_reduce_levels(units: usize, max_children: u32) -> u32 {
@@ -206,6 +234,7 @@ impl AiExecutionEngine {
             let unit_id = content_unit_id("map", batch.iter().map(|item| item.id.as_str()))?;
             let template = strategy.build_map(batch)?;
             let estimation_input = output_estimation_input(&template).to_owned();
+            let unit_content = template.user_prompt.clone();
             let request = template.into_request(profile, budgets.map_output_tokens);
             let expected_output =
                 estimate_output_by_percent(profile, &estimation_input, &mut tokenizer)?;
@@ -213,10 +242,11 @@ impl AiExecutionEngine {
             plan.map_units.push(AiPlannedMapUnit {
                 unit_id,
                 item_ids: batch.iter().map(|item| item.id.clone()).collect(),
-                request: plan_stage_request(
+                request: plan_content_stage_request(
                     profile,
                     &request,
                     &mut tokenizer,
+                    &unit_content,
                     budgets.map_input_tokens,
                     expected_output,
                 )?,

@@ -24,6 +24,9 @@ use nemo_ai::ProviderProfile;
 #[cfg(test)]
 use nemo_asr::WhisperCliEngine;
 use nemo_asr::{AsrEngineFactory, AsrModelLock, TranscribeSet, TranscribeSetStore, artifact_for};
+#[cfg(test)]
+use nemo_core::SearchHit;
+use nemo_core::SearchRepository;
 use nemo_core::{
     ApplicationResult, AsrEngineId, AsrModelId, AsrPreferences, AudioCaptureEngine,
     AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession, AudioEngine, AudioInputDevice,
@@ -32,7 +35,6 @@ use nemo_core::{
     ProgressCallback, SelectedReference, TranscriptionDiagnostic, TranscriptionEngine,
     TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
 };
-use nemo_core::{SearchHit, SearchRepository};
 use nemo_domain::digest::{
     DIGEST_SCHEMA_VERSION, DigestDraft, DigestEvidenceSource, DigestItem, DigestTimeRange,
     supports_digest_schema_version,
@@ -69,6 +71,7 @@ use crate::{AppError, ResourceSimilarity, digest::DigestDetailLevel};
 mod academic;
 mod ai;
 pub use ai::{AiRunCheckpointSummary, AiRunInspection};
+pub use search::{SearchContext, SearchKind, SearchResultItem, SearchResults, SearchSelection};
 mod audio;
 mod audio_capture;
 mod diagnostics;
@@ -83,6 +86,13 @@ mod digest_run;
 mod digest_source_questions;
 mod digest_strategy;
 mod enrichment_strategy;
+mod exchange;
+pub use exchange::{
+    ExchangeScope, ExportCompression, ExportPackageInput, ExportPackageReport, ImportConflict,
+    ImportPackageOptions,
+    ImportOutcome, ImportPlanReport, ImportTargetInput, PackageInspection, PreviousImport,
+    human_bytes,
+};
 mod ingest;
 mod lifecycle;
 mod materials;
@@ -91,6 +101,7 @@ mod question_drafts_strategy;
 mod questions;
 mod quiz;
 mod resolvers;
+mod search;
 mod sessions;
 mod source_questions_strategy;
 mod topic_suggestions_strategy;
@@ -230,6 +241,19 @@ pub struct AudioCaptureStarted {
 pub struct ActiveAudioCapture {
     session: Option<Box<dyn AudioCaptureSession>>,
     manifest: AudioCaptureManifest,
+    /// Signale à `nemo-shutdown` qu'une capture tourne : un arrêt demandé laisse
+    /// l'appelant finaliser le WAV au lieu de couper le processus.
+    _activity: nemo_shutdown::Activity,
+}
+
+impl ActiveAudioCapture {
+    /// Vrai quand un arrêt du processus a été demandé (Ctrl+C confirmé, SIGTERM,
+    /// SIGHUP) : l'appelant doit sortir de sa boucle et appeler
+    /// [`NemoApp::stop_audio_capture`] pour finaliser et importer l'enregistrement.
+    #[must_use]
+    pub fn shutdown_requested(&self) -> bool {
+        nemo_shutdown::token().is_requested()
+    }
 }
 
 /// Résultat de la finalisation puis de l'import d'une capture audio.

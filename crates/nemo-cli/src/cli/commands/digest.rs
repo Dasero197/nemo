@@ -40,6 +40,27 @@ pub(crate) enum AiCommand {
     },
     /// Consommation enregistrée par nemo-ai (tous vaults), avec filtres et regroupement.
     Usage(AiUsageArgs),
+    /// Pauses (cooldowns) actives des profils après des erreurs transitoires répétées.
+    Cooldowns {
+        #[command(subcommand)]
+        command: Option<AiCooldownCommand>,
+    },
+}
+
+/// Gestion des cooldowns partagés par tous les vaults.
+#[derive(Debug, Subcommand)]
+pub(crate) enum AiCooldownCommand {
+    /// Liste les cooldowns actifs (comportement par défaut).
+    List,
+    /// Lève le cooldown d'un profil, ou de tous avec `--all` ; les quotas ne sont pas touchés.
+    Clear {
+        /// Identifiant du profil fournisseur
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        profile: Option<String>,
+        /// Lève tous les cooldowns actifs.
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 /// Regroupement des agrégats d'usage.

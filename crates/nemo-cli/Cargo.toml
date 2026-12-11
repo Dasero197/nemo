@@ -11,6 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 nemo-config.workspace = true
+nemo-shutdown.workspace = true
+nemo-notify.workspace = true
 nemo-deps.workspace = true
 anyhow.workspace = true
 chrono.workspace = true

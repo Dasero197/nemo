@@ -174,7 +174,25 @@ for task in "${TASKS[@]}"; do
       ;;
     test)
       section "Tests workspace"
-      cargo test --workspace --all-features
+      # Les tests tournent avec un HOME vide et jetable : aucun ne doit lire ni écrire la
+      # configuration, le cache, les données ou les quotas IA réels de l'utilisateur.
+      test_home="$(mktemp -d)"
+      if ! env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME \
+        HOME="$test_home" \
+        CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+        RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+        cargo test --workspace --all-features; then
+        rm -rf "$test_home"
+        fail "tests en échec"
+      fi
+      # Seul le cache du compilateur C (ccache), utilisé à la compilation, est toléré.
+      leaked="$(find "$test_home" -mindepth 1 \
+        -not -path "$test_home/.cache" -not -path "$test_home/.cache/ccache*" -print | head -20)"
+      rm -rf "$test_home"
+      if [[ -n "$leaked" ]]; then
+        printf '%s\n' "$leaked" >&2
+        fail "des tests ont écrit dans le HOME de l'utilisateur ; isole-les dans un dossier temporaire"
+      fi
       ;;
     docs)
       section "Documentation Rust"

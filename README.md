@@ -356,6 +356,7 @@ recherche, PDF, puis traitements, sauvegardes et historique.
 - **Vault local** : données stockées en clair sur ta machine; Nemo ne chiffre ni la base ni les documents
 - **Runs immuables** : aucun écrasement des sources originales
 - **Sauvegardes et historique** : `nemo backup`/`nemo restore` vérifiés par empreintes, historique Git du vault (`nemo history`) sans médias binaires
+- **Import et export** : `nemo export` / `nemo import` transportent une année, un cours, une séance ou un document entre vaults dans un package `.nemo-pack` fortement compressé, éventuellement chiffré par phrase secrète, contrôlé par un code à transmettre à part, et appliqué de façon transactionnelle sans jamais dupliquer un document déjà présent ni écraser une donnée locale
 - **Identifiants fournisseurs** : trousseau système quand disponible, sinon variable d'environnement référencée dans le profil
 
 > **Confidentialité :** le stockage local n'est pas du chiffrement. Protège ton appareil et ton vault avec les mécanismes de chiffrement du système d'exploitation et des sauvegardes. Si tu configures un fournisseur LLM distant, les contenus envoyés pour génération quittent ta machine et sont soumis aux conditions de ce fournisseur. L'utilisation d'un fournisseur local évite cet envoi pour ces traitements.
@@ -415,6 +416,7 @@ nemo config providers list
 | [docs/questions-and-quizzes.md](./docs/questions-and-quizzes.md) | Banque de questions et quiz |
 | [docs/review-iterations.md](./docs/review-iterations.md) | Revue humaine interactive (`nemo iter`) |
 | [docs/pdf-export.md](./docs/pdf-export.md) | Export PDF et thèmes Typst |
+| [docs/import-export.md](./docs/import-export.md) | Packages `.nemo-pack` : exporter et importer des contenus entre vaults |
 | [docs/developer-guide.md](./docs/developer-guide.md) | Guide d'onboarding développeur |
 | [docs/architecture.md](./docs/architecture.md) | Architecture du projet (pour les développeurs) |
 | [docs/nemo-ai-engine.md](./docs/nemo-ai-engine.md) | Moteur IA `nemo-ai` : exécution, checkpoints, reprise et usage |

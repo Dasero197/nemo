@@ -550,8 +550,11 @@ fn compile_typst(
         .arg(input)
         .arg(output)
         .current_dir(stage)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    // Ctrl+C n'atteint pas Typst directement : Nemo décide de l'arrêter.
+    nemo_shutdown::process::isolate(&mut command);
     let mut child = {
         let mut attempt = 0;
         loop {
@@ -566,12 +569,20 @@ fn compile_typst(
             }
         }
     };
+    let guard = nemo_shutdown::process::supervise("compilation Typst", &child);
+    let shutdown = nemo_shutdown::token();
     let stderr = child.stderr.take().context("capture des diagnostics Typst indisponible")?;
     let diagnostics = thread::spawn(move || read_diagnostics(stderr));
     let started = Instant::now();
     let status = loop {
         match child.try_wait().context("attente du compilateur Typst")? {
             Some(status) => break status,
+            None if shutdown.is_requested() => {
+                guard.terminate();
+                let _status = child.wait();
+                let _diagnostics = diagnostics.join();
+                bail!("arrêt demandé : compilation Typst interrompue");
+            }
             None if started.elapsed() >= timeout => {
                 child.kill().context("arrêt du compilateur Typst après expiration du délai")?;
                 child.wait().context("attente de l'arrêt du compilateur Typst")?;

@@ -26,6 +26,98 @@ les quotas : le moteur décide seul du mode d'exécution et du découpage. La
 conception interne de la crate est décrite dans
 [`crates/nemo-ai/README.md`](../crates/nemo-ai/README.md).
 
+## Architecture et parcours d'une opération
+
+### Qui fait quoi
+
+```text
+nemo-cli ──▶ nemo-app ───────────────────────────────▶ nemo-ai
+ (commande)   stratégie métier                         moteur
+              *_strategy.rs                            ─ profils et routes (providers, fallbacks)
+              ─ quoi demander (prompts, schéma)        ─ budgets, choix One-Shot / Map-Reduce
+              ─ unités de travail (map_items)          ─ regroupement et découpage des unités
+              ─ validation de chaque réponse           ─ appels, retries, quotas, cooldowns
+              ─ assemblage final (finalize)            ─ checkpoints, reprise, usage, événements
+```
+
+`nemo-ai` ne dépend que de `nemo-config` et `nemo-vault`. Il ne connaît ni les
+cours, ni les digests, ni les questions. `scripts/check-nemo-ai-architecture.sh`
+le vérifie à chaque `verify.sh`.
+
+### Parcours d'un `nemo digest run`
+
+1. **Préparation (nemo-app).** Le paquet préparé est chargé et la stratégie
+   `digest` est construite avec les options (niveau de détail, consigne,
+   enrichissement).
+2. **Empreinte et règle de relance.** Le moteur calcule l'empreinte des
+   entrées (type, version sémantique, contenu, profil, options) :
+   - opération terminée → résultat réutilisé ;
+   - opération incomplète → reprise ;
+   - `--recompute` → recalcul.
+3. **Planification.** Le moteur calcule les budgets du profil, puis essaie le
+   One-Shot : le prompt complet et la sortie estimée doivent tenir. Sinon, il
+   passe en Map-Reduce.
+4. **Regroupement Map.** Les unités de `map_items` sont regroupées tant que
+   chaque lot tient. Une unité trop grande à elle seule est confiée à
+   `split_oversized_item`, qui la coupe en deux à une frontière sémantique. Le
+   découpage doit progresser, sinon le moteur s'arrête au lieu de boucler.
+5. **Appels.** Pour chaque lot, la route fournisseur s'applique (profil puis
+   fallbacks, retries et quotas). `accept_stage_result` valide chaque réponse,
+   qui est enregistrée comme checkpoint avant de passer à la suite. Une sortie
+   tronquée relance l'unité avec un budget de sortie augmenté, ou la découpe.
+6. **Consolidation.** Les résultats Map sont regroupés par Reduce, sur
+   plusieurs niveaux si besoin : par le modèle pour le digest, localement et
+   sans appel pour les autres opérations.
+7. **Finalisation.** `finalize` assemble le résultat métier, et nemo-app le
+   persiste (run digest, revue). L'usage réel est enregistré pour calibrer les
+   estimations suivantes.
+
+`nemo digest plan` exécute les étapes 2 à 4 à blanc : il prend les mêmes
+décisions, sans appel ni écriture. C'est le premier outil de diagnostic quand
+un run échoue.
+
+### Carte des modules (`crates/nemo-ai/src`)
+
+| Module | Rôle |
+|---|---|
+| `engine.rs` | Point d'entrée `AiEngine` : profil, route et exécution d'une opération |
+| `execution.rs`, `execution/planning.rs` | Planification, regroupement Map, découpage, Reduce, escalade de sortie, plan à blanc |
+| `providers/` | Profils (`ai/providers.toml`), contrat modèle, calcul des budgets |
+| `adapters/` | Un adaptateur par protocole fournisseur (Anthropic, Gemini, OpenAI, Ollama…) |
+| `adaptive.rs` | Comptage des jetons (tokenizers locaux ou estimation) |
+| `fallback.rs`, `retry.rs`, `runtime.rs` | Routes de secours, nouvelles tentatives, quotas et cooldowns partagés |
+| `checkpoints.rs`, `operations.rs`, `runs.rs` | Persistance des opérations, unités validées et reprise |
+| `usage.rs` | Journal d'usage (tous vaults) et calibration de sortie |
+| `events.rs`, `cancellation.rs` | Événements de progression et annulation coopérative |
+| `security.rs`, `errors.rs`, `outcome.rs` | Secrets hors des erreurs, classification des erreurs et issues métier du modèle |
+
+### Pourquoi ces choix
+
+- **Un seul moteur pour toutes les opérations IA.** Avant, chaque
+  fonctionnalité avait son propre pipeline : la reprise, les quotas et les
+  budgets divergeaient. Une fonctionnalité nouvelle n'écrit plus qu'une
+  stratégie, et hérite de la reprise, des fallbacks et de l'usage.
+- **La stratégie ne voit ni fournisseur ni budget.** La même stratégie marche
+  avec un modèle local de 8 k jetons comme avec un modèle d'un million :
+  seul le moteur s'adapte. Le métier reste testable sans réseau.
+- **Des budgets par étape, pas seulement la fenêtre totale.** Un prompt qui
+  tient dans la fenêtre peut quand même produire une réponse médiocre ou
+  tronquée. Les diviseurs gardent chaque appel dans une taille où le modèle
+  reste fiable, et laissent de la place à la sortie.
+- **Le budget Map ou Reduce dimensionne le contenu.** Les instructions fixes
+  (prompt système, schéma) sont payées par chaque unité, quelle que soit sa
+  taille. Elles s'ajoutent donc au budget, sinon des instructions longues
+  rendraient tout découpage impossible.
+- **Des checkpoints par unité et une empreinte des entrées.** Un échec (quota,
+  réseau, Ctrl+C) ne coûte que l'unité en cours. Relancer la même commande
+  reprend ou réutilise, sans repayer les appels réussis.
+- **Le découpage doit progresser.** Une subdivision qui ne réduit pas le
+  contenu est refusée. Le moteur échoue avec un message, au lieu de boucler
+  ou de consommer du quota.
+- **Un plan à blanc identique à l'exécution.** `digest plan` utilise exactement
+  les mêmes fonctions que `digest run`. Ce que montre le plan est donc ce que
+  fera le run.
+
 ## Règle de relance : réutiliser, reprendre ou recalculer
 
 Toutes les opérations suivent la même règle, appliquée par le moteur à partir
@@ -75,6 +167,21 @@ nemo ai usage --days 7 --by model
 nemo ai usage --operation <operation-id>
 nemo ai usage --type question_drafts --provider <profile-id> --by day
 ```
+
+Pendant l'exécution, la ligne de progression du terminal affiche :
+
+- au début de chaque étape, son nombre d'unités : « Étape Map — 10 unité(s) à
+  traiter ». Pour le Reduce, ce nombre est annoncé dès que les groupes d'un
+  niveau sont formés ;
+- pour chaque appel, son rang et une barre : « Map : appel au fournisseur
+  (unité 4/10) [30 %] ». Une unité reprise depuis un checkpoint est signalée
+  comme réutilisée ;
+- les attentes de quota et les nouvelles tentatives, en durée lisible :
+  « attente imposée par la limite `rpm` (12 s) » ;
+- un minuteur : durée de l'étape, puis durée totale (« 1 min 05 s (total
+  4 min 10 s) »).
+
+Les mêmes événements sont émis en NDJSON avec `--json`.
 
 Cas d'usage :
 
@@ -169,6 +276,12 @@ les budgets réels du profil. Une subdivision doit produire au moins deux unité
 avec de nouveaux identifiants et un contenu strictement plus petit ; le moteur
 refuse une subdivision qui ne progresse pas plutôt que de boucler.
 
+Une unité que la stratégie ne sait pas subdiviser (par exemple un élément de
+digest passé à la génération de questions) et qui dépasse le budget Map
+nominal passe **seule** dans une unité, si la fenêtre sûre du modèle la
+contient : entrée sûre, et sortie jusqu'au plafond d'escalade. L'opération
+n'échoue avec `cannot_reduce` que si l'unité dépasse même cette fenêtre.
+
 Le chevauchement (overlap) est une donnée **sémantique** : quand une opération
 a besoin de contexte voisin, la stratégie l'inclut dans ses unités. Le Digest
 et l'extraction des questions sources reprennent ainsi, lors d'une
@@ -177,6 +290,15 @@ Les profils n'ont donc aucun réglage d'overlap : les anciennes clés
 `map_overlap_percent` et `map_overlap_divisor` sont ignorées à la lecture et
 retirées du registre.
 
+Le budget d'entrée Map (`map_input_context_divisor`) dimensionne le
+**contenu** de chaque unité, c'est-à-dire son prompt utilisateur. Les
+instructions fixes de l'étape (prompt système, schéma de réponse, enveloppe)
+sont payées par chaque unité quelle que soit sa taille. Elles s'ajoutent donc
+au budget, sans que l'unité dépasse le budget d'entrée One-Shot. Il en va de
+même pour le budget Reduce. Sans cette règle, des instructions plus longues
+que le budget Map rendraient toute unité impossible, même réduite à quelques
+mots. `nemo digest plan` affiche la taille de contenu par unité.
+
 ### Consolidation (Reduce)
 
 - **Reduce par le modèle** (Digest). Le fan-in initial vaut
@@ -184,6 +306,20 @@ retirées du registre.
   avec un minimum de deux enfants ; les groupes sont aussi contrôlés par le
   budget d'entrée Reduce effectif. Un groupe d'un seul enfant est transmis tel
   quel au niveau suivant, sans appel.
+  - En niveau de détail élevé, une synthèse Reduce compresse peu : 20 000
+    jetons en entrée peuvent en donner 15 000. Deux synthèses du niveau
+    suivant peuvent alors dépasser ensemble le budget Reduce nominal
+    (`reduce_input_context_divisor`), voire une seule. La sortie attendue
+    (estimée avec la calibration des appels récents) dépasse aussi le budget
+    de sortie Reduce nominal.
+  - Dans ce cas, le niveau est replanifié dans la **fenêtre sûre du modèle**,
+    qui reste la vraie limite :
+    - en entrée : `max_input_tokens` × `context_utilization_percent`, moins
+      `context_safety_reserve_tokens` ;
+    - en sortie : la sortie sûre du modèle, plafond que l'escalade de sortie
+      atteint de toute façon à l'exécution.
+  - L'opération n'échoue avec `cannot_reduce` que si même cette fenêtre ne
+    peut pas contenir deux résultats.
 - **Reduce local** (questions sources, enrichissement, questions, topics). Les
   résultats Map sont fusionnés par la stratégie, de façon déterministe
   (concaténation, déduplication, renumérotation), sans aucun appel IA.
@@ -197,6 +333,19 @@ erreur : ils retournent le texte partiel éventuel, le corps brut, le
 (`model_contract.output_estimation.output_escalation_multiplier`, réglable avec
 `nemo config providers set-budget-ratios --output-escalation-multiplier`), dans la
 limite du profil et de la capacité réellement disponible.
+
+**Budget de sortie appris.** Un modèle qui raisonne avant de répondre (Gemini
+thinking, modèles de raisonnement OpenAI) consomme `max_output_tokens` avec ses
+jetons de raisonnement. La réservation initiale, estimée sur la seule réponse
+visible, serait alors tronquée puis doublée à chaque unité, ce qui coûte deux à
+trois requêtes par unité. Le moteur retient donc ce qu'a réellement consommé
+chaque unité réussie (réponse + raisonnement, marge de 25 %), par classe
+d'étape (`map`, `reduce`, `one_shot`). Les unités suivantes de l'opération
+démarrent à ce niveau, sans dépasser le plafond d'escalade. Ce budget ne baisse
+jamais en cours d'opération, et les empreintes de requête ne changent pas : les
+checkpoints restent réutilisables. À la reprise d'une opération, le moteur
+repart de l'usage enregistré dans les checkpoints déjà validés (même version
+sémantique) : la première unité rejouée n'est pas tronquée à nouveau.
 
 Si une unité Reduce reste tronquée après cette escalade, le moteur réduit le
 fan-in selon `reduce_group_shrink_percent` et replanifie le niveau. Les
@@ -266,9 +415,37 @@ Garanties couvertes par les tests de `nemo-ai` :
   (fenêtre glissante de 24 h) ne s'appliquent que si elles sont configurées.
   Une attente est annoncée (`quota_wait`) et bornée par
   `max_quota_wait_seconds`. Un `Retry-After` est toujours respecté : retry
-  après le délai s'il est court, sinon bascule et cooldown. Les erreurs
+  après le délai s'il est court, sinon bascule et cooldown.
+  - Sans en-tête, le délai conseillé dans le corps d'un 429 est utilisé
+    (Gemini : `RetryInfo.retryDelay`).
+  - Un 429 qui signale un **quota journalier** n'est pas réessayé : Gemini le
+    signale par un `quotaId` en `…PerDay…`, OpenAI et Groq par « requests per
+    day » ou « RPD » dans le message ; les autres fournisseurs sont reconnus par
+    « daily » ou « per day », y compris dans un corps en texte brut. Le profil est mis en pause une heure (cooldown partagé
+    entre processus), et la chaîne passe aussitôt au profil de secours. Sans
+    cette pause, chaque unité dépenserait trois tentatives inutiles.
+  - Le corps de la réponse d'erreur n'est jamais conservé : seuls ces deux
+    signaux en sont extraits.
+  - Si tu connais la limite journalière de ton compte, déclare-la
+    (`nemo config providers set-runtime <profil> --rpd <n>`) : Nemo répartira la
+    charge sans attendre un 429. Déclare aussi le moment de la remise à zéro
+    du fournisseur (`--daily-reset-timezone <fuseau> --daily-reset-time
+    HH:MM`, par exemple `America/Los_Angeles` à `00:00` pour Gemini). Sinon,
+    Nemo compte sur 24 h glissantes et peut ignorer un modèle déjà redevenu
+    disponible.
+  Les erreurs
   401/403 ne déclenchent pas de cooldown. Si le registre persistant est
   indisponible, `AiEngine` refuse de démarrer.
+  - Le profil principal d'une chaîne attend un cooldown d'au plus
+    `PRIMARY_COOLDOWN_WAIT` (60 s, `CooldownMode::WaitUpTo`) avant de basculer.
+    Les routes intermédiaires échouent aussitôt (`Fail`), la dernière attend
+    (`Wait`).
+  - `FallbackNotice.paused_for_ms` porte la durée pendant laquelle la route
+    abandonnée reste écartée ; l'événement `fallback_switched` la publie dans
+    `retry_after_ms`.
+  - `AiEngine::active_cooldowns` et `AiEngine::clear_cooldowns` exposent les
+    pauses actives (avec les profils de chaque `quota_group`) et les lèvent
+    sans toucher aux compteurs de quota (`nemo ai cooldowns`).
 - **Usage par tentative.** Chaque tentative HTTP envoyée produit une ligne
   `http_attempt` (entrée estimée, sortie réservée, étape, unité, numéro, code
   d'échec, attente, `finish_reason`). Le coût n'est calculé que depuis un

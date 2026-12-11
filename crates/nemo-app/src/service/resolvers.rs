@@ -208,7 +208,9 @@ impl NemoApp {
             .list_courses(None)?
             .into_iter()
             .filter(|course| {
-                course.name.eq_ignore_ascii_case(query) || id_matches(&course.id.to_string(), query)
+                course.name.eq_ignore_ascii_case(query)
+                    || course.slug.eq_ignore_ascii_case(query)
+                    || id_matches(&course.id.to_string(), query)
             })
             .collect::<Vec<_>>();
         match matches.len() {
@@ -317,6 +319,7 @@ impl NemoApp {
         if kind != Some("session") {
             for course in self.repository.list_courses(None)? {
                 if course.name.eq_ignore_ascii_case(token)
+                    || course.slug.eq_ignore_ascii_case(token)
                     || id_matches(&course.id.to_string(), token)
                 {
                     matches.push((

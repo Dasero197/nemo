@@ -285,6 +285,9 @@ pub(crate) fn validate_default_value(
                 bail!("update.check doit valoir true ou false");
             }
         }
+        key if super::super::notifications::KEYS.contains(&key) => {
+            super::super::notifications::validate(key, value)?;
+        }
         "extract.ocr_languages" => {
             validate_ocr_languages(value)?;
         }
@@ -376,6 +379,16 @@ pub(crate) fn resolve_boolean_option(
     }
 }
 
+/// Valeur effective d'un réglage `notifications.*` : default configuré, sinon livré.
+fn effective_notification(defaults: &DefaultsRegistry, key: &str) -> String {
+    defaults
+        .values
+        .get(key)
+        .or_else(|| nemo_config::defaults().user_defaults.get(key))
+        .cloned()
+        .unwrap_or_else(|| "non défini".to_owned())
+}
+
 pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
     if matches!(command, DefaultsCommand::List) {
         let registry = load_provider_registry(&provider_config_store()?)?;
@@ -401,6 +414,13 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
             {"key":"extract.ocr","type":"booléen","accepted":["true","false"]},
             {"key":"extract.ocr_languages","type":"enum","accepted":["fra","eng","fra+eng"]},
             {"key":"update.check","type":"booléen","accepted":["true","false"]},
+            {"key":"notifications.enabled","type":"booléen","accepted":["true","false"]},
+            {"key":"notifications.events","type":"liste","accepted":"task_completed, task_failed, input_required (séparés par des virgules)"},
+            {"key":"notifications.min_task_seconds","type":"entier","accepted":"0 à 86400"},
+            {"key":"notifications.input_wait_seconds","type":"entier","accepted":"0 à 3600"},
+            {"key":"notifications.when_focus_unknown","type":"enum","accepted":["notify","skip"]},
+            {"key":"notifications.backend","type":"enum","accepted":["auto","terminal","system"]},
+            {"key":"notifications.focus_detection","type":"booléen","accepted":["true","false"]},
             {"key":"digest.model","type":"obsolète","accepted":"non modifiable ; configurer le modèle dans le profil fournisseur"},
             {"key":"digest.max_output_tokens","type":"obsolète","accepted":"non modifiable ; configurer les capacités dans le profil fournisseur"}
         ]);
@@ -529,6 +549,13 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     "extract.ocr": defaults.values.get("extract.ocr").cloned().unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr.to_string()),
                     "extract.ocr_languages": defaults.values.get("extract.ocr_languages").cloned().unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr_languages.clone()),
                     "update.check": defaults.values.get("update.check").cloned().unwrap_or_else(|| "true".to_owned()),
+                    "notifications.enabled": effective_notification(&defaults, "notifications.enabled"),
+                    "notifications.events": effective_notification(&defaults, "notifications.events"),
+                    "notifications.min_task_seconds": effective_notification(&defaults, "notifications.min_task_seconds"),
+                    "notifications.input_wait_seconds": effective_notification(&defaults, "notifications.input_wait_seconds"),
+                    "notifications.when_focus_unknown": effective_notification(&defaults, "notifications.when_focus_unknown"),
+                    "notifications.backend": effective_notification(&defaults, "notifications.backend"),
+                    "notifications.focus_detection": effective_notification(&defaults, "notifications.focus_detection"),
                 },
             });
             if json {

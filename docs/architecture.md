@@ -12,6 +12,7 @@ nemo-cli ───────▶ nemo-app ───────▶ nemo-core �
            ▲          ├──▶ nemo-asr ───────┘                  │
            ├──────────┼──▶ nemo-ai / nemo-export / nemo-web   │
            └──────────┴──▶ nemo-docs / nemo-quiz              │
+                      └──▶ nemo-search, nemo-shutdown, nemo-notify, nemo-package (aucune dépendance Nemo)
 ```
 
 - `nemo-config` : parsing, validation et cache process-wide des defaults embarqués/installés ; aucune dépendance vers le domaine.
@@ -26,6 +27,10 @@ nemo-cli ───────▶ nemo-app ───────▶ nemo-core �
 - `nemo-export` : sélection pédagogique, thèmes et rendu Typst/PDF.
 - `nemo-web` : serveur local de quiz et réception temporaire de fichiers depuis un appareil.
 - `nemo-ai` : moteur IA autonome — profils fournisseurs, adaptateurs, routage, quotas, retries, fallbacks, planification One-Shot/Map-Reduce, exécution, checkpoints, registre des opérations et usage. Il ne dépend, côté Nemo, que de `nemo-config` et `nemo-vault` (vérifié par `scripts/check-nemo-ai-architecture.sh`).
+- `nemo-search` : recherche locale tolérante (normalisation sans accents, préfixes, fautes légères, années abrégées), classement par proximité du contexte puis score, mélange équitable de plusieurs listes et pagination. Crate primitive sans dépendance Nemo : elle reçoit des candidats génériques et ne connaît aucune entité ; `nemo-app` construit les candidats (années, cours, séances, ressources, extraits FTS5).
+- `nemo-shutdown` : arrêt propre. Il intercepte SIGINT, SIGTERM et SIGHUP (Ctrl+C sous Windows). Les gardes RAII `protect` (écriture sensible : l'arrêt attend) et `activity` (travail long annulable : confirmation de Ctrl+C) sont accessibles partout via un contrôleur global. Un jeton de demande d'arrêt, avec abonnements et future, permet de relier les annulations existantes. Deux fils : les signaux, qui forcent l'arrêt au second Ctrl+C, et un superviseur, qui confirme, attend puis quitte avec 130, 143 ou 129. L'affichage passe par le trait `ShutdownUi`, implémenté par `nemo-cli`. Crate primitive sans dépendance Nemo ; `nemo-app`, `nemo-web` et `nemo-cli` l'utilisent, pas `nemo-ai`.
+- `nemo-notify` : notifications quand le terminal n'a pas le focus (fin ou échec d'une tâche longue, question en attente). Politique (`NotifyPolicy` : événements, durée minimale, focus inconnu, canal), détection du protocole du terminal (`OSC 9`, `OSC 777`, `OSC 99`), commande système en repli, suivi du focus par *focus reporting* (`CSI ? 1004 h`) et décompte du temps passé à répondre. Crate primitive sans aucune dépendance ; seul `nemo-cli` l'utilise et l'installe.
+- `nemo-package` : format d'échange `.nemo-pack` (tar + zstd) : manifeste versionné, enregistrements génériques, blobs adressés par SHA-256, écriture atomique avec profils de compression, lecture défensive (chemins prévisibles, empreintes, limites) et extraction. Crate primitive sans dépendance Nemo ; `nemo-app` y traduit les lignes SQLite et les fichiers du vault (`service/exchange`), `nemo-store` applique un import en une transaction (`sqlite/exchange.rs`, migration 0013 : `imported_packages`, `import_entity_origins`).
 - `nemo-app` : orchestration des cas d'usage ; composition des adaptateurs ; stratégies métier exécutées par `nemo-ai`.
 - `nemo-cli` : parsing, affichage et codes de sortie.
 
@@ -234,7 +239,7 @@ L'ancienne crate `nemo-llm` a été supprimée. Hors de `nemo-ai`, aucune crate 
 
 Les migrations fondatrices et incrémentales couvrent les années, cours, séances, ressources, associations, jobs/runs, blocs extraits, thèmes, digests, preuves, questions, quiz et historique. Le moteur pur `nemo-quiz` reste indépendant de SQLite. Le port `QuizRepository` de `nemo-core` est implémenté par `nemo-store` : plans immuables, sessions, réponses liées à leur version UUID exacte et agrégats d'historique par question/thème. `nemo-app` orchestre ces cas d'usage et la CLI les expose notamment via `nemo questions`, `nemo quiz`, `nemo stats` et `nemo iter`.
 
-`SqliteStore::open` active les clés étrangères, WAL et `synchronous=NORMAL`, applique les migrations et expose des diagnostics d'intégrité et de disponibilité FTS5. `SearchRepository` conserve les documents canoniques dans `search_documents` ; les triggers maintiennent la projection FTS5 utilisée par `nemo find`.
+`SqliteStore::open` active les clés étrangères, WAL et `synchronous=NORMAL`, applique les migrations et expose des diagnostics d'intégrité et de disponibilité FTS5. `SearchRepository` conserve les documents canoniques dans `search_documents` ; les triggers maintiennent la projection FTS5 utilisée par `nemo search --type content`. Chaque extrait renvoie la ressource d'origine (directement, ou via le job de son extraction ou de sa transcription), pour le rattacher à son cours et à sa séance.
 
 `crates/nemo-store/src/sqlite.rs` est la façade de connexion et de composition. Les repositories sont isolés dans `sqlite/` (`academic`, `context`, `materials`, `topics`, `questions`, `quiz`, `review_iterations`, `processing_jobs` et `search`). `migrations.rs` porte l'ordre et l'application des migrations ; `row_mapping.rs` regroupe les conversions de lignes et valeurs SQLite ; les tests du store sont dans `sqlite/tests.rs`. Toute évolution de schéma reste une migration incrémentale, testée depuis les versions antérieures, sans déplacer de logique hors des transactions qui garantissent les invariants.
 
@@ -268,7 +273,7 @@ Le débruitage dédié, les embeddings et la gestion académique (devoirs, notes
 `nemo-core` expose le port `SearchRepository`. `nemo-store` conserve les documents
 canoniques dans `search_documents` et synchronise leur projection FTS5 à l'aide de
 triggers installés par la migration v2. `nemo-app` orchestre l'indexation locale des
-ressources importées et la recherche ; `nemo-cli` expose `find` et `index rebuild`.
+ressources importées et la recherche ; `nemo-cli` expose `search` et `index rebuild`.
 
 Les contenus texte UTF-8 jusqu'à 2 Mio sont indexés depuis la copie immuable du vault.
 Les transcriptions sont indexées sous une cible `transcript` identifiée par le run ; le titre
@@ -304,7 +309,7 @@ l'hôte.
 
 Le worker faster-whisper communique sa version et ses capacités à Nemo, puis émet des événements JSON Lines de supervision ; le résultat complet reste un fichier JSON validé après la fin du processus. Le texte des segments ne transite pas dans le flux d'événements. Les événements moteur ne remplacent pas le heartbeat du superviseur Rust. Les deux adaptateurs produisent le contrat de résultat commun attendu par `nemo-core`.
 
-`nemo-app` compose les ports audio et ASR. Avant toute normalisation audio coûteuse, le préflight valide le moteur, le modèle local, le Transcribe Set, les options et les empreintes. `transcribe_audio` crée ensuite une dérivation WAV auditable (job/run de normalisation), puis un job/run ASR distinct. Il conserve le JSON brut et un transcript canonique versionné, les timestamps en millisecondes, la langue détectée, la version du moteur, l'identité et les empreintes du modèle et des sources. Les empreintes du modèle et du WAV sont revérifiées après l'exécution. Le transcript ne remplace ni ne modifie la ressource originale. Le texte des segments est indexé sous `transcript:<run-id>` dans FTS5 afin que `nemo find` puisse le retrouver ; le texte de très grande taille n'est pas copié intégralement dans l'index.
+`nemo-app` compose les ports audio et ASR. Avant toute normalisation audio coûteuse, le préflight valide le moteur, le modèle local, le Transcribe Set, les options et les empreintes. `transcribe_audio` crée ensuite une dérivation WAV auditable (job/run de normalisation), puis un job/run ASR distinct. Il conserve le JSON brut et un transcript canonique versionné, les timestamps en millisecondes, la langue détectée, la version du moteur, l'identité et les empreintes du modèle et des sources. Les empreintes du modèle et du WAV sont revérifiées après l'exécution. Le transcript ne remplace ni ne modifie la ressource originale. Le texte des segments est indexé sous `transcript:<run-id>` dans FTS5 afin que `nemo search` puisse le retrouver ; le texte de très grande taille n'est pas copié intégralement dans l'index.
 
 Les options de transcription peuvent inclure un contexte initial et un lexique
 technique bornés ; un profil durable peut être associé à chaque cours et est

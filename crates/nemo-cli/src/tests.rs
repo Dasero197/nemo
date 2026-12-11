@@ -86,6 +86,7 @@ fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::E
         &["nemo", "digest", "inspect", "operation-1"],
         &["nemo", "digest", "retry", "operation-1"],
         &["nemo", "digest", "usage", "run-1"],
+        &["nemo", "find", "audit"],
         &[
             "nemo",
             "config",
@@ -117,6 +118,34 @@ fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::E
     assert!(limit(&["--tokens", "8000", "--clear"]).is_err());
     assert!(limit(&["--tokens", "8000"]).is_ok());
     assert!(limit(&["--clear"]).is_ok());
+
+    // `nemo search` : termes multiples sans guillemets, types combinables, pagination, --use.
+    let parsed = Cli::try_parse_from([
+        "nemo",
+        "search",
+        "audit",
+        "2026",
+        "--type",
+        "course,session",
+        "--page",
+        "2",
+        "--limit",
+        "5",
+        "--use",
+        "7",
+    ])?;
+    assert!(matches!(
+        parsed.command,
+        Command::Search(super::SearchArgs { ref terms, ref kinds, page: 2, limit: 5, use_result: Some(7) })
+            if terms == &["audit", "2026"] && kinds.len() == 2
+    ));
+    let interactive = Cli::try_parse_from(["nemo", "search", "audit", "--use"])?;
+    assert!(matches!(
+        interactive.command,
+        Command::Search(super::SearchArgs { use_result: Some(0), page: 1, .. })
+    ));
+    assert!(Cli::try_parse_from(["nemo", "search"]).is_err());
+    assert!(Cli::try_parse_from(["nemo", "search", "x", "--type", "topic"]).is_err());
 
     // Le cours courant peut fournir la cible des opérations sur le profil ASR.
     let profile_set_from_context = Cli::try_parse_from([
@@ -621,6 +650,7 @@ fn non_interactive_setup_creates_a_vault_without_requiring_an_ai_provider()
         false,
         Some(vault_path.clone()),
         &config_directory,
+        no_system_checks,
     )?;
     let app = nemo_app::NemoApp::open(&vault_path)?;
     assert_eq!(app.config().timezone, "Africa/Porto-Novo");
@@ -644,6 +674,7 @@ fn non_interactive_setup_configures_local_provider_and_is_safe_to_rerun()
         false,
         Some(vault_path.clone()),
         &config_directory,
+        no_system_checks,
     )?;
 
     let vault_id = nemo_app::NemoApp::open(&vault_path)?.config().vault_id.clone();
@@ -662,6 +693,7 @@ fn non_interactive_setup_configures_local_provider_and_is_safe_to_rerun()
         false,
         Some(vault_path.clone()),
         &config_directory,
+        no_system_checks,
     )?;
     assert_eq!(nemo_app::NemoApp::open(&vault_path)?.config().vault_id, vault_id);
     let after = super::load_provider_registry(&super::provider_config_store_in(&config_directory))?;
@@ -802,6 +834,7 @@ fn setup_prevalidates_provider_configuration_before_creating_vault_or_defaults()
             false,
             Some(invalid_kind_vault.clone()),
             &invalid_kind_config,
+            no_system_checks,
         )
         .is_err()
     );
@@ -821,6 +854,7 @@ fn setup_prevalidates_provider_configuration_before_creating_vault_or_defaults()
             false,
             Some(invalid_profile_vault.clone()),
             &invalid_profile_config,
+            no_system_checks,
         )
         .is_err()
     );
@@ -845,6 +879,7 @@ fn setup_validates_existing_provider_registry_before_creating_vault()
             false,
             Some(vault_path.clone()),
             &config_directory,
+            no_system_checks,
         )
         .is_err()
     );
@@ -861,6 +896,7 @@ fn setup_validates_existing_provider_registry_before_creating_vault()
             false,
             Some(defaults_vault.clone()),
             &defaults_config,
+            no_system_checks,
         )
         .is_err()
     );
@@ -1480,6 +1516,7 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
         "openai-main",
         "--clear-rpm",
         "--clear-tpm",
+        "--clear-rpd",
     ])?;
     assert!(matches!(
         clear_runtime.command,
@@ -1488,11 +1525,54 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
                 command: super::ProviderConfigCommand::SetRuntime {
                     clear_rpm: true,
                     clear_tpm: true,
+                    clear_rpd: true,
                     ..
                 }
             }
         }
     ));
+
+    let retry = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "set-retry",
+        "gemini-main",
+        "--max-attempts",
+        "4",
+        "--base-delay-ms",
+        "3000",
+        "--max-delay-ms",
+        "20000",
+    ])?;
+    assert!(matches!(
+        retry.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::SetRetry {
+                    max_attempts: Some(4),
+                    base_delay_ms: Some(3000),
+                    max_delay_ms: Some(20000),
+                    reset: false,
+                    ..
+                }
+            }
+        }
+    ));
+
+    let cooldowns = Cli::try_parse_from(["nemo", "ai", "cooldowns", "clear", "gemini-main"])?;
+    assert!(matches!(
+        cooldowns.command,
+        super::Command::Ai {
+            command: super::AiCommand::Cooldowns {
+                command: Some(super::AiCooldownCommand::Clear { all: false, .. })
+            }
+        }
+    ));
+    assert!(Cli::try_parse_from(["nemo", "ai", "cooldowns", "clear"]).is_err());
+    assert!(
+        Cli::try_parse_from(["nemo", "ai", "cooldowns", "clear", "gemini-main", "--all"]).is_err()
+    );
 
     let list = Cli::try_parse_from(["nemo", "config", "providers", "list"])?;
     assert!(matches!(
@@ -3179,4 +3259,127 @@ fn jobs_subcommands_parse_contract_options() -> Result<(), Box<dyn std::error::E
     assert_eq!(args.reference, "01a1b163fd385b85");
     assert_eq!(args.legacy_run_reference, None);
     Ok(())
+}
+
+#[test]
+fn export_and_import_commands_parse_scopes_targets_and_shortcut()
+-> Result<(), Box<dyn std::error::Error>> {
+    let export = Cli::try_parse_from([
+        "nemo",
+        "export",
+        "course",
+        "anglais",
+        "--output",
+        "/tmp/anglais.nemo-pack",
+        "--compression",
+        "fast",
+        "--force",
+    ])?;
+    assert!(matches!(
+        export.command,
+        super::Command::Export(super::commands::ExportArgs {
+            scope: super::commands::ExportScopeArg::Course,
+            compression: super::commands::ExportCompressionArg::Fast,
+            force: true,
+            ..
+        })
+    ));
+    let default = Cli::try_parse_from(["nemo", "export", "year", "2026-2027", "-o", "a.nemo-pack"])?;
+    assert!(matches!(
+        default.command,
+        super::Command::Export(super::commands::ExportArgs {
+            compression: super::commands::ExportCompressionArg::Maximum,
+            force: false,
+            ..
+        })
+    ));
+    assert!(Cli::try_parse_from(["nemo", "export", "course", "anglais"]).is_err());
+    assert!(Cli::try_parse_from(["nemo", "export", "topic", "x", "-o", "a"]).is_err());
+
+    let plan = Cli::try_parse_from([
+        "nemo",
+        "import",
+        "plan",
+        "doc.nemo-pack",
+        "--into-course",
+        "anglais",
+        "--into-session",
+        "abcd1234",
+    ])?;
+    assert!(matches!(
+        plan.command,
+        super::Command::Import(super::commands::ImportArgs {
+            command: Some(super::commands::ImportCommand::Plan { target: super::commands::ImportTargetArgs {
+                into_course: Some(_),
+                into_session: Some(_),
+                into_year: None,
+            }, .. }),
+            ..
+        })
+    ));
+    let shortcut = Cli::try_parse_from([
+        "nemo",
+        "import",
+        "annee.nemo-pack",
+        "--into-year",
+        "2026-2027",
+        "--dry-run",
+    ])?;
+    assert!(matches!(
+        shortcut.command,
+        super::Command::Import(super::commands::ImportArgs {
+            command: None,
+            package: Some(_),
+            dry_run: true,
+            keep_local: false,
+            ..
+        })
+    ));
+    let apply = Cli::try_parse_from(["nemo", "--yes", "import", "apply", "01a2", "--keep-local"])?;
+    assert!(matches!(
+        apply.command,
+        super::Command::Import(super::commands::ImportArgs {
+            command: Some(super::commands::ImportCommand::Apply { keep_local: true, .. }),
+            ..
+        })
+    ));
+    let encrypted =
+        Cli::try_parse_from(["nemo", "export", "document", "x", "-o", "a.nemo-pack", "--encrypt"])?;
+    assert!(matches!(
+        encrypted.command,
+        super::Command::Export(super::commands::ExportArgs { encrypt: true, passphrase_stdin: false, .. })
+    ));
+    let expect = Cli::try_parse_from([
+        "nemo",
+        "import",
+        "a.nemo-pack",
+        "--into-course",
+        "anglais",
+        "--expect",
+        "ABCD-EFGH-JKMN-PQRS",
+        "--passphrase-stdin",
+    ])?;
+    assert!(matches!(
+        expect.command,
+        super::Command::Import(super::commands::ImportArgs {
+            access: super::commands::PackageAccessArgs { passphrase_stdin: true, expect: Some(_) },
+            ..
+        })
+    ));
+    for args in [
+        vec!["nemo", "import", "verify", "a.nemo-pack", "--expect", "ABCD-EFGH-JKMN-PQRS"],
+        vec!["nemo", "import", "plan", "a.nemo-pack", "--into-year", "y", "--passphrase-stdin"],
+        vec!["nemo", "import", "list"],
+        vec!["nemo", "import", "inspect", "a.nemo-pack"],
+        vec!["nemo", "import", "verify", "a.nemo-pack"],
+        vec!["nemo", "import", "abandon", "01a2"],
+    ] {
+        Cli::try_parse_from(args)?;
+    }
+    Ok(())
+}
+
+/// Diagnostic système vide : les tests ne lancent aucun outil du système.
+fn no_system_checks() -> anyhow::Result<Vec<nemo_app::DoctorCheck>> {
+    Ok(Vec::new())
 }

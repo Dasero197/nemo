@@ -177,6 +177,7 @@ mod row_mapping;
 use self::row_mapping::*;
 mod academic;
 mod context;
+mod exchange;
 mod materials;
 mod processing_jobs;
 mod questions;

@@ -1,0 +1,557 @@
+//! Échange de données entre vaults : `nemo export` et `nemo import`.
+//!
+//! Le format et la lecture sûre appartiennent à `nemo-package` ; ce module choisit ce
+//! qu'un package contient (fermeture des dépendances), prépare un plan d'import vérifiable
+//! puis l'applique. Les identifiants UUIDv7 et les chemins relatifs d'origine sont
+//! conservés ; seuls les rattachements au contexte cible (année, cours, séance) et les
+//! documents déjà présents sous une autre identité (réancrage) sont réécrits. Le
+//! comportement complet est décrit dans `docs/import-export.md`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use nemo_core::{ExchangeRepository, ExchangeRow, ExchangeTable};
+use nemo_package::{PackagePhase, PackageProgress};
+use serde::{Deserialize, Serialize};
+
+use super::*;
+
+mod apply;
+mod export;
+mod plan;
+
+#[cfg(test)]
+mod tests;
+
+/// Répertoire de travail des imports, relatif au vault.
+const IMPORTS_DIRECTORY: &str = ".nemo/imports";
+/// Familles de données jamais exportées par défaut.
+const EXCLUSIONS: &[&str] = &[
+    "provider_credentials",
+    "quiz_attempts",
+    "quiz_plans",
+    "question_reports",
+    "pending_topic_suggestions",
+    "review_iterations",
+    "navigation_context",
+    "logs",
+];
+
+/// Portée d'un package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExchangeScope {
+    AcademicYear,
+    Course,
+    Session,
+    Document,
+}
+
+impl ExchangeScope {
+    /// Type de l'enregistrement racine dans le package.
+    #[must_use]
+    pub const fn entity_type(self) -> &'static str {
+        match self {
+            Self::AcademicYear => "academic_year",
+            Self::Course => "course",
+            Self::Session => "session",
+            Self::Document => "material",
+        }
+    }
+
+    /// Portée depuis le type d'enregistrement racine.
+    #[must_use]
+    pub fn from_entity_type(value: &str) -> Option<Self> {
+        match value {
+            "academic_year" => Some(Self::AcademicYear),
+            "course" => Some(Self::Course),
+            "session" => Some(Self::Session),
+            "material" => Some(Self::Document),
+            _ => None,
+        }
+    }
+
+    /// Libellé lisible.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AcademicYear => "année académique",
+            Self::Course => "cours",
+            Self::Session => "séance",
+            Self::Document => "document",
+        }
+    }
+}
+
+/// Profil de compression d'un export.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportCompression {
+    #[default]
+    Maximum,
+    Balanced,
+    Fast,
+}
+
+impl ExportCompression {
+    const fn profile(self) -> nemo_package::CompressionProfile {
+        match self {
+            Self::Maximum => nemo_package::CompressionProfile::Maximum,
+            Self::Balanced => nemo_package::CompressionProfile::Balanced,
+            Self::Fast => nemo_package::CompressionProfile::Fast,
+        }
+    }
+}
+
+/// Demande d'export.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportPackageInput {
+    /// Chiffrement par phrase secrète, facultatif ; jamais sérialisé.
+    #[serde(skip)]
+    pub passphrase: Option<nemo_package::SecretString>,
+    pub scope: ExchangeScope,
+    /// Référence de l'année, du cours, de la séance ou du document.
+    pub reference: String,
+    pub output: PathBuf,
+    #[serde(default)]
+    pub compression: ExportCompression,
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+/// Bilan d'un export.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExportPackageReport {
+    pub path: String,
+    pub package_id: String,
+    pub scope: ExchangeScope,
+    pub label: String,
+    /// Enregistrements par type.
+    pub records: BTreeMap<String, u64>,
+    /// Contenus distincts stockés (originaux et dérivés).
+    pub files: usize,
+    pub uncompressed_bytes: u64,
+    pub compressed_bytes: u64,
+    /// Taille de l'archive en pourcentage du volume non compressé.
+    pub size_percent: u64,
+    pub sha256: String,
+    /// Code de contrôle à transmettre à l'importateur par un autre canal.
+    pub check_code: String,
+    pub encrypted: bool,
+    pub compression: String,
+    pub exclusions: Vec<String>,
+}
+
+/// Options de lecture d'un package reçu.
+#[derive(Debug, Clone, Default)]
+pub struct ImportPackageOptions {
+    /// Phrase secrète d'un package chiffré.
+    pub passphrase: Option<nemo_package::SecretString>,
+    /// Code de contrôle annoncé par l'expéditeur ; l'import est refusé s'il diffère.
+    pub expect_code: Option<String>,
+}
+
+/// Contexte de destination d'un import.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportTargetInput {
+    /// Année cible : destination d'un cours, ou année existante où fusionner une année.
+    #[serde(default)]
+    pub into_year: Option<String>,
+    /// Cours cible : destination d'une séance ou d'un document, ou cours où fusionner.
+    #[serde(default)]
+    pub into_course: Option<String>,
+    /// Séance où rattacher un document importé.
+    #[serde(default)]
+    pub into_session: Option<String>,
+}
+
+/// Import antérieur du même package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviousImport {
+    pub import_id: String,
+    pub imported_at: String,
+    pub target_key: String,
+}
+
+/// Inspection d'un package sans modification du vault.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PackageInspection {
+    pub path: String,
+    pub package_id: String,
+    pub format_version: String,
+    pub scope: ExchangeScope,
+    pub label: Option<String>,
+    pub created_at: String,
+    pub created_by: String,
+    pub source_vault_id: String,
+    pub records: BTreeMap<String, u64>,
+    pub files: usize,
+    pub uncompressed_bytes: u64,
+    pub compressed_bytes: u64,
+    pub exclusions: Vec<String>,
+    pub origin_context: Option<serde_json::Value>,
+    /// Vrai après une vérification complète (contenus et SHA-256).
+    pub verified: bool,
+    /// Package chiffré par phrase secrète.
+    pub encrypted: bool,
+    /// Code de contrôle du fichier, à comparer à celui annoncé par l'expéditeur.
+    pub check_code: String,
+    /// Le code annoncé (`--expect`) a été vérifié.
+    pub check_code_confirmed: bool,
+    pub previous_imports: Vec<PreviousImport>,
+}
+
+/// Fichier du package déjà présent localement avec un contenu différent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportConflict {
+    pub path: String,
+    pub reason: String,
+}
+
+/// Plan d'import lisible, calculé sans modifier le vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportPlanReport {
+    pub plan_id: String,
+    pub package_id: String,
+    pub scope: ExchangeScope,
+    pub label: Option<String>,
+    pub destination: String,
+    /// Entités à créer, par type.
+    pub creates: BTreeMap<String, u64>,
+    /// Entités déjà présentes (même identifiant), laissées intactes.
+    pub present: BTreeMap<String, u64>,
+    /// Rapprochements avec des entités locales (fusion, doublon de contenu…).
+    pub merges: Vec<String>,
+    pub files_new: usize,
+    pub files_new_bytes: u64,
+    pub files_identical: usize,
+    pub conflicts: Vec<ImportConflict>,
+    /// Liens physiques vers un original local identique, sans copie.
+    #[serde(default)]
+    pub files_linked: usize,
+    /// Fichiers dont les références ont été réécrites pour le réancrage.
+    #[serde(default)]
+    pub files_rewritten: usize,
+    /// Documents déjà présents sous une autre identité : leurs dérivations importées
+    /// sont rattachées au document local.
+    #[serde(default)]
+    pub reanchored_documents: usize,
+    /// Package chiffré par phrase secrète.
+    #[serde(default)]
+    pub encrypted: bool,
+    /// Code de contrôle du fichier importé.
+    #[serde(default)]
+    pub check_code: String,
+    pub warnings: Vec<String>,
+    pub previous_imports: Vec<PreviousImport>,
+    /// `planned`, `applied` ou `abandoned`.
+    pub state: String,
+}
+
+/// Résultat d'un import appliqué.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImportOutcome {
+    pub plan_id: String,
+    pub import_id: String,
+    pub inserted: usize,
+    pub already_present: usize,
+    pub files_written: usize,
+    /// Fichiers créés comme liens physiques vers un original local identique.
+    pub files_linked: usize,
+    pub conflicts_kept: usize,
+    /// Répertoire où sont conservées les versions importées en conflit.
+    pub conflicts_directory: Option<String>,
+}
+
+/// Plan persistant dans `.nemo/imports/<plan>/plan.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct StoredPlan {
+    plan_id: String,
+    package_path: PathBuf,
+    archive_sha256: String,
+    compressed_bytes: u64,
+    created_at: String,
+    target: ImportTargetInput,
+    fingerprint: String,
+    report: ImportPlanReport,
+    #[serde(default)]
+    import_id: Option<String>,
+}
+
+fn imports_relative(plan_id: &str) -> PathBuf {
+    Path::new(IMPORTS_DIRECTORY).join(plan_id)
+}
+
+/// Texte d'une colonne de ligne portable.
+fn column_text(row: &ExchangeRow, column: &str) -> Option<String> {
+    row.get(column).and_then(serde_json::Value::as_str).map(str::to_owned)
+}
+
+/// Pourcentage entier borné.
+fn percent(done: u64, total: u64) -> u8 {
+    if total == 0 {
+        return 100;
+    }
+    u8::try_from(done.saturating_mul(100) / total).unwrap_or(100).min(100)
+}
+
+/// Taille lisible en unités binaires (`12.3 Mio`).
+#[must_use]
+pub fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["o", "Kio", "Mio", "Gio"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 { format!("{bytes} o") } else { format!("{value:.1} {}", UNITS[unit]) }
+}
+
+/// Traduit l'avancement du package en progression applicative ; retourne `false` si un
+/// arrêt a été demandé.
+fn relay_package_progress(
+    progress: &mut ProgressCallback<'_>,
+    shutdown: &nemo_shutdown::ShutdownToken,
+    event: PackageProgress,
+) -> bool {
+    let verb = match event.phase {
+        PackagePhase::Hashing => "Empreintes",
+        PackagePhase::Writing => "Compression",
+        PackagePhase::Verifying => "Vérification",
+        PackagePhase::Extracting => "Extraction vérifiée",
+    };
+    progress(ExecutionProgress::percentage(
+        percent(event.done_bytes, event.total_bytes),
+        format!(
+            "{verb} : {} sur {}",
+            human_bytes(event.done_bytes),
+            human_bytes(event.total_bytes)
+        ),
+    ));
+    !shutdown.is_requested()
+}
+
+fn package_error(error: nemo_package::PackageError) -> AppError {
+    match error {
+        nemo_package::PackageError::PassphraseRequired => CoreError::Conflict(
+            "ce package est chiffré : indique sa phrase secrète (--passphrase-stdin, ou saisie interactive)".to_owned(),
+        )
+        .into(),
+        nemo_package::PackageError::WrongPassphrase => {
+            CoreError::Conflict("phrase secrète incorrecte pour ce package".to_owned()).into()
+        }
+        nemo_package::PackageError::Cancelled => {
+            CoreError::Conflict("arrêt demandé : opération sur le package interrompue".to_owned())
+                .into()
+        }
+        nemo_package::PackageError::Io(error) => match error.kind() {
+            std::io::ErrorKind::NotFound => {
+                CoreError::NotFound { entity: "package", reference: "fichier absent".to_owned() }
+                    .into()
+            }
+            // Les erreurs du décodeur zstd ou de tar arrivent comme erreurs d'E/S génériques.
+            std::io::ErrorKind::Other
+            | std::io::ErrorKind::InvalidData
+            | std::io::ErrorKind::InvalidInput
+            | std::io::ErrorKind::UnexpectedEof => CoreError::Conflict(format!(
+                "ce fichier n'est pas un package Nemo lisible ou il est tronqué ({error})"
+            ))
+            .into(),
+            _ => CoreError::Persistence(format!("package : {error}")).into(),
+        },
+        other => CoreError::Conflict(other.to_string()).into(),
+    }
+}
+
+fn record_counts(records: &[nemo_package::PackageRecord]) -> BTreeMap<String, u64> {
+    let mut counts = BTreeMap::new();
+    for record in records {
+        *counts.entry(record.entity_type.clone()).or_insert(0) += 1;
+    }
+    counts
+}
+
+impl NemoApp {
+    fn exchange(&self) -> &dyn ExchangeRepository {
+        self.store.as_ref()
+    }
+
+    /// Imports déjà enregistrés pour un package.
+    fn previous_imports(&self, package_id: &str) -> Result<Vec<PreviousImport>, AppError> {
+        Ok(self
+            .exchange()
+            .imported_packages(package_id)?
+            .into_iter()
+            .map(|import| PreviousImport {
+                import_id: import.import_id,
+                imported_at: import.imported_at,
+                target_key: import.target_key,
+            })
+            .collect())
+    }
+
+    /// Lit le manifeste d'un package (rapide) ou le vérifie entièrement (`verify`).
+    pub fn inspect_package(
+        &self,
+        path: &Path,
+        verify: bool,
+        options: &ImportPackageOptions,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<PackageInspection, AppError> {
+        if !path.is_file() {
+            return Err(CoreError::NotFound {
+                entity: "package",
+                reference: path.display().to_string(),
+            }
+            .into());
+        }
+        let (archive_sha256, _) = nemo_package::sha256_file(path)
+            .map_err(|error| package_error(nemo_package::PackageError::Io(error)))?;
+        let check_code = nemo_package::check_code(&archive_sha256);
+        let check_code_confirmed = match &options.expect_code {
+            Some(expected) if nemo_package::check_code_matches(expected, &check_code) => true,
+            Some(expected) => {
+                return Err(CoreError::Conflict(format!(
+                    "code de contrôle différent : attendu {expected}, package {check_code}. Ce fichier n'est pas celui qui a été annoncé ; ne l'importe pas"
+                ))
+                .into());
+            }
+            None => false,
+        };
+        let reader = nemo_package::PackageReader::open(path)
+            .map_err(package_error)?
+            .with_passphrase(options.passphrase.clone());
+        let encrypted = reader.is_encrypted().map_err(package_error)?;
+        let (manifest, records, compressed_bytes, verified) = if verify {
+            let _activity = nemo_shutdown::activity("vérification du package");
+            let shutdown = nemo_shutdown::token();
+            let mut relay = |event| relay_package_progress(progress, &shutdown, event);
+            let package = reader.verify(&mut relay).map_err(package_error)?;
+            let counts = record_counts(&package.records);
+            (package.manifest, Some(counts), package.compressed_bytes, true)
+        } else {
+            let size = fs::metadata(path)
+                .map_err(|error| CoreError::Persistence(format!("package illisible : {error}")))?
+                .len();
+            (reader.manifest().map_err(package_error)?, None, size, false)
+        };
+        let scope = ExchangeScope::from_entity_type(&manifest.scope.kind).ok_or_else(|| {
+            CoreError::Conflict(format!("portée de package inconnue : {}", manifest.scope.kind))
+        })?;
+        let records = records.unwrap_or_else(|| {
+            manifest.record_sets.iter().map(|set| (set.entity_type.clone(), set.count)).collect()
+        });
+        Ok(PackageInspection {
+            path: path.display().to_string(),
+            package_id: manifest.package_id.clone(),
+            format_version: format!(
+                "{}.{}",
+                manifest.format_version.major, manifest.format_version.minor
+            ),
+            scope,
+            label: manifest.scope.label.clone(),
+            created_at: manifest.created_at.to_rfc3339(),
+            created_by: format!(
+                "{} {}",
+                manifest.created_by.application, manifest.created_by.version
+            ),
+            source_vault_id: manifest.source_vault_id.clone(),
+            records,
+            files: manifest.blobs.len(),
+            uncompressed_bytes: manifest.uncompressed_bytes(),
+            compressed_bytes,
+            exclusions: manifest.exclusions.clone(),
+            origin_context: manifest.origin_context.clone(),
+            verified,
+            encrypted,
+            check_code,
+            check_code_confirmed,
+            previous_imports: self.previous_imports(&manifest.package_id)?,
+        })
+    }
+
+    /// Plans d'import enregistrés, du plus récent au plus ancien.
+    pub fn list_import_plans(&self) -> Result<Vec<ImportPlanReport>, AppError> {
+        let directory = self.vault.resolve_relative(IMPORTS_DIRECTORY)?;
+        let Ok(entries) = fs::read_dir(&directory) else {
+            return Ok(Vec::new());
+        };
+        let mut plans = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Ok(plan) = self.load_plan(&name) {
+                plans.push(plan.report);
+            }
+        }
+        plans.sort_by(|left, right| right.plan_id.cmp(&left.plan_id));
+        Ok(plans)
+    }
+
+    fn load_plan(&self, plan_id: &str) -> Result<StoredPlan, AppError> {
+        if uuid::Uuid::parse_str(plan_id).is_err() {
+            return Err(CoreError::NotFound {
+                entity: "plan d'import",
+                reference: plan_id.to_owned(),
+            }
+            .into());
+        }
+        let path = self.vault.resolve_relative(imports_relative(plan_id).join("plan.json"))?;
+        let bytes = fs::read(&path).map_err(|_| CoreError::NotFound {
+            entity: "plan d'import",
+            reference: plan_id.to_owned(),
+        })?;
+        serde_json::from_slice(&bytes).map_err(|error| {
+            CoreError::Persistence(format!("plan d'import illisible : {error}")).into()
+        })
+    }
+
+    fn save_plan(&self, plan: &StoredPlan) -> Result<(), AppError> {
+        let bytes = serde_json::to_vec_pretty(plan)
+            .map_err(|error| CoreError::Persistence(error.to_string()))?;
+        self.vault.write_atomic(imports_relative(&plan.plan_id).join("plan.json"), &bytes)?;
+        Ok(())
+    }
+
+    /// Résout un plan par identifiant complet ou préfixe non ambigu.
+    fn resolve_plan_id(&self, reference: &str) -> Result<String, AppError> {
+        let reference = reference.trim();
+        let plans = self.list_import_plans()?;
+        let matches = plans
+            .iter()
+            .filter(|plan| plan.plan_id == reference || plan.plan_id.starts_with(reference))
+            .map(|plan| plan.plan_id.clone())
+            .collect::<Vec<_>>();
+        match matches.as_slice() {
+            [one] => Ok(one.clone()),
+            [] => Err(CoreError::NotFound {
+                entity: "plan d'import",
+                reference: reference.to_owned(),
+            }
+            .into()),
+            _ => {
+                Err(CoreError::AmbiguousReference { reference: reference.to_owned(), matches }
+                    .into())
+            }
+        }
+    }
+
+    /// Abandonne un plan non appliqué et libère son extraction de travail.
+    pub fn abandon_import(&self, reference: &str) -> Result<ImportPlanReport, AppError> {
+        let plan_id = self.resolve_plan_id(reference)?;
+        let _lock = self.acquire_import_lock()?;
+        self.recover_interrupted_imports(&mut |_| {})?;
+        let mut plan = self.load_plan(&plan_id)?;
+        if plan.report.state == "applied" {
+            return Err(CoreError::Conflict(
+                "ce plan a déjà été appliqué ; il n'y a rien à abandonner".to_owned(),
+            )
+            .into());
+        }
+        self.clear_plan_workspace(&plan_id)?;
+        plan.report.state = "abandoned".to_owned();
+        self.save_plan(&plan)?;
+        Ok(plan.report)
+    }
+}

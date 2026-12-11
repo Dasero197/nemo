@@ -474,14 +474,24 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             id,
             rpm,
             tpm,
+            rpd,
+            daily_reset_timezone,
+            daily_reset_time,
             concurrency,
             cooldown_base_seconds,
             cooldown_max_seconds,
             clear_rpm,
             clear_tpm,
+            clear_rpd,
+            clear_daily_reset,
         } => {
             if rpm.is_none()
                 && tpm.is_none()
+                && rpd.is_none()
+                && !clear_rpd
+                && daily_reset_timezone.is_none()
+                && daily_reset_time.is_none()
+                && !clear_daily_reset
                 && concurrency.is_none()
                 && cooldown_base_seconds.is_none()
                 && cooldown_max_seconds.is_none()
@@ -490,7 +500,12 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             {
                 bail!("indique au moins une limite runtime à modifier");
             }
-            if (clear_rpm && rpm.is_some()) || (clear_tpm && tpm.is_some()) {
+            if (clear_rpm && rpm.is_some())
+                || (clear_tpm && tpm.is_some())
+                || (clear_rpd && rpd.is_some())
+                || (clear_daily_reset
+                    && (daily_reset_timezone.is_some() || daily_reset_time.is_some()))
+            {
                 bail!("une limite ne peut pas être définie et effacée dans la même commande");
             }
             let profile = registry
@@ -511,6 +526,22 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             if let Some(value) = tpm {
                 runtime.max_tokens_per_minute = Some(value);
             }
+            if clear_rpd {
+                runtime.max_requests_per_day = None;
+            }
+            if let Some(value) = rpd {
+                runtime.max_requests_per_day = Some(value);
+            }
+            if clear_daily_reset {
+                runtime.daily_reset_timezone = None;
+                runtime.daily_reset_time = None;
+            }
+            if let Some(value) = daily_reset_timezone {
+                runtime.daily_reset_timezone = Some(value.trim().to_owned());
+            }
+            if let Some(value) = daily_reset_time {
+                runtime.daily_reset_time = Some(value.trim().to_owned());
+            }
             if let Some(value) = concurrency {
                 runtime.max_concurrent_requests = value;
             }
@@ -530,6 +561,66 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                     "status": "runtime_saved",
                     "profile": id,
                     "runtime": runtime,
+                    "registry": registry,
+                }),
+            )?;
+        }
+        ProviderConfigCommand::SetRetry {
+            id,
+            max_attempts,
+            base_delay_ms,
+            max_delay_ms,
+            max_retry_after_seconds,
+            jitter_percent,
+            reset,
+        } => {
+            if !reset
+                && max_attempts.is_none()
+                && base_delay_ms.is_none()
+                && max_delay_ms.is_none()
+                && max_retry_after_seconds.is_none()
+                && jitter_percent.is_none()
+            {
+                bail!("indique au moins un paramètre de nouvelle tentative à modifier");
+            }
+            let profile = registry
+                .providers
+                .iter_mut()
+                .find(|profile| profile.id == id)
+                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+            let mut policy = if reset {
+                nemo_ai::RetryPolicy::default()
+            } else {
+                profile.retry_policy
+            };
+            if let Some(value) = max_attempts {
+                policy.max_attempts = value;
+            }
+            if let Some(value) = base_delay_ms {
+                policy.base_delay_ms = value;
+            }
+            if let Some(value) = max_delay_ms {
+                policy.max_delay_ms = value;
+            }
+            if let Some(value) = max_retry_after_seconds {
+                policy.max_retry_after_seconds = value;
+            }
+            if let Some(value) = jitter_percent {
+                policy.jitter_percent = value;
+            }
+            policy
+                .validate()
+                .map_err(anyhow::Error::msg)
+                .context("validation de la politique de nouvelle tentative")?;
+            profile.retry_policy = policy;
+            registry.validate().context("validation du registre fournisseurs")?;
+            save_provider_registry(&store, &registry)?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status": "retry_policy_saved",
+                    "profile": id,
+                    "retry_policy": policy,
                     "registry": registry,
                 }),
             )?;

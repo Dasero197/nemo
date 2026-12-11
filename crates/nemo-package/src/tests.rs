@@ -1,0 +1,465 @@
+use std::{fs, io::Write, path::Path};
+
+use crate::{
+    CompressionProfile, PackageBuilder, PackageEncryption, PackageError, PackageHeader,
+    PackageReader, PackageRecord, PackageScope, Producer, ReadLimits, WriteOptions,
+};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn header() -> PackageHeader {
+    PackageHeader {
+        scope: PackageScope {
+            kind: "course".to_owned(),
+            root: "course/c1".to_owned(),
+            label: Some("Anglais".to_owned()),
+        },
+        source_vault_id: "0190a1b2-0000-7000-8000-000000000001".to_owned(),
+        producer: Producer { application: "nemo".to_owned(), version: "test".to_owned() },
+        exclusions: vec!["credentials".to_owned()],
+        origin_context: None,
+    }
+}
+
+fn no_progress() -> impl FnMut(crate::PackageProgress) -> bool {
+    |_| true
+}
+
+/// Package de référence : un cours, un document (texte et audio), un doublon de contenu.
+fn sample(
+    directory: &Path,
+    profile: CompressionProfile,
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    sample_with(directory, profile, None)
+}
+
+fn sample_with(
+    directory: &Path,
+    profile: CompressionProfile,
+    encryption: Option<crate::PackageEncryption>,
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    let text = directory.join("notes.txt");
+    fs::write(&text, "La comptabilité générale enregistre les flux. ".repeat(2_000))?;
+    let audio = directory.join("lecture.mp3");
+    fs::write(&audio, (0..50_000_u32).map(|value| (value % 251) as u8).collect::<Vec<_>>())?;
+    let copy = directory.join("copie.txt");
+    fs::copy(&text, &copy)?;
+
+    let mut builder = PackageBuilder::new(header());
+    builder.add_record(PackageRecord::new(
+        "course",
+        "c1",
+        serde_json::json!({"name": "Anglais"}),
+    ))?;
+    let original = builder.add_file(&text, "original", Some("notes.txt"))?;
+    let duplicate = builder.add_file(&copy, "original", Some("copie.txt"))?;
+    assert_eq!(original.sha256, duplicate.sha256);
+    let mut material =
+        PackageRecord::new("material", "m1", serde_json::json!({"original_name": "notes.txt"}))
+            .with_ref("course", "course", "c1");
+    material.files.push(original);
+    builder.add_record(material)?;
+    let mut lecture = PackageRecord::new("material", "m2", serde_json::json!({}))
+        .with_ref("course", "course", "c1");
+    lecture.files.push(builder.add_file(&audio, "original", None)?);
+    lecture.files.push(duplicate);
+    builder.add_record(lecture)?;
+    let mut transcript =
+        PackageRecord::new("transcript_run", "r1", serde_json::json!({"engine": "x"}))
+            .with_ref("material", "material", "m2");
+    transcript.files.push(builder.add_bytes(
+        b"{\"segments\":[]}".to_vec(),
+        "transcript",
+        Some("transcript.json"),
+    ));
+    builder.add_record(transcript)?;
+
+    let output = directory.join("cours.nemo-pack");
+    let mut progress = no_progress();
+    let summary = builder.write(
+        &output,
+        WriteOptions { profile, overwrite: false, encryption: encryption.clone() },
+        &mut progress,
+    )?;
+    assert_eq!(summary.manifest.blobs.len(), 3, "contenu identique stocké une seule fois");
+    assert!(summary.compressed_bytes < summary.uncompressed_bytes);
+    assert_eq!(summary.manifest.blobs.last().map(|blob| blob.precompressed), Some(true));
+    Ok(output)
+}
+
+#[test]
+fn a_package_round_trips_through_verify_and_extract() -> TestResult {
+    for profile in
+        [CompressionProfile::Maximum, CompressionProfile::Balanced, CompressionProfile::Fast]
+    {
+        let directory = tempfile::tempdir()?;
+        let path = sample(directory.path(), profile)?;
+        let reader = PackageReader::open(&path)?;
+        let manifest = reader.manifest()?;
+        assert_eq!(manifest.scope.kind, "course");
+        assert_eq!(manifest.record_count(), 4);
+
+        let mut progress = no_progress();
+        let verified = reader.verify(&mut progress)?;
+        assert_eq!(verified.records.len(), 4);
+        let (archive_sha, archive_size) = crate::sha256_file(&path)?;
+        assert_eq!(verified.sha256, archive_sha);
+        assert_eq!(verified.compressed_bytes, archive_size);
+
+        let staging = directory.path().join("staging");
+        fs::create_dir(&staging)?;
+        let extracted = reader.extract(&staging, &mut progress)?;
+        for blob in &extracted.package.manifest.blobs {
+            let file = extracted.blob_path(&blob.sha256).ok_or("blob absent")?;
+            assert_eq!(crate::sha256_file(&file)?, (blob.sha256.clone(), blob.size));
+        }
+        let reopened = crate::ExtractedPackage::reopen(&staging, &verified.sha256, archive_size)?;
+        assert_eq!(reopened.package.records.len(), 4);
+    }
+    Ok(())
+}
+
+#[test]
+fn maximum_profile_compresses_repetitive_text_strongly() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = sample(directory.path(), CompressionProfile::Maximum)?;
+    let manifest = PackageReader::open(&path)?.manifest()?;
+    let compressed = fs::metadata(&path)?.len();
+    // 94 Ko de texte répétitif + 50 Ko d'octets peu compressibles.
+    assert!(compressed < manifest.uncompressed_bytes() / 2, "{compressed}");
+    Ok(())
+}
+
+#[test]
+fn an_existing_output_is_kept_unless_overwrite_is_requested() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = sample(directory.path(), CompressionProfile::Fast)?;
+    let before = fs::read(&path)?;
+    let mut builder = PackageBuilder::new(header());
+    builder.add_record(PackageRecord::new("course", "c1", serde_json::json!({})))?;
+    let mut progress = no_progress();
+    assert!(matches!(
+        builder.write(&path, WriteOptions::default(), &mut progress),
+        Err(PackageError::Invalid(_))
+    ));
+    assert_eq!(fs::read(&path)?, before);
+    Ok(())
+}
+
+#[test]
+fn dangling_references_and_missing_roots_are_refused_before_writing() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let output = directory.path().join("x.nemo-pack");
+    let mut builder = PackageBuilder::new(header());
+    builder.add_record(PackageRecord::new("course", "c1", serde_json::json!({})))?;
+    builder.add_record(
+        PackageRecord::new("session", "s1", serde_json::json!({}))
+            .with_ref("course", "course", "absent"),
+    )?;
+    let mut progress = no_progress();
+    assert!(matches!(
+        builder.write(&output, WriteOptions::default(), &mut progress),
+        Err(PackageError::Integrity(_))
+    ));
+    assert!(!output.exists());
+
+    let mut rootless = PackageBuilder::new(header());
+    rootless.add_record(PackageRecord::new("session", "s1", serde_json::json!({})))?;
+    assert!(rootless.write(&output, WriteOptions::default(), &mut progress).is_err());
+    assert!(!output.exists());
+    assert_eq!(fs::read_dir(directory.path())?.count(), 0, "aucun fichier temporaire laissé");
+    Ok(())
+}
+
+#[test]
+fn cancellation_leaves_no_partial_file() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let big = directory.path().join("big.bin");
+    fs::write(&big, vec![7_u8; 20 << 20])?;
+    let mut builder = PackageBuilder::new(header());
+    let mut course = PackageRecord::new("course", "c1", serde_json::json!({}));
+    course.files.push(builder.add_file(&big, "original", None)?);
+    builder.add_record(course)?;
+    let output = directory.path().join("x.nemo-pack");
+    let mut calls = 0;
+    let mut cancel = |_| {
+        calls += 1;
+        calls < 2
+    };
+    let result = builder.write(
+        &output,
+        WriteOptions { profile: CompressionProfile::Fast, ..WriteOptions::default() },
+        &mut cancel,
+    );
+    assert!(matches!(result, Err(PackageError::Cancelled)));
+    assert!(!output.exists());
+    let leftovers: Vec<_> = fs::read_dir(directory.path())?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().contains("partial"))
+        .collect();
+    assert!(leftovers.is_empty());
+    Ok(())
+}
+
+// --- Paquets malveillants ou abîmés -------------------------------------------------
+
+/// Entrée brute d'une archive forgée : chemin, type et contenu.
+type RawEntry<'a> = (&'a str, tar::EntryType, &'a [u8]);
+
+/// Écrit une archive tar+zstd brute à partir d'entrées (chemin, type, contenu).
+fn raw_package(path: &Path, entries: &[RawEntry<'_>]) -> TestResult {
+    let encoder = zstd::stream::write::Encoder::new(fs::File::create(path)?, 3)?;
+    let mut tar = tar::Builder::new(encoder);
+    for (name, kind, bytes) in entries {
+        let mut header = tar::Header::new_gnu();
+        // `set_path` refuse `..` : on écrit le nom brut pour simuler un package forgé.
+        let field = &mut header.as_old_mut().name;
+        field.fill(0);
+        field[..name.len()].copy_from_slice(name.as_bytes());
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        header.set_entry_type(*kind);
+        if *kind == tar::EntryType::Symlink {
+            header.set_link_name("/etc/passwd")?;
+            header.set_size(0);
+        }
+        header.set_cksum();
+        tar.append(&header, if *kind == tar::EntryType::Symlink { &[][..] } else { *bytes })?;
+    }
+    tar.into_inner()?.finish()?.flush()?;
+    Ok(())
+}
+
+/// Manifeste et enregistrement valides d'un package sans contenu.
+fn minimal_parts() -> Result<(Vec<u8>, Vec<u8>), Box<dyn std::error::Error>> {
+    let records =
+        serde_json::to_vec(&vec![PackageRecord::new("course", "c1", serde_json::json!({}))])?;
+    let manifest = serde_json::json!({
+        "format_name": "nemo-package",
+        "format_version": {"major": 1, "minor": 0},
+        "package_id": "0190a1b2-0000-7000-8000-000000000002",
+        "scope": {"kind": "course", "root": "course/c1"},
+        "created_at": "2026-12-11T00:00:00Z",
+        "created_by": {"application": "nemo", "version": "test"},
+        "source_vault_id": "v",
+        "compression": {"algorithm": "zstd", "profile": "fast", "level": 3},
+        "record_sets": [{"entity_type": "course", "count": 1, "size": records.len(),
+                          "sha256": crate::hash::sha256_bytes(&records)}],
+        "blobs": []
+    });
+    Ok((serde_json::to_vec(&manifest)?, records))
+}
+
+fn verify(path: &Path) -> Result<crate::VerifiedPackage, PackageError> {
+    let mut progress = no_progress();
+    PackageReader::open(path)?.verify(&mut progress)
+}
+
+#[test]
+fn a_minimal_forged_package_is_accepted_when_it_is_well_formed() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("ok.nemo-pack");
+    let (manifest, records) = minimal_parts()?;
+    raw_package(
+        &path,
+        &[
+            ("manifest.json", tar::EntryType::Regular, &manifest),
+            ("records/course.json", tar::EntryType::Regular, &records),
+        ],
+    )?;
+    assert_eq!(verify(&path)?.records.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn traversal_links_extra_entries_and_tampering_are_refused() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let (manifest, records) = minimal_parts()?;
+    let mut tampered = records.clone();
+    if let Some(byte) = tampered.iter_mut().find(|byte| **byte == b'c') {
+        *byte = b'C';
+    }
+    let cases: Vec<(&str, Vec<RawEntry<'_>>)> = vec![
+        (
+            "traversal",
+            vec![
+                ("manifest.json", tar::EntryType::Regular, &manifest),
+                ("records/course.json", tar::EntryType::Regular, &records),
+                ("../evil.txt", tar::EntryType::Regular, b"x"),
+            ],
+        ),
+        (
+            "absolute",
+            vec![
+                ("manifest.json", tar::EntryType::Regular, &manifest),
+                ("/tmp/evil.txt", tar::EntryType::Regular, b"x"),
+            ],
+        ),
+        (
+            "symlink",
+            vec![
+                ("manifest.json", tar::EntryType::Regular, &manifest),
+                ("records/course.json", tar::EntryType::Symlink, b""),
+            ],
+        ),
+        (
+            "manifest-not-first",
+            vec![
+                ("records/course.json", tar::EntryType::Regular, &records),
+                ("manifest.json", tar::EntryType::Regular, &manifest),
+            ],
+        ),
+        (
+            "tampered",
+            vec![
+                ("manifest.json", tar::EntryType::Regular, &manifest),
+                ("records/course.json", tar::EntryType::Regular, &tampered),
+            ],
+        ),
+        ("missing", vec![("manifest.json", tar::EntryType::Regular, &manifest)]),
+        (
+            "duplicate",
+            vec![
+                ("manifest.json", tar::EntryType::Regular, &manifest),
+                ("records/course.json", tar::EntryType::Regular, &records),
+                ("records/course.json", tar::EntryType::Regular, &records),
+            ],
+        ),
+    ];
+    for (name, entries) in cases {
+        let path = directory.path().join(format!("{name}.nemo-pack"));
+        raw_package(&path, &entries)?;
+        assert!(verify(&path).is_err(), "{name} devait être refusé");
+        let staging = directory.path().join(format!("{name}-staging"));
+        fs::create_dir(&staging)?;
+        let mut progress = no_progress();
+        assert!(PackageReader::open(&path)?.extract(&staging, &mut progress).is_err());
+        assert_eq!(fs::read_dir(&staging)?.count(), 0, "{name} : extraction nettoyée");
+    }
+    assert!(!directory.path().join("evil.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn unknown_major_versions_features_and_limits_are_refused() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let (manifest, records) = minimal_parts()?;
+    let mut value: serde_json::Value = serde_json::from_slice(&manifest)?;
+    for (name, change) in [
+        ("major", serde_json::json!({"format_version": {"major": 2, "minor": 0}})),
+        ("feature", serde_json::json!({"required_features": ["encryption"]})),
+        ("format", serde_json::json!({"format_name": "zip"})),
+    ] {
+        let mut altered = value.clone();
+        for (key, field) in change.as_object().into_iter().flatten() {
+            altered[key] = field.clone();
+        }
+        let path = directory.path().join(format!("{name}.nemo-pack"));
+        raw_package(
+            &path,
+            &[
+                ("manifest.json", tar::EntryType::Regular, &serde_json::to_vec(&altered)?),
+                ("records/course.json", tar::EntryType::Regular, &records),
+            ],
+        )?;
+        assert!(verify(&path).is_err(), "{name}");
+    }
+    // Un champ inconnu d'une version mineure future est ignoré.
+    value["future_optional_field"] = serde_json::json!(true);
+    value["format_version"]["minor"] = serde_json::json!(9);
+    let path = directory.path().join("minor.nemo-pack");
+    raw_package(
+        &path,
+        &[
+            ("manifest.json", tar::EntryType::Regular, &serde_json::to_vec(&value)?),
+            ("records/course.json", tar::EntryType::Regular, &records),
+        ],
+    )?;
+    assert!(verify(&path).is_ok());
+
+    let limits = ReadLimits { max_total_bytes: 4, ..ReadLimits::default() };
+    let mut progress = no_progress();
+    assert!(matches!(
+        PackageReader::with_limits(&path, limits)?.verify(&mut progress),
+        Err(PackageError::Limit(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_corrupted_archive_is_refused() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = sample(directory.path(), CompressionProfile::Fast)?;
+    let mut bytes = fs::read(&path)?;
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    fs::write(&path, &bytes)?;
+    assert!(verify(&path).is_err());
+    fs::write(&path, b"pas une archive")?;
+    assert!(PackageReader::open(&path)?.manifest().is_err());
+    Ok(())
+}
+
+fn secret(value: &str) -> crate::SecretString {
+    crate::SecretString::from(value.to_owned())
+}
+
+#[test]
+fn an_encrypted_package_needs_its_passphrase_and_detects_tampering() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let encryption =
+        PackageEncryption { passphrase: secret("cheval agrafe correct"), work_factor: Some(10) };
+    let path = sample_with(directory.path(), CompressionProfile::Fast, Some(encryption))?;
+    assert!(crate::is_encrypted(&path)?);
+    assert!(fs::read(&path)?.starts_with(b"age-encryption.org/v1\n"));
+
+    let reader = PackageReader::open(&path)?;
+    assert!(matches!(reader.manifest(), Err(PackageError::PassphraseRequired)));
+    let wrong = PackageReader::open(&path)?.with_passphrase(Some(secret("mauvaise")));
+    assert!(matches!(wrong.manifest(), Err(PackageError::WrongPassphrase)));
+
+    let reader = PackageReader::open(&path)?.with_passphrase(Some(secret("cheval agrafe correct")));
+    assert_eq!(reader.manifest()?.scope.kind, "course");
+    let verified = reader.verify(&mut no_progress())?;
+    assert_eq!(verified.sha256, crate::sha256_file(&path)?.0);
+    let staging = directory.path().join("staging");
+    fs::create_dir(&staging)?;
+    let extracted = reader.extract(&staging, &mut no_progress())?;
+    assert_eq!(extracted.package.records.len(), 4);
+
+    // Un octet modifié au milieu du contenu chiffré : lecture refusée.
+    let mut bytes = fs::read(&path)?;
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0x01;
+    let tampered = directory.path().join("altere.nemo-pack");
+    fs::write(&tampered, &bytes)?;
+    let reader =
+        PackageReader::open(&tampered)?.with_passphrase(Some(secret("cheval agrafe correct")));
+    assert!(matches!(
+        reader.verify(&mut no_progress()),
+        Err(PackageError::Integrity(_) | PackageError::Invalid(_))
+    ));
+    // Tronqué avant la fin : la dernière tranche authentifiée manque.
+    let truncated = directory.path().join("tronque.nemo-pack");
+    fs::write(&truncated, &fs::read(&path)?[..bytes.len() - 20])?;
+    let reader =
+        PackageReader::open(&truncated)?.with_passphrase(Some(secret("cheval agrafe correct")));
+    assert!(reader.verify(&mut no_progress()).is_err());
+    Ok(())
+}
+
+#[test]
+fn check_codes_are_short_stable_and_tolerant_when_typed() {
+    let sha = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    let code = crate::check_code(sha);
+    assert_eq!(code.len(), 19);
+    assert_eq!(code.matches('-').count(), 3);
+    assert_eq!(code, crate::check_code(sha));
+    assert!(crate::check_code_matches(&code, &code.to_lowercase().replace('-', " ")));
+    assert!(crate::check_code_matches(&code, &code.replace('0', "O")));
+    let other =
+        crate::check_code("10112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
+    assert_ne!(code, other);
+    assert!(!crate::check_code_matches(&code, &other));
+    assert!(!crate::check_code_matches(&code, ""));
+}

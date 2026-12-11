@@ -1,0 +1,12 @@
+[package]
+name = "nemo-notify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Notifications quand le terminal n'a pas le focus : fin de tâche, échec, réponse attendue."
+
+[dependencies]
+
+[lints]
+workspace = true

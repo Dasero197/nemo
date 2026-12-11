@@ -248,20 +248,41 @@ Aucune caisse ne dépend plus de `nemo-llm` (supprimée en phase 3).
     - **Audit CLI et documentation (fait)** : commandes de premier niveau et sous-commandes `digest` dans l'ordre du parcours d'étude, descriptions harmonisées, tous les arguments documentés ; `docs/cli-reference.md` régénérée depuis le binaire (options globales non répétées) ; docs fonctionnelles revues.
 
 Reste en phase 2, dans l'ordre décidé le 2026-12-11 :
-1. **Recherche : `nemo find` et `nemo search`.** Les deux commandes sont proches ; une fusion en une seule fonctionnalité complète reste à discuter avant conception.
-   - Besoin : retrouver vite une année, un cours, une séance ou un document, puis réutiliser directement la référence obtenue dans une autre commande. Exemple : « audit 2026 » doit trouver le cours d'audit de 2026-2027, ses séances et ses documents.
-   - Périmètre initial : métadonnées seulement, pas le contenu des documents. Pour un document : titre, extension, cours et séances associés, année.
-   - Résultats : type, identifiant court, slug, nom ou titre et contexte (année › cours › séance), pour pouvoir affiner ou enchaîner.
-   - Filtre par type (`--type course|session|document|…`). Sans filtre, classement par pertinence et proximité du contexte courant.
-   - Index local des entités, tenu à jour à chaque création, renommage ou association. `nemo find` interroge aujourd'hui l'index FTS5 du contenu textuel.
-2. **Arrêt propre de l'application et notifications** (`NEMO_ARRET_SUR_ET_NOTIFICATIONS_A_FAIRE.md`).
+1. **Recherche : `nemo search` — V1 livrée.** `nemo find` est fusionné dans `nemo search`.
+   - Crate primitive `nemo-search`, sans dépendance Nemo. Elle gère :
+     - la normalisation (sans accents ni casse) ;
+     - les préfixes, les fautes légères et les années abrégées ;
+     - le classement : proximité (contexte actif, sélection récente, autre), puis score, puis récence ;
+     - le mélange équitable des types et la pagination.
+     `nemo-app` construit les candidats, et le dépôt SQLite renvoie la ressource d'origine de chaque extrait FTS5.
+   - Types : `year`, `course`, `session`, `document`, `audio` (métadonnées) et `content` (texte indexé). Sans `--type`, un peu de chaque type par page, affiché en blocs.
+   - `--page` / `--limit` (défaut `cli.search_limit` = 20 ; l'ancienne clé `find_limit` reste lue). Rang global stable et commande de la page suivante.
+   - `--use N` (ou `--use` interactif) fait d'un résultat le contexte de travail. Le slug d'un cours est désormais accepté comme référence.
+   - Suites possibles : digests, quiz et questions comme types cherchables ; recherche sémantique par embeddings locaux si le besoin apparaît.
+2. **Arrêt propre de l'application et notifications** (`NEMO_ARRET_SUR_ET_NOTIFICATIONS_A_FAIRE.md`). Livré : arrêt propre (`nemo-shutdown`), processus externes et capture audio compris, et notifications hors focus (`nemo-notify`) dans le terminal. Notifications de la page web locale : hors périmètre (décision du 2026-12-11).
    - Garde d'arrêt : tout traitement en cours (écriture sensible, persistance d'un résultat, checkpoint) peut se déclarer protégé ; un Ctrl+C ou la fermeture de la fenêtre lui laisse le temps de terminer avant l'arrêt.
    - Capture de Ctrl+C avec confirmation : Nemo demande si l'utilisateur veut vraiment quitter, puis s'arrête proprement ; un second Ctrl+C reste un arrêt forcé explicite.
    - Autres mécanismes utiles à prévoir : délai maximal d'attente, état de reprise affiché à la relance, journalisation de l'arrêt.
    - Notifications système quand le terminal ou la page n'a pas le focus et que Nemo attend une action de l'utilisateur (autorisation, confirmation, fin d'un long traitement).
-3. **Compaction des sources** (IA, multi-niveaux, dans la préparation du digest).
-4. **ASR distant** (5.3.11), comme moteur ASR à côté du local, qui reste le défaut.
-5. **Correction des questions ouvertes** (5.3.9), en dernier. Décision : sans modèle compatible capable de corriger les réponses ouvertes, les questions ouvertes ne sont pas proposées dans les quiz.
+Ordre révisé pour la 0.5 (décision du 2026-12-11) :
+
+3. **Import/export de contenus** (`NEMO_IMPORT_EXPORT_IMPLEMENTATION_SPEC.md`) — livré : crate `nemo-package`, `nemo export`, `nemo import`, migration 0013, guide `docs/import-export.md`.
+4. **Gestionnaire de ressources `nemo-deps`** : refonte lourde (`NEMO_GESTIONNAIRE_RESSOURCES_HANDOFF.md`), puis stabilisation de l'ensemble avec l'import/export.
+5. **Compaction des sources.** Décisions du 2026-12-11 :
+   - s'applique à **tous les documents texte** (extractions, transcriptions, notes), pas seulement aux transcriptions ;
+   - les modes portent des **noms**, pas des numéros : un mode **déterministe, sans IA** (normalisation des espaces, suppression des répétitions, hésitations et lignes vides, fusion des fragments) et des modes IA (**nettoyage**, **condensation**) ;
+   - **par défaut**, avant un digest, le mode déterministe s'applique à toute source jamais compactée ; les modes IA restent explicites ;
+   - traçabilité (révision dérivée qui référence la source et le mode, comme les révisions de transcription) et contrôles automatiques (couverture des termes, ratio de réduction, refus d'une sortie qui invente du contenu) : accord ;
+   - **question ouverte : regroupement des blocs.** L'utilisateur souhaite placer le plus de blocs possible dans une même requête. Les « 8 000 tokens par bloc » de la proposition initiale étaient la taille d'un bloc de découpage, pas une limite par requête. Une requête peut regrouper plusieurs blocs identifiés, à deux conditions : l'entrée tient dans la fenêtre sûre du modèle, et la **sortie** aussi. La sortie est la vraie limite : un nettoyage rend presque autant de texte qu'il en reçoit, donc la taille d'une requête dépend surtout du plafond de sortie du modèle. Le planificateur Map de `nemo-ai` sait déjà regrouper des éléments jusqu'au budget de l'étape ; il suffit d'en calculer le budget à partir de la sortie attendue (entrée × ratio du mode) ;
+   - **question ouverte : niveau de modèle.** Modèles légers à fort quota gratuit (type Flash Lite) pour le nettoyage, plus capables pour la condensation ? Le choix se fera par capacité IA dédiée (`compaction`), routée comme les autres, et non par fournisseur.
+6. **ASR distant** (5.3.11). Décisions du 2026-12-11 :
+   - un **moteur de transcription** configuré par le module ASR (`nemo config asr`) : fournisseur, modèle et paramètres propres au moteur ; le local reste le défaut ;
+   - implémentation générique, jamais propre à un fournisseur ; **Gemini en premier** (usage prévu de l'utilisateur), OpenAI aussi si son implémentation est vérifiée ;
+   - **pas de temps réel** : la transcription s'exécute toujours après l'enregistrement, sur le fichier ou ses segments, avec un recalage des horodatages entre segments ;
+   - émet les mêmes événements de progression et produit **la même sortie** que l'ASR local (`transcript.json`, segments, diagnostics), afin que révisions, digest et recherche ne voient aucune différence.
+7. **Questions ouvertes** (5.3.9) : mises de côté ; probablement déplacées vers le plan d'évolution. Piste : pour les questions ouvertes importées des sources, l'IA pourrait proposer une réponse ou les transformer en QCM. Décision maintenue : sans modèle capable de corriger une réponse ouverte, ces questions ne sont pas proposées dans les quiz.
+
+Règle de publication : avant la sortie de la 0.5, `docs/implement_project` doit être vide. Ce qui n'est pas fait passe dans un fichier « plan d'évolution » (axes d'amélioration, interface graphique comprise).
 
 Validation (après 5.3.5 à 5.3.10) : Clippy workspace strict, `NEMO_SKIP_FORMAT=1 ./scripts/verify.sh` vert. Historique — validation (après B2 et B4 partiel) : Clippy workspace strict, `cargo test` nemo-ai 205, nemo-app 212 (les tests de l'ancien pipeline sont supprimés ou portés sur l'engine), nemo-cli 162, `check-nemo-ai-architecture.sh` (désormais dans `verify.sh contracts`), `NEMO_SKIP_FORMAT=1 ./scripts/verify.sh` verts.
 

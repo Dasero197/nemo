@@ -62,6 +62,13 @@ impl DefaultsRegistry {
         "extract.ocr",
         "extract.ocr_languages",
         "update.check",
+        "notifications.enabled",
+        "notifications.events",
+        "notifications.min_task_seconds",
+        "notifications.input_wait_seconds",
+        "notifications.when_focus_unknown",
+        "notifications.backend",
+        "notifications.focus_detection",
     ];
 
     pub fn validate(&self) -> Result<(), UserDefaultsError> {
@@ -101,6 +108,53 @@ impl DefaultsRegistry {
                 "update.check" if !matches!(value.as_str(), "true" | "false") => {
                     return Err(UserDefaultsError::Invalid(
                         "update.check doit valoir true ou false".to_owned(),
+                    ));
+                }
+                "notifications.enabled" | "notifications.focus_detection"
+                    if !matches!(value.as_str(), "true" | "false") =>
+                {
+                    return Err(UserDefaultsError::Invalid(format!(
+                        "{key} doit valoir true ou false"
+                    )));
+                }
+                "notifications.min_task_seconds"
+                    if !value.parse::<u64>().is_ok_and(|seconds| seconds <= 86_400) =>
+                {
+                    return Err(UserDefaultsError::Invalid(
+                        "notifications.min_task_seconds doit être compris entre 0 et 86400"
+                            .to_owned(),
+                    ));
+                }
+                "notifications.input_wait_seconds"
+                    if !value.parse::<u64>().is_ok_and(|seconds| seconds <= 3_600) =>
+                {
+                    return Err(UserDefaultsError::Invalid(
+                        "notifications.input_wait_seconds doit être compris entre 0 et 3600"
+                            .to_owned(),
+                    ));
+                }
+                "notifications.when_focus_unknown"
+                    if !matches!(value.as_str(), "notify" | "skip") =>
+                {
+                    return Err(UserDefaultsError::Invalid(
+                        "notifications.when_focus_unknown doit valoir notify ou skip".to_owned(),
+                    ));
+                }
+                "notifications.backend"
+                    if !matches!(value.as_str(), "auto" | "terminal" | "system") =>
+                {
+                    return Err(UserDefaultsError::Invalid(
+                        "notifications.backend doit valoir auto, terminal ou system".to_owned(),
+                    ));
+                }
+                "notifications.events"
+                    if !value.split(',').map(str::trim).filter(|item| !item.is_empty()).all(
+                        |item| matches!(item, "task_completed" | "task_failed" | "input_required"),
+                    ) =>
+                {
+                    return Err(UserDefaultsError::Invalid(
+                        "notifications.events accepte task_completed, task_failed, input_required"
+                            .to_owned(),
                     ));
                 }
                 "extract.ocr_languages" if !matches!(value.as_str(), "fra" | "eng" | "fra+eng") => {
@@ -445,5 +499,21 @@ mod tests {
         assert!(defaults.set("digest.provider", " ").is_err());
         assert!(defaults.set("digest.provider", "claude").is_ok());
         assert!(defaults.reset(Some("unsupported.key")).is_err());
+    }
+
+    #[test]
+    fn notification_defaults_are_validated() {
+        let mut defaults = DefaultsRegistry::default();
+        assert!(defaults.set("notifications.enabled", "false").is_ok());
+        assert!(defaults.set("notifications.enabled", "non").is_err());
+        assert!(defaults.set("notifications.events", "task_failed,input_required").is_ok());
+        assert!(defaults.set("notifications.events", "task_failed,unknown").is_err());
+        assert!(defaults.set("notifications.min_task_seconds", "0").is_ok());
+        assert!(defaults.set("notifications.min_task_seconds", "-5").is_err());
+        assert!(defaults.set("notifications.input_wait_seconds", "3600").is_ok());
+        assert!(defaults.set("notifications.input_wait_seconds", "3601").is_err());
+        assert!(defaults.set("notifications.when_focus_unknown", "skip").is_ok());
+        assert!(defaults.set("notifications.backend", "dbus").is_err());
+        assert!(defaults.set("notifications.focus_detection", "true").is_ok());
     }
 }

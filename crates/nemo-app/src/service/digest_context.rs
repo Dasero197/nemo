@@ -288,6 +288,7 @@ impl NemoApp {
         ocr_languages: &str,
         excluded_material_references: &[String],
     ) -> Result<DigestPreparation, AppError> {
+        let _activity = nemo_shutdown::activity("préparation du digest");
         let session = self.resolve_session(session_reference)?;
         let materials = self.repository.list_session_materials(session.id)?;
         let session_material_ids =
@@ -567,6 +568,8 @@ impl NemoApp {
         let bytes = serde_json::to_vec_pretty(&packet).map_err(|error| {
             CoreError::Persistence(format!("sérialisation du paquet digest : {error}"))
         })?;
+        // Paquet et pointeur d'index s'écrivent ensemble.
+        let _persisting = nemo_shutdown::protect("enregistrement du paquet digest");
         // Le paquet est provider-agnostique. Le plan et les budgets sont
         // calculés uniquement au démarrage du digest, après résolution du profil.
         self.vault.write_atomic(&relative, &bytes)?;

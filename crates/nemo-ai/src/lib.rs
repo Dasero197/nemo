@@ -84,7 +84,10 @@ pub use providers::{
     delete_provider_credential, inspect_provider_credential, store_provider_credential,
 };
 pub use retry::{RetryPolicy, RetrySleeper, RetryStats, RetryingProvider};
-pub use runtime::{CooldownMode, ManagedProvider, ProviderRuntimeManager, QuotaManagedProvider};
+pub use runtime::{
+    CooldownEntry, CooldownMode, ManagedProvider, PRIMARY_COOLDOWN_WAIT, ProviderRuntimeManager,
+    QuotaManagedProvider,
+};
 
 /// Terminologie générique proposée aux nouveaux consommateurs.
 pub use contracts::{LlmError as AiProviderError, LlmProvider as AiStructuredProvider};

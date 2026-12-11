@@ -199,13 +199,63 @@ impl Vault {
         result
     }
 
+    /// Copie un fichier vers un chemin du vault qui ne doit pas exister : le fichier final
+    /// n'apparaît que complet, et un fichier apparu entre-temps n'est jamais remplacé.
+    pub fn copy_file_new(
+        &self,
+        source: impl AsRef<Path>,
+        destination_relative: impl AsRef<Path>,
+    ) -> Result<FileFingerprint, VaultError> {
+        self.copy_file(source.as_ref(), destination_relative.as_ref(), true)
+    }
+
+    /// Crée `destination_relative` comme lien physique vers `existing_relative`, sans jamais
+    /// remplacer un fichier. Retourne `false` si le système de fichiers ne permet pas le lien
+    /// (autre volume, système sans liens physiques) : l'appelant copie alors le fichier.
+    pub fn link_file_new(
+        &self,
+        existing_relative: impl AsRef<Path>,
+        destination_relative: impl AsRef<Path>,
+    ) -> Result<bool, VaultError> {
+        let existing = self.resolve_relative(existing_relative)?;
+        let metadata = fs::symlink_metadata(&existing).map_err(|error| io_error(&existing, error))?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err(VaultError::UnsafePath(existing.display().to_string()));
+        }
+        let destination = self.resolve_relative(destination_relative)?;
+        let parent = destination
+            .parent()
+            .ok_or_else(|| VaultError::UnsafePath(destination.display().to_string()))?;
+        fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
+        match fs::hard_link(&existing, &destination) {
+            Ok(()) => {
+                if let Ok(directory) = File::open(parent) {
+                    let _ = directory.sync_all();
+                }
+                Ok(true)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(VaultError::FileExists(destination))
+            }
+            Err(_) => Ok(false),
+        }
+    }
+
     /// Copie un fichier vers le vault sans modifier l'original et calcule son empreinte.
     pub fn copy_file_atomic(
         &self,
         source: impl AsRef<Path>,
         destination_relative: impl AsRef<Path>,
     ) -> Result<FileFingerprint, VaultError> {
-        let source = source.as_ref();
+        self.copy_file(source.as_ref(), destination_relative.as_ref(), false)
+    }
+
+    fn copy_file(
+        &self,
+        source: &Path,
+        destination_relative: &Path,
+        no_clobber: bool,
+    ) -> Result<FileFingerprint, VaultError> {
         let metadata = fs::symlink_metadata(source).map_err(|error| io_error(source, error))?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
             return Err(VaultError::UnsafePath(source.display().to_string()));
@@ -237,7 +287,12 @@ impl Vault {
                 size_bytes = size_bytes.saturating_add(count as u64);
             }
             output.sync_all().map_err(|error| io_error(&temp, error))?;
-            fs::rename(&temp, &destination).map_err(|error| io_error(&destination, error))?;
+            drop(output);
+            if no_clobber {
+                persist_new(&temp, &destination)?;
+            } else {
+                fs::rename(&temp, &destination).map_err(|error| io_error(&destination, error))?;
+            }
             if let Ok(directory) = File::open(parent) {
                 let _ = directory.sync_all();
             }
@@ -340,6 +395,27 @@ fn write_new_file(path: &Path, contents: &[u8]) -> Result<(), VaultError> {
     file.write_all(contents).map_err(|source| io_error(path, source))?;
     file.sync_all().map_err(|source| io_error(path, source))
 }
+/// Publie `temp` sous `destination` sans jamais remplacer un fichier existant. Le lien
+/// physique échoue atomiquement si la destination existe ; sans liens physiques, un contrôle
+/// d'existence précède le renommage.
+fn persist_new(temp: &Path, destination: &Path) -> Result<(), VaultError> {
+    match fs::hard_link(temp, destination) {
+        Ok(()) => {
+            let _ = fs::remove_file(temp);
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(VaultError::FileExists(destination.to_path_buf()))
+        }
+        Err(_) => {
+            if fs::symlink_metadata(destination).is_ok() {
+                return Err(VaultError::FileExists(destination.to_path_buf()));
+            }
+            fs::rename(temp, destination).map_err(|error| io_error(destination, error))
+        }
+    }
+}
+
 fn io_error(path: &Path, source: std::io::Error) -> VaultError {
     VaultError::Io { path: path.to_path_buf(), source }
 }
@@ -407,6 +483,37 @@ mod tests {
         let fingerprint = Vault::fingerprint_file(vault.root().join("notes/test.md"))?;
         assert_eq!(fingerprint.size_bytes, 4);
         assert_eq!(fingerprint.sha256.len(), 64);
+        Ok(())
+    }
+
+    #[test]
+    fn no_clobber_copy_and_hard_link_never_replace_a_file() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temp = tempfile::tempdir()?;
+        let vault = Vault::initialize(temp.path().join("vault"), "Africa/Porto-Novo")?;
+        let source = temp.path().join("source.txt");
+        std::fs::write(&source, b"contenu importe")?;
+        let copied = vault.copy_file_new(&source, "a/copie.txt")?;
+        assert_eq!(copied.size_bytes, 15);
+        vault.write_atomic("a/local.txt", b"local")?;
+        assert!(matches!(
+            vault.copy_file_new(&source, "a/local.txt"),
+            Err(VaultError::FileExists(_))
+        ));
+        assert_eq!(std::fs::read(vault.root().join("a/local.txt"))?, b"local");
+        if vault.link_file_new("a/copie.txt", "b/lien.txt")? {
+            assert_eq!(std::fs::read(vault.root().join("b/lien.txt"))?, b"contenu importe");
+        }
+        assert!(matches!(
+            vault.link_file_new("a/copie.txt", "a/local.txt"),
+            Err(VaultError::FileExists(_))
+        ));
+        assert_eq!(std::fs::read(vault.root().join("a/local.txt"))?, b"local");
+        let leftovers = std::fs::read_dir(vault.root().join("a"))?
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".partial"))
+            .count();
+        assert_eq!(leftovers, 0);
         Ok(())
     }
 

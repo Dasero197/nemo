@@ -22,6 +22,8 @@ pub enum AppError {
     Llm(#[from] nemo_ai::LlmError),
     #[error(transparent)]
     Export(#[from] nemo_export::ExportError),
+    #[error(transparent)]
+    Search(#[from] nemo_search::SearchError),
     #[error("digest invalide : {0}")]
     Digest(#[from] nemo_domain::digest::DigestValidationError),
 }
@@ -79,6 +81,11 @@ impl AppError {
             );
         }
 
+        if let Self::Search(error) = self {
+            // Messages bornés produits par nemo-search : aucun chemin ni donnée de configuration.
+            return ApplicationFailure::new("search_error", error.to_string(), Some(false));
+        }
+
         let (code, message) = match self {
             Self::Config(_) => {
                 ("configuration_error", "La configuration de Nemo est invalide ou incompatible.")
@@ -105,6 +112,7 @@ impl AppError {
                 ("provider_error", "Le traitement par le fournisseur IA n'a pas pu aboutir.")
             }
             Self::Export(_) => ("export_error", "La génération de l'export n'a pas pu aboutir."),
+            Self::Search(_) => ("search_error", "La recherche n'a pas pu aboutir."),
         };
 
         ApplicationFailure::new(code, message, None)

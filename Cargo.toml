@@ -9,6 +9,10 @@ members = [
   "crates/nemo-core",
   "crates/nemo-store",
   "crates/nemo-vault",
+  "crates/nemo-search",
+  "crates/nemo-shutdown",
+  "crates/nemo-notify",
+  "crates/nemo-package",
   "crates/nemo-media",
   "crates/nemo-asr",
   "crates/nemo-docs",
@@ -31,6 +35,10 @@ chrono-tz = "0.10"
 nemo-config = { path = "crates/nemo-config" }
 nemo-ai = { path = "crates/nemo-ai" }
 nemo-deps = { path = "crates/nemo-deps" }
+nemo-search = { path = "crates/nemo-search" }
+nemo-shutdown = { path = "crates/nemo-shutdown" }
+nemo-notify = { path = "crates/nemo-notify" }
+nemo-package = { path = "crates/nemo-package" }
 cpal = "=0.18.2"
 hound = "=3.5.1"
 rtrb = "=0.4.1"
@@ -54,6 +62,10 @@ tracing-subscriber = { version = "0.3.20", features = ["env-filter", "fmt"] }
 uuid = { version = "1.18.1", features = ["serde", "v7"] }
 anyhow = "1.0.100"
 tempfile = "3.23.0"
+aho-corasick = "1.1.3"
+age = { version = "0.12.1", default-features = false }
+tar = { version = "0.4.46", default-features = false }
+zstd = { version = "0.14.3", default-features = false, features = ["zstdmt"] }
 tokenizers = { version = "=0.21.4", default-features = false, features = ["fancy-regex"] }
 tiktoken-rs = "0.12.1"
 sentencepiece-rs = "0.2.2"

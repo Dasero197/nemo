@@ -256,6 +256,7 @@ impl NemoApp {
         options: AudioNormalizationOptions,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<AudioNormalizationOutcome, AppError> {
+        let _activity = nemo_shutdown::activity("normalisation audio");
         progress(ExecutionProgress::activity("Préparation de la normalisation audio"));
         let material = self.resolve_audio_material(reference)?;
         let source_path = self.vault.resolve_relative(&material.stored_path)?;
@@ -427,6 +428,10 @@ impl NemoApp {
                 let _remove_audio = self.vault.remove_file(&output_relative);
                 let _remove_manifest = self.vault.remove_file(&output_manifest_relative);
                 let failure_message = truncate_failure_message(&error.to_string());
+                if nemo_shutdown::token().is_requested() {
+                    self.interrupt_after_shutdown(&job_reference, &failure_message)?;
+                    return Err(error);
+                }
                 self.fail_processing_job(
                     &job_reference,
                     "audio_normalization_failed",
@@ -671,6 +676,7 @@ impl NemoApp {
         normalization_run_reference: Option<&str>,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<TranscriptionOutcome, AppError> {
+        let _activity = nemo_shutdown::activity("transcription audio");
         progress(ExecutionProgress::activity("Préparation de la transcription"));
         let preferences = &preflight.preferences;
         let engine_id = preferences.default_engine;
@@ -887,6 +893,8 @@ impl NemoApp {
                 normalized.audio.duration_ms,
             );
             transcription.validate()?;
+            // Le moteur a fini : quarantaine, transcript et index s'écrivent d'un bloc.
+            let _persisting = nemo_shutdown::protect("enregistrement de la transcription");
             let raw_output_sha256 = format!("{:x}", Sha256::digest(&raw_output_bytes));
             let quarantine_path = if let Some(quarantine) = build_transcription_quarantine_artifact(
                 &raw_output_bytes,
@@ -1032,6 +1040,10 @@ impl NemoApp {
                     failure_message.push_str(&format!(
                         " ; JSON ASR brut conservé pour récupération : {raw_output_path}"
                     ));
+                }
+                if nemo_shutdown::token().is_requested() {
+                    self.interrupt_after_shutdown(&job_reference, &failure_message)?;
+                    return Err(error);
                 }
                 self.fail_processing_job(&job_reference, "transcription_failed", &failure_message)?;
                 if raw_output_exists {
@@ -1720,6 +1732,7 @@ impl NemoApp {
         draft: &TranscriptionEditDraft,
         edits: Vec<TranscriptionSegmentEdit>,
     ) -> Result<TranscriptionRevisionOutcome, AppError> {
+        let _guard = nemo_shutdown::protect("enregistrement de la révision de transcription");
         // Première vérification optimiste, puis verrouillage exclusif du run.
         let initial_current =
             self.load_transcription_edit_draft(&draft.job_reference, &draft.run_reference)?;

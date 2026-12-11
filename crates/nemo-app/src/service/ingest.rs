@@ -60,6 +60,7 @@ impl NemoApp {
         session_reference: Option<&str>,
         noise_sample_duration_ms: Option<u64>,
     ) -> Result<IngestOutcome, AppError> {
+        let _guard = nemo_shutdown::protect("import de la ressource");
         let source_path = source_path.as_ref();
         let source_kind = SourceKind::from_str(source_kind.trim())?;
         let session = match session_reference {

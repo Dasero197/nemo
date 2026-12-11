@@ -13,17 +13,42 @@ fn string_args(values: &[&str]) -> Vec<OsString> {
 }
 
 fn run_nemo(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Result<Value> {
+    run_nemo_with_input(vault, config_home, args, None)
+}
+
+/// Lance Nemo, avec éventuellement un texte sur son entrée standard.
+fn run_nemo_with_input(
+    vault: &Path,
+    config_home: &Path,
+    args: Vec<OsString>,
+    input: Option<&str>,
+) -> Result<Value> {
+    use std::io::Write as _;
     let mut command_args =
         vec![OsString::from("--vault"), vault.as_os_str().to_owned(), OsString::from("--json")];
     command_args.extend(args);
-    let output: Output = Command::new(env!("CARGO_BIN_EXE_nemo"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nemo"))
         .args(&command_args)
         .env("XDG_CONFIG_HOME", config_home)
+        // Isolé du HOME réel : cache, état et notifications restent dans le test.
+        .env("HOME", config_home)
+        .env("XDG_CACHE_HOME", config_home.join("cache"))
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("NEMO_NO_NOTIFY", "1")
         .env("XDG_DATA_HOME", config_home.join("data"))
         .env_remove("RUST_LOG")
         .env_remove("NEMO_LOG_DIR")
-        .output()
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .context("lancement du binaire Nemo")?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(input.unwrap_or_default().as_bytes())
+            .context("écriture de l'entrée standard")?;
+    }
+    let output: Output = child.wait_with_output().context("attente du binaire Nemo")?;
     if !output.status.success() {
         bail!(
             "`nemo {}` a échoué (code {}) : {}",
@@ -60,6 +85,11 @@ fn run_nemo_human(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Resu
     let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
         .args(&command_args)
         .env("XDG_CONFIG_HOME", config_home)
+        // Isolé du HOME réel : cache, état et notifications restent dans le test.
+        .env("HOME", config_home)
+        .env("XDG_CACHE_HOME", config_home.join("cache"))
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("NEMO_NO_NOTIFY", "1")
         .env("XDG_DATA_HOME", config_home.join("data"))
         .env_remove("RUST_LOG")
         .env_remove("NEMO_LOG_DIR")
@@ -89,8 +119,14 @@ fn required_string<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
 
 #[test]
 fn clap_help_and_argument_errors_use_the_shared_output_path() -> Result<()> {
+    let home = tempfile::tempdir()?;
     let help = Command::new(env!("CARGO_BIN_EXE_nemo"))
         .arg("--help")
+        .env("HOME", home.path())
+        .env("XDG_CACHE_HOME", home.path().join("cache"))
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("XDG_DATA_HOME", home.path().join("data"))
+        .env("XDG_STATE_HOME", home.path().join("state"))
         .env_remove("RUST_LOG")
         .output()
         .context("affichage de l'aide Nemo")?;
@@ -102,6 +138,11 @@ fn clap_help_and_argument_errors_use_the_shared_output_path() -> Result<()> {
 
     let invalid = Command::new(env!("CARGO_BIN_EXE_nemo"))
         .arg("--option-inconnue")
+        .env("HOME", home.path())
+        .env("XDG_CACHE_HOME", home.path().join("cache"))
+        .env("XDG_CONFIG_HOME", home.path().join("config"))
+        .env("XDG_DATA_HOME", home.path().join("data"))
+        .env("XDG_STATE_HOME", home.path().join("state"))
         .env_remove("RUST_LOG")
         .output()
         .context("validation des arguments Nemo")?;
@@ -176,10 +217,10 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
     let search = run_nemo(
         &vault,
         &config_home,
-        string_args(&["find", "integration deterministic", "--limit", "5"]),
+        string_args(&["search", "integration deterministic", "--type", "content", "--limit", "5"]),
     )?;
     assert!(
-        search.as_array().is_some_and(|hits| !hits.is_empty()),
+        search["items"].as_array().is_some_and(|hits| !hits.is_empty()),
         "expected the imported text to be searchable: {search}"
     );
     let materials =
@@ -400,10 +441,10 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
     let restored_search = run_nemo(
         &restored_vault,
         &config_home,
-        string_args(&["find", "integration deterministic", "--limit", "5"]),
+        string_args(&["search", "integration deterministic", "--type", "content", "--limit", "5"]),
     )?;
     assert!(
-        restored_search.as_array().is_some_and(|hits| !hits.is_empty()),
+        restored_search["items"].as_array().is_some_and(|hits| !hits.is_empty()),
         "restored database and search index should remain usable: {restored_search}"
     );
     let restored_sessions = run_nemo(
@@ -490,6 +531,11 @@ fn cli_keeps_technical_logs_in_rotating_files_without_console_output() -> Result
         .arg(&vault)
         .args(["--json", "init", "--timezone", "UTC"])
         .env("XDG_CONFIG_HOME", &config_home)
+        // Isolé du HOME réel : cache, état et notifications restent dans le test.
+        .env("HOME", &config_home)
+        .env("XDG_CACHE_HOME", config_home.join("cache"))
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("NEMO_NO_NOTIFY", "1")
         .env("XDG_DATA_HOME", config_home.join("data"))
         .env_remove("RUST_LOG")
         .env_remove("NEMO_LOG_DIR")
@@ -502,6 +548,11 @@ fn cli_keeps_technical_logs_in_rotating_files_without_console_output() -> Result
         .arg(&vault)
         .args(["--json", "backup", "--verify"])
         .env("XDG_CONFIG_HOME", &config_home)
+        // Isolé du HOME réel : cache, état et notifications restent dans le test.
+        .env("HOME", &config_home)
+        .env("XDG_CACHE_HOME", config_home.join("cache"))
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("NEMO_NO_NOTIFY", "1")
         .env("XDG_DATA_HOME", config_home.join("data"))
         .env_remove("RUST_LOG")
         .env_remove("NEMO_LOG_DIR")
@@ -534,6 +585,11 @@ fn cli_keeps_technical_logs_in_rotating_files_without_console_output() -> Result
         .arg(&vault)
         .args(["--json", "--info", "backup", "--verify"])
         .env("XDG_CONFIG_HOME", &config_home)
+        // Isolé du HOME réel : cache, état et notifications restent dans le test.
+        .env("HOME", &config_home)
+        .env("XDG_CACHE_HOME", config_home.join("cache"))
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("NEMO_NO_NOTIFY", "1")
         .env("XDG_DATA_HOME", config_home.join("data"))
         .env_remove("RUST_LOG")
         .env_remove("NEMO_LOG_DIR")
@@ -549,6 +605,11 @@ fn cli_keeps_technical_logs_in_rotating_files_without_console_output() -> Result
         .arg(&vault)
         .args(["--info", "backup", "--verify"])
         .env("XDG_CONFIG_HOME", &config_home)
+        // Isolé du HOME réel : cache, état et notifications restent dans le test.
+        .env("HOME", &config_home)
+        .env("XDG_CACHE_HOME", config_home.join("cache"))
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("NEMO_NO_NOTIFY", "1")
         .env("XDG_DATA_HOME", config_home.join("data"))
         .env_remove("RUST_LOG")
         .env_remove("NEMO_LOG_DIR")
@@ -572,6 +633,11 @@ fn doctor_reports_system_dependencies_before_vault_initialization() -> Result<()
     let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
         .args(["--json", "doctor", "--full"])
         .env("XDG_CONFIG_HOME", &config_home)
+        // Isolé du HOME réel : cache, état et notifications restent dans le test.
+        .env("HOME", &config_home)
+        .env("XDG_CACHE_HOME", config_home.join("cache"))
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("NEMO_NO_NOTIFY", "1")
         .env("XDG_DATA_HOME", &data_home)
         .env("XDG_CACHE_HOME", workspace.path().join("cache"))
         .env("HOME", workspace.path())
@@ -625,6 +691,11 @@ fn doctor_reports_system_dependencies_before_vault_initialization() -> Result<()
         .arg(&empty_vault)
         .args(["--json", "doctor"])
         .env("XDG_CONFIG_HOME", &config_home)
+        // Isolé du HOME réel : cache, état et notifications restent dans le test.
+        .env("HOME", &config_home)
+        .env("XDG_CACHE_HOME", config_home.join("cache"))
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("NEMO_NO_NOTIFY", "1")
         .env("XDG_DATA_HOME", &data_home)
         .env("XDG_CACHE_HOME", workspace.path().join("cache"))
         .env("HOME", workspace.path())
@@ -657,6 +728,11 @@ fn doctor_reports_incomplete_vault_directories_as_errors() -> Result<()> {
         .arg(&vault)
         .args(["--json", "doctor"])
         .env("XDG_CONFIG_HOME", &config_home)
+        // Isolé du HOME réel : cache, état et notifications restent dans le test.
+        .env("HOME", &config_home)
+        .env("XDG_CACHE_HOME", config_home.join("cache"))
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("NEMO_NO_NOTIFY", "1")
         .env("XDG_DATA_HOME", config_home.join("data"))
         .env("XDG_CACHE_HOME", workspace.path().join("cache"))
         .env("HOME", workspace.path())
@@ -695,6 +771,11 @@ fn doctor_keeps_system_checks_when_vault_path_is_not_a_directory() -> Result<()>
         .arg(&vault_file)
         .args(["--json", "doctor"])
         .env("XDG_CONFIG_HOME", &config_home)
+        // Isolé du HOME réel : cache, état et notifications restent dans le test.
+        .env("HOME", &config_home)
+        .env("XDG_CACHE_HOME", config_home.join("cache"))
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("NEMO_NO_NOTIFY", "1")
         .env("XDG_DATA_HOME", config_home.join("data"))
         .env("XDG_CACHE_HOME", workspace.path().join("cache"))
         .env("HOME", workspace.path())
@@ -736,6 +817,11 @@ fn doctor_keeps_system_checks_when_an_existing_vault_is_invalid() -> Result<()> 
         .arg(&vault)
         .args(["--json", "doctor"])
         .env("XDG_CONFIG_HOME", &config_home)
+        // Isolé du HOME réel : cache, état et notifications restent dans le test.
+        .env("HOME", &config_home)
+        .env("XDG_CACHE_HOME", config_home.join("cache"))
+        .env("XDG_STATE_HOME", config_home.join("state"))
+        .env("NEMO_NO_NOTIFY", "1")
         .env("XDG_DATA_HOME", config_home.join("data"))
         .env("XDG_CACHE_HOME", workspace.path().join("cache"))
         .env("HOME", workspace.path())
@@ -763,6 +849,93 @@ fn doctor_keeps_system_checks_when_an_existing_vault_is_invalid() -> Result<()> 
     assert!(
         checks.iter().any(|check| check["name"] == "ffmpeg"),
         "system dependency checks must continue after a vault error: {report}"
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_e2e_exports_a_course_and_imports_it_into_another_vault() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let source_vault = workspace.path().join("source");
+    let target_vault = workspace.path().join("target");
+    let config_home = workspace.path().join("config");
+    let package = workspace.path().join("cours.nemo-pack");
+    let text = workspace.path().join("support.txt");
+    fs::write(&text, "Le present perfect associe have et le participe passé.")?;
+
+    run_nemo(&source_vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&source_vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    let course = run_nemo(&source_vault, &config_home, string_args(&["course", "new", "Anglais"]))?;
+    let course_id = required_string(&course, "id")?;
+    let mut ingest = string_args(&["ingest", "add"]);
+    ingest.push(text.as_os_str().to_owned());
+    ingest.extend(string_args(&["--source", "professor_material", "--course", course_id]));
+    run_nemo(&source_vault, &config_home, ingest)?;
+
+    let mut export = string_args(&["export", "course", course_id, "--compression", "fast", "-o"]);
+    export.push(package.as_os_str().to_owned());
+    let exported = run_nemo(&source_vault, &config_home, export)?;
+    assert_eq!(exported["records"]["course"], 1);
+    assert_eq!(exported["records"]["material"], 1);
+
+    run_nemo(&target_vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&target_vault, &config_home, string_args(&["year", "new", "2025-2026"]))?;
+    let mut verify = string_args(&["import", "verify"]);
+    verify.push(package.as_os_str().to_owned());
+    let verified = run_nemo(&target_vault, &config_home, verify)?;
+    assert_eq!(verified["verified"], true);
+
+    let mut dry_run = string_args(&["import"]);
+    dry_run.push(package.as_os_str().to_owned());
+    dry_run.extend(string_args(&["--into-year", "2025-2026", "--dry-run"]));
+    let plan = run_nemo(&target_vault, &config_home, dry_run)?;
+    assert_eq!(plan["state"], "planned");
+    assert_eq!(plan["creates"]["course"], 1);
+    let plan_id = required_string(&plan, "plan_id")?;
+
+    let applied =
+        run_nemo(&target_vault, &config_home, string_args(&["--yes", "import", "apply", plan_id]))?;
+    assert_eq!(applied["files_written"], 2);
+    let courses = run_nemo(
+        &target_vault,
+        &config_home,
+        string_args(&["course", "list", "--year", "2025-2026"]),
+    )?;
+    assert!(courses.to_string().contains(course_id));
+    let plans = run_nemo(&target_vault, &config_home, string_args(&["import", "list"]))?;
+    assert_eq!(plans[0]["state"], "applied");
+
+    // Package chiffré : phrase secrète sur l'entrée standard, code de contrôle vérifié.
+    let encrypted = workspace.path().join("cours-chiffre.nemo-pack");
+    let mut export = string_args(&[
+        "export",
+        "course",
+        course_id,
+        "--compression",
+        "fast",
+        "--passphrase-stdin",
+        "-o",
+    ]);
+    export.push(encrypted.as_os_str().to_owned());
+    let exported =
+        run_nemo_with_input(&source_vault, &config_home, export, Some("phrase de test\n"))?;
+    assert_eq!(exported["encrypted"], true);
+    let code = required_string(&exported, "check_code")?;
+    let mut inspect = string_args(&["import", "inspect"]);
+    inspect.push(encrypted.as_os_str().to_owned());
+    assert!(
+        run_nemo(&target_vault, &config_home, inspect.clone()).is_err(),
+        "phrase secrète exigée"
+    );
+    inspect.extend(string_args(&["--passphrase-stdin", "--expect", code]));
+    let inspected =
+        run_nemo_with_input(&target_vault, &config_home, inspect, Some("phrase de test\n"))?;
+    assert_eq!(inspected["check_code_confirmed"], true);
+    let mut wrong = string_args(&["import", "verify"]);
+    wrong.push(encrypted.as_os_str().to_owned());
+    wrong.extend(string_args(&["--passphrase-stdin", "--expect", "0000-0000-0000-0000"]));
+    assert!(
+        run_nemo_with_input(&target_vault, &config_home, wrong, Some("phrase de test\n")).is_err()
     );
     Ok(())
 }

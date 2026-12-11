@@ -653,3 +653,67 @@ fn adapter_rejects_a_success_status_with_a_non_json_body() -> Result<(), Box<dyn
     );
     Ok(())
 }
+
+#[test]
+fn gemini_daily_quota_429_pauses_the_profile_for_an_hour() {
+    let body = json!({
+        "error": {
+            "code": 429,
+            "status": "RESOURCE_EXHAUSTED",
+            "message": "You exceeded your current quota.",
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                    "violations": [{
+                        "quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+                        "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+                    }]
+                },
+                { "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "37s" }
+            ]
+        }
+    })
+    .to_string();
+    let signals = super::http::rate_limit_signals(429, &body);
+    assert!(signals.daily_quota);
+    assert_eq!(signals.retry_delay, Some(Duration::from_secs(37)));
+    assert_eq!(
+        super::http::effective_retry_after(None, signals),
+        Some(super::http::DAILY_QUOTA_COOLDOWN)
+    );
+}
+
+#[test]
+fn per_minute_429_keeps_the_advised_delay_and_other_statuses_are_ignored() {
+    let body = json!({
+        "error": {
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                    "violations": [{ "quotaId": "GenerateRequestsPerMinutePerProjectPerModel" }]
+                },
+                { "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "12.5s" }
+            ]
+        }
+    })
+    .to_string();
+    let signals = super::http::rate_limit_signals(429, &body);
+    assert!(!signals.daily_quota);
+    assert_eq!(
+        super::http::effective_retry_after(None, signals),
+        Some(Duration::from_millis(12_500))
+    );
+    assert_eq!(
+        super::http::effective_retry_after(Some(Duration::from_secs(3)), signals),
+        Some(Duration::from_secs(3)),
+        "l'en-tête Retry-After prime"
+    );
+    let openai = json!({"error": {"message": "Rate limit reached for requests per day (RPD)", "type": "requests"}}).to_string();
+    assert!(super::http::rate_limit_signals(429, &openai).daily_quota);
+    assert_eq!(super::http::rate_limit_signals(503, &openai), Default::default());
+    assert_eq!(super::http::rate_limit_signals(429, "pas du json"), Default::default());
+    assert!(super::http::rate_limit_signals(429, "Daily request limit exceeded").daily_quota);
+    let minute = json!({"error": {"message": "Rate limit reached for requests per minute (RPM)"}})
+        .to_string();
+    assert!(!super::http::rate_limit_signals(429, &minute).daily_quota);
+}

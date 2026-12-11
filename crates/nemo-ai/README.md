@@ -48,7 +48,9 @@ One-Shot applique `single_shot_output_compression_divisor`, Map/Reduce applique
 d'entrée et de sortie. Les ratios de capacité ne sont pas décoratifs :
 `context_overhead_divisor` calcule la réserve technique de contexte ; les diviseurs
 `single_shot_input_context_divisor`, `map_input_context_divisor` et
-`reduce_input_context_divisor` plafonnent l'entrée de chaque étape ; les diviseurs
+`reduce_input_context_divisor` plafonnent l'entrée de chaque étape (pour Map et
+Reduce, le contenu de l'unité ; les instructions fixes de l'étape s'y ajoutent,
+dans la limite du budget d'entrée One-Shot) ; les diviseurs
 `single_shot_output_capacity_divisor`, `map_output_capacity_divisor` et
 `reduce_output_capacity_divisor` plafonnent la sortie de chaque étape. Pour chaque
 étape, le budget de sortie est le minimum entre le pourcentage configuré dans le

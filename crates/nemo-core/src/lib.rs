@@ -6,6 +6,7 @@ mod asr;
 mod audio;
 mod audio_capture;
 mod error;
+mod exchange;
 pub mod logging;
 mod ports;
 pub mod presentation;
@@ -32,9 +33,13 @@ pub use audio_capture::{
     AudioInputConfiguration, AudioInputDevice,
 };
 pub use error::{CoreError, CoreResult};
+pub use exchange::{
+    EntityOrigin, ExchangeApplied, ExchangeBatch, ExchangeRepository, ExchangeRow, ExchangeTable,
+    ImportedPackage, exchange_row_key,
+};
 pub use logging::{CorrelationContext, Redacted, mask_credential, redact_secrets};
 pub use ports::{
-    AcademicRepository, ContextRepository, CurrentContext, MaterialRegistration,
+    AcademicRepository, ContextRepository, CurrentContext, MAX_SEARCH_HITS, MaterialRegistration,
     MaterialRepository, NemoRepository, ProcessingJobRepository, QuestionRepository,
     QuizRepository, ReviewIterationRepository, SearchHit, SearchRepository, SelectedReference,
     TopicRepository,

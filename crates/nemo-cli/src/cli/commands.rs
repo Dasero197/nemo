@@ -135,8 +135,8 @@ pub(crate) enum Command {
         command: AiCommand,
     },
     // ─── Recherche ───
-    /// Recherche dans les notes et contenus textuels indexés.
-    Find(FindArgs),
+    /// Recherche années, cours, séances, documents et audios, ainsi que le texte indexé.
+    Search(SearchArgs),
     /// Reconstruit l'index de recherche local.
     Index {
         #[command(subcommand)]
@@ -171,6 +171,11 @@ pub(crate) enum Command {
     Backup(BackupArgs),
     /// Prévalide ou restaure une sauvegarde du vault.
     Restore(RestoreArgs),
+    // ─── Échange de contenus entre vaults ───
+    /// Exporte une année, un cours, une séance ou un document dans un package portable.
+    Export(ExportArgs),
+    /// Inspecte, vérifie, planifie et applique l'import d'un package Nemo.
+    Import(ImportArgs),
     /// Consulte et gère l'historique Git du vault.
     History(crate::history::HistoryArgs),
     // ─── Découverte de la CLI ───
@@ -183,6 +188,7 @@ pub(crate) mod academic;
 pub(crate) mod audio;
 pub(crate) mod configuration;
 pub(crate) mod digest;
+pub(crate) mod exchange;
 pub(crate) mod iteration;
 pub(crate) mod pdf;
 pub(crate) mod questions;
@@ -196,6 +202,7 @@ pub(crate) use academic::*;
 pub(crate) use audio::*;
 pub(crate) use configuration::*;
 pub(crate) use digest::*;
+pub(crate) use exchange::*;
 pub(crate) use iteration::*;
 pub(crate) use pdf::*;
 pub(crate) use questions::*;

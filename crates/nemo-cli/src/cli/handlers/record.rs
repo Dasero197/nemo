@@ -276,6 +276,12 @@ fn wait_for_noise_sample(
     let expected = Duration::from_millis(sample_duration_ms);
     let mut last_render = Instant::now();
     while started.elapsed() < expected {
+        if capture.shutdown_requested() {
+            if !json_output {
+                super::output::finish_transient_stderr()?;
+            }
+            return Ok(());
+        }
         // Vérifie régulièrement que le writer est toujours vivant pendant le préambule.
         let _frames_written = app.audio_capture_frames_written(capture)?;
         if !json_output && last_render.elapsed() >= Duration::from_millis(250) {
@@ -322,6 +328,9 @@ fn run_capture_control_loop(
     capture: &mut nemo_app::ActiveAudioCapture,
     function_key_reader: Option<FunctionKeyReader>,
 ) -> Result<()> {
+    // La capture est pilotée par l'utilisateur : son temps ne compte pas comme
+    // une tâche longue à notifier.
+    let _interaction = nemo_notify::interaction();
     if let Some(mut reader) = function_key_reader {
         return run_capture_function_key_loop(app, capture, &mut reader);
     }
@@ -348,6 +357,9 @@ fn run_capture_function_key_loop(
     let spinner = ["|", "/", "-", "\\"];
 
     loop {
+        if capture.shutdown_requested() {
+            break;
+        }
         match reader.read_key()? {
             TerminalKey::Function(1) => {
                 toggle_capture_pause(app, capture, &mut paused)?;
@@ -387,10 +399,26 @@ fn run_capture_function_key_loop(
 
 fn run_capture_line_loop(app: &NemoApp, capture: &mut nemo_app::ActiveAudioCapture) -> Result<()> {
     let mut paused = false;
+    let lines = super::interactions::spawn_stdin_line_reader()?;
     loop {
         let state = if paused { "pause" } else { "capture" };
-        let prompt = format!("[{state}] Commande (pause / reprendre / arrêter) > ");
-        let line = prompt_line(&prompt)?;
+        super::interactions::render_prompt(&format!(
+            "[{state}] Commande (pause / reprendre / arrêter) > "
+        ))?;
+        // Attend la commande sans bloquer : un arrêt demandé (Ctrl+C, SIGTERM)
+        // ou une panne du périphérique sont vus en moins d'une seconde.
+        let line = loop {
+            if capture.shutdown_requested() {
+                return Ok(());
+            }
+            match lines.recv_timeout(Duration::from_millis(200)) {
+                Ok(line) => break line,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    let _frames_written = app.audio_capture_frames_written(capture)?;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+        };
         match line.trim().to_ascii_lowercase().as_str() {
             "pause" if !paused => {
                 toggle_capture_pause(app, capture, &mut paused)?;
@@ -486,7 +514,7 @@ fn wait_for_bounded_capture(
 
     loop {
         let elapsed = started_at.elapsed();
-        if elapsed >= duration {
+        if elapsed >= duration || capture.shutdown_requested() {
             break;
         }
         // Vérifie régulièrement le writer/le périphérique au lieu d'attendre la fin
@@ -503,14 +531,18 @@ fn wait_for_bounded_capture(
             );
             last_bucket = Some(bucket);
         }
-        thread::sleep(poll_interval.min(duration.saturating_sub(elapsed)));
+        thread::sleep(
+            poll_interval.min(duration.saturating_sub(elapsed)).min(Duration::from_millis(200)),
+        );
     }
 
+    let message = if capture.shutdown_requested() {
+        "Arrêt demandé · finalisation du fichier audio"
+    } else {
+        "Durée de capture atteinte · finalisation du fichier audio"
+    };
     render_progress_event(
-        ExecutionProgress::percentage(
-            100,
-            "Durée de capture atteinte · finalisation du fichier audio",
-        ),
+        ExecutionProgress::percentage(100, message),
         &mut tick,
         json,
         stderr_is_terminal,

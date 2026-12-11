@@ -166,6 +166,8 @@ impl ProviderRegistry {
                         || left.max_tokens_per_minute != right.max_tokens_per_minute
                         || left.max_requests_per_day != right.max_requests_per_day
                         || left.max_tokens_per_day != right.max_tokens_per_day
+                        || left.daily_reset_timezone != right.daily_reset_timezone
+                        || left.daily_reset_time != right.daily_reset_time
                         || left.max_concurrent_requests != right.max_concurrent_requests
                         || left.cooldown_base_seconds != right.cooldown_base_seconds
                         || left.cooldown_max_seconds != right.cooldown_max_seconds

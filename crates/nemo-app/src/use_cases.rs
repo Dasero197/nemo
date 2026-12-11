@@ -696,11 +696,18 @@ pub struct IngestAddInput {
     pub noise_sample_duration_ms: Option<u64>,
 }
 
-/// Entrée de recherche dans les ressources indexées.
+/// Entrée de recherche : métadonnées des éléments du vault et texte des documents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FindInput {
+pub struct SearchInput {
+    /// Termes libres ; tous doivent correspondre.
     pub query: String,
+    /// Types cherchés ; vide = tous les types.
+    #[serde(default)]
+    pub kinds: Vec<crate::SearchKind>,
+    /// Page demandée, à partir de 1.
+    pub page: usize,
+    /// Nombre de résultats par page (1 à 100).
     pub limit: usize,
 }
 
@@ -1026,7 +1033,7 @@ mod tests {
         CreateTopicInput, CreateYearInput, CurrentReviewIterationInput, DecideTopicSuggestionInput,
         DetachTopicFromMaterialInput, DetachTopicFromSessionInput, DiffDigestRunsInput,
         DigestReviewAction, DigestRunDiagnosticsInput, DiscardAudioCaptureInput, DoctorInput,
-        EditDigestItemInput, ExportAnkiCardsInput, ExtractPdfInput, FindInput, FinishQuizInput,
+        EditDigestItemInput, ExportAnkiCardsInput, ExtractPdfInput, FinishQuizInput,
         GenerateQuestionDraftsInput, IngestAddInput, InspectAudioInput, InspectDigestPlanInput,
         LinkMaterialInput, ListAiRunsInput, ListAudioCaptureRecoveriesInput,
         ListAudioInputDevicesInput, ListAudioResourcesInput, ListBackupsInput, ListCoursesInput,
@@ -1040,12 +1047,12 @@ mod tests {
         ResolveCourseForContextInput, ResolveSessionForContextInput,
         ResolveTranscriptionForMaterialInput, RespondReviewItemInput, RestoreBackupInput,
         ResumeDigestRunInput, RetryProcessingJobInput, ReviewDigestItemInput, ReviseQuestionInput,
-        RunDigestInput, SaveTranscriptionRevisionInput, ShowAiRunInput, ShowCourseInput,
-        ShowProcessingJobInput, ShowQuizSessionInput, StartDigestReviewIterationInput,
-        StartQuestionReviewIterationInput, StartQuizInput, StartTopicSuggestionReviewInput,
-        SuggestTopicsForSessionInput, TodayInput, TopicSuggestionDecision, TranscribeAudioInput,
-        UnlinkMaterialInput, UseReferenceInput, UseYearInput, VerifyBackupInput,
-        VerifyBackupPathInput,
+        RunDigestInput, SaveTranscriptionRevisionInput, SearchInput, ShowAiRunInput,
+        ShowCourseInput, ShowProcessingJobInput, ShowQuizSessionInput,
+        StartDigestReviewIterationInput, StartQuestionReviewIterationInput, StartQuizInput,
+        StartTopicSuggestionReviewInput, SuggestTopicsForSessionInput, TodayInput,
+        TopicSuggestionDecision, TranscribeAudioInput, UnlinkMaterialInput, UseReferenceInput,
+        UseYearInput, VerifyBackupInput, VerifyBackupPathInput,
     };
     use std::path::PathBuf;
 
@@ -1057,8 +1064,10 @@ mod tests {
     #[test]
     fn operational_inputs_reject_unknown_fields() -> Result<(), serde_json::Error> {
         assert!(
-            serde_json::from_str::<FindInput>(r#"{"query":"algo","limit":5,"extra":true}"#)
-                .is_err()
+            serde_json::from_str::<SearchInput>(
+                r#"{"query":"algo","page":1,"limit":5,"extra":true}"#
+            )
+            .is_err()
         );
         assert!(serde_json::from_str::<RebuildSearchIndexInput>(r#"{"extra":true}"#).is_err());
         assert!(

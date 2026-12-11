@@ -54,10 +54,11 @@ impl SearchRepository for SqliteStore {
     }
 
     fn search_documents(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchHit>> {
-        if limit == 0 || limit > 100 {
-            return Err(CoreError::Conflict(
-                "la limite de recherche doit être comprise entre 1 et 100".to_owned(),
-            ));
+        if limit == 0 || limit > nemo_core::MAX_SEARCH_HITS {
+            return Err(CoreError::Conflict(format!(
+                "la limite de recherche doit être comprise entre 1 et {}",
+                nemo_core::MAX_SEARCH_HITS
+            )));
         }
         let fts_query = build_fts_query(query)?;
         let connection = self.lock_store().map_err(CoreError::Persistence)?;
@@ -65,9 +66,16 @@ impl SearchRepository for SqliteStore {
             .prepare(
                 "SELECT d.target_id, d.target_type,
                     COALESCE(NULLIF(d.title, ''), d.target_id),
-                    snippet(search_fts, 2, '[', ']', ' … ', 24)
+                    snippet(search_fts, 2, '[', ']', ' … ', 24),
+                    CASE
+                      WHEN d.target_type='material' THEN d.target_id
+                      WHEN j.target_type='material' THEN j.target_id
+                    END
              FROM search_fts
              JOIN search_documents d ON d.rowid=search_fts.rowid
+             LEFT JOIN processing_runs r
+               ON d.target_type IN ('extraction','transcript') AND r.id=d.target_id
+             LEFT JOIN processing_jobs j ON j.id=r.job_id
              WHERE search_fts MATCH ?1
              ORDER BY bm25(search_fts), d.updated_at DESC
              LIMIT ?2",
@@ -80,6 +88,7 @@ impl SearchRepository for SqliteStore {
                     target_type: row.get(1)?,
                     title: row.get(2)?,
                     snippet: row.get(3)?,
+                    material_id: row.get(4)?,
                 })
             })
             .map_err(map_sql_error)?;

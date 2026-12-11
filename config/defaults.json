@@ -4,7 +4,7 @@
     "timezone": "Africa/Porto-Novo"
   },
   "cli": {
-    "find_limit": 10,
+    "search_limit": 20,
     "history_log_limit": 20,
     "jobs_list_limit": 20,
     "digest_runs_limit": 20,
@@ -29,7 +29,14 @@
     "asr.default_transcribe_set": "standard",
     "asr.language": "auto",
     "asr.timeout_seconds": "21600",
-    "asr.whisper_cpp_program": "whisper-cli"
+    "asr.whisper_cpp_program": "whisper-cli",
+    "notifications.enabled": "true",
+    "notifications.events": "task_completed,task_failed,input_required",
+    "notifications.min_task_seconds": "30",
+    "notifications.input_wait_seconds": "20",
+    "notifications.when_focus_unknown": "notify",
+    "notifications.backend": "auto",
+    "notifications.focus_detection": "true"
   },
   "quiz": {
     "count": 5,

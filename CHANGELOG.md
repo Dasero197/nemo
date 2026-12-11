@@ -3,6 +3,43 @@
 ## [Unreleased]
 ### Ajouté
 
+- Ajoute l'import/export de contenus entre vaults : `nemo export
+  year|course|session|document <REF> --output <fichier.nemo-pack>` et
+  `nemo import` (`inspect`, `verify`, `plan`, `apply`, `list`, `abandon`, et
+  le raccourci `nemo import <package>` avec `--dry-run`).
+  - Le package est une archive tar + zstd sans perte. Compression `maximum`
+    par défaut (zstd 19, longue fenêtre), `balanced` ou `fast` ; les médias
+    déjà compressés sont stockés à part.
+  - Il transporte les fichiers originaux, les dérivations, les traitements,
+    l'index de recherche et l'historique complet des questions. Les
+    identifiants fournisseurs, quiz, revues en cours et journaux n'en font
+    jamais partie.
+  - La lecture est défensive : chemins prévisibles, SHA-256 de chaque
+    entrée, références, limites de taille, version de format.
+  - L'import conserve les identités, ne remplace ni n'écrase jamais une
+    donnée locale, est idempotent, refuse un plan devenu obsolète, met de
+    côté les fichiers en conflit (`--keep-local`) et s'applique en une
+    transaction SQLite avec journal de fichiers. Après une interruption, il
+    retire seulement les fichiers qu'il a écrits et qui n'ont pas changé, ou
+    termine l'import déjà enregistré. Un import à la fois par vault. Sa
+    provenance est enregistrée (migration 0013).
+  - Un document est reconnu à son empreinte SHA-256 : jamais de doublon dans
+    un cours. Le même contenu sous un autre identifiant est réancré (les
+    dérivations importées sont rattachées au document local et leurs
+    fichiers adaptés) ; un document rangé dans un autre cours devient un
+    nouveau document dont l'original est un lien physique vers le fichier
+    existant ; un document retiré localement est restauré. Un élément déjà
+    rattaché ailleurs est copié sous une identité dérivée stable, sans
+    toucher l'existant. Les fichiers vont dans le dossier du cours cible.
+  - Chiffrement facultatif par phrase secrète (format age, `--encrypt` ou
+    `--passphrase-stdin`) et code de contrôle à 16 caractères affiché à
+    l'export, vérifiable à l'import avec `--expect`.
+  - Un package reçu est validé avant toute écriture : portée, identifiants,
+    références internes au package uniquement, zones de fichiers, original
+    conforme à sa fiche, programmes et scripts refusés (extension et
+    signature binaire). Nemo n'exécute jamais le contenu d'un package.
+  - Nouvelle crate primitive `nemo-package` (format, écriture, lecture
+    vérifiée). Voir `docs/import-export.md`.
 - Ajoute le moteur IA autonome `nemo-ai` (profils fournisseurs, routage,
   quotas, retries, fallbacks, planification One-Shot/Map-Reduce, exécution,
   checkpoints, registre des opérations et usage), qui remplace la crate
@@ -19,6 +56,85 @@
 - Ajoute le moteur ASR faster-whisper (défaut) à côté de whisper.cpp, et le
   téléchargement vérifié des modèles depuis des révisions Hugging Face
   épinglées (`nemo config asr model download`).
+- Ajoute `nemo search`. Une seule commande retrouve les années, cours, séances,
+  documents et audios par leurs métadonnées, et le texte indexé
+  (`--type content`).
+  - La correspondance est tolérante : casse, accents, préfixes, fautes
+    légères et années abrégées.
+  - Le classement place d'abord le contexte actif, puis les sélections
+    récentes.
+  - Les résultats sont regroupés par type et paginés (`--page`, `--limit`,
+    défaut `cli.search_limit`).
+  - `--use N` fait d'un résultat le contexte de travail.
+  - La logique de recherche vit dans la nouvelle crate primitive `nemo-search`.
+- Ajoute l'arrêt propre (nouvelle crate primitive `nemo-shutdown`).
+  - Pendant un travail long, Ctrl+C demande confirmation. Sont concernés :
+    génération IA, transcription, normalisation audio, extraction PDF et OCR,
+    préparation du digest, compilation PDF, reconstruction de l'index,
+    téléchargement d'un modèle ASR et serveur web local. Après un « oui »,
+    l'opération s'arrête à son prochain point sûr et reste reprenable : un
+    traitement est marqué interrompu, et un téléchargement reprend à l'octet
+    près.
+  - Whisper, FFmpeg, Typst et les outils PDF ne reçoivent plus le Ctrl+C du
+    terminal. Un « non » les laisse vraiment continuer, et ils sont terminés
+    avec Nemo en cas d'arrêt forcé, sans laisser d'orphelin.
+  - `nemo ingest record` : Ctrl+C, SIGTERM ou la fermeture du terminal
+    finalisent et importent la capture au lieu de la couper.
+  - Les écritures sensibles se terminent avant la sortie, au plus 30 s. Cela
+    concerne l'import, la sauvegarde et la restauration, les artefacts et la
+    revue du digest, les enregistrements de transcription et d'extraction, la
+    finalisation de capture et l'installation de modèle.
+  - Un second Ctrl+C force l'arrêt.
+  - SIGTERM et la fermeture du terminal arrêtent proprement sans question.
+  - Codes de sortie : 130, 143 ou 129.
+- Ajoute les notifications (nouvelle crate primitive `nemo-notify`). Nemo
+  prévient quand l'utilisateur est dans une autre fenêtre et que :
+  - une commande longue se termine ou échoue (au moins 30 s de travail actif,
+    sans compter le temps passé à répondre aux questions) ;
+  - une question attend une réponse depuis 20 s (confirmation, choix au
+    clavier, question de Ctrl+C, contrôle de la capture audio).
+
+  Les terminaux qui le gèrent affichent eux-mêmes la notification, et un clic
+  ramène au bon onglet (`OSC 9` iTerm2, WezTerm, Windows Terminal ; `OSC 777`
+  GNOME Terminal/VTE, foot, Ghostty ; `OSC 99` kitty). Sinon Nemo passe par la
+  notification système (`notify-send`, `osascript`, toast PowerShell). Le focus
+  est suivi pendant les opérations longues avec le *focus reporting* du
+  terminal : aucune notification si la fenêtre a le focus. Réglages :
+  `notifications.*` dans `nemo config defaults` ; `NEMO_NO_NOTIFY=1` les coupe
+  pour une commande. Rien n'est envoyé avec `--json`, `--no-interactive` ou
+  hors terminal. Les messages d'erreur notifiés sont expurgés des secrets.
+- La documentation des fournisseurs donne les fenêtres et quotas recommandés pour
+  un digest détaillé, mesurés sur un essai réel (contexte, sortie max, TPM, RPM,
+  requêtes par jour).
+- `nemo config providers set-runtime` accepte `--rpd <n>` et `--clear-rpd` :
+  le quota journalier de requêtes se déclare sans éditer `providers.toml`.
+- `--daily-reset-timezone <fuseau>` et `--daily-reset-time HH:MM` (runtime
+  `daily_reset_timezone`, `daily_reset_time`) alignent la journée de quota de
+  n'importe quel profil sur celle de son fournisseur : le compteur repart à
+  cette heure dans ce fuseau, au lieu d'attendre 24 h après les premières
+  requêtes. `--clear-daily-reset` revient à la fenêtre glissante. Une longue
+  attente de quota annonce l'heure de reprise, à l'heure de la machine.
+- Les opérations IA sont plus bavardes. Chaque étape annonce son nombre
+  d'unités (« Étape Map — 10 unité(s) à traiter »), chaque appel indique son
+  rang (« unité 4/10 ») avec une barre de progression, et les attentes de quota
+  ou de nouvelle tentative s'affichent en durée lisible. La ligne de
+  progression du terminal montre aussi un minuteur : durée de l'étape, puis
+  durée totale. Une bascule vers un profil de secours n'est signalée en
+  avertissement qu'une fois par opération, et non avant chaque requête.
+- `nemo config providers set-retry <profil>` règle les nouvelles tentatives de
+  n'importe quel profil (`--max-attempts`, `--base-delay-ms`, `--max-delay-ms`,
+  `--max-retry-after-seconds`, `--jitter-percent`, `--reset`).
+- `nemo ai cooldowns` liste les pauses actives des profils (fin en heure
+  locale, durée restante, échecs consécutifs) ; `nemo ai cooldowns clear
+  <profil>` ou `--all` les lève sans toucher aux quotas. Comme `nemo ai usage`,
+  ces commandes n'ont plus besoin d'un vault.
+- Une bascule vers un profil de secours nomme le profil écarté, traduit la
+  cause (par exemple « HTTP 503, serveur du fournisseur surchargé ») et
+  indique jusqu'à quelle heure il reste écarté.
+- Le profil choisi (`--provider` ou profil par défaut) attend un cooldown d'une
+  minute au plus au lieu d'être aussitôt remplacé par son profil de secours.
+- Le slug d'un cours est accepté partout où une référence de cours l'est
+  (par exemple `nemo context use audit-financier`).
 
 ### Modifié
 
@@ -58,13 +174,54 @@
 
 ### Corrigé
 
+- nemo-ai gaspillait des requêtes sur les modèles qui raisonnent avant de
+  répondre : chaque unité était tronquée puis réessayée avec un budget de
+  sortie doublé. Les unités suivantes d'une opération démarrent désormais avec
+  le budget que les précédentes ont réellement consommé, raisonnement compris.
+  Une reprise repart de l'usage des unités déjà validées.
+- Un 429 de quota journalier n'est plus réessayé trois fois à chaque unité. Le
+  profil est mis en pause une heure et la chaîne passe directement au profil de
+  secours. Le délai conseillé par Gemini (`retryDelay`) est aussi respecté.
+  Le quota journalier est reconnu chez Gemini, OpenAI et Groq, et par les
+  mentions « daily » ou « per day » chez les autres fournisseurs.
+- `digest run` en niveau `detailed` pouvait échouer avec `cannot_reduce` quand
+  deux synthèses Reduce dépassaient ensemble le budget Reduce nominal, ou
+  qu'une seule le dépassait déjà (« ne tient pas seul dans le budget
+  Reduce »), ou que la sortie attendue dépassait le budget de sortie Reduce
+  nominal (une Reduce détaillée rend presque autant qu'elle reçoit). Le niveau
+  est maintenant replanifié dans la fenêtre sûre du modèle, en entrée comme en
+  sortie (jusqu'au plafond d'escalade).
+- `questions generate` échouait avec `cannot_reduce` quand un élément de digest
+  indivisible dépassait le budget Map nominal. Un tel élément passe désormais
+  seul dans une unité, dans la fenêtre sûre du modèle ; l'échec ne survient que
+  s'il dépasse même cette fenêtre. La règle vaut pour toutes les opérations IA.
+- `topics suggest` échouait en entier dès qu'une preuve citait un horodatage ou
+  une page que la source ne contient pas. Les preuves non confirmées sont
+  désormais écartées, puis les suggestions restées sans preuve ; tout ce qui
+  est conservé reste vérifié contre la source.
+- `nemo ai list` n'affichait que la colonne « État ». `ai list` et `ai show`
+  ont maintenant des vues dédiées : opérations, puis unités validées avec leurs
+  jetons d'entrée, de sortie et de raisonnement.
+- L'invite de reprise d'un digest annonçait « 0 étapes déjà validées » pour un
+  run coupé avant son manifeste. Elle n'annonce plus de nombre quand il n'est
+  pas connu.
+
 - `nemo config defaults set digest.enrichment` est accepté, et la clé apparaît
   dans `config defaults list` et `show`.
 - `nemo year new` affiche l'année dans son état actif après sa création.
 
+- Les budgets Map et Reduce dimensionnent le contenu de chaque unité ; les
+  instructions fixes de l'étape (prompt système, schéma) s'y ajoutent. Corrige
+  l'échec « le découpage métier … ne réduit pas strictement la taille du
+  contenu » d'un `digest run` ou `digest plan`. Il survenait quand ces
+  instructions dépassaient à elles seules le budget Map d'un profil (par
+  exemple 3 984 jetons avec `max_input_tokens = 150000`).
+
 ### Supprimé
 
 - Supprime `nemo digest usage`, redondant avec `nemo digest runs show`.
+- Supprime `nemo find`, remplacé par `nemo search` (`--type content` pour le
+  seul texte indexé).
 - Retire les réglages fournisseur qu'aucun calcul ne lisait : `map_overlap_divisor`,
   `token_budget_ratios.output_escalation_multiplier`, `map_overlap_percent` et
   `multimodal_accounting` (option `set-request-accounting --multimodal-accounting`).
@@ -84,6 +241,8 @@
 - Les réglages fournisseur retirés restent lisibles dans un `providers.toml` ou
   un `defaults.json` existant : ils sont ignorés à la lecture, et le registre
   des profils est réécrit sans eux à la première ouverture.
+- La clé `cli.find_limit` d'un `defaults.json` installé est lue comme
+  `cli.search_limit`.
 
 ## [0.4.0] — 2026-12-01
 ### Ajouté

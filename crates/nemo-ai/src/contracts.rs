@@ -427,6 +427,9 @@ pub struct FallbackNotice {
     /// Modèle de la route suivante.
     pub to_model: String,
     pub failure_code: &'static str,
+    /// Durée pendant laquelle le profil abandonné reste écarté (cooldown ou
+    /// attente de quota), si elle est connue.
+    pub paused_for_ms: Option<u64>,
 }
 
 /// Mesure d'une tentative HTTP réellement envoyée à un fournisseur.

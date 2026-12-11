@@ -125,6 +125,7 @@ pub fn download_model_with_progress(
 ) -> CoreResult<ModelDownloadReport> {
     descriptor.require_download_ready()?;
     validate_catalog_descriptor(descriptor)?;
+    let _activity = nemo_shutdown::activity("téléchargement du modèle ASR");
     let _lease = AsrModelLock::try_lock_exclusive(cache_root, descriptor.engine, descriptor.model)?;
     set_private_directory_permissions(cache_root)?;
 
@@ -208,6 +209,8 @@ pub fn download_model_with_progress(
         manifest_sha256: manifest.sha256.clone(),
         files: manifest.files.clone(),
     };
+    // Reçu puis publication atomique : la fin de l'installation n'est pas coupée.
+    let _publishing = nemo_shutdown::protect("installation du modèle ASR");
     write_receipt(&staging, &receipt)?;
 
     let staged_artifact = match descriptor.format {
@@ -637,6 +640,15 @@ fn download_one(
     );
     let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
     loop {
+        if nemo_shutdown::token().is_requested() {
+            // Le fichier `.partial` est conservé : la prochaine commande reprend
+            // le téléchargement à cet octet.
+            let _sync_partial = output.sync_all();
+            return Err(model_error(format!(
+                "arrêt demandé : téléchargement de {} suspendu à {downloaded} / {} octets ; relance la commande pour reprendre",
+                expected.name, expected.size
+            )));
+        }
         let count = match response.read(&mut buffer) {
             Ok(count) => count,
             Err(error) => {

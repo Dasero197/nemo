@@ -451,8 +451,10 @@ les thèmes sont décrits dans [Export PDF](./pdf-export.md).
 ## 12. Rechercher, sauvegarder et suivre l'historique
 
 ```bash
-# Recherche plein texte locale (notes, documents, transcriptions)
-nemo find "parcours en largeur"
+# Recherche : années, cours, séances, documents et audios, puis texte indexé
+nemo search audit 2026
+nemo search "parcours en largeur" --type content
+nemo search audit --type course --use 1   # fait du cours trouvé le contexte
 nemo index rebuild
 
 # Sauvegarde vérifiée du vault et restauration (prévalidation d'abord)

@@ -249,7 +249,14 @@ impl NemoApp {
             device,
             manifest_path,
         };
-        Ok((started, ActiveAudioCapture { session: Some(capture_session), manifest }))
+        Ok((
+            started,
+            ActiveAudioCapture {
+                session: Some(capture_session),
+                manifest,
+                _activity: nemo_shutdown::graceful_activity("capture audio"),
+            },
+        ))
     }
 
     /// Marque le préambule de bruit comme complet après son enregistrement intégral.
@@ -333,6 +340,8 @@ impl NemoApp {
         &self,
         mut capture: ActiveAudioCapture,
     ) -> Result<AudioCaptureOutcome, AppError> {
+        // La finalisation (WAV, manifeste, import) ne doit pas être coupée en route.
+        let _finalizing = nemo_shutdown::protect("finalisation de la capture audio");
         let session = capture
             .session
             .take()

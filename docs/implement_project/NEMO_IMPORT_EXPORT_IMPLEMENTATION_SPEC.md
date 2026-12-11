@@ -865,6 +865,107 @@ Pour chaque scope : export -> verify -> import vers vault vierge -> comparer str
 - **Backup vs package :** ne pas fusionner les deux fonctions ; l'une restaure un vault, l'autre échange des sous-ensembles.
 - **Format évolutif :** format de package versionné, migrations de records et capacités optionnelles.
 
+## 20 bis. Audit I0 du dépôt local et décisions d'implémentation (11 décembre 2026)
+
+L'audit du dépôt local corrige plusieurs hypothèses des sections précédentes. Ces décisions priment sur elles.
+
+### Constats de l'audit
+
+- **Les dérivés vivent dans des fichiers, pas en base.** Les tables `digest_items`, `evidence_refs`, `transcript_segments` et `extracted_blocks` existent, mais aucun code ne les écrit. Transcriptions, révisions, extractions, digests, revues, questions sources et enrichissements sont des fichiers JSON du vault. En base, un traitement n'est qu'une ligne `processing_jobs` et ses `processing_runs`, dont `input_manifest_path` et `output_path` sont des chemins relatifs.
+- **Ces fichiers se référencent entre eux par chemin et par SHA-256.** Par exemple, `transcript.json` contient `source.original_path` et `source.original_sha256`. Une révision contient `source_transcript_path` et `source_transcript_sha256`. Un digest enregistre `packet_sha256` et `digest_sha256`. Les chargeurs vérifient ces valeurs.
+- **Un chemin stocké ne dépend pas des noms actuels.** `materials.stored_path` fait autorité. Renommer une année ou un cours ne déplace aucun fichier, et rien ne recalcule l'emplacement d'un fichier existant à partir des noms.
+- **L'identité du vault existe** : `vault_id` (UUIDv7) dans `nemo-vault.toml`. Elle sert de `source_vault_id`.
+- **Une sauvegarde ignore tout `.nemo/` sauf la base**, donc les runs de digest et les paquets préparés. Hors périmètre ici, mais à corriger dans `nemo backup`.
+
+### Décision 1 : import qui préserve les identités (corrige §7.2 et §8.2)
+
+Remapper les UUID obligerait à réécrire le contenu des artefacts, puis à recalculer en cascade les SHA-256 qu'ils se citent mutuellement. Le moindre oubli casserait la lecture d'un digest ou d'une révision. À la place :
+
+- **les UUIDv7 d'origine sont conservés.** Ils sont uniques au monde. L'import vérifie chaque identifiant contre le vault cible, conformément à §7.2 (« jamais sans vérification »).
+  - Si l'identifiant est absent, l'entité est créée.
+  - S'il est présent et désigne la même entité (même type, même rattachement), l'import est idempotent : l'entité est complétée sans doublon.
+  - S'il est présent avec un rattachement incompatible, par exemple une ressource d'un autre cours, l'import refuse avec un message explicite.
+- **les fichiers gardent leur chemin relatif d'origine.** Seules les relations de rattachement sont remappées vers le contexte cible : `course_id` d'une ressource ou d'une séance, `academic_year_id` d'un cours. C'est le comportement d'un renommage, que Nemo tolère déjà. Aucun artefact n'est réécrit, donc tous les SHA-256 restent valides.
+- **un fichier déjà présent avec le même SHA-256 est ignoré.** Un fichier présent avec un contenu différent n'est jamais écrasé : la version locale reste active, la version importée est conservée sous `.nemo/imports/<import>/conflicts/`, et le plan l'annonce.
+
+Limite assumée en V1 : un document ne peut pas être importé une seconde fois dans un autre cours du vault d'où il vient (identifiant déjà pris par un autre cours). La CLI l'explique.
+
+### Décision 2 : crates (précise §16)
+
+- `nemo-package` (nouvelle crate primitive, sans dépendance Nemo) : format, manifeste, enregistrements génériques, écriture tar+zstd et lecture sûre (§6 et §13.1).
+- `nemo-core` : port `ExchangeRepository` de lecture et d'écriture de lignes portables.
+- `nemo-store` : son implémentation. Les colonnes viennent de `PRAGMA table_info`, la transaction est unique et les triggers de questions sont respectés.
+- `nemo-app::service::exchange` : fermeture des dépendances, plan, conflits, application et reprise.
+- `nemo-cli` : commandes `nemo export` et `nemo import`.
+
+### Décision 3 : format (précise §6)
+
+- **Une seule arborescence de contenus**, `blobs/sha256/<2>/<64>`, au lieu de `artifacts/` et `blobs/` séparés. Tout fichier, original ou dérivé, est stocké une seule fois. L'enregistrement qui le porte indique son rôle et son chemin relatif.
+- **Les données structurées sont des enregistrements** `records/<type>.json`, et non `metadata/*.json`. Un enregistrement contient les colonnes de la ligne, ses références vers d'autres enregistrements et ses fichiers.
+- **Les chemins de l'archive sont totalement prévisibles.** Toute autre entrée est refusée, ce qui exclut par construction les traversées, les liens et les ambiguïtés Unicode ou de casse.
+- **Compression maximale par défaut**, à la demande de l'utilisateur : Zstandard niveau 19, correspondances longues sur une fenêtre de 128 Mio, multi-cœurs. Les contenus de même nature sont regroupés. Les médias déjà compressés vont dans une dernière trame de niveau 3. Les profils `balanced` (niveau 12) et `fast` (niveau 3) restent disponibles sans changer le format.
+
+### Décision 4 : contenu exporté (précise §5)
+
+Sont exportés :
+
+- les lignes des années, cours, séances, ressources et liens séance↔ressource ;
+- les jobs et runs de traitement des ressources et séances du périmètre ;
+- les topics, leurs relations (seulement si les deux extrémités sont dans le package) et leurs associations ;
+- les questions, leurs versions et options, leurs topics et leurs preuves (seulement si la ressource prouvée est dans le package) ;
+- les documents de recherche (`search_documents`) des cibles exportées ; l'index FTS5 est reconstruit par ses triggers ;
+- pour chaque ressource, tout son répertoire : original, `metadata.json`, extractions, audio normalisé, transcriptions et révisions ;
+- pour chaque séance : ses paquets préparés, ses runs de digest (revues, questions sources, enrichissement), ses notes et les opérations `nemo-ai` citées par ses digests.
+
+Sont exclus par défaut :
+
+- tentatives, plans et réponses de quiz ;
+- signalements de questions ;
+- suggestions de topics en attente et runs d'assistance ;
+- itérations de revue en cours ;
+- contexte actif et sélections récentes ;
+- journaux, verrous, fichiers `*.partial` et captures ;
+- tout identifiant fournisseur.
+
+Une année importée n'est jamais activée automatiquement.
+
+### Décision 5 : plan et application (précise §12 et §14)
+
+- `import plan` vérifie et extrait le package dans `.nemo/imports/<plan>/staging`. Il calcule les actions : créations, entités déjà présentes, fichiers identiques, conflits. Il enregistre `plan.json`, lié au SHA-256 du package et à une empreinte des actions.
+- `import apply` recalcule les actions. Si elles diffèrent de celles du plan (vault modifié entre-temps), il refuse et demande un nouveau plan. Il copie ensuite les nouveaux fichiers de façon atomique, en les inscrivant dans un journal, puis insère toutes les lignes dans **une seule transaction SQLite**. Si la transaction échoue, les fichiers créés par cet import sont retirés.
+- La provenance est conservée dans deux tables (migration 0013) : `imported_packages` et `import_entity_origins`. Réimporter le même package dans le même contexte ne crée rien.
+- Raccourci : `nemo import <package>` (`--dry-run` pour s'arrêter au plan).
+
+### Statut de livraison (11 décembre 2026)
+
+Livré : I0 à I6 dans le périmètre des décisions 1 à 5 :
+
+- crate `nemo-package` : format, écriture, lecture vérifiée, extraction ;
+- port `ExchangeRepository` dans `nemo-core` et son implémentation `nemo-store` (migration 0013) ;
+- service `nemo-app::service::exchange` (export, plan, apply, inspect, list, abandon) ;
+- commandes `nemo export` et `nemo import` ;
+- guide utilisateur `docs/import-export.md`.
+
+Tests :
+
+- `nemo-package` : aller-retour pour chaque profil, packages forgés ou corrompus, limites, versions ;
+- `nemo-package` : chiffrement (phrase secrète exigée, mauvaise phrase, altération détectée), codes de contrôle ;
+- `nemo-app` : aller-retour d'une année avec réimport idempotent, fusion d'année homonyme, conflits et `--keep-local`, document et séance vers un autre cours, abandon, plan rendu obsolète, réancrage d'un même contenu sous un autre identifiant (dérivations rattachées et réécrites), nouveau document dans un autre cours avec original lié, restauration d'un document retiré, sept packages forgés refusés pour la bonne raison, package chiffré avec code de contrôle, reprise après interruption (non validé, validé, plan orphelin), fichier apparu après le plan jamais écrasé ;
+- `nemo-cli` : parsing (dont `--encrypt`, `--passphrase-stdin`, `--expect`) et e2e binaire (export d'un cours, `verify`, `--dry-run`, `apply --yes`, `list`, export chiffré, `inspect --expect`).
+
+Audit de bout en bout (11 décembre 2026) : quatorze défauts relevés et corrigés — références vers des éléments locaux hors package, documents sans original, chemins de traitement non contrôlés, reprise après crash qui pouvait retirer les fichiers d'un import validé, journal non protégé contre la concurrence, copies de conflit non journalisées, document archivé réutilisé comme source, empreinte de plan incomplète, portée non contrôlée, consommation mémoire non bornée, zones de fichiers trop larges, dérivations non rattachées après fusion, contrôle d'intégrité global, entretien des plans (abandon, journal corrompu, extraction orpheline, verrou). Le seul risque accepté est documenté dans le guide (opérations IA citées par un digest).
+
+Écarts assumés par rapport aux sections 4 à 18 :
+
+- **Pas d'option `--mode create|merge`.** L'intention se déduit des options `--into-*` : une destination existante de même portée signifie une fusion, sinon une création.
+- **Pas de fusion de séances.** `--into-session` ne concerne que l'import d'un document. Une séance s'importe dans un cours ; si elle y est déjà (même identifiant), l'import la complète.
+- **Documents reconnus à leur empreinte.** Même contenu dans le cours cible sous un autre identifiant : réancrage des dérivations sur le document local. Document rangé dans un autre cours : nouveau document sous identité dérivée stable, original partagé par lien physique. Document retiré : restauré. Tout élément déjà rattaché ailleurs : copie sous identité dérivée (décisions du 11 décembre 2026).
+- **Fichiers rangés dans le cours cible.** Les chemins sont réécrits vers le dossier du cours de destination ; les originaux ne sont jamais modifiés, seuls les fichiers texte dérivés le sont.
+- **Chiffrement et code de contrôle.** Phrase secrète facultative (format age) et code de contrôle de 80 bits vérifiable par `--expect`. Les packages signés par une identité d'expéditeur restent à faire (plan d'évolution).
+- **Suggestions en attente exclues.** Les suggestions de notions non validées ne sont pas transportées.
+- **Doublons de preuves.** Les preuves de question qui ont `NULL` dans leur clé composite peuvent exister en double dans SQLite ; elles sont exportées une seule fois.
+- **Sauvegarde sans `.nemo/imports`.** Une sauvegarde (`nemo backup`) ignore les extractions de travail et les plans d'import, comme le reste de `.nemo/` hors base de données.
+
 ## 21. Références de dépôt auditées
 
 - Architecture : `docs/architecture.md` — https://github.com/Dasero197/nemo/blob/main/docs/architecture.md

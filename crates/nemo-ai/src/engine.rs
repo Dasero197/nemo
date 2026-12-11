@@ -79,6 +79,38 @@ impl AiEngine {
         &self.usage_store
     }
 
+    /// Cooldowns actifs, chacun avec les profils configurés qui partagent son compte.
+    pub fn active_cooldowns(&self) -> Result<Vec<crate::CooldownEntry>, AiError> {
+        let mut entries = self.runtime_manager.active_cooldowns().map_err(AiError::Provider)?;
+        for entry in &mut entries {
+            entry.profile_ids = self
+                .registry
+                .providers
+                .iter()
+                .filter(|profile| profile.runtime.quota_key(&profile.id) == entry.quota_key)
+                .map(|profile| profile.id.clone())
+                .collect();
+        }
+        Ok(entries)
+    }
+
+    /// Lève le cooldown d'un profil (et des profils de son groupe de quotas), ou
+    /// tous les cooldowns sans profil. Les compteurs RPM/TPM/RPD restent intacts.
+    pub fn clear_cooldowns(&self, profile_id: Option<&str>) -> Result<usize, AiError> {
+        let quota_key = match profile_id {
+            Some(id) => Some(
+                self.registry
+                    .get(id)
+                    .map(|profile| profile.runtime.quota_key(&profile.id).to_owned())
+                    .ok_or_else(|| {
+                        AiError::Configuration(format!("profil fournisseur `{id}` introuvable"))
+                    })?,
+            ),
+            None => None,
+        };
+        self.runtime_manager.clear_cooldowns(quota_key.as_deref()).map_err(AiError::Provider)
+    }
+
     #[must_use]
     pub fn registry(&self) -> &ProviderRegistry {
         &self.registry

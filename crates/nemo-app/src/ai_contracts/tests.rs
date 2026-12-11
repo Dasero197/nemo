@@ -577,6 +577,38 @@ fn topic_suggestions_reject_unknown_topics_and_unsupported_evidence() {
 }
 
 #[test]
+fn topic_suggestions_drop_unverified_evidence_instead_of_failing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sources = [source()];
+    let evidence = |start: u64, end: u64| serde_json::json!({"resource_id": "material-1", "session_id": "session-1", "start_ms": start, "end_ms": end});
+    let raw = serde_json::json!({
+        "schema_version": 1,
+        "suggestions": [
+            {
+                "topic_id": null,
+                "new_topic_label": "Régularisation",
+                "confidence": 0.8,
+                "reason": "Notion traitée.",
+                "evidence": [evidence(2_000, 4_000), evidence(7_000, 95_000)]
+            },
+            {
+                "topic_id": null,
+                "new_topic_label": "Horodatage inventé",
+                "confidence": 0.6,
+                "reason": "Preuve hors de la source.",
+                "evidence": [evidence(90_000, 95_000)]
+            }
+        ]
+    })
+    .to_string();
+    let draft = TopicSuggestionDraft::parse_and_validate(&raw, &sources, &[])?;
+    assert_eq!(draft.suggestions.len(), 1, "la suggestion sans preuve valide est retirée");
+    assert_eq!(draft.suggestions[0].evidence.len(), 1, "seule la preuve confirmée reste");
+    assert_eq!(draft.suggestions[0].evidence[0].start_ms, Some(2_000));
+    Ok(())
+}
+
+#[test]
 fn topic_suggestion_validator_rejects_duplicate_targets_and_invalid_target_shapes() {
     let sources = [DigestEvidenceSource {
         resource_id: "material-1".to_owned(),

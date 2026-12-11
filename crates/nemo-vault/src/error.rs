@@ -14,6 +14,8 @@ pub enum VaultError {
     AlreadyInitialized(PathBuf),
     #[error("configuration du vault invalide : {0}")]
     InvalidConfig(String),
+    #[error("le fichier `{0}` existe déjà ; il n'est jamais remplacé")]
+    FileExists(PathBuf),
     #[error("chemin relatif non sûr : {0}")]
     UnsafePath(String),
     #[error("configuration TOML : {0}")]

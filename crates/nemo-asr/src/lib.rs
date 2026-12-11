@@ -915,7 +915,9 @@ fn run_command_with_progress(
     mut progress: Option<&mut ProgressCallback<'_>>,
 ) -> CoreResult<CommandOutput> {
     let program = command.get_program().to_string_lossy().into_owned();
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Ctrl+C n'atteint pas Whisper directement : Nemo décide de l'arrêter.
+    nemo_shutdown::process::isolate(&mut command);
     let mut retries_remaining = 10;
     let mut child = loop {
         match command.spawn() {
@@ -929,6 +931,8 @@ fn run_command_with_progress(
             }
         }
     };
+    let guard = nemo_shutdown::process::supervise("processus Whisper", &child);
+    let shutdown = nemo_shutdown::token();
     let stdout = child.stdout.take().ok_or_else(|| {
         let _kill_result = child.kill();
         external_error(operation, "flux stdout indisponible")
@@ -957,6 +961,13 @@ fn run_command_with_progress(
             }
         }
 
+        if shutdown.is_requested() {
+            guard.terminate();
+            let _wait_result = child.wait();
+            let _stdout_result = join_reader(stdout_reader, operation);
+            let _stderr_result = join_reader(stderr_reader, operation);
+            return Err(external_error(operation, "arrêt demandé : processus Whisper interrompu"));
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => {

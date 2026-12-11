@@ -277,7 +277,8 @@ impl LlmProvider for FallbackProvider {
             }
 
             // Une route suivante disponible permet d'échouer vite sur un cooldown ;
-            // la dernière route attend plutôt que d'abandonner l'opération.
+            // la dernière route attend plutôt que d'abandonner l'opération, et le
+            // profil choisi patiente pendant un cooldown court avant de basculer.
             let is_last_route = index + 1 == self.routes.len();
             let quota_managed = QuotaManagedProvider::new_with_token_budget_ratios(
                 provider,
@@ -288,6 +289,8 @@ impl LlmProvider for FallbackProvider {
             )?
             .with_cooldown_mode(if is_last_route {
                 crate::CooldownMode::Wait
+            } else if index == 0 {
+                crate::CooldownMode::WaitUpTo(crate::PRIMARY_COOLDOWN_WAIT)
             } else {
                 crate::CooldownMode::Fail
             });
@@ -329,11 +332,22 @@ impl LlmProvider for FallbackProvider {
                         "route fournisseur abandonnée, fallback suivant"
                     );
                     self.failovers.fetch_add(1, Ordering::Relaxed);
+                    let paused_for_ms = match &error {
+                        LlmError::ProviderCoolingDown { retry_after_ms, .. }
+                        | LlmError::ProviderQuotaWaitExceeded { retry_after_ms, .. } => {
+                            Some(*retry_after_ms)
+                        }
+                        _ => self
+                            .runtime_manager
+                            .cooldown_remaining(route.profile.runtime.quota_key(&route.profile.id))
+                            .map(|pause| u64::try_from(pause.as_millis()).unwrap_or(u64::MAX)),
+                    };
                     observer.fallback_switched(&crate::FallbackNotice {
                         from_profile_id: route.profile.id.clone(),
                         to_profile_id: self.routes[index + 1].profile.id.clone(),
                         to_model: self.routes[index + 1].profile.model.clone(),
                         failure_code: error.safe_failure_code(),
+                        paused_for_ms,
                     });
                 }
                 Err(error) if error.is_fallback_eligible() => {
@@ -941,7 +955,9 @@ mod tests {
     fn cooldown_skips_a_profile_without_spending_an_http_attempt()
     -> Result<(), Box<dyn std::error::Error>> {
         let manager = ProviderRuntimeManager::new();
-        let primary_profile = profile("primary", ProviderKind::OpenAi, "primary-model");
+        let mut primary_profile = profile("primary", ProviderKind::OpenAi, "primary-model");
+        // Au-delà de la pause courte que le profil choisi accepte d'attendre.
+        primary_profile.runtime.cooldown_base_seconds = 120;
         manager.record_failure(
             "primary",
             &primary_profile.runtime,

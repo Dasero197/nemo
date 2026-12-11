@@ -165,6 +165,8 @@ pub(super) struct DigestProgressReporter {
     stderr_is_terminal: bool,
     sender: Option<mpsc::Sender<DigestProgressMessage>>,
     worker: Option<thread::JoinHandle<()>>,
+    /// Surveillance du focus du terminal pendant l'opération (notifications).
+    _focus: Option<nemo_notify::focus::Watch>,
 }
 
 impl DigestProgressReporter {
@@ -222,7 +224,9 @@ impl DigestProgressReporter {
         } else {
             (None, None)
         };
-        Ok(Self { tick: 0, json, stderr_is_terminal, sender, worker })
+        // Pas de clavier lu pendant une opération : le focus peut être surveillé.
+        let focus = (stderr_is_terminal && !json).then(nemo_notify::focus::monitor);
+        Ok(Self { tick: 0, json, stderr_is_terminal, sender, worker, _focus: focus })
     }
 
     pub(super) fn report(&mut self, event: ExecutionProgress) {
@@ -337,6 +341,8 @@ pub(super) struct OperationProgressReporter {
     stderr_is_terminal: bool,
     sender: Option<mpsc::SyncSender<OperationProgressMessage>>,
     worker: Option<thread::JoinHandle<()>>,
+    /// Surveillance du focus du terminal pendant l'opération (notifications).
+    _focus: Option<nemo_notify::focus::Watch>,
 }
 
 impl OperationProgressReporter {
@@ -352,10 +358,17 @@ impl OperationProgressReporter {
                     let mut current_class = super::output::PresentationEventClass::Progress;
                     let mut last_progress_percent = None;
                     let mut tick = 0_usize;
+                    let operation_started = std::time::Instant::now();
+                    let mut step_started = operation_started;
                     loop {
                         let mut render_current = true;
                         match receiver.recv_timeout(Duration::from_millis(100)) {
                             Ok(OperationProgressMessage::Event(mut event, class)) => {
+                                if class == super::output::PresentationEventClass::TaskStarted
+                                    || event.kind == nemo_core::ExecutionProgressKind::StepStarted
+                                {
+                                    step_started = std::time::Instant::now();
+                                }
                                 if class == super::output::PresentationEventClass::TaskStarted {
                                     last_progress_percent = None;
                                     current = event.clone();
@@ -382,8 +395,14 @@ impl OperationProgressReporter {
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                         }
                         if render_current {
+                            let mut shown = current.clone();
+                            shown.message = format!(
+                                "{} · {}",
+                                shown.message,
+                                elapsed_label(step_started.elapsed(), operation_started.elapsed())
+                            );
                             render_progress_event_with_class(
-                                current.clone(),
+                                shown,
                                 current_class,
                                 &mut tick,
                                 false,
@@ -398,7 +417,9 @@ impl OperationProgressReporter {
             (None, None)
         };
 
-        Ok(Self { tick: 0, json, stderr_is_terminal, sender, worker })
+        // Pas de clavier lu pendant une opération : le focus peut être surveillé.
+        let focus = (stderr_is_terminal && !json).then(nemo_notify::focus::monitor);
+        Ok(Self { tick: 0, json, stderr_is_terminal, sender, worker, _focus: focus })
     }
 
     fn report_with_class(
@@ -433,6 +454,27 @@ impl OperationProgressReporter {
             })?;
         }
         Ok(())
+    }
+}
+
+/// Minuteur de la ligne de progression : durée de l'étape, puis durée totale
+/// quand l'opération a déjà enchaîné plusieurs étapes.
+fn elapsed_label(step: Duration, total: Duration) -> String {
+    let step_label = format_elapsed(step);
+    if total.as_secs() > step.as_secs() {
+        format!("{step_label} (total {})", format_elapsed(total))
+    } else {
+        step_label
+    }
+}
+
+/// « 7 s », « 2 min 05 s », « 1 h 03 min ».
+fn format_elapsed(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs();
+    match seconds {
+        0..60 => format!("{seconds} s"),
+        60..3_600 => format!("{} min {:02} s", seconds / 60, seconds % 60),
+        _ => format!("{} h {:02} min", seconds / 3_600, (seconds % 3_600) / 60),
     }
 }
 
@@ -945,14 +987,29 @@ pub(super) fn emit_table(
 #[cfg(test)]
 mod support_contract_tests {
     use super::{
-        AiRouteChoice, ai_route_request, ensure_route_model, missing_credential_hint,
-        missing_credential_profiles, presentation_from_data, retain_visible_progress_percent,
+        AiRouteChoice, ai_route_request, elapsed_label, ensure_route_model,
+        missing_credential_hint, missing_credential_profiles, presentation_from_data,
+        retain_visible_progress_percent,
     };
     use crate::cli::{
         AiCapability, AiProfileSelection, AiRouteOverrides, ProviderKind, ProviderProfile,
     };
     use nemo_core::{JsonRenderer, PresentationRenderer};
     use serde::Serialize;
+    use std::time::Duration;
+
+    #[test]
+    fn progress_timer_shows_step_then_total_duration() {
+        assert_eq!(elapsed_label(Duration::from_secs(7), Duration::from_secs(7)), "7 s");
+        assert_eq!(
+            elapsed_label(Duration::from_secs(65), Duration::from_secs(130)),
+            "1 min 05 s (total 2 min 10 s)"
+        );
+        assert_eq!(
+            elapsed_label(Duration::from_secs(10), Duration::from_secs(3_780)),
+            "10 s (total 1 h 03 min)"
+        );
+    }
 
     #[test]
     fn terminal_progress_keeps_last_percent_and_never_regresses() {

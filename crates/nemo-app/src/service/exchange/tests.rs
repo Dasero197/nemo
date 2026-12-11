@@ -1,0 +1,856 @@
+use super::*;
+use chrono::NaiveDate;
+use nemo_domain::{QuestionEvidence, QuestionOption, QuestionPayload, QuestionType};
+use std::path::Path;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+struct Source {
+    app: NemoApp,
+    year_label: String,
+    course_ref: String,
+    session_ref: String,
+    material_id: String,
+    material_path: String,
+}
+
+fn invalid(message: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, message.to_owned())
+}
+
+/// Coffre source : une année, un cours, une séance, un document lié à la séance, une notion,
+/// une question à deux versions et une question archivée.
+fn populate(root: &Path) -> Result<Source, Box<dyn std::error::Error>> {
+    let app = NemoApp::initialize(root.join("source"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Apprentissage automatique", None)?;
+    let course_ref = course.id.short_ref();
+    let date = NaiveDate::from_ymd_opt(2026, 11, 6).ok_or_else(|| invalid("date invalide"))?;
+    let session = app.create_session(&course_ref, Some(date), None)?;
+    let session_ref = session.id.short_ref();
+    let topic = app.create_topic("Régularisation", Some(&course_ref), None, Vec::new(), None)?;
+    let text = root.join("support.txt");
+    std::fs::write(&text, "La régularisation L2 pénalise les grands coefficients.")?;
+    let material =
+        app.ingest_add(&text, "professor_material", Some(&course_ref), Some(&session_ref))?;
+    let payload = |stem: &str| -> Result<QuestionPayload, Box<dyn std::error::Error>> {
+        Ok(QuestionPayload::new(
+            QuestionType::SingleChoice,
+            stem,
+            vec![
+                QuestionOption::new("a", "Pénaliser les grands coefficients", true)?,
+                QuestionOption::new("b", "Supprimer les observations", false)?,
+            ],
+            "La pénalité L2 réduit les coefficients.",
+            vec![topic.id],
+            vec![QuestionEvidence::new(material.material.id, None, Some(0), Some(100), None)?],
+        )?)
+    };
+    let (first, _) = app.create_question_draft(payload("Effet de L2 ?")?, Some(&course_ref))?;
+    app.revise_question(&first.id.short_ref(), payload("Effet de la pénalité L2 ?")?, None)?;
+    let (second, _) = app.create_question_draft(payload("Rôle de L2 ?")?, Some(&course_ref))?;
+    app.archive_question(&second.id.short_ref(), Some(&course_ref))?;
+    Ok(Source {
+        app,
+        year_label: year.label,
+        course_ref,
+        session_ref,
+        material_id: material.material.id.to_string(),
+        material_path: material.material.stored_path,
+    })
+}
+
+fn export(
+    app: &NemoApp,
+    scope: ExchangeScope,
+    reference: &str,
+    output: &Path,
+) -> Result<ExportPackageReport, AppError> {
+    app.export_package(
+        &ExportPackageInput {
+            scope,
+            reference: reference.to_owned(),
+            output: output.to_path_buf(),
+            compression: ExportCompression::Fast,
+            overwrite: false,
+            passphrase: None,
+        },
+        &mut |_| {},
+    )
+}
+
+fn target(year: Option<&str>, course: Option<&str>) -> ImportTargetInput {
+    ImportTargetInput {
+        into_year: year.map(str::to_owned),
+        into_course: course.map(str::to_owned),
+        into_session: None,
+    }
+}
+
+fn count(app: &NemoApp, table: &str) -> Result<i64, Box<dyn std::error::Error>> {
+    let path = app.vault().root().join(".nemo").join("state.sqlite3");
+    let connection = rusqlite::Connection::open(path)?;
+    Ok(connection.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))?)
+}
+
+#[test]
+fn year_round_trip_preserves_everything_and_is_idempotent() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("annee.nemo-pack");
+    let report = export(&source.app, ExchangeScope::AcademicYear, &source.year_label, &package)?;
+    assert!(report.files >= 1);
+    assert_eq!(report.records.get("course"), Some(&1));
+    assert_eq!(report.records.get("question"), Some(&2));
+    assert!(
+        export(&source.app, ExchangeScope::AcademicYear, &source.year_label, &package).is_err(),
+        "un package existant n'est jamais écrasé sans --force"
+    );
+
+    let inspection = source.app.inspect_package(
+        &package,
+        true,
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    assert!(inspection.verified);
+    assert_eq!(inspection.scope, ExchangeScope::AcademicYear);
+
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let plan = destination.plan_import(
+        &package,
+        &target(None, None),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    assert!(plan.conflicts.is_empty());
+    assert_eq!(plan.creates.get("course"), Some(&1));
+    let outcome = destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    assert!(outcome.inserted > 0);
+    assert!(outcome.files_written >= 1);
+
+    for table in [
+        "academic_years",
+        "courses",
+        "sessions",
+        "materials",
+        "session_materials",
+        "topics",
+        "quiz_questions",
+        "question_versions",
+        "quiz_options",
+        "search_documents",
+    ] {
+        assert_eq!(count(&destination, table)?, count(&source.app, table)?, "table {table}");
+    }
+    let original = std::fs::read(source.app.vault().root().join(&source.material_path))?;
+    let copied = std::fs::read(destination.vault().root().join(&source.material_path))?;
+    assert_eq!(original, copied);
+    assert_eq!(
+        destination.find("régularisation", 10)?.len(),
+        source.app.find("régularisation", 10)?.len()
+    );
+    let questions = destination.list_questions(None, None, 10)?;
+    assert_eq!(questions.len(), 2);
+    assert!(questions.iter().any(|item| item.latest_version_no == Some(2)));
+
+    // Réimporter le même package ne crée rien : les identités sont conservées.
+    let again = destination.plan_import(
+        &package,
+        &target(None, None),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    assert_eq!(again.files_new, 0);
+    assert!(!again.previous_imports.is_empty());
+    let repeated = destination.apply_import(&again.plan_id, false, &mut |_| {})?;
+    assert_eq!(repeated.inserted, 0);
+    assert_eq!(count(&destination, "quiz_questions")?, 2);
+    assert_eq!(count(&destination, "imported_packages")?, 2);
+
+    // Une autre année homonyme est une collision, sauf fusion explicite par --into-year.
+    let other = NemoApp::initialize(directory.path().join("autre"), None)?;
+    other.create_year(&source.year_label, None, None, None)?;
+    assert!(
+        other
+            .plan_import(
+                &package,
+                &target(None, None),
+                &ImportPackageOptions::default(),
+                &mut |_| {}
+            )
+            .is_err()
+    );
+    let merge = other.plan_import(
+        &package,
+        &target(Some(&source.year_label), None),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    assert!(!merge.merges.is_empty());
+    other.apply_import(&merge.plan_id, false, &mut |_| {})?;
+    assert_eq!(count(&other, "academic_years")?, 1);
+    assert_eq!(count(&other, "courses")?, 1);
+    Ok(())
+}
+
+#[test]
+fn local_conflicts_require_keep_local_and_stay_untouched() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("cours.nemo-pack");
+    export(&source.app, ExchangeScope::Course, &source.course_ref, &package)?;
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let year = destination.create_year("2026-2027", None, None, None)?;
+    let first = destination.plan_import(
+        &package,
+        &target(Some(&year.label), None),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    destination.apply_import(&first.plan_id, false, &mut |_| {})?;
+
+    let local = destination.vault().root().join(&source.material_path);
+    std::fs::write(&local, "version locale modifiée")?;
+    let plan = destination.plan_import(
+        &package,
+        &target(None, Some(&source.course_ref)),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    assert_eq!(plan.conflicts.len(), 1);
+    assert!(destination.apply_import(&plan.plan_id, false, &mut |_| {}).is_err());
+    let outcome = destination.apply_import(&plan.plan_id, true, &mut |_| {})?;
+    assert_eq!(outcome.conflicts_kept, 1);
+    assert_eq!(std::fs::read_to_string(&local)?, "version locale modifiée");
+    let kept = outcome.conflicts_directory.ok_or_else(|| invalid("dossier de conflits absent"))?;
+    assert!(destination.vault().root().join(kept).join(&source.material_path).is_file());
+    assert!(destination.apply_import(&plan.plan_id, true, &mut |_| {}).is_err(), "déjà appliqué");
+    Ok(())
+}
+
+#[test]
+fn document_and_session_imports_need_a_destination_course() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let document = directory.path().join("document.nemo-pack");
+    export(&source.app, ExchangeScope::Document, &source.material_id, &document)?;
+    let session = directory.path().join("seance.nemo-pack");
+    export(&source.app, ExchangeScope::Session, &source.session_ref, &session)?;
+
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let year = destination.create_year("2025-2026", None, None, None)?;
+    destination.use_year(&year.label)?;
+    let course = destination.create_course("Statistiques", None)?;
+    assert!(
+        destination
+            .plan_import(
+                &document,
+                &target(None, None),
+                &ImportPackageOptions::default(),
+                &mut |_| {}
+            )
+            .is_err()
+    );
+
+    let plan = destination.plan_import(
+        &document,
+        &target(None, Some(&course.id.short_ref())),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    let materials = destination.list_materials(Some(&course.id.short_ref()), None)?;
+    assert_eq!(materials.len(), 1);
+    assert_eq!(materials[0].course_id, course.id);
+    assert!(destination.vault().root().join(&materials[0].stored_path).is_file());
+
+    let plan = destination.plan_import(
+        &session,
+        &target(None, Some(&course.id.short_ref())),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    assert_eq!(plan.present.get("material"), Some(&1));
+    destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    let sessions = destination.list_sessions(Some(&course.id.short_ref()))?;
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(count(&destination, "materials")?, 1, "le document déjà présent est réutilisé");
+    assert_eq!(count(&destination, "session_materials")?, 1);
+    Ok(())
+}
+
+#[test]
+fn abandoned_plans_free_their_staging_and_cannot_be_applied() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("annee.nemo-pack");
+    export(&source.app, ExchangeScope::AcademicYear, &source.year_label, &package)?;
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let plan = destination.plan_import(
+        &package,
+        &target(None, None),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    let staging =
+        destination.vault().root().join(IMPORTS_DIRECTORY).join(&plan.plan_id).join("staging");
+    assert!(staging.is_dir());
+    let abandoned = destination.abandon_import(&plan.plan_id[..8])?;
+    assert_eq!(abandoned.state, "abandoned");
+    assert!(!staging.exists());
+    assert!(destination.apply_import(&plan.plan_id, false, &mut |_| {}).is_err());
+    assert_eq!(count(&destination, "courses")?, 0);
+    assert_eq!(destination.list_import_plans()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn plans_are_invalidated_when_the_destination_changes() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("cours.nemo-pack");
+    export(&source.app, ExchangeScope::Course, &source.course_ref, &package)?;
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let year = destination.create_year("2026-2027", None, None, None)?;
+    let plan = destination.plan_import(
+        &package,
+        &target(Some(&year.label), None),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    let other = destination.plan_import(
+        &package,
+        &target(Some(&year.label), None),
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    destination.apply_import(&other.plan_id, false, &mut |_| {})?;
+    assert!(
+        destination.apply_import(&plan.plan_id, false, &mut |_| {}).is_err(),
+        "le premier plan ne correspond plus à l'état du coffre"
+    );
+    Ok(())
+}
+
+// ─── Documents : empreinte, réancrage, identité dérivée, restauration ───────────────────
+
+const PDF_BYTES: &[u8] = b"%PDF-1.7\nsupport de cours, contenu de test\n";
+
+fn query_strings(app: &NemoApp, sql: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let path = app.vault().root().join(".nemo").join("state.sqlite3");
+    let connection = rusqlite::Connection::open(path)?;
+    let mut statement = connection.prepare(sql)?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Vault avec un cours et un PDF extrait (un job, un run, des fichiers dérivés).
+struct PdfVault {
+    app: NemoApp,
+    course_ref: String,
+    material_id: String,
+}
+
+fn pdf_vault(
+    root: &Path,
+    name: &str,
+    course: &str,
+) -> Result<PdfVault, Box<dyn std::error::Error>> {
+    let app = NemoApp::initialize(root.join(name), None)?;
+    app.create_year("2026-2027", None, None, None)?;
+    app.use_year("2026-2027")?;
+    let created = app.create_course(course, None)?;
+    let course_ref = created.id.short_ref();
+    let source = root.join(format!("{name}-support.pdf"));
+    std::fs::write(&source, PDF_BYTES)?;
+    let material = app.ingest_add(&source, "professor_material", Some(&course_ref), None)?;
+    Ok(PdfVault { app, course_ref, material_id: material.material.id.to_string() })
+}
+
+fn extract(app: &NemoApp, material: &str, text: &str) -> Result<PdfExtractionOutcome, AppError> {
+    app.extract_pdf_with(material, false, "fra", |input, _| {
+        Ok(nemo_docs::ExtractionOutput {
+            source_path: input.display().to_string(),
+            pages: vec![nemo_docs::ExtractedPage {
+                page_number: 1,
+                text: text.to_owned(),
+                extraction_method: nemo_docs::ExtractionMethod::Native,
+                blocks: vec![nemo_docs::ExtractedBlock {
+                    block_index: 1,
+                    origin: nemo_docs::ExtractionOrigin::Native,
+                    image_index: None,
+                    text: text.to_owned(),
+                    possible_overlap_with_native: false,
+                }],
+                ocr_attempted: false,
+                duplicate_blocks_suppressed: 0,
+            }],
+            native_pages: 1,
+            ocr_pages: 0,
+            mixed_pages: 0,
+            ocr_attempted_pages: 0,
+            embedded_images_detected: 0,
+            empty_pages: 0,
+        })
+    })
+}
+
+fn options() -> ImportPackageOptions {
+    ImportPackageOptions::default()
+}
+
+#[test]
+fn same_content_under_another_id_is_reanchored_with_its_derivations() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = pdf_vault(directory.path(), "source", "Probabilités")?;
+    extract(&source.app, &source.material_id, "Loi normale et théorème central limite.")?;
+    let package = directory.path().join("cours.nemo-pack");
+    export(&source.app, ExchangeScope::Course, &source.course_ref, &package)?;
+
+    // Le destinataire a déjà le même PDF, ajouté de son côté : autre identifiant.
+    let destination = pdf_vault(directory.path(), "destination", "Probabilités")?;
+    assert_ne!(destination.material_id, source.material_id);
+    let local = destination.app.show_material(&destination.material_id)?;
+    let plan = destination.app.plan_import(
+        &package,
+        &target(None, Some(&destination.course_ref)),
+        &options(),
+        &mut |_| {},
+    )?;
+    assert_eq!(plan.reanchored_documents, 1);
+    assert_eq!(plan.creates.get("material"), None, "aucun doublon du document");
+    assert!(plan.files_rewritten > 0, "les fichiers dérivés citent le document local");
+    destination.app.apply_import(&plan.plan_id, false, &mut |_| {})?;
+
+    assert_eq!(count(&destination.app, "materials")?, 1);
+    assert_eq!(
+        query_strings(&destination.app, "SELECT target_id FROM processing_jobs")?,
+        vec![destination.material_id.clone()]
+    );
+    let local_directory = parent_directory(&local.stored_path);
+    for path in query_strings(&destination.app, "SELECT output_path FROM processing_runs")? {
+        assert!(path.starts_with(&format!("{local_directory}/")), "{path}");
+        let bytes = std::fs::read(destination.app.vault().root().join(&path))?;
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            !text.contains(&source.material_id),
+            "plus aucune trace de l'identifiant d'origine"
+        );
+    }
+    assert!(!destination.app.find("théorème", 10)?.is_empty());
+    // Rien de nouveau au second passage.
+    let again = destination.app.plan_import(
+        &package,
+        &target(None, Some(&destination.course_ref)),
+        &options(),
+        &mut |_| {},
+    )?;
+    assert_eq!(again.files_new, 0);
+    assert!(again.conflicts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_document_filed_in_another_course_becomes_a_new_document_sharing_its_file() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = pdf_vault(directory.path(), "source", "Probabilités")?;
+    extract(&source.app, &source.material_id, "Espérance conditionnelle.")?;
+    let package = directory.path().join("document.nemo-pack");
+    export(&source.app, ExchangeScope::Document, &source.material_id, &package)?;
+
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    destination.create_year("2026-2027", None, None, None)?;
+    destination.use_year("2026-2027")?;
+    let first = destination.create_course("Statistiques", None)?.id.short_ref();
+    let second = destination.create_course("Économétrie", None)?.id.short_ref();
+    let plan =
+        destination.plan_import(&package, &target(None, Some(&first)), &options(), &mut |_| {})?;
+    destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    let plan =
+        destination.plan_import(&package, &target(None, Some(&second)), &options(), &mut |_| {})?;
+    assert_eq!(plan.creates.get("material"), Some(&1));
+    assert_eq!(plan.files_linked, 1);
+    let outcome = destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    assert_eq!(outcome.files_linked + outcome.files_written, plan.files_new);
+
+    let in_first = destination.list_materials(Some(&first), None)?;
+    let in_second = destination.list_materials(Some(&second), None)?;
+    assert_eq!((in_first.len(), in_second.len()), (1, 1));
+    assert_eq!(in_first[0].id.to_string(), source.material_id);
+    assert_ne!(in_second[0].id, in_first[0].id);
+    assert_eq!(in_second[0].sha256, in_first[0].sha256);
+    assert!(in_second[0].stored_path.contains(&second), "rangé dans le dossier du cours cible");
+    let first_path = destination.vault().root().join(&in_first[0].stored_path);
+    let second_path = destination.vault().root().join(&in_second[0].stored_path);
+    assert_eq!(std::fs::read(&second_path)?, PDF_BYTES);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        assert_eq!(std::fs::metadata(&first_path)?.ino(), std::fs::metadata(&second_path)?.ino());
+    }
+    let _ = first_path;
+    // Chaque document a ses propres dérivations, l'existant n'est pas modifié.
+    let mut targets = query_strings(&destination, "SELECT target_id FROM processing_jobs")?;
+    targets.sort();
+    let mut expected = vec![in_first[0].id.to_string(), in_second[0].id.to_string()];
+    expected.sort();
+    assert_eq!(targets, expected);
+    // Même import, même résultat : identité dérivée stable.
+    let again =
+        destination.plan_import(&package, &target(None, Some(&second)), &options(), &mut |_| {})?;
+    assert_eq!(again.creates.get("material"), None);
+    assert_eq!(again.files_new, 0);
+    Ok(())
+}
+
+#[test]
+fn a_document_removed_locally_is_restored_by_a_new_import() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("document.nemo-pack");
+    export(&source.app, ExchangeScope::Document, &source.material_id, &package)?;
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    destination.create_year("2026-2027", None, None, None)?;
+    destination.use_year("2026-2027")?;
+    let course = destination.create_course("Statistiques", None)?.id.short_ref();
+    let plan =
+        destination.plan_import(&package, &target(None, Some(&course)), &options(), &mut |_| {})?;
+    destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    let removed = destination.remove_material(&source.material_id)?;
+    let path = destination.vault().root().join(&removed.stored_path);
+    assert!(!path.exists());
+    assert!(destination.list_materials(Some(&course), None)?.is_empty());
+
+    let plan =
+        destination.plan_import(&package, &target(None, Some(&course)), &options(), &mut |_| {})?;
+    assert!(plan.merges.iter().any(|merge| merge.contains("restauré")), "{:?}", plan.merges);
+    destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    assert_eq!(destination.list_materials(Some(&course), None)?.len(), 1);
+    assert!(path.is_file());
+    assert_eq!(count(&destination, "materials")?, 1);
+    Ok(())
+}
+
+// ─── Packages altérés ou malveillants ────────────────────────────────────────────────
+
+type EditFn<'a> =
+    dyn Fn(&mut Vec<nemo_package::PackageRecord>, &mut nemo_package::PackageBuilder) + 'a;
+type Edit<'a> = &'a EditFn<'a>;
+
+/// Reconstruit un package valide après modification de ses enregistrements, comme le
+/// ferait quelqu'un qui fabrique un package à la main.
+fn repack(source: &Path, output: &Path, edit: Edit<'_>) -> TestResult {
+    let staging = tempfile::tempdir()?;
+    let extracted =
+        nemo_package::PackageReader::open(source)?.extract(staging.path(), &mut |_| true)?;
+    let manifest = &extracted.package.manifest;
+    let mut builder = nemo_package::PackageBuilder::new(nemo_package::PackageHeader {
+        scope: manifest.scope.clone(),
+        source_vault_id: manifest.source_vault_id.clone(),
+        producer: manifest.created_by.clone(),
+        exclusions: manifest.exclusions.clone(),
+        origin_context: manifest.origin_context.clone(),
+    });
+    let mut records = extracted.package.records.clone();
+    edit(&mut records, &mut builder);
+    for record in &records {
+        for file in &record.files {
+            // Les contenus ajoutés par la modification sont déjà dans le builder.
+            if let Some(blob) = extracted.blob_path(&file.sha256) {
+                builder.add_file(&blob, &file.role, file.name.as_deref())?;
+            }
+        }
+    }
+    for record in records {
+        builder.add_record(record)?;
+    }
+    builder.write(output, nemo_package::WriteOptions::default(), &mut |_| true)?;
+    Ok(())
+}
+
+fn record_of<'a>(
+    records: &'a mut [nemo_package::PackageRecord],
+    entity_type: &str,
+) -> Option<&'a mut nemo_package::PackageRecord> {
+    records.iter_mut().find(|record| record.entity_type == entity_type)
+}
+
+#[test]
+fn forged_packages_are_refused_before_anything_is_written() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = pdf_vault(directory.path(), "source", "Probabilités")?;
+    extract(&source.app, &source.material_id, "Variables aléatoires.")?;
+    let package = directory.path().join("document.nemo-pack");
+    export(&source.app, ExchangeScope::Document, &source.material_id, &package)?;
+    let destination = pdf_vault(directory.path(), "destination", "Statistiques")?;
+    let local_material = destination.material_id.clone();
+    let material_dir = |records: &[nemo_package::PackageRecord]| {
+        records
+            .iter()
+            .find(|record| record.entity_type == "material")
+            .and_then(|record| record.data.get("stored_path").and_then(|value| value.as_str()))
+            .map(parent_directory)
+            .unwrap_or_default()
+    };
+
+    let cases: Vec<(&str, &str, Box<EditFn<'_>>)> = vec![
+        (
+            "traitement visant un document local",
+            "hors du package",
+            Box::new(|records, _| {
+                if let Some(job) = record_of(records, "processing_job") {
+                    job.refs.remove("target_id");
+                    job.data["target_id"] = serde_json::Value::from(local_material.clone());
+                }
+            }),
+        ),
+        (
+            "document sans original",
+            "exactement un original",
+            Box::new(|records, _| {
+                if let Some(material) = record_of(records, "material") {
+                    material.files.retain(|file| file.role != "original");
+                }
+            }),
+        ),
+        (
+            "chemin de traitement hors zone",
+            "hors de la zone",
+            Box::new(|records, _| {
+                if let Some(run) = record_of(records, "processing_run") {
+                    run.data["output_path"] =
+                        serde_json::Value::from("academic-years/x/courses/y/materials/z/out.json");
+                }
+            }),
+        ),
+        (
+            "table hors portée",
+            "n'ont pas leur place",
+            Box::new(|records, _| {
+                records.push(nemo_package::PackageRecord::new(
+                    "course",
+                    "0190f0a0-0000-7000-8000-000000000001",
+                    serde_json::json!({"id": "0190f0a0-0000-7000-8000-000000000001"}),
+                ));
+            }),
+        ),
+        (
+            "remontée de répertoire",
+            "non autorisé",
+            Box::new(|records, builder| {
+                let file = builder.add_bytes(
+                    b"x".to_vec(),
+                    "derived",
+                    Some("academic-years/../../evil.txt"),
+                );
+                if let Some(material) = record_of(records, "material") {
+                    material.files.push(file);
+                }
+            }),
+        ),
+        (
+            "script exécutable",
+            "script exécutable",
+            Box::new(|records, builder| {
+                let directory = material_dir(records);
+                let file = builder.add_bytes(
+                    b"@echo off".to_vec(),
+                    "derived",
+                    Some(&format!("{directory}/derived/outil.bat")),
+                );
+                if let Some(material) = record_of(records, "material") {
+                    material.files.push(file);
+                }
+            }),
+        ),
+        (
+            "programme natif déguisé",
+            "programme exécutable",
+            Box::new(|records, builder| {
+                let directory = material_dir(records);
+                let mut elf = b"\x7fELF".to_vec();
+                elf.extend_from_slice(&[0_u8; 60]);
+                let file = builder.add_bytes(
+                    elf,
+                    "derived",
+                    Some(&format!("{directory}/derived/donnees.json")),
+                );
+                if let Some(material) = record_of(records, "material") {
+                    material.files.push(file);
+                }
+            }),
+        ),
+    ];
+    for (index, (label, reason, edit)) in cases.into_iter().enumerate() {
+        let forged = directory.path().join(format!("forge-{index}.nemo-pack"));
+        repack(&package, &forged, &*edit)?;
+        let result = destination.app.plan_import(
+            &forged,
+            &target(None, Some(&destination.course_ref)),
+            &options(),
+            &mut |_| {},
+        );
+        match result {
+            Ok(_) => {
+                return Err(invalid(&format!("{label} : le package aurait dû être refusé")).into());
+            }
+            Err(error) => assert!(error.to_string().contains(reason), "{label} : {error}"),
+        }
+    }
+    assert!(destination.app.list_import_plans()?.is_empty(), "aucun plan conservé");
+    assert_eq!(count(&destination.app, "materials")?, 1);
+    Ok(())
+}
+
+// ─── Chiffrement et code de contrôle ─────────────────────────────────────────────────
+
+#[test]
+fn an_encrypted_package_needs_its_passphrase_and_matches_its_check_code() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("document.nemo-pack");
+    let report = source.app.export_package(
+        &ExportPackageInput {
+            scope: ExchangeScope::Document,
+            reference: source.material_id.clone(),
+            output: package.clone(),
+            compression: ExportCompression::Fast,
+            overwrite: false,
+            passphrase: Some(nemo_package::SecretString::from("cheval agrafe pile".to_owned())),
+        },
+        &mut |_| {},
+    )?;
+    assert!(report.encrypted);
+    assert_eq!(report.check_code.len(), 19);
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    destination.create_year("2026-2027", None, None, None)?;
+    destination.use_year("2026-2027")?;
+    let course = destination.create_course("Statistiques", None)?.id.short_ref();
+    let into = target(None, Some(&course));
+
+    assert!(destination.plan_import(&package, &into, &options(), &mut |_| {}).is_err());
+    let wrong = ImportPackageOptions {
+        passphrase: Some(nemo_package::SecretString::from("mauvaise".to_owned())),
+        expect_code: None,
+    };
+    assert!(destination.plan_import(&package, &into, &wrong, &mut |_| {}).is_err());
+    let good = |code: &str| ImportPackageOptions {
+        passphrase: Some(nemo_package::SecretString::from("cheval agrafe pile".to_owned())),
+        expect_code: Some(code.to_owned()),
+    };
+    assert!(
+        destination
+            .plan_import(&package, &into, &good("AAAA-AAAA-AAAA-AAAA"), &mut |_| {})
+            .is_err(),
+        "un code annoncé différent bloque l'import"
+    );
+    let typed = report.check_code.to_lowercase().replace('-', " ");
+    let plan = destination.plan_import(&package, &into, &good(&typed), &mut |_| {})?;
+    assert!(plan.encrypted);
+    assert_eq!(plan.check_code, report.check_code);
+    destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    assert_eq!(destination.list_materials(Some(&course), None)?.len(), 1);
+    Ok(())
+}
+
+// ─── Reprise après interruption, jamais d'écrasement ─────────────────────────────────
+
+fn write_journal(app: &NemoApp, plan_id: &str, import_id: &str, files: &[&str]) -> TestResult {
+    let mut lines = vec![serde_json::json!({ "import_id": import_id }).to_string()];
+    for file in files {
+        let fingerprint = Vault::fingerprint_file(app.vault().root().join(file))?;
+        lines.push(serde_json::json!({ "path": file, "sha256": fingerprint.sha256 }).to_string());
+    }
+    lines.push("{\"path\":\"tronqu".to_owned());
+    let journal = app.vault().root().join(IMPORTS_DIRECTORY).join(plan_id).join("journal.jsonl");
+    std::fs::write(journal, lines.join("\n"))?;
+    Ok(())
+}
+
+#[test]
+fn an_interrupted_import_is_rolled_back_or_completed_without_touching_other_files() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("document.nemo-pack");
+    export(&source.app, ExchangeScope::Document, &source.material_id, &package)?;
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    destination.create_year("2026-2027", None, None, None)?;
+    destination.use_year("2026-2027")?;
+    let course = destination.create_course("Statistiques", None)?.id.short_ref();
+    let into = target(None, Some(&course));
+    let root = destination.vault().root().to_path_buf();
+    std::fs::create_dir_all(root.join("notes"))?;
+
+    // Non validé en base : seuls les fichiers encore identiques à ce qu'a écrit l'import partent.
+    let plan = destination.plan_import(&package, &into, &options(), &mut |_| {})?;
+    std::fs::write(root.join("notes/ecrit.txt"), "écrit par l'import")?;
+    std::fs::write(root.join("notes/modifie.txt"), "écrit par l'import")?;
+    write_journal(
+        &destination,
+        &plan.plan_id,
+        &uuid::Uuid::now_v7().to_string(),
+        &["notes/ecrit.txt", "notes/modifie.txt"],
+    )?;
+    std::fs::write(root.join("notes/modifie.txt"), "modifié ensuite par l'utilisateur")?;
+    let outcome = destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    assert!(!root.join("notes/ecrit.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("notes/modifie.txt"))?,
+        "modifié ensuite par l'utilisateur"
+    );
+
+    // Calcul de plan interrompu : son extraction orpheline est retirée.
+    let orphan = root.join(IMPORTS_DIRECTORY).join(uuid::Uuid::now_v7().to_string());
+    std::fs::create_dir_all(orphan.join("staging"))?;
+    std::fs::write(orphan.join("staging").join("manifest.json"), "{}")?;
+
+    // Validé en base avant l'interruption : les fichiers restent, le plan est terminé.
+    std::fs::write(root.join("notes/garde.txt"), "fichier de l'import validé")?;
+    write_journal(&destination, &plan.plan_id, &outcome.import_id, &["notes/garde.txt"])?;
+    let report = destination.plan_import(&package, &into, &options(), &mut |_| {})?;
+    assert!(root.join("notes/garde.txt").is_file());
+    assert!(!orphan.exists());
+    assert!(!root.join(IMPORTS_DIRECTORY).join(&plan.plan_id).join("journal.jsonl").exists());
+    let plans = destination.list_import_plans()?;
+    assert!(plans.iter().any(|item| item.plan_id == plan.plan_id && item.state == "applied"));
+    destination.abandon_import(&report.plan_id)?;
+    Ok(())
+}
+
+#[test]
+fn a_file_appearing_after_the_plan_is_never_overwritten() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("document.nemo-pack");
+    export(&source.app, ExchangeScope::Document, &source.material_id, &package)?;
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    destination.create_year("2026-2027", None, None, None)?;
+    destination.use_year("2026-2027")?;
+    let course = destination.create_course("Statistiques", None)?.id.short_ref();
+    let plan =
+        destination.plan_import(&package, &target(None, Some(&course)), &options(), &mut |_| {})?;
+    // Le document ira dans le dossier du cours cible ; un fichier y apparaît entre-temps.
+    let file_name = source.material_path.rsplit('/').next().unwrap_or_default();
+    let relative = format!(
+        "academic-years/2026-2027/courses/{course}_statistiques/materials/{}/{file_name}",
+        source.material_id
+    );
+    let path = destination.vault().root().join(&relative);
+    std::fs::create_dir_all(path.parent().ok_or_else(|| invalid("chemin"))?)?;
+    std::fs::write(&path, "fichier local")?;
+    assert!(destination.apply_import(&plan.plan_id, true, &mut |_| {}).is_err(), "plan périmé");
+    assert_eq!(std::fs::read_to_string(&path)?, "fichier local");
+    let plan =
+        destination.plan_import(&package, &target(None, Some(&course)), &options(), &mut |_| {})?;
+    assert_eq!(plan.conflicts.len(), 1);
+    assert_eq!(plan.conflicts[0].path, relative);
+    destination.apply_import(&plan.plan_id, true, &mut |_| {})?;
+    assert_eq!(std::fs::read_to_string(&path)?, "fichier local");
+    Ok(())
+}
+
+fn parent_directory(path: &str) -> String {
+    path.rsplit_once('/').map(|(directory, _)| directory.to_owned()).unwrap_or_default()
+}

@@ -578,6 +578,8 @@ fn run_worker_process(
         external_error("timeout", "le délai du worker dépasse la plage de temps représentable")
     })?;
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Ctrl+C n'atteint pas le worker directement : Nemo décide de l'arrêter.
+    nemo_shutdown::process::isolate(&mut command);
     // Même garde que les autres lancements de nemo-asr : `ETXTBSY` est transitoire
     // quand l'exécutable vient d'être écrit ; toute autre erreur reste immédiate.
     let mut retries_remaining = 10;
@@ -597,6 +599,8 @@ fn run_worker_process(
         }
     };
 
+    let guard = nemo_shutdown::process::supervise("worker faster-whisper", &child);
+    let shutdown = nemo_shutdown::token();
     let Some(stdin) = child.stdin.take() else {
         terminate_worker_tree(&mut child);
         let _ = child.wait();
@@ -731,6 +735,19 @@ fn run_worker_process(
                 }
                 heartbeat.record_heartbeat(now);
             }
+        }
+
+        if shutdown.is_requested() && status.is_none() {
+            guard.terminate();
+            let _ = child.wait();
+            drop(receiver);
+            let _ = request_thread.join();
+            let _ = stdout_thread.join();
+            let _ = stderr_thread.join();
+            return Err(external_error(
+                "interrupted",
+                "arrêt demandé : worker faster-whisper interrompu",
+            ));
         }
 
         // Le délai couvre l'envoi de stdin et le drainage des deux sorties,

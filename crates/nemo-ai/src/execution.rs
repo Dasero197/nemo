@@ -375,6 +375,67 @@ struct Run<'a> {
     cancellation: Option<&'a AiCancellation>,
     /// Profils qui ont réellement produit les résultats (appels ou checkpoints).
     served: &'a Mutex<BTreeSet<String>>,
+    /// Budgets de sortie appris au fil de l'opération, par classe d'étape.
+    output_learning: &'a OutputLearning,
+}
+
+/// Apprentissage du budget de sortie au fil d'une opération.
+///
+/// Un modèle qui « réfléchit » (Gemini thinking, raisonnement OpenAI) consomme
+/// son budget de sortie avec ses jetons de raisonnement : la réservation
+/// initiale, estimée sur la seule réponse visible, est alors tronquée et doublée
+/// à chaque unité. Dès qu'une unité d'une classe d'étape (`map`, `reduce`,
+/// `one_shot`) a réussi, les suivantes démarrent avec ce qu'elle a réellement
+/// consommé (réponse + raisonnement, marge de 25 %), sans dépasser le plafond
+/// d'escalade. Le budget ne baisse jamais pendant l'opération.
+#[derive(Default)]
+struct OutputLearning {
+    by_class: Mutex<std::collections::BTreeMap<&'static str, u32>>,
+}
+
+impl OutputLearning {
+    fn class(stage: &str) -> &'static str {
+        if stage.starts_with("reduce") {
+            "reduce"
+        } else if stage == "map" {
+            "map"
+        } else {
+            "one_shot"
+        }
+    }
+
+    /// Budget de départ : le plus grand entre la demande et l'appris, plafonné.
+    fn starting_budget(&self, stage: &str, requested: u32, cap: u32) -> u32 {
+        let learned = self
+            .by_class
+            .lock()
+            .map(|map| map.get(Self::class(stage)).copied().unwrap_or(0))
+            .unwrap_or(0);
+        requested.max(learned.min(cap))
+    }
+
+    /// Reprise : repart de la consommation des unités déjà validées de la même
+    /// version, pour ne pas retronquer la première unité rejouée.
+    fn seed(&self, checkpoints: &[crate::checkpoints::AiCheckpoint], semantic_version: &str) {
+        for checkpoint in checkpoints {
+            if checkpoint.semantic_version == semantic_version {
+                self.record(&checkpoint.stage, u32::MAX, checkpoint.usage.as_ref());
+            }
+        }
+    }
+
+    /// Enregistre la consommation d'une réponse complète obtenue avec `reservation`.
+    fn record(&self, stage: &str, reservation: u32, usage: Option<&crate::TokenUsage>) {
+        let Some(usage) = usage else { return };
+        let Some(output) = usage.output_tokens else { return };
+        let needed = output.saturating_add(usage.reasoning_tokens.unwrap_or(0));
+        let with_margin = u32::try_from(needed.saturating_mul(125) / 100).unwrap_or(u32::MAX);
+        let learned = with_margin.min(reservation.max(1));
+        if let Ok(mut map) = self.by_class.lock() {
+            let entry = map.entry(Self::class(stage)).or_insert(0);
+            *entry = (*entry).max(learned);
+        }
+    }
 }
 
 impl Run<'_> {
@@ -624,6 +685,11 @@ impl AiExecutionEngine {
         events.emit(event(&operation_id, AiEventKind::OperationStarted, None, None, profile, None));
 
         let served = Mutex::new(BTreeSet::new());
+        let output_learning = OutputLearning::default();
+        // Meilleur effort : un checkpoint illisible sera signalé par l'étape qui le relit.
+        if let Ok(validated) = store.list(&operation_id) {
+            output_learning.seed(&validated, strategy.semantic_version());
+        }
         let run = Run {
             vault,
             checkpoints: &store,
@@ -634,6 +700,7 @@ impl AiExecutionEngine {
             events,
             cancellation,
             served: &served,
+            output_learning: &output_learning,
         };
         let mut result = (|| {
             if provider.manages_retry_policy() {
@@ -832,13 +899,14 @@ impl AiExecutionEngine {
                 budgets.map_input_tokens,
                 budgets.map_output_tokens,
             )?;
-            events.emit(event(
+            // Le total d'unités est connu dès le début : l'interface peut afficher 0/N.
+            events.emit(progress_event(
                 operation_id,
                 AiEventKind::StageStarted,
-                Some("map"),
-                None,
+                "map",
+                &0,
+                &batches.len(),
                 profile,
-                None,
             ));
             let mut map_results = Vec::with_capacity(batches.len());
             for batch in &batches {
@@ -1057,16 +1125,20 @@ impl AiExecutionEngine {
             candidate.push(item.clone());
             let template = strategy.build_map(&candidate)?;
             let estimation_input = output_estimation_input(&template).to_owned();
+            let unit_content = template.user_prompt.clone();
             let request = template.into_request(profile, output_budget);
             let expected_output =
                 estimate_output_by_percent(profile, &estimation_input, &mut tokenizer)?;
-            if safe_request_with_stage_budgets(
+            if planning::plan_content_stage_request(
                 profile,
                 &request,
                 &mut tokenizer,
+                &unit_content,
                 input_budget,
                 expected_output,
-            )? {
+            )?
+            .fits()
+            {
                 current = candidate;
                 cursor += 1;
                 continue;
@@ -1105,8 +1177,27 @@ impl AiExecutionEngine {
                 drop(pending.splice(cursor..=cursor, split.drain(..)));
                 continue;
             }
+            // Élément indivisible trop gros pour le budget nominal : il passe seul
+            // dans une unité si la fenêtre sûre du modèle le contient (entrée,
+            // et sortie jusqu'au plafond que l'escalade atteint de toute façon).
+            if self.fits_alone_in_safe_window(
+                profile,
+                strategy,
+                &item,
+                input_budget,
+                output_budget,
+            )? {
+                tracing::info!(
+                    item = %item.id,
+                    nominal_input_budget = input_budget,
+                    "Map : élément indivisible hors budget nominal ; unité seule dans la fenêtre sûre du modèle"
+                );
+                batches.push(vec![item]);
+                cursor += 1;
+                continue;
+            }
             return Err(AiError::CannotReduce(format!(
-                "l'élément `{}` ne tient pas dans le budget Map et la stratégie métier ne sait pas le subdiviser",
+                "l'élément `{}` ne tient pas dans la fenêtre sûre du modèle et la stratégie métier ne sait pas le subdiviser",
                 item.id
             )));
         }
@@ -1114,6 +1205,36 @@ impl AiExecutionEngine {
             batches.push(current);
         }
         Ok(batches)
+    }
+
+    fn fits_alone_in_safe_window(
+        &self,
+        profile: &ProviderProfile,
+        strategy: &dyn AiOperationStrategy,
+        item: &AiWorkItem,
+        input_budget: u32,
+        output_budget: u32,
+    ) -> Result<bool, AiError> {
+        let usable =
+            crate::adaptive::BudgetEngine::usable(profile).map_err(AiError::Configuration)?;
+        let relaxed_input = usable.safe_input_tokens.max(input_budget);
+        let relaxed_output = usable.safe_output_tokens.max(output_budget);
+        let mut tokenizer = LocalTokenizer::new();
+        let template = strategy.build_map(std::slice::from_ref(item))?;
+        let estimation_input = output_estimation_input(&template).to_owned();
+        let unit_content = template.user_prompt.clone();
+        let request = template.into_request(profile, relaxed_output);
+        let expected_output =
+            estimate_output_by_percent(profile, &estimation_input, &mut tokenizer)?;
+        Ok(planning::plan_content_stage_request(
+            profile,
+            &request,
+            &mut tokenizer,
+            &unit_content,
+            relaxed_input,
+            expected_output,
+        )?
+        .fits())
     }
 
     fn reduce_results(
@@ -1148,7 +1269,7 @@ impl AiExecutionEngine {
             // Les checkpoints déjà réussis restent immuables et sont réutilisés
             // lorsque le nouveau regroupement conserve exactement leurs entrées.
             loop {
-                let groups = self.pack_reduce_children(
+                let groups = self.pack_reduce_level(
                     profile,
                     strategy,
                     &children,
@@ -1156,6 +1277,14 @@ impl AiExecutionEngine {
                     output_budget,
                     max_children,
                 )?;
+                events.emit(progress_event(
+                    operation_id,
+                    AiEventKind::Progress,
+                    &stage,
+                    &0,
+                    &groups.len(),
+                    profile,
+                ));
                 if groups.len() >= children.len() {
                     return Err(AiError::CannotReduce(format!(
                         "aucun regroupement ne réduit le nombre de résultats au niveau {level}"
@@ -1283,6 +1412,64 @@ impl AiExecutionEngine {
         Ok((root, level))
     }
 
+    /// Regroupe un niveau Reduce au budget nominal. Si aucun regroupement ne
+    /// réduit le nombre de résultats (sorties Reduce peu compressées, niveau de
+    /// détail élevé), le niveau est replanifié dans la fenêtre d'entrée sûre du
+    /// modèle, qui reste la vraie limite ; l'appelant échoue seulement si elle
+    /// ne suffit pas non plus.
+    fn pack_reduce_level(
+        &self,
+        profile: &ProviderProfile,
+        strategy: &dyn AiOperationStrategy,
+        children: &[AiStageResult],
+        input_budget: u32,
+        output_budget: u32,
+        max_children: usize,
+    ) -> Result<Vec<Vec<AiStageResult>>, AiError> {
+        // Au budget nominal, un résultat trop gros pour tenir seul est une impasse
+        // au même titre qu'un niveau qui ne regroupe rien : on retente dans la
+        // fenêtre sûre du modèle avant d'abandonner.
+        let strict = match self.pack_reduce_children(
+            profile,
+            strategy,
+            children,
+            input_budget,
+            output_budget,
+            max_children,
+        ) {
+            Ok(groups) if groups.len() < children.len() => return Ok(groups),
+            Ok(groups) => Ok(groups),
+            Err(AiError::CannotReduce(reason)) => Err(AiError::CannotReduce(reason)),
+            Err(other) => return Err(other),
+        };
+        // Relâchement sur les deux axes : l'entrée jusqu'à la fenêtre sûre du
+        // modèle, la sortie jusqu'au plafond que l'escalade atteint de toute façon
+        // à l'exécution. Une Reduce détaillée rend presque autant qu'elle reçoit :
+        // sans le second, la sortie attendue bloque même quand l'entrée tient.
+        let usable =
+            crate::adaptive::BudgetEngine::usable(profile).map_err(AiError::Configuration)?;
+        let relaxed_input = usable.safe_input_tokens.max(input_budget);
+        let relaxed_output = usable.safe_output_tokens.max(output_budget);
+        if relaxed_input == input_budget && relaxed_output == output_budget {
+            return strict;
+        }
+        tracing::info!(
+            nominal_input_budget = input_budget,
+            relaxed_input_budget = relaxed_input,
+            nominal_output_budget = output_budget,
+            relaxed_output_budget = relaxed_output,
+            "Reduce : regroupement impossible au budget nominal ; fenêtre sûre du modèle utilisée"
+        );
+        self.pack_reduce_children(
+            profile,
+            strategy,
+            children,
+            relaxed_input,
+            relaxed_output,
+            max_children,
+        )
+    }
+
     fn pack_reduce_children(
         &self,
         profile: &ProviderProfile,
@@ -1301,17 +1488,20 @@ impl AiExecutionEngine {
             let within_fan_in = candidate.len() <= max_children;
             let template = strategy.build_reduce(&candidate)?;
             let estimation_input = output_estimation_input(&template).to_owned();
+            let unit_content = template.user_prompt.clone();
             let request = template.into_request(profile, output_budget);
             let expected_output =
                 estimate_output_by_percent(profile, &estimation_input, &mut tokenizer)?;
             if within_fan_in
-                && safe_request_with_stage_budgets(
+                && planning::plan_content_stage_request(
                     profile,
                     &request,
                     &mut tokenizer,
+                    &unit_content,
                     input_budget,
                     expected_output,
                 )?
+                .fits()
             {
                 current = candidate;
             } else if current.is_empty() {
@@ -1324,16 +1514,20 @@ impl AiExecutionEngine {
                 let single = vec![child.clone()];
                 let template = strategy.build_reduce(&single)?;
                 let estimation_input = output_estimation_input(&template).to_owned();
+                let unit_content = template.user_prompt.clone();
                 let request = template.into_request(profile, output_budget);
                 let expected_output =
                     estimate_output_by_percent(profile, &estimation_input, &mut tokenizer)?;
-                if !safe_request_with_stage_budgets(
+                if !planning::plan_content_stage_request(
                     profile,
                     &request,
                     &mut tokenizer,
+                    &unit_content,
                     input_budget,
                     expected_output,
-                )? {
+                )?
+                .fits()
+                {
                     return Err(AiError::CannotReduce(format!(
                         "le résultat `{}` ne tient pas seul dans le budget Reduce",
                         child.id
@@ -1502,6 +1696,19 @@ impl AiExecutionEngine {
                 }
             },
         }
+        let learned_budget =
+            run.output_learning.starting_budget(stage, request.max_output_tokens, output_retry_cap);
+        if learned_budget > request.max_output_tokens {
+            tracing::debug!(
+                operation_id,
+                stage,
+                unit_id,
+                requested_output_tokens = request.max_output_tokens,
+                learned_output_tokens = learned_budget,
+                "budget de sortie relevé d'après les unités précédentes"
+            );
+            request.max_output_tokens = learned_budget;
+        }
         let started = Instant::now();
         let mut output_escalation_retries = 0_u64;
 
@@ -1667,6 +1874,7 @@ impl AiExecutionEngine {
                 return Err(error.into());
             }
 
+            run.output_learning.record(stage, request.max_output_tokens, response.usage.as_ref());
             // La réponse brute est rendue durable avant les opérations locales qui peuvent échouer.
             persist_raw_call_response(&mut operation_store, &call_id, &response)?;
             self.record_usage(
@@ -1963,6 +2171,7 @@ impl crate::AiCallObserver for CallTelemetry<'_> {
         event.provider_profile_id = Some(notice.to_profile_id.clone());
         event.model = Some(notice.to_model.clone());
         event.message = Some(format!("{} ({})", notice.from_profile_id, notice.failure_code));
+        event.retry_after_ms = notice.paused_for_ms;
         self.run.events.emit(event);
     }
 
@@ -2561,6 +2770,217 @@ mod execution_planning_tests {
         )?;
         assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 1]);
         Ok(())
+    }
+
+    #[test]
+    fn reduce_level_falls_back_to_the_safe_model_window_when_no_pair_fits() -> Result<(), AiError> {
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let profile = profile()?;
+        let strategy = ModeSelectionStrategy { one_shot_source: String::new() };
+        let budgets =
+            profile.token_budgets().map_err(|error| AiError::Configuration(error.to_string()))?;
+        let safe_input = crate::adaptive::BudgetEngine::usable(&profile)
+            .map_err(AiError::Configuration)?
+            .safe_input_tokens;
+        assert!(safe_input > budgets.reduce_input_tokens);
+        // Cherche une taille où chaque résultat tient seul au budget nominal,
+        // mais pas deux ensemble (la tokenisation exacte dépend du profil).
+        let make = |chars: usize| {
+            (0..3)
+                .map(|index| AiStageResult {
+                    id: format!("child-{index}"),
+                    value: serde_json::json!({"summary": "r".repeat(chars)}),
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut children = Vec::new();
+        let mut chars = 256_usize;
+        while chars < 4_000_000 {
+            let candidate = make(chars);
+            if let Ok(groups) = engine.pack_reduce_children(
+                &profile,
+                &strategy,
+                &candidate,
+                budgets.reduce_input_tokens,
+                budgets.reduce_output_tokens,
+                8,
+            ) {
+                if groups.len() == 3 {
+                    children = candidate;
+                    break;
+                }
+            } else {
+                break;
+            }
+            chars = chars * 9 / 8;
+        }
+        assert_eq!(children.len(), 3, "taille de test introuvable");
+        let relaxed = engine.pack_reduce_level(
+            &profile,
+            &strategy,
+            &children,
+            budgets.reduce_input_tokens,
+            budgets.reduce_output_tokens,
+            8,
+        )?;
+        assert!(
+            relaxed.len() < children.len(),
+            "{:?}",
+            relaxed.iter().map(Vec::len).collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reduce_level_survives_a_result_too_large_for_the_nominal_budget()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let profile = profile()?;
+        let strategy = ModeSelectionStrategy { one_shot_source: String::new() };
+        let budgets =
+            profile.token_budgets().map_err(|error| AiError::Configuration(error.to_string()))?;
+        let make = |chars: usize| {
+            (0..2)
+                .map(|index| AiStageResult {
+                    id: format!("reduce-0002-{index}"),
+                    value: serde_json::json!({"summary": "r".repeat(chars)}),
+                })
+                .collect::<Vec<_>>()
+        };
+        // Plus petite taille où un résultat ne tient plus seul au budget nominal
+        // (cas d'un digest détaillé et enrichi au niveau Reduce 3).
+        let mut chars = 256_usize;
+        let children = loop {
+            let candidate = make(chars);
+            let strict = engine.pack_reduce_children(
+                &profile,
+                &strategy,
+                &candidate,
+                budgets.reduce_input_tokens,
+                budgets.reduce_output_tokens,
+                8,
+            );
+            if matches!(strict, Err(AiError::CannotReduce(_))) {
+                break candidate;
+            }
+            assert!(chars < 4_000_000, "taille de test introuvable");
+            chars = chars * 9 / 8;
+        };
+        let groups = engine.pack_reduce_level(
+            &profile,
+            &strategy,
+            &children,
+            budgets.reduce_input_tokens,
+            budgets.reduce_output_tokens,
+            8,
+        )?;
+        assert_eq!(groups.iter().map(Vec::len).sum::<usize>(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn reduce_level_relaxes_the_output_budget_when_the_reduce_barely_compresses()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let mut profile = profile()?;
+        // Calibration observée sur un digest détaillé : la Reduce rend ~90 % de
+        // ce qu'elle reçoit, la sortie attendue devient la contrainte qui bloque.
+        profile.model_contract.output_estimation.expected_output_percent_of_input = 90;
+        let strategy = ModeSelectionStrategy { one_shot_source: String::new() };
+        let budgets =
+            profile.token_budgets().map_err(|error| AiError::Configuration(error.to_string()))?;
+        let make = |chars: usize| {
+            (0..2)
+                .map(|index| AiStageResult {
+                    id: format!("reduce-0002-{index}"),
+                    value: serde_json::json!({"summary": "r".repeat(chars)}),
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut chars = 64_usize;
+        let children = loop {
+            let candidate = make(chars);
+            let merged = engine
+                .pack_reduce_children(
+                    &profile,
+                    &strategy,
+                    &candidate,
+                    budgets.reduce_input_tokens,
+                    budgets.reduce_output_tokens,
+                    8,
+                )
+                .is_ok_and(|groups| groups.len() == 1);
+            if !merged {
+                break candidate;
+            }
+            assert!(chars < 4_000_000, "taille de test introuvable");
+            chars = chars * 9 / 8;
+        };
+        let groups = engine.pack_reduce_level(
+            &profile,
+            &strategy,
+            &children,
+            budgets.reduce_input_tokens,
+            budgets.reduce_output_tokens,
+            8,
+        )?;
+        assert_eq!(groups.len(), 1, "{:?}", groups.iter().map(Vec::len).collect::<Vec<_>>());
+        Ok(())
+    }
+
+    #[test]
+    fn output_learning_starts_later_units_at_the_observed_need() {
+        let learning = OutputLearning::default();
+        assert_eq!(learning.starting_budget("map", 3_419, 27_352), 3_419);
+        let usage = crate::TokenUsage {
+            input_tokens: Some(6_000),
+            output_tokens: Some(4_895),
+            total_tokens: None,
+            reasoning_tokens: Some(3_838),
+        };
+        learning.record("map", 13_676, Some(&usage));
+        // (4 895 + 3 838) × 1,25 = 10 916, sous la réservation qui a suffi.
+        assert_eq!(learning.starting_budget("map", 3_419, 27_352), 10_916);
+        assert_eq!(learning.starting_budget("map", 3_419, 8_000), 8_000, "plafond respecté");
+        assert_eq!(learning.starting_budget("map", 12_000, 27_352), 12_000, "jamais en dessous");
+        assert_eq!(learning.starting_budget("reduce-0002", 5_000, 27_352), 5_000);
+        learning.record("map", 6_838, None);
+        assert_eq!(
+            learning.starting_budget("map", 3_419, 27_352),
+            10_916,
+            "sans usage, rien n'est appris"
+        );
+    }
+
+    #[test]
+    fn output_learning_resumes_from_validated_checkpoints() {
+        let checkpoint =
+            |stage: &str, version: &str, output: u64| crate::checkpoints::AiCheckpoint {
+                schema_version: 1,
+                operation_id: "operation".to_owned(),
+                stage: stage.to_owned(),
+                checkpoint_key: "unit-0001".to_owned(),
+                input_fingerprint: "input".to_owned(),
+                semantic_version: version.to_owned(),
+                request_fingerprint: "request".to_owned(),
+                provider_profile_id: "profile".to_owned(),
+                model: "model".to_owned(),
+                result: serde_json::json!({}),
+                created_at: chrono::Utc::now(),
+                call_id: None,
+                prompt_version: None,
+                response_schema_fingerprint: None,
+                usage: Some(crate::TokenUsage {
+                    input_tokens: Some(6_000),
+                    output_tokens: Some(output),
+                    total_tokens: None,
+                    reasoning_tokens: None,
+                }),
+            };
+        let learning = OutputLearning::default();
+        learning.seed(&[checkpoint("map", "v2", 8_000), checkpoint("map", "v1", 20_000)], "v2");
+        assert_eq!(learning.starting_budget("map", 3_419, 27_352), 10_000);
+        assert_eq!(learning.starting_budget("reduce-0001", 3_419, 27_352), 3_419);
     }
 
     #[test]
@@ -4726,6 +5146,8 @@ mod map_packing_tests {
 
     struct PackingStrategy {
         split_behavior: Option<SplitBehavior>,
+        /// Taille (en caractères) d'instructions système fixes ajoutées à chaque unité.
+        fixed_instructions: usize,
     }
 
     impl AiOperationStrategy for PackingStrategy {
@@ -4750,7 +5172,11 @@ mod map_packing_tests {
         fn build_map(&self, items: &[AiWorkItem]) -> Result<AiPromptTemplate, AiError> {
             let user_prompt = serde_json::to_string(items)
                 .map_err(|error| AiError::Strategy(error.to_string()))?;
-            Ok(template("map", &user_prompt))
+            let mut map_template = template("map", &user_prompt);
+            if self.fixed_instructions > 0 {
+                map_template.system_prompt = "consigne ".repeat(self.fixed_instructions / 9);
+            }
+            Ok(map_template)
         }
 
         fn build_reduce(&self, children: &[AiStageResult]) -> Result<AiPromptTemplate, AiError> {
@@ -4832,7 +5258,7 @@ mod map_packing_tests {
     fn map_batches_reject_empty_or_duplicate_work_item_ids() -> Result<(), AiError> {
         let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
         let profile = profile();
-        let strategy = PackingStrategy { split_behavior: None };
+        let strategy = PackingStrategy { split_behavior: None, fixed_instructions: 0 };
         let duplicate_items = vec![
             AiWorkItem { id: "same".to_owned(), payload: Value::Null, provenance: Value::Null },
             AiWorkItem { id: "same".to_owned(), payload: Value::Null, provenance: Value::Null },
@@ -4849,11 +5275,60 @@ mod map_packing_tests {
         Ok(())
     }
 
+    /// Régression : des instructions fixes plus grandes que le budget Map ne
+    /// doivent pas rendre toute unité impossible (le ratio dimensionne le contenu).
+    #[test]
+    fn fixed_instructions_larger_than_the_map_budget_still_pack() -> Result<(), AiError> {
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let profile = profile();
+        let strategy = PackingStrategy { split_behavior: None, fixed_instructions: 3_000 };
+        let items = (0..3)
+            .map(|index| AiWorkItem {
+                id: format!("item-{index}"),
+                payload: serde_json::json!({"content": "court"}),
+                provenance: Value::Null,
+            })
+            .collect::<Vec<_>>();
+        // ~1 000 jetons d'instructions fixes pour un budget de contenu de 256.
+        let batches = engine.pack_map_items(&profile, &strategy, &items, 256, 256)?;
+        assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn indivisible_item_runs_alone_in_the_safe_window() -> Result<(), AiError> {
+        let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        let profile = profile();
+        let strategy = PackingStrategy { split_behavior: None, fixed_instructions: 0 };
+        // Trop gros pour le budget Map nominal (256), indivisible, mais contenu
+        // par la fenêtre sûre du modèle : une unité à lui seul, pas d'échec.
+        let medium = AiWorkItem {
+            id: "digest-item-000001".to_owned(),
+            payload: serde_json::json!({"content": "x".repeat(6_000)}),
+            provenance: Value::Null,
+        };
+        let small = AiWorkItem {
+            id: "digest-item-000002".to_owned(),
+            payload: serde_json::json!({"content": "court"}),
+            provenance: Value::Null,
+        };
+        let batches = engine.pack_map_items(&profile, &strategy, &[medium, small], 256, 256)?;
+        assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), vec![1, 1]);
+        // Au-delà de la fenêtre sûre, l'échec reste explicite.
+        let result =
+            engine.pack_map_items(&profile, &strategy, &[oversized_item("huge")], 256, 256);
+        assert!(matches!(result, Err(AiError::CannotReduce(_))));
+        Ok(())
+    }
+
     #[test]
     fn oversized_split_must_make_strict_content_progress() -> Result<(), AiError> {
         let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
         let profile = profile();
-        let strategy = PackingStrategy { split_behavior: Some(SplitBehavior::NoProgress) };
+        let strategy = PackingStrategy {
+            split_behavior: Some(SplitBehavior::NoProgress),
+            fixed_instructions: 0,
+        };
         let result =
             engine.pack_map_items(&profile, &strategy, &[oversized_item("large")], 1_024, 256);
         assert!(
@@ -4866,7 +5341,10 @@ mod map_packing_tests {
     fn oversized_split_accepts_smaller_parts_and_packs_them() -> Result<(), AiError> {
         let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
         let profile = profile();
-        let strategy = PackingStrategy { split_behavior: Some(SplitBehavior::Progress) };
+        let strategy = PackingStrategy {
+            split_behavior: Some(SplitBehavior::Progress),
+            fixed_instructions: 0,
+        };
         let batches =
             engine.pack_map_items(&profile, &strategy, &[oversized_item("large")], 1_024, 256)?;
         assert_eq!(batches.len(), 1);
@@ -4881,7 +5359,10 @@ mod map_packing_tests {
     fn oversized_split_cannot_reuse_another_source_item_id() -> Result<(), AiError> {
         let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
         let profile = profile();
-        let strategy = PackingStrategy { split_behavior: Some(SplitBehavior::Progress) };
+        let strategy = PackingStrategy {
+            split_behavior: Some(SplitBehavior::Progress),
+            fixed_instructions: 0,
+        };
         let items = vec![
             oversized_item("large"),
             AiWorkItem {

@@ -704,6 +704,7 @@ impl NemoApp {
         latest: Option<LoadedDigestReviewSnapshot>,
         items: Vec<StoredDigestReviewItem>,
     ) -> Result<LoadedDigestReviewSnapshot, AppError> {
+        let _guard = nemo_shutdown::protect("enregistrement de la revue du digest");
         validate_stored_review_items(&items)?;
         validate_review_item_ids(&items, &location.digest)?;
         let review_directory = location.run_directory.join("reviews");
@@ -952,6 +953,7 @@ impl NemoApp {
         relative: &Path,
         contents: &[u8],
     ) -> Result<(), AppError> {
+        let _guard = nemo_shutdown::protect("écriture d'un artefact de digest");
         let destination = self.vault.resolve_relative(relative)?;
         self.vault.ensure_available_space(contents.len() as u64)?;
         let parent = destination.parent().ok_or_else(|| {
@@ -1009,6 +1011,7 @@ impl NemoApp {
         relative: &Path,
         contents: &[u8],
     ) -> Result<(), AppError> {
+        let _guard = nemo_shutdown::protect("écriture d'un artefact de digest");
         let destination = self.vault.resolve_relative(relative)?;
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);

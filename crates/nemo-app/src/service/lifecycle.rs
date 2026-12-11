@@ -2,6 +2,33 @@
 
 use super::*;
 
+/// Répertoires utilisateur (configuration, cache) d'une instance. Pendant les tests du
+/// crate, ils sont remplacés par un dossier voisin du vault du test, détruit avec lui :
+/// aucun test ne lit, ne migre ni n'écrit la configuration ou le cache réels.
+#[cfg(not(test))]
+fn user_directories(_vault_root: &Path) -> Result<(PathBuf, PathBuf), AppError> {
+    Ok((nemo_config::user_config_directory()?, nemo_config::user_cache_directory()?))
+}
+
+#[cfg(test)]
+fn user_directories(vault_root: &Path) -> Result<(PathBuf, PathBuf), AppError> {
+    let name =
+        vault_root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let sandbox = vault_root
+        .parent()
+        .map(|parent| parent.join(format!("{name}.test-user")))
+        .ok_or_else(|| CoreError::Conflict("vault de test sans dossier parent".to_owned()))?;
+    Ok((sandbox.join("config"), sandbox.join("cache")))
+}
+
+#[cfg(test)]
+fn resolved_asr_preferences() -> Result<AsrPreferences, AppError> {
+    let builtin_defaults = nemo_config::initialize()?;
+    AsrPreferences::from_layers(&builtin_defaults.user_defaults, &BTreeMap::new())
+        .map_err(|error| CoreError::Conflict(error.to_string()).into())
+}
+
+#[cfg(not(test))]
 fn resolved_asr_preferences() -> Result<AsrPreferences, AppError> {
     let config_directory = nemo_config::user_config_directory()?;
     let defaults_path = config_directory.join("defaults.toml");
@@ -141,9 +168,10 @@ impl NemoApp {
         let store = Arc::new(SqliteStore::open(vault.database_path())?);
         let repository: Arc<dyn NemoRepository> = store.clone();
         let search_repository: Arc<dyn SearchRepository> = store.clone();
-        let asr_model_cache_root = nemo_config::user_cache_directory()?.join("models").join("asr");
+        let (config_directory, cache_directory) = user_directories(vault.root())?;
+        let asr_model_cache_root = cache_directory.join("models").join("asr");
         let transcribe_set_store =
-            TranscribeSetStore::new(nemo_config::user_config_directory()?.join("transcribe-sets"));
+            TranscribeSetStore::new(config_directory.join("transcribe-sets"));
         let asr_preflight_token = Uuid::now_v7();
         Ok(Self {
             vault,
@@ -313,6 +341,7 @@ impl NemoApp {
         destination: impl AsRef<Path>,
         dry_run: bool,
     ) -> Result<crate::backup::BackupRestoreReport, AppError> {
+        let _guard = (!dry_run).then(|| nemo_shutdown::protect("restauration du vault"));
         crate::backup::restore_backup(backup_path, destination, dry_run).map_err(AppError::from)
     }
 
@@ -321,6 +350,7 @@ impl NemoApp {
         &self,
         options: crate::backup::BackupOptions,
     ) -> Result<crate::backup::BackupSummary, AppError> {
+        let _guard = nemo_shutdown::protect("sauvegarde du vault");
         let mut active_jobs = Vec::new();
         for state in [JobState::Queued, JobState::Running] {
             active_jobs.extend(

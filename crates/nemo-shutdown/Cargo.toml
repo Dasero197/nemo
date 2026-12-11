@@ -1,0 +1,19 @@
+[package]
+name = "nemo-shutdown"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Arrêt propre : sections protégées, activités annulables, confirmation de Ctrl+C et signaux de fin."
+
+[dependencies]
+thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = { version = "0.3", default-features = false, features = ["iterator"] }
+
+[target.'cfg(windows)'.dependencies]
+ctrlc = { version = "3.4", features = ["termination"] }
+
+[lints]
+workspace = true

@@ -623,7 +623,9 @@ fn run_command_observed(
     progress_duration_ms: Option<u64>,
 ) -> CoreResult<CommandOutput> {
     let program = command.get_program().to_string_lossy().into_owned();
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Ctrl+C n'atteint pas FFmpeg directement : Nemo décide de l'arrêter.
+    nemo_shutdown::process::isolate(&mut command);
     let mut retries_remaining = 10;
     let mut child = loop {
         match command.spawn() {
@@ -641,6 +643,8 @@ fn run_command_observed(
             }
         }
     };
+    let guard = nemo_shutdown::process::supervise(format!("processus {component}"), &child);
+    let shutdown = nemo_shutdown::token();
     let stdout = match child.stdout.take() {
         Some(stdout) => stdout,
         None => {
@@ -682,6 +686,17 @@ fn run_command_observed(
             }
         }
 
+        if shutdown.is_requested() {
+            guard.terminate();
+            let _wait_result = child.wait();
+            let _stdout_result = join_reader(stdout_reader, component, operation);
+            let _stderr_result = join_reader(stderr_reader, component, operation);
+            return Err(external_error(
+                component,
+                operation,
+                format!("arrêt demandé : {program} interrompu"),
+            ));
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => {

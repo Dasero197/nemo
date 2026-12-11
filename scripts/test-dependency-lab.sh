@@ -170,8 +170,11 @@ assert_file "$TEST_BUNDLE.sha256"
 assert_contains "$MOCK_DOCKER_LOG" 'BUILDER_UID='
 assert_contains "$MOCK_DOCKER_LOG" 'BUILDER_GID='
 assert_not_contains "$MOCK_DOCKER_LOG" 'BUILDER_USER='
-tar -tzf "$TEST_BUNDLE" | grep -Fq 'nemo/nemo' || fail 'le bundle local ne contient pas le binaire'
-tar -tzf "$TEST_BUNDLE" | grep -Fq 'nemo/config/defaults.json' || fail 'le bundle local ne contient pas defaults.json'
+# Liste lue une fois : avec pipefail, `tar | grep -q` échoue au hasard (SIGPIPE de tar
+# quand grep s'arrête au premier résultat).
+tar -tzf "$TEST_BUNDLE" > "$TEMP_DIR/bundle-entries.txt"
+grep -Fq 'nemo/nemo' "$TEMP_DIR/bundle-entries.txt" || fail 'le bundle local ne contient pas le binaire'
+grep -Fq 'nemo/config/defaults.json' "$TEMP_DIR/bundle-entries.txt" || fail 'le bundle local ne contient pas defaults.json'
 
 PATH="$MOCK_BIN:$PATH" \
 MOCK_DOCKER_LOG="$MOCK_DOCKER_LOG" \

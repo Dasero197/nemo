@@ -20,6 +20,9 @@ pub(crate) enum TerminalKey {
 pub(crate) struct FunctionKeyReader {
     #[cfg(unix)]
     _terminal_mode: UnixTerminalMode,
+    /// Le moniteur de focus est suspendu tant que le clavier est lu ici ; il est
+    /// relâché après la restauration du mode du terminal (ordre des champs).
+    _focus_pause: nemo_notify::focus::Pause,
 }
 
 #[cfg(unix)]
@@ -82,10 +85,11 @@ impl FunctionKeyReader {
         }
         #[cfg(unix)]
         {
+            let focus_pause = nemo_notify::focus::pause();
             let Some(terminal_mode) = UnixTerminalMode::try_enter()? else {
                 return Ok(None);
             };
-            Ok(Some(Self { _terminal_mode: terminal_mode }))
+            Ok(Some(Self { _terminal_mode: terminal_mode, _focus_pause: focus_pause }))
         }
         #[cfg(not(unix))]
         {
@@ -110,12 +114,45 @@ pub(crate) fn prompt_line(prompt: &str) -> Result<String> {
     prompt_line_from(&mut input, &mut output, prompt)
 }
 
+/// Lit l'entrée standard ligne par ligne sur un fil dédié : l'appelant attend
+/// avec un délai et reste réactif (arrêt demandé, surveillance d'un périphérique).
+/// Le fil se termine à la fin de l'entrée ou quand le récepteur est abandonné.
+pub(crate) fn spawn_stdin_line_reader() -> Result<std::sync::mpsc::Receiver<String>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("nemo-stdin-lines".to_owned()).spawn(move || {
+        let stdin = io::stdin();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match stdin.lock().read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if sender.send(line.trim().to_owned()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    })?;
+    Ok(receiver)
+}
+
+/// Affiche une invite sur la sortie standard via le renderer partagé, sans lire.
+pub(crate) fn render_prompt(prompt: &str) -> Result<()> {
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+    super::output::render_paragraph_to(&mut output, prompt, false, false)?;
+    output.flush()?;
+    Ok(())
+}
+
 /// Émet toute invite via le renderer partagé, puis lit une ligne sur le flux d'entrée fourni.
 pub(crate) fn prompt_line_from<R: BufRead, W: Write>(
     input: &mut R,
     output: &mut W,
     prompt: &str,
 ) -> Result<String> {
+    let _waiting = nemo_notify::awaiting_input(prompt);
     super::output::render_paragraph_to(output, prompt, false, false)?;
     let mut answer = String::new();
     if input.read_line(&mut answer)? == 0 {
@@ -133,6 +170,7 @@ pub(crate) fn prompt_function_key_choice(prompt: &str, options: &[String]) -> Re
     if options.is_empty() {
         bail!("aucune option disponible pour cette sélection");
     }
+    let _waiting = nemo_notify::awaiting_input(prompt);
     if let Some(mut reader) = FunctionKeyReader::try_new()? {
         return prompt_function_key_choice_with_reader(prompt, options, &mut reader);
     }
@@ -270,6 +308,7 @@ fn prompt_function_key_choice_from_line(prompt: &str, options: &[String]) -> Res
 }
 
 pub(crate) fn prompt_yes_no(prompt: &str) -> Result<bool> {
+    let _waiting = nemo_notify::awaiting_input(prompt);
     if let Some(mut reader) = FunctionKeyReader::try_new()? {
         let choices = ["Oui".to_owned(), "Non".to_owned()];
         return prompt_function_key_choice_with_reader(prompt, &choices, &mut reader)
@@ -279,6 +318,20 @@ pub(crate) fn prompt_yes_no(prompt: &str) -> Result<bool> {
     let stdout = io::stdout();
     let mut input = stdin.lock();
     let mut output = stdout.lock();
+    prompt_yes_no_from(&mut input, &mut output, prompt)
+}
+
+/// Pose une question oui/non directement sur le terminal (`/dev/tty`, `CONIN$`), sans
+/// passer par l'entrée standard que la commande en cours peut tenir. La question
+/// s'affiche sur la sortie d'erreur.
+pub(crate) fn prompt_yes_no_on_terminal(prompt: &str) -> Result<bool> {
+    #[cfg(unix)]
+    const TERMINAL: &str = "/dev/tty";
+    #[cfg(not(unix))]
+    const TERMINAL: &str = "CONIN$";
+    let mut input = io::BufReader::new(std::fs::File::open(TERMINAL)?);
+    let stderr = io::stderr();
+    let mut output = stderr.lock();
     prompt_yes_no_from(&mut input, &mut output, prompt)
 }
 

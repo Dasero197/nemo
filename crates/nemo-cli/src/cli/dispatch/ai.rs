@@ -9,20 +9,85 @@ pub(super) fn dispatch(
     match command {
         Command::Ai { command } => {
             match command {
-                AiCommand::List { operation_type, limit } => emit(
-                    cli.json,
-                    &app.list_ai_runs_use_case(&ListAiRunsInput { operation_type, limit })?.data,
-                )?,
-                AiCommand::Show { operation_id } => emit(
-                    cli.json,
-                    &app.show_ai_run_use_case(&ShowAiRunInput { operation_id })?.data,
-                )?,
-                AiCommand::Usage(args) => emit(cli.json, &ai_usage_report(&args)?)?,
+                AiCommand::List { operation_type, limit } => {
+                    let runs =
+                        app.list_ai_runs_use_case(&ListAiRunsInput { operation_type, limit })?.data;
+                    emit_presentation(
+                        cli.json,
+                        &super::handlers::ai_views::ai_runs_model(presentation_data_value(&runs)?),
+                    )?;
+                }
+                AiCommand::Show { operation_id } => {
+                    let run = app.show_ai_run_use_case(&ShowAiRunInput { operation_id })?.data;
+                    emit_presentation(
+                        cli.json,
+                        &super::handlers::ai_views::ai_run_model(presentation_data_value(&run)?),
+                    )?;
+                }
+                global @ (AiCommand::Usage(_) | AiCommand::Cooldowns { .. }) => {
+                    run_global(global, cli.json)?;
+                }
             };
             Ok(None)
         }
         other => Ok(Some(other)),
     }
+}
+
+/// Commandes `nemo ai` communes à tous les vaults : usage et cooldowns.
+pub(super) fn run_global(command: AiCommand, json: bool) -> Result<()> {
+    match command {
+        AiCommand::Usage(args) => emit(json, &ai_usage_report(&args)?)?,
+        AiCommand::Cooldowns { command } => {
+            let engine =
+                AiEngine::load(&provider_config_store()?).context("chargement du moteur IA")?;
+            match command.unwrap_or(AiCooldownCommand::List) {
+                AiCooldownCommand::List => {
+                    let cooldowns = engine
+                        .active_cooldowns()
+                        .context("lecture des cooldowns IA")?
+                        .into_iter()
+                        .map(|entry| {
+                            let until = chrono::DateTime::from_timestamp_millis(entry.until_ms)
+                                .map(|until| {
+                                    until
+                                        .with_timezone(&chrono::Local)
+                                        .format("%d/%m %H:%M:%S")
+                                        .to_string()
+                                });
+                            let seconds = entry.remaining_ms.div_ceil(1_000);
+                            serde_json::json!({
+                                "profiles": entry.profile_ids,
+                                "quota_key": entry.quota_key,
+                                "until_local": until,
+                                "remaining": format!("{} min {:02} s", seconds / 60, seconds % 60),
+                                "remaining_ms": entry.remaining_ms,
+                                "consecutive_failures": entry.consecutive_failures,
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    emit(json, &serde_json::json!({ "cooldowns": cooldowns }))?;
+                }
+                AiCooldownCommand::Clear { profile, all: _ } => {
+                    let cleared = engine
+                        .clear_cooldowns(profile.as_deref())
+                        .context("levée des cooldowns IA")?;
+                    emit(
+                        json,
+                        &serde_json::json!({
+                            "status": "cooldowns_cleared",
+                            "profile": profile,
+                            "cleared": cleared,
+                        }),
+                    )?;
+                }
+            }
+        }
+        AiCommand::List { .. } | AiCommand::Show { .. } => {
+            bail!("commande `nemo ai` liée à un vault")
+        }
+    }
+    Ok(())
 }
 
 /// Totaux d'usage et, si demandé, agrégats regroupés.

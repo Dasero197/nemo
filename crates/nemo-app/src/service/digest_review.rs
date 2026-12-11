@@ -513,6 +513,7 @@ impl NemoApp {
         &self,
         run_reference: &str,
     ) -> Result<DigestNotesAdoptionOutcome, AppError> {
+        let _guard = nemo_shutdown::protect("adoption des notes du digest");
         let location = self.resolve_digest_run_location(run_reference)?;
         let review = self.load_digest_review(run_reference)?;
         let approved =

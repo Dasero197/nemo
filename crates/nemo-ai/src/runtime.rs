@@ -63,6 +63,28 @@ pub enum CooldownMode {
     Fail,
     /// Attendre la fin du cooldown (dernière route disponible).
     Wait,
+    /// Attendre un cooldown court (au plus la durée donnée), échouer au-delà :
+    /// le profil choisi n'est pas abandonné pour une pause de quelques secondes.
+    WaitUpTo(Duration),
+}
+
+/// Pause maximale attendue sur le profil principal avant de basculer en secours.
+pub const PRIMARY_COOLDOWN_WAIT: Duration = Duration::from_secs(60);
+
+/// Cooldown actif d'un compte de quotas, tel que listé par `nemo ai cooldowns`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CooldownEntry {
+    /// Groupe de quotas (`quota_group`) ou identifiant du profil.
+    pub quota_key: String,
+    /// Fin du cooldown, en millisecondes depuis l'époque Unix.
+    pub until_ms: i64,
+    /// Durée restante en millisecondes.
+    pub remaining_ms: u64,
+    /// Échecs transitoires consécutifs ayant conduit à ce cooldown.
+    pub consecutive_failures: u32,
+    /// Profils configurés partageant ce compte (renseigné par `AiEngine`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub profile_ids: Vec<String>,
 }
 
 struct RuntimeInner {
@@ -183,6 +205,53 @@ impl ProviderRuntimeManager {
         (remaining > 0).then(|| Duration::from_millis(u64::try_from(remaining).unwrap_or(0)))
     }
 
+    /// Cooldowns encore actifs, du plus long au plus court.
+    pub fn active_cooldowns(&self) -> Result<Vec<CooldownEntry>, LlmError> {
+        let guard = self.lock()?;
+        let Some(connection) = guard.as_ref() else {
+            return Err(LlmError::Provider("registre runtime IA indisponible".to_owned()));
+        };
+        let now = now_ms();
+        let mut statement = connection
+            .prepare(
+                "SELECT quota_key, until_ms, consecutive_failures FROM ai_runtime_cooldowns
+                 WHERE until_ms > ?1 ORDER BY until_ms DESC, quota_key",
+            )
+            .map_err(ledger_error)?;
+        let rows = statement
+            .query_map(params![now], |row| {
+                let until_ms: i64 = row.get(1)?;
+                let failures: i64 = row.get(2)?;
+                Ok(CooldownEntry {
+                    quota_key: row.get(0)?,
+                    until_ms,
+                    remaining_ms: u64::try_from(until_ms.saturating_sub(now)).unwrap_or(0),
+                    consecutive_failures: u32::try_from(failures).unwrap_or(u32::MAX),
+                    profile_ids: Vec::new(),
+                })
+            })
+            .map_err(ledger_error)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(ledger_error)
+    }
+
+    /// Efface le cooldown d'un compte (`Some`) ou tous les cooldowns (`None`).
+    /// Retourne le nombre de comptes libérés ; les quotas RPM/TPM/RPD sont conservés.
+    pub fn clear_cooldowns(&self, quota_key: Option<&str>) -> Result<usize, LlmError> {
+        let guard = self.lock()?;
+        let Some(connection) = guard.as_ref() else {
+            return Err(LlmError::Provider("registre runtime IA indisponible".to_owned()));
+        };
+        let cleared = match quota_key {
+            Some(key) => connection
+                .execute("DELETE FROM ai_runtime_cooldowns WHERE quota_key = ?1", params![key]),
+            None => connection.execute("DELETE FROM ai_runtime_cooldowns", []),
+        }
+        .map_err(ledger_error)?;
+        drop(guard);
+        self.inner.changed.notify_all();
+        Ok(cleared)
+    }
+
     /// Attend une place de concurrence et une capacité disponible avant un appel.
     fn acquire(
         &self,
@@ -235,7 +304,12 @@ impl ProviderRuntimeManager {
                     });
                 }
                 Reservation::Wait(quota, wait) => {
-                    if quota == QuotaKind::Cooldown && cooldown_mode == CooldownMode::Fail {
+                    let give_up = match cooldown_mode {
+                        CooldownMode::Fail => true,
+                        CooldownMode::WaitUpTo(maximum) => wait > maximum,
+                        CooldownMode::Wait => false,
+                    };
+                    if quota == QuotaKind::Cooldown && give_up {
                         return Err(LlmError::ProviderCoolingDown {
                             profile_id: profile_id.to_owned(),
                             retry_after_ms: duration_ms(wait).max(1),
@@ -383,10 +457,11 @@ fn try_reserve(
          WHERE active = 1 AND lease_expires_at_ms <= ?1",
         params![now],
     )?;
+    // Deux jours : une journée calendaire de changement d'heure dure 25 heures.
     transaction.execute(
         "DELETE FROM ai_runtime_reservations
          WHERE active = 0 AND started_at_ms < ?1",
-        params![now.saturating_sub(DAY_MS + MINUTE_MS)],
+        params![now.saturating_sub(2 * DAY_MS)],
     )?;
 
     let cooldown_until: Option<i64> = transaction
@@ -402,7 +477,12 @@ fn try_reserve(
     }
 
     let uses_day = config.max_requests_per_day.is_some() || config.max_tokens_per_day.is_some();
-    let horizon = now.saturating_sub(if uses_day { DAY_MS } else { MINUTE_MS });
+    let day = QuotaDay::at(now, config.daily_reset());
+    let horizon = if uses_day {
+        day.start_ms.min(now.saturating_sub(DAY_MS))
+    } else {
+        now.saturating_sub(MINUTE_MS)
+    };
     let records = {
         let mut statement = transaction.prepare(
             "SELECT started_at_ms, tokens FROM ai_runtime_reservations
@@ -426,16 +506,9 @@ fn try_reserve(
         .map(|wait| (QuotaKind::RequestsPerMinute, wait)),
         window_wait(&records, now, MINUTE_MS, None, config.max_tokens_per_minute, tokens)
             .map(|wait| (QuotaKind::TokensPerMinute, wait)),
-        window_wait(
-            &records,
-            now,
-            DAY_MS,
-            config.max_requests_per_day.map(u64::from),
-            None,
-            tokens,
-        )
-        .map(|wait| (QuotaKind::RequestsPerDay, wait)),
-        window_wait(&records, now, DAY_MS, None, config.max_tokens_per_day, tokens)
+        day.wait(&records, now, config.max_requests_per_day.map(u64::from), None, tokens)
+            .map(|wait| (QuotaKind::RequestsPerDay, wait)),
+        day.wait(&records, now, None, config.max_tokens_per_day, tokens)
             .map(|wait| (QuotaKind::TokensPerDay, wait)),
     ];
     if let Some((quota, wait)) = waits.into_iter().flatten().max_by_key(|(_, wait)| *wait) {
@@ -475,6 +548,68 @@ struct WindowRecord {
 
 /// Attente nécessaire pour qu'une nouvelle requête respecte une limite de
 /// requêtes ou de tokens sur une fenêtre glissante. `records` est trié par date.
+/// Journée de quota : depuis la dernière remise à zéro configurée (heure locale
+/// dans le fuseau du fournisseur), ou les dernières 24 heures sans réglage.
+struct QuotaDay {
+    start_ms: i64,
+    /// Fin de la journée calendaire ; `None` en fenêtre glissante.
+    end_ms: Option<i64>,
+}
+
+impl QuotaDay {
+    fn at(now: i64, reset: Option<(chrono_tz::Tz, chrono::NaiveTime)>) -> Self {
+        reset
+            .and_then(|(zone, time)| calendar_day(now, zone, time))
+            .unwrap_or(Self { start_ms: now.saturating_sub(DAY_MS), end_ms: None })
+    }
+
+    fn wait(
+        &self,
+        records: &[WindowRecord],
+        now: i64,
+        max_requests: Option<u64>,
+        max_tokens: Option<u64>,
+        requested_tokens: i64,
+    ) -> Option<Duration> {
+        let Some(end) = self.end_ms else {
+            return window_wait(records, now, DAY_MS, max_requests, max_tokens, requested_tokens);
+        };
+        let today = records.iter().filter(|record| record.started_at_ms >= self.start_ms);
+        let (count, used) = today.fold((0_u64, 0_i64), |(count, used), record| {
+            (count.saturating_add(1), used.saturating_add(record.tokens))
+        });
+        let requests_exhausted = max_requests.is_some_and(|limit| count >= limit);
+        let tokens_exhausted = max_tokens.is_some_and(|limit| {
+            used.saturating_add(requested_tokens) > i64::try_from(limit).unwrap_or(i64::MAX)
+        });
+        (requests_exhausted || tokens_exhausted).then(|| millis(end - now))
+    }
+}
+
+/// Dernière et prochaine remise à zéro (`time` dans `zone`), en millisecondes UTC.
+/// Une heure absente ce jour-là (passage à l'heure d'été) est décalée d'une heure.
+fn calendar_day(now: i64, zone: chrono_tz::Tz, time: chrono::NaiveTime) -> Option<QuotaDay> {
+    use chrono::{Days, TimeZone};
+    let today = chrono::DateTime::from_timestamp_millis(now)?.with_timezone(&zone).date_naive();
+    let reset_on = |date: chrono::NaiveDate| {
+        let local = date.and_time(time);
+        zone.from_local_datetime(&local)
+            .earliest()
+            .or_else(|| {
+                let shifted = local.checked_add_signed(chrono::TimeDelta::hours(1))?;
+                zone.from_local_datetime(&shifted).earliest()
+            })
+            .map(|instant| instant.timestamp_millis())
+    };
+    let todays_reset = reset_on(today)?;
+    let (start_ms, end_ms) = if now >= todays_reset {
+        (todays_reset, reset_on(today.checked_add_days(Days::new(1))?)?)
+    } else {
+        (reset_on(today.checked_sub_days(Days::new(1))?)?, todays_reset)
+    };
+    Some(QuotaDay { start_ms, end_ms: Some(end_ms) })
+}
+
 fn window_wait(
     records: &[WindowRecord],
     now: i64,
@@ -878,8 +1013,8 @@ mod tests {
     use rusqlite::params;
 
     use super::{
-        CooldownMode, DAY_MS, ManagedProvider, ProviderRuntimeManager, QuotaManagedProvider,
-        WindowRecord, estimate_request_tokens, now_ms, window_wait,
+        CooldownMode, DAY_MS, ManagedProvider, ProviderRuntimeManager, QuotaDay,
+        QuotaManagedProvider, WindowRecord, estimate_request_tokens, now_ms, window_wait,
     };
     use crate::{
         AiCallObserver, AttemptReport, LlmError, LlmProvider, ProviderCapabilities,
@@ -1129,6 +1264,128 @@ mod tests {
         reopened.record_success("profile-cooldown", &config);
         assert!(reopened.cooldown_remaining("profile-cooldown").is_none());
         Ok(())
+    }
+
+    #[test]
+    fn cooldowns_are_listed_and_cleared_without_touching_quotas() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let manager = ProviderRuntimeManager::open(&directory.path().join("runtime.sqlite3"))?;
+        let config = ProviderRuntimeConfig::default();
+        let overloaded =
+            LlmError::ProviderHttpStatus { status: 503, retry_after: None, message: String::new() };
+        manager.record_failure("profile-a", &config, &overloaded);
+        manager.record_failure("profile-a", &config, &overloaded);
+        manager.record_failure("profile-b", &config, &overloaded);
+        let active = manager.active_cooldowns()?;
+        assert_eq!(active.len(), 2);
+        assert_eq!(active[0].quota_key, "profile-a");
+        assert_eq!(active[0].consecutive_failures, 2);
+        assert!(active[0].remaining_ms > active[1].remaining_ms);
+        assert_eq!(manager.clear_cooldowns(Some("profile-a"))?, 1);
+        assert!(manager.cooldown_remaining("profile-a").is_none());
+        assert!(manager.cooldown_remaining("profile-b").is_some());
+        assert_eq!(manager.clear_cooldowns(None)?, 1);
+        assert!(manager.active_cooldowns()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_short_cooldown_is_awaited_when_the_mode_allows_it() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let manager = ProviderRuntimeManager::open(&directory.path().join("runtime.sqlite3"))?;
+        let config = ProviderRuntimeConfig {
+            cooldown_base_seconds: 1,
+            cooldown_max_seconds: 1,
+            ..ProviderRuntimeConfig::default()
+        };
+        let overloaded =
+            LlmError::ProviderHttpStatus { status: 503, retry_after: None, message: String::new() };
+        manager.record_failure("profile-short", &config, &overloaded);
+
+        let provider = ScriptedProvider::new([Ok(response())]);
+        let too_short = QuotaManagedProvider::new(
+            &provider,
+            "profile-short",
+            config.clone(),
+            manager.clone(),
+        )?
+        .with_cooldown_mode(CooldownMode::WaitUpTo(Duration::from_millis(10)));
+        assert!(matches!(
+            too_short.generate_structured(&request()),
+            Err(LlmError::ProviderCoolingDown { .. })
+        ));
+        assert_eq!(provider.calls(), 0);
+
+        let patient =
+            QuotaManagedProvider::new(&provider, "profile-short", config, manager.clone())?
+                .with_cooldown_mode(CooldownMode::WaitUpTo(Duration::from_secs(5)));
+        patient.generate_structured(&request())?;
+        assert_eq!(provider.calls(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn calendar_quota_day_resets_at_the_provider_midnight() -> TestResult {
+        use chrono::TimeZone;
+        let zone = chrono_tz::America::Los_Angeles;
+        let at = |day: u32, hour: u32, minute: u32| {
+            zone.with_ymd_and_hms(2026, 12, day, hour, minute, 0)
+                .single()
+                .map(|instant| instant.timestamp_millis())
+                .ok_or("date ambiguë")
+        };
+        // 20 requêtes la veille au soir (heure du Pacifique), aucune aujourd'hui.
+        let yesterday = (0..20)
+            .map(|index| Ok(WindowRecord { started_at_ms: at(10, 22, index)?, tokens: 1 }))
+            .collect::<Result<Vec<_>, &str>>()?;
+        let now = at(11, 0, 30)?;
+        let calendar = QuotaDay::at(now, pacific(None));
+        assert_eq!(calendar.start_ms, at(11, 0, 0)?);
+        assert!(calendar.wait(&yesterday, now, Some(20), None, 1).is_none(), "nouvelle journée");
+        // Sans fuseau, la fenêtre glissante de 24 h compte encore la veille.
+        let rolling = QuotaDay::at(now, None);
+        assert!(rolling.wait(&yesterday, now, Some(20), None, 1).is_some());
+        // Journée épuisée : l'attente court jusqu'au prochain minuit du fuseau.
+        let today = (0..20)
+            .map(|index| Ok(WindowRecord { started_at_ms: at(11, 1, index)?, tokens: 1 }))
+            .collect::<Result<Vec<_>, &str>>()?;
+        let later = at(11, 9, 0)?;
+        let wait = QuotaDay::at(later, pacific(None))
+            .wait(&today, later, Some(20), None, 1)
+            .ok_or("journée épuisée")?;
+        assert_eq!(wait, Duration::from_secs(15 * 3_600));
+        // Remise à zéro à 07:30 : à 07:00 on est encore dans la journée de la
+        // veille (commencée la veille à 07:30), à 08:00 dans la nouvelle.
+        let morning = pacific(Some("07:30"));
+        let before = QuotaDay::at(at(11, 7, 0)?, morning);
+        assert_eq!((before.start_ms, before.end_ms), (at(10, 7, 30)?, Some(at(11, 7, 30)?)));
+        let after = QuotaDay::at(at(11, 8, 0)?, morning);
+        assert_eq!((after.start_ms, after.end_ms), (at(11, 7, 30)?, Some(at(12, 7, 30)?)));
+        Ok(())
+    }
+
+    fn pacific(time: Option<&str>) -> Option<(chrono_tz::Tz, chrono::NaiveTime)> {
+        ProviderRuntimeConfig {
+            daily_reset_timezone: Some("America/Los_Angeles".to_owned()),
+            daily_reset_time: time.map(str::to_owned),
+            ..ProviderRuntimeConfig::default()
+        }
+        .daily_reset()
+    }
+
+    #[test]
+    fn daily_reset_settings_are_validated() {
+        let config = |zone: Option<&str>, time: Option<&str>| ProviderRuntimeConfig {
+            daily_reset_timezone: zone.map(str::to_owned),
+            daily_reset_time: time.map(str::to_owned),
+            ..ProviderRuntimeConfig::default()
+        };
+        assert!(config(Some("Europe/Paris"), Some("07:30")).validate().is_ok());
+        assert!(config(Some("UTC"), None).validate().is_ok());
+        assert!(config(Some("Mars/Olympus"), None).validate().is_err(), "fuseau inconnu");
+        assert!(config(Some("UTC"), Some("25:00")).validate().is_err(), "heure invalide");
+        assert!(config(None, Some("07:30")).validate().is_err(), "heure sans fuseau");
+        assert!(config(None, None).daily_reset().is_none(), "sans réglage : 24 h glissantes");
     }
 
     #[test]

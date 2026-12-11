@@ -88,10 +88,19 @@ pub struct ProviderRuntimeConfig {
     pub cooldown_base_seconds: u64,
     /// Plafond du cooldown exponentiel local.
     pub cooldown_max_seconds: u64,
-    /// Requêtes admises sur une fenêtre glissante de 24 heures, si le compte en impose.
+    /// Requêtes admises par jour, si le compte en impose (voir `daily_reset_timezone`).
     pub max_requests_per_day: Option<u32>,
-    /// Tokens admis sur une fenêtre glissante de 24 heures, si le compte en impose.
+    /// Tokens admis par jour, si le compte en impose (voir `daily_reset_timezone`).
     pub max_tokens_per_day: Option<u64>,
+    /// Fuseau IANA dans lequel le fournisseur remet ses quotas journaliers à zéro
+    /// (par exemple `America/Los_Angeles`, `Europe/Paris`, `UTC`). Avec ce fuseau,
+    /// la journée de quota commence à `daily_reset_time` dans ce fuseau. Sans
+    /// fuseau, la journée est une fenêtre glissante de 24 heures : plus prudente,
+    /// mais en retard sur la remise à zéro réelle.
+    pub daily_reset_timezone: Option<String>,
+    /// Heure locale (`HH:MM`, dans `daily_reset_timezone`) de la remise à zéro
+    /// des quotas journaliers. `None` : minuit. Exige `daily_reset_timezone`.
+    pub daily_reset_time: Option<String>,
     /// Attente maximale acceptée sur une limite locale avant d'abandonner la route
     /// (la chaîne fallback essaie alors la suivante). `None` : attente illimitée.
     pub max_quota_wait_seconds: Option<u64>,
@@ -112,6 +121,8 @@ impl Default for ProviderRuntimeConfig {
             cooldown_max_seconds: defaults.cooldown_max_seconds,
             max_requests_per_day: defaults.max_requests_per_day,
             max_tokens_per_day: defaults.max_tokens_per_day,
+            daily_reset_timezone: None,
+            daily_reset_time: None,
             max_quota_wait_seconds: defaults.max_quota_wait_seconds,
             quota_group: None,
         }
@@ -381,6 +392,18 @@ impl ProviderRuntimeConfig {
         self.quota_group.as_deref().unwrap_or(profile_id)
     }
 
+    /// Remise à zéro calendaire des quotas journaliers : fuseau et heure locale.
+    /// `None` sans fuseau (ou réglage illisible) : fenêtre glissante de 24 heures.
+    #[must_use]
+    pub fn daily_reset(&self) -> Option<(chrono_tz::Tz, chrono::NaiveTime)> {
+        let zone = self.daily_reset_timezone.as_deref()?.parse::<chrono_tz::Tz>().ok()?;
+        let time = match self.daily_reset_time.as_deref() {
+            Some(time) => chrono::NaiveTime::parse_from_str(time, "%H:%M").ok()?,
+            None => chrono::NaiveTime::MIN,
+        };
+        Some((zone, time))
+    }
+
     /// Valide les limites sans supposer les quotas réels du fournisseur.
     pub fn validate(&self) -> Result<(), ProviderConfigError> {
         if self.max_requests_per_minute == Some(0)
@@ -393,6 +416,26 @@ impl ProviderRuntimeConfig {
                 "les quotas et l'attente maximale doivent être positifs lorsqu'ils sont configurés"
                     .to_owned(),
             ));
+        }
+        if let Some(zone) = &self.daily_reset_timezone
+            && zone.parse::<chrono_tz::Tz>().is_err()
+        {
+            return Err(ProviderConfigError::Invalid(format!(
+                "fuseau de remise à zéro des quotas `{zone}` inconnu (attendu un nom IANA, par exemple America/Los_Angeles, Europe/Paris ou UTC)"
+            )));
+        }
+        if let Some(time) = &self.daily_reset_time {
+            if self.daily_reset_timezone.is_none() {
+                return Err(ProviderConfigError::Invalid(
+                    "l'heure de remise à zéro des quotas exige un fuseau (daily_reset_timezone)"
+                        .to_owned(),
+                ));
+            }
+            if chrono::NaiveTime::parse_from_str(time, "%H:%M").is_err() {
+                return Err(ProviderConfigError::Invalid(format!(
+                    "heure de remise à zéro des quotas `{time}` invalide (attendu HH:MM, par exemple 00:00 ou 07:30)"
+                )));
+            }
         }
         if let Some(group) = &self.quota_group
             && (group.trim().is_empty()

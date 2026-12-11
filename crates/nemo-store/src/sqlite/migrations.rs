@@ -19,7 +19,8 @@ const MIGRATION_9: &str = include_str!("../../migrations/0009_lab_report_source.
 const MIGRATION_10: &str = include_str!("../../migrations/0010_material_archival.sql");
 const MIGRATION_11: &str = include_str!("../../migrations/0011_course_transcription_profile.sql");
 const MIGRATION_12: &str = include_str!("../../migrations/0012_source_question_proposals.sql");
-const LATEST_MIGRATION_VERSION: i64 = 12;
+const MIGRATION_13: &str = include_str!("../../migrations/0013_package_imports.sql");
+const LATEST_MIGRATION_VERSION: i64 = 13;
 
 /// Refuse an incomplete or newer migration ledger before changing the schema.
 /// A database with an unsupported version must be opened by a compatible Nemo
@@ -270,6 +271,21 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {
         let foreign_keys_result = connection.pragma_update(None, "foreign_keys", "ON");
         migration_result?;
         foreign_keys_result?;
+    }
+
+    let package_imports_applied = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 13)",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !package_imports_applied {
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(MIGRATION_13)?;
+        transaction.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (13, ?1)",
+            params![Utc::now().to_rfc3339()],
+        )?;
+        transaction.commit()?;
     }
     Ok(())
 }

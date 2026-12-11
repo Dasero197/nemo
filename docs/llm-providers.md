@@ -306,15 +306,111 @@ nemo config providers set-runtime openai-main \
   --rpm 60 --tpm 90000 --concurrency 2 \
   --cooldown-base-seconds 30 --cooldown-max-seconds 300
 
+# Quota journalier de requêtes (RPD) et moment où le fournisseur le remet à zéro :
+# heure locale (HH:MM, défaut 00:00) dans le fuseau du fournisseur.
+nemo config providers set-runtime gemini-main --rpd 20 \
+  --daily-reset-timezone America/Los_Angeles --daily-reset-time 00:00
+nemo config providers set-runtime autre-profil --rpd 200 \
+  --daily-reset-timezone UTC --daily-reset-time 07:00
+
+# Retirer le RPD, ou revenir à la fenêtre glissante de 24 h
+nemo config providers set-runtime gemini-main --clear-rpd
+nemo config providers set-runtime gemini-main --clear-daily-reset
+
 # Retirer un quota sans modifier les autres paramètres
 nemo config providers set-runtime openai-main --clear-rpm
 ```
 
-Les limites journalières (`max_requests_per_day`, `max_tokens_per_day`), l'attente maximale sur quota (`max_quota_wait_seconds`, 900 s livré) et le partage de quotas entre profils (`quota_group`, limites identiques exigées) se déclarent dans la table `runtime` du profil dans `ai/providers.toml` ; `set-runtime` ne les expose pas.
+Déclare le RPD quand le fournisseur en impose un (par exemple les paliers gratuits de
+Gemini) : sinon Nemo ne le découvre qu'au premier 429, quand le quota est déjà épuisé.
 
-RPM et TPM utilisent une fenêtre glissante de 60 secondes, les limites journalières une fenêtre glissante de 24 h. La réservation TPM compte les prompts système/utilisateur, le schéma JSON et la sortie maximale, avec le ratio de tokenisation du profil actif ; elle n'est jamais diminuée lorsque le fournisseur rapporte un usage réel plus élevé. Chaque tentative HTTP consomme une entrée RPM/TPM. Quand un quota local est atteint, la commande attend (événement `quota_wait`) dans la limite de `max_quota_wait_seconds`, sinon bascule vers le fallback.
+La limite journalière de jetons (`max_tokens_per_day`), l'attente maximale sur quota (`max_quota_wait_seconds`, 900 s livré) et le partage de quotas entre profils (`quota_group`, limites identiques exigées) se déclarent dans la table `runtime` du profil dans `ai/providers.toml` ; `set-runtime` ne les expose pas.
+
+RPM et TPM utilisent une fenêtre glissante de 60 secondes. Les limites journalières (requêtes et tokens) valent pour tous les fournisseurs, et la remise à zéro se configure profil par profil :
+
+- **`daily_reset_timezone`** (fuseau IANA du fournisseur) et **`daily_reset_time`** (heure locale `HH:MM` dans ce fuseau, `00:00` par défaut) : le compteur repart de zéro à chaque remise à zéro, comme chez le fournisseur. Les requêtes déjà faites depuis la dernière remise à zéro sont comptées, les précédentes ignorées : Nemo recalcule à chaque requête, sans action de ta part.
+- **Sans fuseau** : fenêtre glissante de 24 h. C'est plus prudent, mais un modèle peut rester bloqué plusieurs heures après la remise à zéro réelle.
+
+Les compteurs sont communs à tous tes vaults (`<data>/ai/runtime.sqlite3`) et les instants sont calculés en UTC : aucun vault n'intervient. L'heure de reprise annoncée lors d'une longue attente de quota s'affiche à l'heure de la machine. La réservation TPM compte les prompts système/utilisateur, le schéma JSON et la sortie maximale, avec le ratio de tokenisation du profil actif ; elle n'est jamais diminuée lorsque le fournisseur rapporte un usage réel plus élevé. Chaque tentative HTTP consomme une entrée RPM/TPM. Quand un quota local est atteint, la commande attend (événement `quota_wait`) dans la limite de `max_quota_wait_seconds`, sinon bascule vers le fallback.
 
 Après épuisement des retries, une défaillance de transport ou un statut HTTP admissible active un cooldown exponentiel borné par la configuration ; les erreurs 401/403 n'en déclenchent pas. Un `Retry-After` reconnu est respecté jusqu'à 24 heures. Réservations, concurrence et cooldowns sont persistés dans `<données utilisateur>/ai/runtime.sqlite3` : ils sont partagés entre processus Nemo et entre vaults, et survivent à un redémarrage.
+
+### Nouvelles tentatives et cooldowns : régler et inspecter
+
+Un cooldown est une pause du profil, pas un quota. Il commence quand toutes les tentatives d'une requête ont échoué sur une erreur transitoire : délai dépassé, transport, HTTP 408/425/429/500/502/503/504. Il dure `cooldown_base_seconds`, puis double à chaque nouvel échec consécutif jusqu'à `cooldown_max_seconds`, et le premier succès l'efface. Un HTTP 503 signifie que le serveur du fournisseur est surchargé : ton quota peut être intact alors que le modèle refuse les requêtes.
+
+Pendant un cooldown :
+
+- **profil choisi** (`--provider` ou profil par défaut) : Nemo attend si la pause restante ne dépasse pas une minute, sinon il passe au profil de secours ;
+- **profil de secours intermédiaire** : il est sauté sans requête HTTP ;
+- **dernier profil de la chaîne** : Nemo attend la fin de la pause.
+
+La bascule nomme le profil écarté, la cause et la fin de la pause, par exemple : « Bascule vers le profil de secours `gemini-3-1-flash-lite` : `gemini-3-5-flash-lite` indisponible (HTTP 503, serveur du fournisseur surchargé), écarté jusqu'à 11:22:46 (encore 30 s) ».
+
+```bash
+# Voir les pauses actives (communes à tous les vaults ; aucun vault requis)
+nemo ai cooldowns
+
+# Lever la pause d'un profil (et de son quota_group), ou de tous ; RPM/TPM/RPD restent comptés
+nemo ai cooldowns clear gemini-main
+nemo ai cooldowns clear --all
+
+# Espacer les nouvelles tentatives d'un profil : 4 appels, 3 s puis 6 s puis 12 s
+nemo config providers set-retry gemini-main \
+  --max-attempts 4 --base-delay-ms 3000 --max-delay-ms 20000
+
+# Revenir à la politique livrée, éventuellement en gardant un réglage
+nemo config providers set-retry gemini-main --reset
+nemo config providers set-retry gemini-main --reset --max-attempts 5
+```
+
+`set-retry` accepte aussi `--max-retry-after-seconds` (le plus long `Retry-After` qu'on accepte d'attendre sur le même profil) et `--jitter-percent` (0 à 50). Contre une surcharge passagère (503), des tentatives espacées de quelques secondes réussissent plus souvent que la politique livrée (500 ms, puis 1 s). Chaque tentative consomme une requête de ton quota RPM et RPD : avec un petit RPD, garde `--max-attempts` bas.
+
+## Choisir un modèle confortable : fenêtres et quotas recommandés
+
+Ces repères viennent d'un essai réel : `digest run --detail-level detailed --enrich`
+sur une séance dont le paquet source fait environ 50 000 jetons (10 unités Map), avec
+des modèles Gemini. Les valeurs sont des ordres de grandeur, pas des garanties. Les
+niveaux `standard` et `concise` produisent des sorties plus courtes ; ils n'ont pas
+encore été mesurés.
+
+**Ce que l'essai a mesuré**
+
+| Étape | Unités | Entrée max | Sortie max |
+|---|---|---|---|
+| Map | 10 | ~7 400 jetons | ~9 400 jetons, plus jusqu'à ~4 800 de raisonnement |
+| Reduce | 5 sur 3 niveaux | ~47 000 jetons | ~34 000 jetons |
+| Questions sources | 12 | ~6 100 jetons | ~7 900 jetons |
+| Enrichissement | 5 | ~3 500 jetons | ~1 100 jetons |
+
+Une Reduce détaillée compresse peu : elle rend souvent 70 à 90 % de ce qu'elle reçoit.
+La dernière Reduce est donc la plus grosse requête du digest.
+
+**Recommandations pour un digest détaillé**
+
+| Réglage | Minimum utilisable | Confortable | Pourquoi |
+|---|---|---|---|
+| Fenêtre de contexte (`max_context_tokens`) | 128 000 | 200 000 et plus | la dernière Reduce dépasse 47 000 jetons en entrée et peut réserver plus de 50 000 jetons en sortie |
+| Sortie max du modèle (`max_supported_output_tokens`) | 32 000 | 64 000 | la dernière Reduce a produit ~34 000 jetons ; en dessous, elle est tronquée |
+| TPM | 120 000 | 250 000 | Nemo réserve l'entrée plus la sortie maximale : la plus grosse requête approche 100 000 jetons |
+| RPM | 5 | 10 et plus | avec 5, Nemo attend entre deux requêtes ; ça ralentit sans bloquer |
+| Requêtes par jour, pour **un** digest | ~40 | 100 et plus | ~35 requêtes utiles (unités, escalades de sortie, questions, enrichissement), plus les reprises sur 429 ou 503 |
+
+Conséquences pratiques :
+
+- Un modèle limité à 20 requêtes par jour ne suffit pas pour un digest détaillé et enrichi
+  à lui seul. Déclare une **chaîne de secours**
+  (`nemo config providers set-fallbacks`), si possible terminée par un modèle à quota
+  journalier élevé, et déclare le RPD et l'heure de remise à zéro de chaque profil (voir
+  la section précédente). Nemo passe au profil suivant dès qu'un quota est atteint.
+- Un modèle à petite fenêtre (par exemple 12 000 jetons d'entrée, 4 000 de sortie et
+  15 000 TPM) ne convient pas au digest détaillé : la Reduce n'y tient pas. Il reste
+  utilisable pour des opérations courtes.
+- Les modèles qui raisonnent avant de répondre consomment une partie de la sortie avec
+  leur raisonnement. Nemo apprend leur consommation réelle et ajuste la réservation ;
+  prévois quand même une sortie maximale large.
+- `nemo digest plan` affiche le découpage prévu, sans aucun appel ;
+  `nemo ai usage --operation <id>` montre ensuite la consommation réelle.
 
 ## Exécution d'un digest
 

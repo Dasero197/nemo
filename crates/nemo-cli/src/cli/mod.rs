@@ -35,9 +35,9 @@ use nemo_app::{
     CurrentContextInput, CurrentReviewIterationInput, DecideTopicSuggestionInput,
     DetachTopicFromMaterialInput, DetachTopicFromSessionInput, DiffDigestRunsInput,
     DigestDetailLevel, DigestReviewAction, DigestRunDiagnosticsInput, DiscardAudioCaptureInput,
-    DoctorInput, EditDigestItemInput, ExportAnkiCardsInput, ExtractPdfInput, FindInput,
-    FinishQuizInput, GenerateQuestionDraftsInput, IngestAddInput, InspectAudioInput,
-    InspectDigestPlanInput, LinkMaterialInput, ListAiRunsInput, ListArchivedMaterialsInput,
+    DoctorInput, EditDigestItemInput, ExportAnkiCardsInput, ExtractPdfInput, FinishQuizInput,
+    GenerateQuestionDraftsInput, IngestAddInput, InspectAudioInput, InspectDigestPlanInput,
+    LinkMaterialInput, ListAiRunsInput, ListArchivedMaterialsInput,
     ListAudioCaptureRecoveriesInput, ListAudioInputDevicesInput, ListAudioResourcesInput,
     ListBackupsInput, ListCoursesInput, ListMaterialsInput, ListProcessingJobsInput,
     ListQuestionVersionsInput, ListQuestionsInput, ListQuizSessionsInput,
@@ -82,7 +82,9 @@ mod dispatch;
 mod handlers;
 mod interactions;
 mod logging;
+mod notifications;
 pub(crate) mod output;
+mod shutdown;
 mod support;
 mod update;
 
@@ -104,7 +106,10 @@ pub(crate) use support::missing_credential_hint;
 use support::*;
 
 pub(crate) fn run() -> Result<ExitCode> {
-    dispatch::run()
+    nemo_notify::mark_start();
+    let result = dispatch::run();
+    notifications::command_finished(&result);
+    result
 }
 
 #[cfg(test)]

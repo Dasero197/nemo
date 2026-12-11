@@ -137,6 +137,9 @@ nemo/
 │   ├── nemo-asr/         # Adaptateurs ASR faster-whisper / whisper.cpp et catalogue de modèles
 │   ├── nemo-docs/        # Extraction PDF / OCR
 │   ├── nemo-ai/          # Moteur IA : providers, routage, quotas, exécution, checkpoints, usage
+│   ├── nemo-search/      # Recherche tolérante, classement contextuel, pagination (primitive)
+│   ├── nemo-shutdown/    # Arrêt propre : protections, activités, Ctrl+C, signaux (primitive)
+│   ├── nemo-notify/      # Notifications hors focus : politique, OSC, focus reporting (primitive)
 │   ├── nemo-export/      # Sélection documentaire, thèmes et rendu Typst/PDF
 │   ├── nemo-web/         # Serveur local de quiz et réception de fichiers
 │   └── nemo-quiz/        # Logique quiz pure
@@ -199,6 +202,20 @@ RUST_LOG=debug cargo test --workspace -- --nocapture
 - Tout changement de schéma SQLite doit ajouter une **migration incrémentale** et un test de migration.
 - Ne jamais utiliser de données réelles (cours, transcriptions, secrets) dans les fixtures.
 - Les tests d'intégration vont dans `crates/<crate>/tests/`.
+- **Aucun test ne touche l'environnement de l'utilisateur.** Configuration
+  (`~/.config/nemo`), données (`~/.local/share/nemo`, dont les quotas IA
+  `ai/runtime.sqlite3` et l'usage `ai/usage.sqlite3`), cache (`~/.cache/nemo`) et
+  outils système (gestionnaires de paquets, trousseau) restent hors d'atteinte.
+  Un test crée ses dossiers dans un répertoire temporaire, s'en sert, puis le
+  détruit ; il injecte ses dépendances (`AiEngine::from_parts`, diagnostic
+  système vide pour `setup`…) au lieu d'appeler les constructeurs « utilisateur ».
+  - Dans `nemo-app`, pendant les tests du crate, configuration et cache sont
+    redirigés vers un dossier voisin du vault du test (`<vault>.test-user`).
+  - Un binaire lancé par un test e2e reçoit `HOME` et les `XDG_*` d'un dossier
+    temporaire, ainsi que `NEMO_NO_NOTIFY=1`.
+  - `scripts/verify.sh test` lance la suite avec un `HOME` vide et jetable, et
+    échoue si un test y écrit quoi que ce soit (seul le cache `ccache` de la
+    compilation est toléré).
 
 ---
 
@@ -292,6 +309,111 @@ ci: add Windows cross-compilation target
 - **API publiques documentées** avec `///`. Utilise `#[must_use]` si le résultat ne doit pas être ignoré.
 - **Évite les clones inutiles**, les états globaux et les abstractions prématurées.
 - **Zéro dépendance prématurée** : justifie licence, maintenance, support Linux, taille de compilation avant tout ajout.
+- **Protège les écritures en plusieurs étapes contre l'arrêt** (voir ci-dessous).
+
+### Arrêt propre : protéger son code
+
+`nemo-shutdown` intercepte Ctrl+C, SIGTERM et la fermeture du terminal. N'importe quel
+code peut s'en servir, sans rien recevoir en paramètre :
+
+```rust
+// Écriture courte en plusieurs étapes : l'arrêt attend la fin (au plus 30 s).
+let _guard = nemo_shutdown::protect("import de la ressource");
+
+// Même chose en bloc, synchrone ou async.
+nemo_shutdown::protected("commit", || commit())?;
+nemo_shutdown::protected_async("sauvegarde", async { save().await }).await?;
+
+// Travail long et annulable : Ctrl+C demande confirmation, puis le jeton passe à vrai.
+let _activity = nemo_shutdown::activity("Transcription");
+let _subscription = nemo_shutdown::token().on_request(move || cancellation.cancel());
+```
+
+- Une **protection** (`protect`) est une garde : la protection dure jusqu'à la fin du
+  bloc, y compris sur `?` ou un panic. Écris `let _guard = …` : `let _ = …` la détruit
+  immédiatement (le compilateur avertit grâce à `#[must_use]`). Elle doit rester
+  courte : quelques écritures disque. Une écriture unitaire par fichier temporaire puis
+  renommage est déjà sûre et n'en a pas besoin.
+- Une **activité** (`activity`) est longue. Elle n'empêche pas l'arrêt ; elle déclenche la
+  confirmation du Ctrl+C et doit s'arrêter à son prochain point sûr quand
+  `token().is_requested()` devient vrai, ou via `on_request` pour relier une annulation
+  existante. Elle dispose de 10 s, puis le processus se termine (le travail doit donc
+  rester reprenable).
+- `token().requested()` est une future, utilisable dans un `tokio::select!`.
+- Une **activité gracieuse** (`graceful_activity`) est une activité dont l'arrêt
+  enregistre le travail, par exemple une capture audio qui se finalise. Ctrl+C l'arrête
+  sans poser de question.
+- Un **processus enfant non interactif** se lance ainsi :
+
+  ```rust
+  command.stdin(Stdio::null());
+  nemo_shutdown::process::isolate(&mut command); // hors du groupe du terminal
+  let mut child = command.spawn()?;
+  let guard = nemo_shutdown::process::supervise("processus FFmpeg", &child);
+  // boucle de surveillance :
+  if nemo_shutdown::token().is_requested() {
+      guard.terminate(); // tout le groupe, petits-enfants compris
+      let _status = child.wait();
+      return Err(/* erreur « arrêt demandé » */);
+  }
+  ```
+
+  L'enfant ne reçoit plus le Ctrl+C du terminal, si bien qu'un « non » à la question
+  le laisse vraiment continuer. Il compte comme une activité, et son groupe est terminé
+  si Nemo quitte avant lui : pas d'orphelin. Un enfant isolé ne doit pas lire le
+  terminal. Les programmes interactifs (installateurs, `sudo`, éditeur, Git) ne sont
+  donc pas isolés.
+- Un traitement suivi par un job (transcription, normalisation, extraction) qui échoue
+  après une demande d'arrêt est marqué **interrompu** (`interrupt_after_shutdown`),
+  pas échoué.
+- Une transaction SQLite unique est déjà atomique : elle n'a pas besoin de protection.
+  On protège les séquences fichier + base (écriture d'artefact, puis indexation et
+  mise à jour du job).
+
+Déjà branchés :
+- **Opérations IA** : activité et annulation coopérative nemo-ai, dans
+  `execute_on_engine`.
+- **Processus externes isolés et supervisés** : Whisper (`whisper-cli` et worker
+  faster-whisper) dans `nemo-asr`, FFmpeg/ffprobe dans `nemo-media`, outils PDF
+  (pdftotext, pdfimages, pdftoppm, tesseract) dans `nemo-docs`, Typst dans
+  `pdf_export`.
+- **Activités** :
+  - transcription, normalisation, extraction PDF, préparation du digest et
+    reconstruction de l'index ;
+  - téléchargement de modèle ASR (il s'arrête entre deux blocs et garde le fichier
+    `.partial`) ;
+  - serveurs web locaux ;
+  - capture audio (activité gracieuse portée par `ActiveAudioCapture` ; les boucles du
+    CLI testent `shutdown_requested()`).
+- **Protections** :
+  - import, sauvegarde et restauration ;
+  - artefacts et revue du digest, adoption des notes, paquet préparé ;
+  - enregistrement de la transcription et de l'extraction, révision de transcription ;
+  - finalisation de capture, installation de modèle.
+
+`nemo-ai` reste sans dépendance à `nemo-shutdown` : le pont est fait dans `nemo-app`.
+
+### Notifications : signaler une attente
+
+`nemo-notify` est installé par `nemo-cli` (`cli/notifications.rs`) seulement en mode
+interactif. Ailleurs (bibliothèques, tests, `--json`), ses fonctions ne font rien : les
+appeler est toujours sûr.
+
+- **Fin de commande** : rien à faire. `cli::run` notifie la fin ou l'échec avec le
+  temps de travail actif (`nemo_notify::active_time()`).
+- **Question posée à l'utilisateur** : garder `nemo_notify::awaiting_input(question)`
+  pendant l'attente. Un rappel part après `notifications.input_wait_seconds`, et le
+  temps d'attente est retiré du temps actif. Les prompts de `interactions.rs` et la
+  question de Ctrl+C le font déjà.
+- **Boucle interactive sans question précise** (contrôle de capture) :
+  `nemo_notify::interaction()` retire le temps du décompte, sans rappel.
+- **Focus** : `focus::monitor()` active le *focus reporting* pendant une opération
+  longue (les reporters de progression le font). Le moniteur lit `/dev/tty` en mode
+  non canonique : tout code qui lit le clavier touche par touche prend d'abord un
+  `focus::pause()` (déjà fait par `FunctionKeyReader`). `restore_terminal()` est
+  appelé en fin de commande et avant `process::exit` (hook `nemo_shutdown::on_exit`).
+- **Contenu** : titre et corps courts, sans secret ni contenu de document. Passer les
+  messages d'erreur par `nemo_core::redact_secrets`.
 
 ---
 

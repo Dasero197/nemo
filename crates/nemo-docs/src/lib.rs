@@ -41,6 +41,8 @@ pub enum DocumentError {
     InvalidUtf8,
     #[error("le PDF ne contient aucune page exploitable")]
     EmptyDocument,
+    #[error("arrêt demandé : outil {tool} interrompu")]
+    Interrupted { tool: &'static str },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,8 +317,45 @@ fn validate_pdf(input: &Path) -> Result<(), DocumentError> {
     Ok(())
 }
 
+/// Lance un outil PDF isolé des signaux du terminal et supervisé par
+/// `nemo-shutdown` : un arrêt demandé termine l'outil (et ses enfants) au lieu
+/// d'attendre la fin d'un OCR de plusieurs minutes.
 fn run_command(tool: &'static str, command: &mut Command) -> Result<Output, DocumentError> {
-    let output = command.output().map_err(|source| DocumentError::ToolLaunch { tool, source })?;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    nemo_shutdown::process::isolate(command);
+    let child = command.spawn().map_err(|source| DocumentError::ToolLaunch { tool, source })?;
+    let guard = nemo_shutdown::process::supervise(format!("outil PDF {tool}"), &child);
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name(format!("nemo-docs-{tool}"))
+        .spawn(move || {
+            let _sent = sender.send(child.wait_with_output());
+        })
+        .map_err(|source| DocumentError::ToolLaunch { tool, source })?;
+    let shutdown = nemo_shutdown::token();
+    let output = loop {
+        match receiver.recv_timeout(Duration::from_millis(100)) {
+            Ok(result) => {
+                break result.map_err(|source| DocumentError::ToolLaunch { tool, source })?;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if shutdown.is_requested() => {
+                guard.terminate();
+                return Err(DocumentError::Interrupted { tool });
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(DocumentError::ToolLaunch {
+                    tool,
+                    source: std::io::Error::other("surveillance de l'outil interrompue"),
+                });
+            }
+        }
+    };
+    drop(guard);
     if !output.status.success() {
         return Err(DocumentError::ToolFailed {
             tool,

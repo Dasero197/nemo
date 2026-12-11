@@ -1,20 +1,12 @@
-//! Recherche, indexation et gestion des ressources documentaires.
+//! Indexation et gestion des ressources documentaires.
 
 use super::*;
 
 impl NemoApp {
-    /// Recherche dans les contenus textuels indexés localement par FTS5.
-    pub fn find(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, AppError> {
+    /// Interroge directement l'index plein texte, pour vérifier l'indexation dans les tests.
+    #[cfg(test)]
+    pub(crate) fn find(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, AppError> {
         Ok(self.search_repository.search_documents(query, limit)?)
-    }
-
-    /// Cas d'usage typé de recherche dans les ressources indexées.
-    #[tracing::instrument(skip_all, fields(operation = "search.find"))]
-    pub fn find_use_case(
-        &self,
-        input: &crate::FindInput,
-    ) -> Result<ApplicationResult<Vec<SearchHit>>, AppError> {
-        self.find(&input.query, input.limit).map(ApplicationResult::ok)
     }
 
     /// Réindexe les ressources présentes dans le vault, puis reconstruit la projection FTS5.
@@ -29,9 +21,19 @@ impl NemoApp {
         &self,
         progress: &mut ProgressCallback<'_>,
     ) -> Result<usize, AppError> {
+        let _activity = nemo_shutdown::activity("reconstruction de l'index de recherche");
+        let shutdown = nemo_shutdown::token();
         let materials = self.repository.list_materials(None)?;
         let total = materials.len();
         for (index, material) in materials.iter().enumerate() {
+            if shutdown.is_requested() {
+                // Chaque document est indexé dans sa propre transaction : l'index
+                // reste cohérent et `nemo index rebuild` le complète plus tard.
+                return Err(CoreError::Conflict(
+                    "arrêt demandé : reconstruction de l'index interrompue".to_owned(),
+                )
+                .into());
+            }
             let stored_path = self.vault.resolve_relative(&material.stored_path)?;
             self.index_material(material, &stored_path)?;
             let percent = u8::try_from(
@@ -264,6 +266,7 @@ impl NemoApp {
             &mut dyn FnMut(usize, usize),
         ) -> Result<nemo_docs::ExtractionOutput, AppError>,
     {
+        let _activity = nemo_shutdown::activity("extraction PDF");
         let material = self.resolve_material(reference)?;
         if material.media_kind != MediaKind::Pdf {
             return Err(CoreError::Conflict(format!(
@@ -380,6 +383,7 @@ impl NemoApp {
                 let bytes = serde_json::to_vec_pretty(&artifact).map_err(|error| {
                     CoreError::Persistence(format!("sérialisation de l'extraction PDF : {error}"))
                 })?;
+                let _persisting = nemo_shutdown::protect("enregistrement de l'extraction PDF");
                 self.vault.write_atomic(&output_relative, &bytes)?;
                 let output_absolute = self.vault.resolve_relative(&output_relative)?;
                 let output_fingerprint = Vault::fingerprint_file(&output_absolute)?;
@@ -422,6 +426,10 @@ impl NemoApp {
             Err(error) => {
                 let _remove_output = self.vault.remove_file(&output_relative);
                 let failure_message = truncate_failure_message(&error.to_string());
+                if nemo_shutdown::token().is_requested() {
+                    self.interrupt_after_shutdown(&job_reference, &failure_message)?;
+                    return Err(error);
+                }
                 self.fail_processing_job(
                     &job_reference,
                     "pdf_extraction_failed",

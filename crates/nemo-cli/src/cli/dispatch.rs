@@ -6,6 +6,7 @@ mod ai;
 mod audio;
 mod digest;
 mod doctor;
+mod exchange;
 mod operations;
 mod pdf;
 mod questions;
@@ -54,6 +55,13 @@ pub(super) fn run() -> Result<ExitCode> {
     let log_vault_path =
         if matches!(&cli.command, Command::Doctor(_)) { None } else { vault_path.as_deref() };
     super::logging::initialize(&cli, log_vault_path)?;
+    super::shutdown::install(cli.json, cli.no_interactive);
+    super::notifications::install(
+        !cli.json
+            && !cli.no_interactive
+            && std::io::stdin().is_terminal()
+            && std::io::stderr().is_terminal(),
+    );
     if !matches!(&cli.command, Command::Upgrade) {
         super::update::notify_if_available(cli.json)?;
     }
@@ -183,6 +191,10 @@ pub(super) fn run() -> Result<ExitCode> {
             run_defaults_config(command, cli.json)?;
         }
         Command::Pdf { command } => run_pdf_theme_command(command, cli.json)?,
+        // Usage et cooldowns sont communs à tous les vaults : aucun vault requis.
+        Command::Ai { command: command @ (AiCommand::Usage(_) | AiCommand::Cooldowns { .. }) } => {
+            ai::run_global(command, cli.json)?;
+        }
         command => {
             let vault_path = vault_path.context(
                 "impossible de déterminer le répertoire utilisateur ; passe --vault PATH",
@@ -244,6 +256,10 @@ fn dispatch_vault_command(app: NemoApp, cli: &DispatchOptions, command: Command)
         None => return Ok(()),
     };
     let command = match transcript::dispatch(&app, cli, command)? {
+        Some(command) => command,
+        None => return Ok(()),
+    };
+    let command = match exchange::dispatch(&app, cli, command)? {
         Some(command) => command,
         None => return Ok(()),
     };

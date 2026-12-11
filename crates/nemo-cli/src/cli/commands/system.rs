@@ -116,12 +116,52 @@ pub(crate) struct StatusArgs {
 }
 
 #[derive(Debug, Args)]
-pub(crate) struct FindArgs {
-    /// Termes à rechercher (tous les termes doivent correspondre).
-    pub(crate) query: String,
-    /// Nombre maximal de résultats (1 à 100).
-    #[arg(long, default_value_t = nemo_config::defaults().cli.find_limit)]
+pub(crate) struct SearchArgs {
+    /// Termes à rechercher ; tous doivent correspondre. Casse, accents et fautes légères sont ignorés.
+    #[arg(required = true, num_args = 1..)]
+    pub(crate) terms: Vec<String>,
+    /// Types cherchés, séparés par des virgules ; défaut : tous les types.
+    #[arg(long = "type", value_enum, value_delimiter = ',')]
+    pub(crate) kinds: Vec<SearchKindArg>,
+    /// Page à afficher, à partir de 1.
+    #[arg(long, default_value_t = 1)]
+    pub(crate) page: usize,
+    /// Nombre de résultats par page (1 à 100).
+    #[arg(long, default_value_t = nemo_config::defaults().cli.search_limit)]
     pub(crate) limit: usize,
+    /// Fait du résultat numéro N le contexte de travail ; sans N, choix interactif dans la page.
+    #[arg(long = "use", value_name = "N", num_args = 0..=1, default_missing_value = "0")]
+    pub(crate) use_result: Option<usize>,
+}
+
+/// Type d'élément cherché par `nemo search`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum SearchKindArg {
+    /// Années académiques.
+    Year,
+    /// Cours.
+    Course,
+    /// Séances.
+    Session,
+    /// Documents (PDF, images, textes…).
+    Document,
+    /// Ressources audio.
+    Audio,
+    /// Texte indexé des documents, transcriptions et notes.
+    Content,
+}
+
+impl From<SearchKindArg> for nemo_app::SearchKind {
+    fn from(kind: SearchKindArg) -> Self {
+        match kind {
+            SearchKindArg::Year => Self::Year,
+            SearchKindArg::Course => Self::Course,
+            SearchKindArg::Session => Self::Session,
+            SearchKindArg::Document => Self::Document,
+            SearchKindArg::Audio => Self::Audio,
+            SearchKindArg::Content => Self::Content,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]

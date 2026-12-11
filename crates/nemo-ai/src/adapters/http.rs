@@ -21,6 +21,89 @@ pub(super) fn parse_retry_after(value: &HeaderValue) -> Option<Duration> {
     u64::try_from(milliseconds).ok().map(Duration::from_millis)
 }
 
+/// Pause appliquée à un profil dont le quota **journalier** est épuisé.
+///
+/// Réessayer quelques secondes plus tard est inutile et consomme une requête à
+/// chaque unité : le profil est mis en pause une heure (le cooldown est partagé
+/// entre processus), et la chaîne passe directement au profil de secours. Ce
+/// n'est pas une estimation du quota : seulement un délai avant de réessayer.
+pub(crate) const DAILY_QUOTA_COOLDOWN: Duration = Duration::from_secs(3_600);
+
+/// Signaux extraits d'un corps d'erreur, sans en garder le texte.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RateLimitSignals {
+    /// Le fournisseur indique un quota par jour (requêtes ou jetons).
+    pub(crate) daily_quota: bool,
+    /// Délai conseillé dans le corps (Gemini : `RetryInfo.retryDelay`).
+    pub(crate) retry_delay: Option<Duration>,
+}
+
+/// Lit les signaux d'un 429 : `QuotaFailure.violations[].quotaId` /
+/// `quotaMetric` et `RetryInfo.retryDelay` (Gemini), ou `error.message` /
+/// `error.code` / `error.type` (OpenAI et compatibles).
+pub(crate) fn rate_limit_signals(status: u16, body: &str) -> RateLimitSignals {
+    if status != 429 {
+        return RateLimitSignals::default();
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        // Corps en texte brut : seul le libellé peut signaler un quota journalier.
+        let excerpt: String = body.chars().take(2_048).collect();
+        return RateLimitSignals { daily_quota: mentions_daily_quota(&excerpt), retry_delay: None };
+    };
+    let error = value.get("error").unwrap_or(&value);
+    let mut markers: Vec<&str> = ["message", "code", "type", "status"]
+        .iter()
+        .filter_map(|key| error.get(*key).and_then(serde_json::Value::as_str))
+        .collect();
+    let mut retry_delay = None;
+    for detail in error.get("details").and_then(serde_json::Value::as_array).into_iter().flatten() {
+        for violation in
+            detail.get("violations").and_then(serde_json::Value::as_array).into_iter().flatten()
+        {
+            for key in ["quotaId", "quotaMetric"] {
+                if let Some(marker) = violation.get(key).and_then(serde_json::Value::as_str) {
+                    markers.push(marker);
+                }
+            }
+        }
+        if let Some(delay) = detail.get("retryDelay").and_then(serde_json::Value::as_str) {
+            retry_delay = parse_duration_seconds(delay);
+        }
+    }
+    let daily_quota = markers.iter().any(|marker| mentions_daily_quota(marker));
+    RateLimitSignals { daily_quota, retry_delay }
+}
+
+/// Libellés de quota journalier : `PerDay` (Gemini), « per day » (OpenAI, Groq),
+/// « daily », « RPD » (requests per day).
+fn mentions_daily_quota(marker: &str) -> bool {
+    let lower = marker.to_ascii_lowercase();
+    ["perday", "per day", "per_day", "daily", "(rpd)", " rpd "]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+/// Délai retenu : en-tête Retry-After, sinon délai du corps ; une heure au moins
+/// pour un quota journalier.
+pub(crate) fn effective_retry_after(
+    header: Option<Duration>,
+    signals: RateLimitSignals,
+) -> Option<Duration> {
+    let advised = header.or(signals.retry_delay);
+    if signals.daily_quota {
+        Some(advised.map_or(DAILY_QUOTA_COOLDOWN, |delay| delay.max(DAILY_QUOTA_COOLDOWN)))
+    } else {
+        advised
+    }
+}
+
+/// « 37s », « 1.5s » → durée (au plus 24 h).
+fn parse_duration_seconds(value: &str) -> Option<Duration> {
+    let seconds: f64 = value.trim().strip_suffix('s')?.parse().ok()?;
+    (seconds.is_finite() && (0.0..=86_400.0).contains(&seconds))
+        .then(|| Duration::from_secs_f64(seconds))
+}
+
 pub(super) fn http_provider_status_message(status: u16) -> String {
     match status {
         400 => "requête fournisseur invalide".to_owned(),

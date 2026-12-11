@@ -83,7 +83,7 @@ pub(super) fn run(
 /// Les dépendances `Required` et `Optional` sont les racines du diagnostic.
 /// Les dépendances `Conditional` ne sont examinées que lorsqu'une racine
 /// manquante nécessite réellement leur installation.
-pub(super) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
+pub(crate) fn doctor_checks() -> Result<Vec<nemo_app::DoctorCheck>> {
     let Some(platform) = Platform::current() else {
         return Ok(vec![
             unsupported_dependency_target_check("plateforme inconnue"),
@@ -757,7 +757,9 @@ fn install_dependencies(
         super::output::write_stdout(format_args!("Continuer l'installation ? [o/N] "), false)
             .context("écriture de la demande de confirmation")?;
         let mut answer = String::new();
+        let waiting = nemo_notify::awaiting_input("Continuer l'installation ?");
         std::io::stdin().read_line(&mut answer).context("lecture de la confirmation")?;
+        drop(waiting);
         if !matches!(answer.trim(), "o" | "O" | "oui" | "Oui" | "OUI") {
             crate::nemo_println!("Installation annulée.");
             return Ok(());

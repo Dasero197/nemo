@@ -88,10 +88,20 @@ fn ask_digest_run_mode(
     let cancel = "Annuler : ne rien générer".to_owned();
     if let Some(run) = preflight.incomplete.iter().find(|run| run.same_inputs && run.can_resume) {
         let options = [
-            format!(
-                "Reprendre le run incomplet {} ({} étapes déjà validées, non rejouées)",
-                run.run_reference, run.validated_steps
-            ),
+            if run.validated_steps > 0 {
+                format!(
+                    "Reprendre le run incomplet {} ({} unités déjà validées, non rejouées)",
+                    run.run_reference, run.validated_steps
+                )
+            } else {
+                // Un run coupé avant son manifeste ne connaît pas encore son
+                // opération IA : la reprise la retrouve quand même et réutilise
+                // ses unités validées, mais leur nombre n'est pas connu ici.
+                format!(
+                    "Reprendre le run incomplet {} (les unités déjà validées ne sont pas rejouées)",
+                    run.run_reference
+                )
+            },
             "Abandonner ce run et tout recalculer".to_owned(),
             cancel,
         ];

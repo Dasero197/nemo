@@ -118,7 +118,13 @@ pub struct SearchHit {
     pub title: String,
     /// Extrait contenant les marqueurs `[terme]` renvoyés par FTS5.
     pub snippet: String,
+    /// Ressource dont provient le texte : la cible elle-même pour `material`, la cible du
+    /// traitement pour `extraction` et `transcript`. Absent si elle n'est pas connue.
+    pub material_id: Option<String>,
 }
+
+/// Nombre maximal d'extraits renvoyés par une recherche plein texte.
+pub const MAX_SEARCH_HITS: usize = 500;
 
 /// Port d'indexation et de recherche locale plein texte.
 pub trait SearchRepository: Send + Sync {
@@ -132,6 +138,7 @@ pub trait SearchRepository: Send + Sync {
     ) -> CoreResult<()>;
 
     /// Recherche tous les termes fournis, sans interpréter de syntaxe FTS venant de l'utilisateur.
+    /// `limit` est compris entre 1 et [`MAX_SEARCH_HITS`].
     fn search_documents(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchHit>>;
 
     /// Reconstruit l'index FTS5 depuis la table canonique `search_documents`.

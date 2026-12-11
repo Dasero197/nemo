@@ -178,7 +178,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 12);
+    assert_eq!(store.migration_version()?, 13);
     let connection = rusqlite::Connection::open(&path)?;
     let attempt_count: i64 = connection.query_row(
         "SELECT attempt_count FROM processing_jobs WHERE id='legacy-job'",
@@ -217,7 +217,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
 fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
-    assert_eq!(store.migration_version()?, 12);
+    assert_eq!(store.migration_version()?, 13);
     assert_eq!(store.integrity_check()?, "ok");
     assert_eq!(store.foreign_key_violations()?, 0);
     assert!(store.fts5_available()?);
@@ -301,13 +301,15 @@ fn migration_v12_preserves_question_rows_and_restores_guards()
              ALTER TABLE quiz_options_v11 RENAME TO quiz_options;
              ALTER TABLE question_evidence DROP COLUMN source_revision_id;
              ALTER TABLE question_evidence DROP COLUMN quote_or_excerpt;
-             DELETE FROM schema_migrations WHERE version=12;",
+             DROP TABLE import_entity_origins;
+             DROP TABLE imported_packages;
+             DELETE FROM schema_migrations WHERE version IN (12, 13);",
         )?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
     }
 
     let migrated = SqliteStore::open(&path)?;
-    assert_eq!(migrated.migration_version()?, 12);
+    assert_eq!(migrated.migration_version()?, 13);
     assert_eq!(migrated.foreign_key_violations()?, 0);
     assert_eq!(migrated.get_question(question.id)?.as_ref(), Some(&question));
     assert_eq!(migrated.get_question_version(version.id)?.as_ref(), Some(&version));
@@ -385,7 +387,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
         )?;
         connection.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (13, 'future')",
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (14, 'future')",
             [],
         )?;
     }
@@ -394,7 +396,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
         Ok(_) => return Err("une version de migration future a été acceptée".into()),
         Err(error) => error,
     };
-    assert!(error.to_string().contains("ne prend en charge que jusqu'à 12"));
+    assert!(error.to_string().contains("ne prend en charge que jusqu'à 13"));
 
     let connection = rusqlite::Connection::open(&path)?;
     let academic_schema_exists: i64 = connection.query_row(
@@ -408,7 +410,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
             connection.prepare("SELECT version FROM schema_migrations ORDER BY version")?;
         statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?
     };
-    assert_eq!(versions, vec![13]);
+    assert_eq!(versions, vec![14]);
     Ok(())
 }
 
@@ -454,7 +456,7 @@ fn migration_v2_backfills_existing_material_titles() -> Result<(), Box<dyn std::
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 12);
+    assert_eq!(store.migration_version()?, 13);
     let hits = store.search_documents("regularisation", 10)?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].title, "legacy-support.pdf");
@@ -509,7 +511,7 @@ fn lab_report_migration_preserves_existing_materials_and_session_links()
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 12);
+    assert_eq!(store.migration_version()?, 13);
     assert_eq!(store.foreign_key_violations()?, 0);
     let connection = store.lock_store().map_err(std::io::Error::other)?;
     let (source_kind, original_name): (String, String) = connection.query_row(
@@ -653,7 +655,7 @@ fn migration_v1_rebuilds_existing_search_documents() -> Result<(), Box<dyn std::
         )?;
     }
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 12);
+    assert_eq!(store.migration_version()?, 13);
     assert_eq!(store.search_documents("reseaux regularisation", 10)?.len(), 1);
     Ok(())
 }
@@ -1928,7 +1930,7 @@ fn quiz_persistence_migration_keeps_legacy_sessions_unresumable()
         )?;
     }
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 12);
+    assert_eq!(store.migration_version()?, 13);
     let connection = rusqlite::Connection::open(&path)?;
     let state: String = connection.query_row(
         "SELECT state FROM quiz_sessions WHERE id=?1",

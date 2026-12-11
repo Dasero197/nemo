@@ -75,7 +75,9 @@ pub struct AppDefaults {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CliDefaults {
-    pub find_limit: usize,
+    /// Résultats par page de `nemo search` ; l'ancienne clé `find_limit` reste lue.
+    #[serde(alias = "find_limit")]
+    pub search_limit: usize,
     pub history_log_limit: u8,
     pub jobs_list_limit: usize,
     pub digest_runs_limit: usize,
@@ -509,7 +511,7 @@ impl DefaultsFile {
         if self.app.timezone.parse::<chrono_tz::Tz>().is_err() {
             return Err(invalid("app.timezone doit être un identifiant IANA valide"));
         }
-        if !(1..=100).contains(&self.cli.find_limit)
+        if !(1..=100).contains(&self.cli.search_limit)
             || !(1..=100).contains(&self.cli.history_log_limit)
             || !(1..=100).contains(&self.cli.jobs_list_limit)
             || !(1..=100).contains(&self.cli.digest_runs_limit)
@@ -1338,7 +1340,7 @@ mod tests {
 
     #[test]
     fn invalid_default_limits_are_rejected() {
-        let invalid = EMBEDDED_DEFAULTS.replace("\"find_limit\": 10", "\"find_limit\": 0");
+        let invalid = EMBEDDED_DEFAULTS.replace("\"search_limit\": 20", "\"search_limit\": 0");
         assert!(DefaultsFile::parse(&invalid).is_err());
     }
 

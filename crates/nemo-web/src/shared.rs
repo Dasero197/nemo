@@ -54,9 +54,12 @@ pub(super) async fn wait_for_shutdown(
     expires_at: Instant,
 ) {
     let expires_at = tokio::time::Instant::from_std(expires_at);
+    // Le serveur est une activité : Ctrl+C demande confirmation, puis l'arrêt propre
+    // (nemo-shutdown) termine le serveur proprement.
+    let _activity = nemo_shutdown::activity("serveur web local");
     tokio::select! {
         _ = tokio::time::sleep_until(expires_at) => {},
-        _ = tokio::signal::ctrl_c() => {},
+        () = nemo_shutdown::token().requested() => {},
         changed = shutdown_receiver.changed() => {
             let _ = changed;
         },

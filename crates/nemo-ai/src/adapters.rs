@@ -133,9 +133,15 @@ impl ProviderAdapter {
         if !status.is_success() {
             // Ne jamais reprendre le corps d'erreur : certains gateways y recopient
             // des paramètres sensibles ou des en-têtes reçus.
-            let retry_after = response.headers().get(RETRY_AFTER).and_then(parse_retry_after);
+            let header_retry_after =
+                response.headers().get(RETRY_AFTER).and_then(parse_retry_after);
             let status_code = status.as_u16();
-            let _ = read_limited(response, MAX_ERROR_RESPONSE_BYTES);
+            // Le corps n'est lu que pour en extraire deux signaux structurés
+            // (quota journalier, délai conseillé) ; il n'est jamais conservé.
+            let signals = read_limited(response, MAX_ERROR_RESPONSE_BYTES)
+                .map(|body| http::rate_limit_signals(status_code, &body))
+                .unwrap_or_default();
+            let retry_after = http::effective_retry_after(header_retry_after, signals);
             return Err(LlmError::ProviderHttpStatus {
                 status: status_code,
                 retry_after,

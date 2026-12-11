@@ -1,8 +1,10 @@
 use super::*;
 
+pub(crate) mod ai_views;
 mod audio;
 mod digest;
 mod documents;
+mod exchange;
 mod formatting;
 mod ingest;
 mod lexicon;
@@ -13,10 +15,12 @@ mod questions;
 mod quiz;
 mod record;
 mod review;
+mod search;
 
 pub(crate) use audio::*;
 pub(crate) use digest::*;
 pub(crate) use documents::*;
+pub(crate) use exchange::*;
 pub(crate) use formatting::*;
 pub(crate) use ingest::*;
 pub(crate) use lexicon::*;
@@ -27,3 +31,4 @@ pub(crate) use questions::*;
 pub(crate) use quiz::*;
 pub(crate) use record::*;
 pub(crate) use review::*;
+pub(crate) use search::*;

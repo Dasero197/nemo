@@ -272,11 +272,8 @@ pub(super) fn dispatch(
             };
             Ok(None)
         }
-        Command::Find(args) => {
-            emit(
-                cli.json,
-                &app.find_use_case(&FindInput { query: args.query, limit: args.limit })?.data,
-            )?;
+        Command::Search(args) => {
+            run_search(app, args, cli.json, cli.no_interactive)?;
             Ok(None)
         }
         Command::Index { command: IndexCommand::Rebuild } => {

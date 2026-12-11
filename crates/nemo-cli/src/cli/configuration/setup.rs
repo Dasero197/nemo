@@ -25,8 +25,18 @@ pub(crate) fn run_setup(
     default_path: Option<PathBuf>,
 ) -> Result<()> {
     let config_directory = user_config_directory()?;
-    run_setup_with_config_directory(args, no_interactive, json, default_path, &config_directory)
+    run_setup_with_config_directory(
+        args,
+        no_interactive,
+        json,
+        default_path,
+        &config_directory,
+        crate::cli::dependency_commands::doctor_checks,
+    )
 }
+
+/// Diagnostic des dépendances système ; les tests en fournissent un sans effet de bord.
+pub(crate) type SystemChecks = fn() -> Result<Vec<nemo_app::DoctorCheck>>;
 
 pub(crate) fn run_setup_with_config_directory(
     args: SetupArgs,
@@ -34,6 +44,7 @@ pub(crate) fn run_setup_with_config_directory(
     json: bool,
     default_path: Option<PathBuf>,
     config_directory: &Path,
+    system_checks: SystemChecks,
 ) -> Result<()> {
     let interactive = !no_interactive && !json && io::stdin().is_terminal();
     let mut selected_path = default_path;
@@ -203,7 +214,7 @@ pub(crate) fn run_setup_with_config_directory(
     }
 
     let mut doctor = app.doctor_use_case(&DoctorInput { full: false }).data;
-    doctor.checks.extend(crate::cli::dependency_commands::doctor_checks()?);
+    doctor.checks.extend(system_checks()?);
     if doctor.has_errors() {
         bail!(
             "la configuration du vault a été créée, mais `doctor` a détecté une erreur bloquante ; exécute `nemo doctor` pour le détail"

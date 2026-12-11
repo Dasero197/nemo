@@ -265,6 +265,9 @@ fn run_asr_model_command(
             let cache_root = asr_cache_root()?;
             let mut progress_tick = 0_usize;
             let stderr_is_terminal = io::stderr().is_terminal();
+            // Suit le focus pendant le téléchargement : la notification de fin
+            // ne part pas si la fenêtre est restée au premier plan.
+            let _focus = (stderr_is_terminal && !json).then(nemo_notify::focus::monitor);
             let download_result =
                 nemo_asr::download_model_with_progress(descriptor, &cache_root, &mut |event| {
                     super::super::support::render_progress_event(

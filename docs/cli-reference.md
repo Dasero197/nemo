@@ -20,6 +20,80 @@
 - La vérification périodique des releases se configure avec `nemo config defaults set update.check false|true`. `nemo upgrade` (alias `nemo update`) ignore ce réglage et le cache, vérifie en ligne puis lance l'installateur officiel à jour.
 - `-h/--help` affiche l’aide ; `-V/--version` affiche la version.
 
+## Interruption (Ctrl+C) et arrêt propre
+
+- **Rien d'important en cours** : Ctrl+C quitte immédiatement (code 130).
+- **Travail long en cours** : génération IA, transcription, normalisation audio,
+  extraction PDF et OCR, préparation du digest, compilation PDF, reconstruction de
+  l'index, téléchargement d'un modèle ASR, serveur web local. Nemo affiche ce qui tourne
+  et demande « Quitter Nemo ? ».
+  - Avec « non », le travail continue. Whisper, FFmpeg, Typst et les outils PDF ne
+    reçoivent pas le Ctrl+C du terminal : c'est Nemo qui décide de les arrêter.
+  - Avec « oui », le travail s'arrête à son prochain point sûr et reste reprenable :
+    - les traitements (transcription, normalisation, extraction) sont marqués
+      **interrompus**, pas échoués ;
+    - un téléchargement de modèle garde son fichier partiel et reprend à cet octet ;
+    - relancer la même commande reprend là où elle s'était arrêtée.
+- **Capture audio (`nemo ingest record`)** : Ctrl+C, SIGTERM ou la fermeture du terminal
+  arrêtent la capture sans question. Le WAV est finalisé puis importé, comme avec
+  « arrêter ».
+- **Écriture sensible en cours** : Nemo attend sa fin, au plus 30 s, avant de quitter.
+  Cela concerne l'import, la sauvegarde et la restauration, l'enregistrement d'un
+  digest, d'une transcription ou d'une révision, l'extraction PDF, la finalisation
+  d'une capture et l'installation d'un modèle.
+- **Second Ctrl+C** pendant la question ou l'attente : arrêt forcé immédiat, avec un
+  avertissement. Les processus externes encore actifs sont terminés avec Nemo. Relance
+  ensuite la commande ; `nemo doctor` vérifie le vault.
+- **Sans question** : avec `--json`, `--no-interactive` ou un script, et pour SIGTERM
+  (code 143) ou la fermeture du terminal (SIGHUP, code 129), Nemo s'arrête proprement
+  directement.
+
+Les programmes interactifs lancés par Nemo partagent le terminal et gèrent Ctrl+C
+eux-mêmes : installateurs (`deps install`, `upgrade`), `sudo`, éditeur de texte, Git.
+
+## Notifications
+
+Quand tu travailles dans une autre fenêtre, Nemo te prévient :
+
+- **Fin d'une commande longue** (réussite ou échec), si elle a travaillé au moins
+  `notifications.min_task_seconds` (30 s par défaut). Le temps passé à répondre aux
+  questions n'est pas compté.
+- **Question en attente** depuis `notifications.input_wait_seconds` (20 s par défaut) :
+  confirmation oui/non, choix au clavier, « Quitter Nemo ? », contrôle de
+  `nemo ingest record`.
+
+Envoi :
+
+- Le terminal affiche lui-même la notification quand il le sait, et un clic ramène au
+  bon onglet : `OSC 9` (iTerm2, WezTerm, Windows Terminal), `OSC 777` (GNOME
+  Terminal et autres terminaux VTE, foot, Ghostty), `OSC 99` (kitty).
+- Sinon, notification système : `notify-send` (Linux), `osascript` (macOS), toast
+  PowerShell (Windows). Le clic n'y ramène pas forcément au terminal.
+- Sous tmux ou screen, les séquences du terminal ne sont pas utilisées.
+
+Focus : pendant une opération longue (barre de progression : digest, transcription,
+normalisation, extraction, import, questions, sujets, téléchargement de modèle), Nemo
+active le *focus reporting* du terminal et ne notifie pas si la fenêtre a le focus.
+Sinon le focus est inconnu et `notifications.when_focus_unknown` décide (`notify` par
+défaut, ou `skip`). C'est toujours le cas sous Windows, où le focus n'est pas suivi.
+Sous tmux, active `set -g focus-events on` pour que le focus soit transmis.
+
+Rien n'est envoyé avec `--json`, `--no-interactive`, hors terminal, ou avec la
+variable d'environnement `NEMO_NO_NOTIFY=1`. Les notifications ne contiennent que des
+libellés courts ; un message d'erreur y est expurgé des secrets.
+
+| Clé | Valeurs | Défaut |
+|---|---|---|
+| `notifications.enabled` | `true`, `false` | `true` |
+| `notifications.events` | liste parmi `task_completed`, `task_failed`, `input_required` | les trois |
+| `notifications.min_task_seconds` | 0 à 86400 | `30` |
+| `notifications.input_wait_seconds` | 0 à 3600 | `20` |
+| `notifications.when_focus_unknown` | `notify`, `skip` | `notify` |
+| `notifications.backend` | `auto` (terminal puis système), `terminal`, `system` | `auto` |
+| `notifications.focus_detection` | `true`, `false` | `true` |
+
+Exemple : `nemo config defaults set notifications.events task_failed,input_required`.
+
 ## Organisation des commandes
 
 `nemo --help` présente les commandes dans l'ordre du parcours d'étude ; les sections générées plus bas suivent le même ordre.
@@ -30,7 +104,7 @@
 | Organisation académique | `year`, `course`, `session`, `context`, `today` | Structurer années, cours et séances ; choisir le contexte courant. |
 | Sources | `ingest`, `doc`, `audio`, `transcribe`, `transcript`, `extract` | Importer ou enregistrer, préparer l'audio, transcrire et valider, extraire le texte des PDF. |
 | Étude assistée par IA et revue | `digest`, `review`, `runs`, `topics`, `questions`, `iter`, `quiz`, `stats`, `ai` | Générer le digest, le relire, organiser les notions, produire des questions, réviser, suivre les opérations IA. |
-| Recherche | `find`, `index`, `open` | Retrouver un contenu indexé ou ouvrir une ressource. |
+| Recherche | `search`, `index`, `open` | Retrouver une année, un cours, une séance, un document ou un passage de texte ; ouvrir une ressource. |
 | Documents PDF | `build`, `pdf` | Compiler les fiches PDF et gérer les thèmes Typst. |
 | Traitements, sauvegardes, historique | `jobs`, `backup`, `restore`, `history` | Piloter les jobs, sauvegarder et restaurer le vault, versionner avec Git. |
 | Découverte | `discover` | Décrire toute la CLI (aussi en JSON). |
@@ -43,6 +117,40 @@ Parcours type d'une séance : `nemo context set …` → `nemo ingest add <fichi
 - `nemo context set --year <année> [--course <cours>] [--session <séance>]` sélectionne plusieurs dimensions du contexte actif.
 - `nemo context use <référence>` sélectionne un cours ou une séance.
 - `nemo context show [--course <référence>]` affiche le contexte courant et l'état de la journée ; `nemo context clear` conserve l'historique.
+
+## Recherche
+
+`nemo search <termes…>` retrouve les éléments du vault et renvoie des références directement réutilisables.
+
+- **Ce qui est cherché.**
+  - Par leurs métadonnées : années, cours, séances, documents et audios. Cela couvre le nom ou le titre, le slug, l'extension, la date, ainsi que l'année, le cours et les séances de rattachement.
+  - Par le texte indexé (`--type content`) : documents, extractions PDF, transcriptions et notes approuvées.
+- **Correspondance tolérante.**
+  - Tous les termes doivent correspondre, mais chacun peut porter sur un champ différent : `nemo search audit 2026` trouve le cours d'audit de 2026-2027, ses séances et ses documents.
+  - La casse et les accents sont ignorés, un début de mot suffit (`aud`) et une faute de frappe légère est tolérée sur les mots de cinq lettres ou plus (`audti`).
+  - Un nombre à deux chiffres désigne la fin d'une année (`27` trouve `2027`).
+  - Les mots vides (`de`, `la`, `du`…) sont ignorés.
+- **Classement.** Dans chaque type, les résultats du contexte actif (`nemo context`) viennent d'abord, puis ceux liés à une sélection récente, puis les autres. Viennent ensuite le score de correspondance (le nom de l'élément pèse plus qu'un parent), puis la récence.
+- **Un peu de tout.** Sans `--type`, les listes de chaque type sont mélangées tour à tour : une page montre quelques résultats de chaque type. L'affichage les regroupe en blocs (années, cours, séances, documents, audios, extraits), chacun avec ses colonnes.
+- **Pagination.**
+  - `--limit` fixe le nombre de résultats par page (défaut `cli.search_limit` = 20, de 1 à 100) et `--page` choisit la page.
+  - Le pied de page indique la page, le total, le détail par type et la commande de la page suivante.
+  - Le numéro `#` d'un résultat est son rang global, stable d'une page à l'autre.
+- **Réutilisation.**
+  - La colonne `Réf.` (ou `id` en `--json`) et le slug d'un cours s'utilisent dans les autres commandes, par exemple `nemo context use audit-financier`.
+  - `--use N` fait du résultat `N` de la page le contexte de travail. Pour un document, un audio ou un extrait, c'est sa séance, sinon son cours.
+  - `--use` sans numéro propose un choix interactif dans un terminal.
+
+Exemples :
+
+```bash
+nemo search audit 2026                       # un peu de tout, contexte d'abord
+nemo search audit 2026 --type document,audio # seulement les ressources
+nemo search "contrôle interne" --type content --limit 5 --page 2
+nemo search audit fin --type course --use 1  # sélectionne le cours trouvé
+```
+
+`nemo search` remplace l'ancienne commande `nemo find`. Celle-ci ne cherchait que dans le texte indexé ; c'est aujourd'hui `nemo search … --type content`. `nemo index rebuild` reconstruit l'index du texte.
 
 ## Années, cours et audio
 
@@ -168,7 +276,7 @@ Commands:
   quiz        Démarre, reprend, consulte et exporte les quiz
   stats       Affiche les statistiques locales
   ai          Consulte les opérations du moteur nemo-ai et la consommation IA enregistrée
-  find        Recherche dans les notes et contenus textuels indexés
+  search      Recherche années, cours, séances, documents et audios, ainsi que le texte indexé
   index       Reconstruit l'index de recherche local
   open        Ouvre une ressource Nemo par identifiant, ou un chemin existant
   build       Compile un document PDF ou consulte le catalogue de construction
@@ -176,6 +284,8 @@ Commands:
   jobs        Consulte et pilote les traitements enregistrés
   backup      Crée, liste et vérifie les sauvegardes du vault
   restore     Prévalide ou restaure une sauvegarde du vault
+  export      Exporte une année, un cours, une séance ou un document dans un package portable
+  import      Inspecte, vérifie, planifie et applique l'import d'un package Nemo
   history     Consulte et gère l'historique Git du vault
   discover    Découvre récursivement toutes les commandes, options et contraintes
 ```
@@ -607,7 +717,8 @@ Commands:
   set-tokenizer           Configure le backend tokenizer et ses métadonnées locales pour un provider
   set-request-accounting  Configure les surcoûts en tokens ajoutés par le format de requête
   set-budget-ratios       Modifie les ratios de budget one-shot/Map-Reduce du profil, communs à toutes les opérations IA
-  set-runtime             Configure les limites RPM/TPM, la concurrence et le cooldown d'un profil
+  set-runtime             Configure les limites RPM/TPM/RPD, la concurrence et le cooldown d'un profil
+  set-retry               Configure les nouvelles tentatives d'un profil après une erreur transitoire (délai dépassé, transport, HTTP 408/425/429/500/502/503/504)
   set-credential          Enregistre un identifiant dans le trousseau système via une saisie masquée
   credential-status       Vérifie la disponibilité de l'identifiant sans afficher sa valeur
   remove-credential       Supprime l'identifiant d'un profil du trousseau système
@@ -838,7 +949,7 @@ Options:
 ## `nemo config providers set-runtime`
 
 ```text
-Configure les limites RPM/TPM, la concurrence et le cooldown d'un profil
+Configure les limites RPM/TPM/RPD, la concurrence et le cooldown d'un profil
 
 Usage: nemo config providers set-runtime [OPTIONS] <ID>
 
@@ -850,6 +961,12 @@ Options:
           Requêtes maximales sur une fenêtre glissante de 60 secondes
       --tpm <TPM>
           Tokens maximaux sur une fenêtre glissante de 60 secondes
+      --rpd <RPD>
+          Requêtes maximales par jour (quota journalier du fournisseur)
+      --daily-reset-timezone <FUSEAU>
+          Fuseau IANA de la remise à zéro des quotas journaliers du fournisseur (America/Los_Angeles, Europe/Paris, UTC…) ; sans fuseau, fenêtre glissante de 24 h
+      --daily-reset-time <HH:MM>
+          Heure locale de cette remise à zéro, HH:MM dans le fuseau (défaut : 00:00)
       --concurrency <CONCURRENCY>
           Nombre maximal de requêtes simultanées (au moins 1)
       --cooldown-base-seconds <COOLDOWN_BASE_SECONDS>
@@ -860,6 +977,35 @@ Options:
           Retire la limite RPM
       --clear-tpm
           Retire la limite TPM
+      --clear-rpd
+          Retire la limite de requêtes par jour
+      --clear-daily-reset
+          Retire fuseau et heure de remise à zéro : fenêtre glissante de 24 h
+```
+
+## `nemo config providers set-retry`
+
+```text
+Configure les nouvelles tentatives d'un profil après une erreur transitoire (délai dépassé, transport, HTTP 408/425/429/500/502/503/504)
+
+Usage: nemo config providers set-retry [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil fournisseur
+
+Options:
+      --max-attempts <MAX_ATTEMPTS>
+          Nombre total d'appels, tentative initiale incluse (au moins 1)
+      --base-delay-ms <BASE_DELAY_MS>
+          Délai de base avant la première nouvelle tentative, en millisecondes ; doublé à chaque essai
+      --max-delay-ms <MAX_DELAY_MS>
+          Plafond du délai entre deux tentatives, en millisecondes (au moins la base)
+      --max-retry-after-seconds <MAX_RETRY_AFTER_SECONDS>
+          Retry-After maximal accepté pour réessayer le même profil, en secondes
+      --jitter-percent <JITTER_PERCENT>
+          Réduction aléatoire du délai, en pourcentage (0 à 50)
+      --reset
+          Revient à la politique par défaut de Nemo avant d'appliquer les autres options
 ```
 
 ## `nemo config providers set-credential`
@@ -1602,12 +1748,8 @@ Options:
           - srt:  Sous-titres SubRip
           - vtt:  Sous-titres WebVTT
           - json: Objet JSON complet (brouillon courant et métadonnées de provenance)
-          
+
           [default: text]
-
-          
-          [env: NEMO_VAULT=]
-
 
       --output <OUTPUT>
           Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé
@@ -2625,9 +2767,10 @@ Consulte les opérations du moteur nemo-ai et la consommation IA enregistrée
 Usage: nemo ai [OPTIONS] <COMMAND>
 
 Commands:
-  list   Liste les opérations du moteur nemo-ai du vault, les plus récentes d'abord
-  show   Inspecte une opération : état, rapport et unités validées (checkpoints)
-  usage  Consommation enregistrée par nemo-ai (tous vaults), avec filtres et regroupement
+  list       Liste les opérations du moteur nemo-ai du vault, les plus récentes d'abord
+  show       Inspecte une opération : état, rapport et unités validées (checkpoints)
+  usage      Consommation enregistrée par nemo-ai (tous vaults), avec filtres et regroupement
+  cooldowns  Pauses (cooldowns) actives des profils après des erreurs transitoires répétées
 ```
 
 ## `nemo ai list`
@@ -2669,18 +2812,75 @@ Options:
       --by <BY>                Regroupe les totaux par profil, type de fournisseur, modèle, capacité, opération ou jour [possible values: profile, kind, model, capability, operation, day]
 ```
 
-## `nemo find`
+## `nemo ai cooldowns`
 
 ```text
-Recherche dans les notes et contenus textuels indexés
+Pauses (cooldowns) actives des profils après des erreurs transitoires répétées
 
-Usage: nemo find [OPTIONS] <QUERY>
+Usage: nemo ai cooldowns [OPTIONS] [COMMAND]
+
+Commands:
+  list   Liste les cooldowns actifs (comportement par défaut)
+  clear  Lève le cooldown d'un profil, ou de tous avec `--all` ; les quotas ne sont pas touchés
+```
+
+## `nemo ai cooldowns list`
+
+```text
+Liste les cooldowns actifs (comportement par défaut)
+
+Usage: nemo ai cooldowns list [OPTIONS]
+```
+
+## `nemo ai cooldowns clear`
+
+```text
+Lève le cooldown d'un profil, ou de tous avec `--all` ; les quotas ne sont pas touchés
+
+Usage: nemo ai cooldowns clear [OPTIONS] [PROFILE]
 
 Arguments:
-  <QUERY>  Termes à rechercher (tous les termes doivent correspondre)
+  [PROFILE]  Identifiant du profil fournisseur
 
 Options:
-      --limit <LIMIT>   Nombre maximal de résultats (1 à 100) [default: 10]
+      --all             Lève tous les cooldowns actifs
+```
+
+## `nemo search`
+
+```text
+Recherche années, cours, séances, documents et audios, ainsi que le texte indexé
+
+Usage: nemo search [OPTIONS] <TERMS>...
+
+Arguments:
+  <TERMS>...
+          Termes à rechercher ; tous doivent correspondre. Casse, accents et fautes légères sont ignorés
+
+Options:
+      --type <KINDS>
+          Types cherchés, séparés par des virgules ; défaut : tous les types
+
+          Possible values:
+          - year:     Années académiques
+          - course:   Cours
+          - session:  Séances
+          - document: Documents (PDF, images, textes…)
+          - audio:    Ressources audio
+          - content:  Texte indexé des documents, transcriptions et notes
+
+      --page <PAGE>
+          Page à afficher, à partir de 1
+
+          [default: 1]
+
+      --limit <LIMIT>
+          Nombre de résultats par page (1 à 100)
+
+          [default: 20]
+
+      --use [<N>]
+          Fait du résultat numéro N le contexte de travail ; sans N, choix interactif dans la page
 ```
 
 ## `nemo index`
@@ -2950,6 +3150,160 @@ Arguments:
 Options:
       --to <DESTINATION>  Nouveau dossier de destination ; il doit ne pas exister
       --dry-run           Vérifie manifest, empreintes, configuration, migrations et index sans créer la destination
+```
+
+## `nemo export`
+
+```text
+Exporte une année, un cours, une séance ou un document dans un package portable
+
+Usage: nemo export [OPTIONS] --output <OUTPUT> <SCOPE> <REFERENCE>
+
+Arguments:
+  <SCOPE>
+          Portée exportée
+
+          Possible values:
+          - year:     Une année académique, ses cours et tout leur contenu
+          - course:   Un cours, ses séances, documents, notions et questions
+          - session:  Une séance, ses documents, digests, notes et questions associées
+          - document: Un document, ses dérivations et les questions qui s'appuient dessus
+
+  <REFERENCE>
+          Année (libellé ou identifiant), cours, séance ou document à exporter
+
+Options:
+  -o, --output <OUTPUT>
+          Fichier package à créer (extension conseillée : .nemo-pack)
+
+      --compression <COMPRESSION>
+          Niveau de compression ; sans perte dans tous les cas
+
+          Possible values:
+          - maximum:  Compression la plus forte (zstd 19, longue fenêtre) ; plus lent à produire
+          - balanced: Compromis entre taille et vitesse (zstd 12)
+          - fast:     Compression rapide (zstd 3)
+
+          [default: maximum]
+
+      --force
+          Remplace le fichier de sortie s'il existe déjà
+
+      --encrypt
+          Chiffre le package par phrase secrète (format age), demandée deux fois en saisie masquée
+
+      --passphrase-stdin
+          Chiffre le package avec la phrase secrète lue sur l'entrée standard (première ligne)
+```
+
+## `nemo import`
+
+```text
+Inspecte, vérifie, planifie et applique l'import d'un package Nemo
+
+Usage: nemo import [OPTIONS] [PACKAGE]
+       nemo import <COMMAND>
+
+Commands:
+  inspect  Affiche le manifeste d'un package sans l'extraire
+  verify   Vérifie intégralement un package : structure, empreintes et références
+  plan     Vérifie et extrait un package, puis calcule et enregistre le plan d'import
+  apply    Applique un plan enregistré (confirmation demandée, sauf --yes)
+  list     Liste les plans d'import enregistrés
+  abandon  Abandonne un plan non appliqué et libère son extraction
+
+Arguments:
+  [PACKAGE]  Package à importer en une étape : vérification, plan, confirmation puis application
+
+Options:
+      --into-year <INTO_YEAR>        Année locale cible : fusionne une année, ou accueille un cours importé
+      --into-course <INTO_COURSE>    Cours local cible : fusionne un cours, ou accueille une séance ou un document
+      --into-session <INTO_SESSION>  Séance locale à laquelle rattacher un document importé
+      --passphrase-stdin             Lit la phrase secrète d'un package chiffré sur l'entrée standard (première ligne) ; sans cette option, elle est demandée en saisie masquée si le package est chiffré
+      --expect <CODE>                Code de contrôle annoncé par l'expéditeur (XXXX-XXXX-XXXX-XXXX) ; refuse le package s'il diffère
+      --dry-run                      S'arrête après le plan, sans rien modifier
+      --keep-local                   En cas de conflit de fichier, garde la version locale et range la version importée à part
+```
+
+## `nemo import inspect`
+
+```text
+Affiche le manifeste d'un package sans l'extraire
+
+Usage: nemo import inspect [OPTIONS] <PACKAGE>
+
+Arguments:
+  <PACKAGE>  Fichier package
+
+Options:
+      --passphrase-stdin  Lit la phrase secrète d'un package chiffré sur l'entrée standard (première ligne) ; sans cette option, elle est demandée en saisie masquée si le package est chiffré
+      --expect <CODE>     Code de contrôle annoncé par l'expéditeur (XXXX-XXXX-XXXX-XXXX) ; refuse le package s'il diffère
+```
+
+## `nemo import verify`
+
+```text
+Vérifie intégralement un package : structure, empreintes et références
+
+Usage: nemo import verify [OPTIONS] <PACKAGE>
+
+Arguments:
+  <PACKAGE>  Fichier package
+
+Options:
+      --passphrase-stdin  Lit la phrase secrète d'un package chiffré sur l'entrée standard (première ligne) ; sans cette option, elle est demandée en saisie masquée si le package est chiffré
+      --expect <CODE>     Code de contrôle annoncé par l'expéditeur (XXXX-XXXX-XXXX-XXXX) ; refuse le package s'il diffère
+```
+
+## `nemo import plan`
+
+```text
+Vérifie et extrait un package, puis calcule et enregistre le plan d'import
+
+Usage: nemo import plan [OPTIONS] <PACKAGE>
+
+Arguments:
+  <PACKAGE>  Fichier package
+
+Options:
+      --into-year <INTO_YEAR>        Année locale cible : fusionne une année, ou accueille un cours importé
+      --into-course <INTO_COURSE>    Cours local cible : fusionne un cours, ou accueille une séance ou un document
+      --into-session <INTO_SESSION>  Séance locale à laquelle rattacher un document importé
+      --passphrase-stdin             Lit la phrase secrète d'un package chiffré sur l'entrée standard (première ligne) ; sans cette option, elle est demandée en saisie masquée si le package est chiffré
+      --expect <CODE>                Code de contrôle annoncé par l'expéditeur (XXXX-XXXX-XXXX-XXXX) ; refuse le package s'il diffère
+```
+
+## `nemo import apply`
+
+```text
+Applique un plan enregistré (confirmation demandée, sauf --yes)
+
+Usage: nemo import apply [OPTIONS] <PLAN>
+
+Arguments:
+  <PLAN>  Plan d'import : identifiant complet ou préfixe
+
+Options:
+      --keep-local      En cas de conflit de fichier, garde la version locale et range la version importée à part
+```
+
+## `nemo import list`
+
+```text
+Liste les plans d'import enregistrés
+
+Usage: nemo import list [OPTIONS]
+```
+
+## `nemo import abandon`
+
+```text
+Abandonne un plan non appliqué et libère son extraction
+
+Usage: nemo import abandon [OPTIONS] <PLAN>
+
+Arguments:
+  <PLAN>  Plan d'import : identifiant complet ou préfixe
 ```
 
 ## `nemo history`

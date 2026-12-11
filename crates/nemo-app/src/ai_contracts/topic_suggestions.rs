@@ -53,11 +53,44 @@ impl TopicSuggestionDraft {
             sources.iter().map(|source| source.resource_id.clone()).collect::<Vec<_>>();
         let unwrapped = unwrap_model_outcome(raw_json, &allowed_input_refs)?;
         let raw_json = unwrapped.as_deref().unwrap_or(raw_json);
-        let draft: Self = serde_json::from_str(raw_json).map_err(|error| {
+        let mut draft: Self = serde_json::from_str(raw_json).map_err(|error| {
             LlmError::InvalidResponse(format!("JSON de suggestions non conforme : {error}"))
         })?;
+        draft.retain_verified_evidence(sources)?;
         draft.validate(sources, allowed_topic_ids)?;
         Ok(draft)
+    }
+
+    /// Écarte les preuves que la source ne confirme pas (horodatage ou page
+    /// inventés par le modèle), puis les suggestions restées sans preuve. Une
+    /// seule preuve erronée ne fait plus échouer toute l'opération ; rien de ce
+    /// qui est conservé n'échappe à la vérification.
+    fn retain_verified_evidence(
+        &mut self,
+        sources: &[DigestEvidenceSource],
+    ) -> Result<(), LlmError> {
+        let source_map = nemo_domain::digest::DigestSourceMap::new(sources)
+            .map_err(super::digest::invalid_digest)?;
+        let mut dropped_evidence = 0_usize;
+        for (index, suggestion) in self.suggestions.iter_mut().enumerate() {
+            let item_id = format!("topic-suggestion-{}", index + 1);
+            let before = suggestion.evidence.len();
+            suggestion
+                .evidence
+                .retain(|evidence| source_map.validate_evidence(&item_id, evidence).is_ok());
+            dropped_evidence += before - suggestion.evidence.len();
+        }
+        let before = self.suggestions.len();
+        self.suggestions.retain(|suggestion| !suggestion.evidence.is_empty());
+        let dropped_suggestions = before - self.suggestions.len();
+        if dropped_evidence > 0 {
+            tracing::warn!(
+                dropped_evidence,
+                dropped_suggestions,
+                "suggestions de topics : preuves non confirmées par la source écartées"
+            );
+        }
+        Ok(())
     }
 
     pub fn validate(

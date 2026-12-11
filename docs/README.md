@@ -20,6 +20,7 @@ export PDF et sauvegarde. Les pages suivantes détaillent chaque étape.
 - [Taxonomie des topics](./topics.md)
 - [Questions et quiz](./questions-and-quizzes.md)
 - [Export PDF et personnalisation Typst](./pdf-export.md)
+- [Import et export de contenus entre vaults](./import-export.md)
 
 ## Développer Nemo
 

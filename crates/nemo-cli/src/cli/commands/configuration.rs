@@ -389,7 +389,7 @@ pub(crate) enum ProviderConfigCommand {
         #[arg(long)]
         tokens_per_byte_denominator: Option<u32>,
     },
-    /// Configure les limites RPM/TPM, la concurrence et le cooldown d'un profil.
+    /// Configure les limites RPM/TPM/RPD, la concurrence et le cooldown d'un profil.
     SetRuntime {
         /// Identifiant du profil fournisseur
         id: String,
@@ -399,6 +399,16 @@ pub(crate) enum ProviderConfigCommand {
         /// Tokens maximaux sur une fenêtre glissante de 60 secondes
         #[arg(long)]
         tpm: Option<u64>,
+        /// Requêtes maximales par jour (quota journalier du fournisseur)
+        #[arg(long)]
+        rpd: Option<u32>,
+        /// Fuseau IANA de la remise à zéro des quotas journaliers du fournisseur
+        /// (America/Los_Angeles, Europe/Paris, UTC…) ; sans fuseau, fenêtre glissante de 24 h
+        #[arg(long, value_name = "FUSEAU")]
+        daily_reset_timezone: Option<String>,
+        /// Heure locale de cette remise à zéro, HH:MM dans le fuseau (défaut : 00:00)
+        #[arg(long, value_name = "HH:MM")]
+        daily_reset_time: Option<String>,
         /// Nombre maximal de requêtes simultanées (au moins 1)
         #[arg(long)]
         concurrency: Option<u32>,
@@ -414,6 +424,36 @@ pub(crate) enum ProviderConfigCommand {
         /// Retire la limite TPM.
         #[arg(long)]
         clear_tpm: bool,
+        /// Retire la limite de requêtes par jour.
+        #[arg(long)]
+        clear_rpd: bool,
+        /// Retire fuseau et heure de remise à zéro : fenêtre glissante de 24 h.
+        #[arg(long)]
+        clear_daily_reset: bool,
+    },
+    /// Configure les nouvelles tentatives d'un profil après une erreur transitoire
+    /// (délai dépassé, transport, HTTP 408/425/429/500/502/503/504).
+    SetRetry {
+        /// Identifiant du profil fournisseur
+        id: String,
+        /// Nombre total d'appels, tentative initiale incluse (au moins 1)
+        #[arg(long)]
+        max_attempts: Option<u8>,
+        /// Délai de base avant la première nouvelle tentative, en millisecondes ; doublé à chaque essai
+        #[arg(long)]
+        base_delay_ms: Option<u64>,
+        /// Plafond du délai entre deux tentatives, en millisecondes (au moins la base)
+        #[arg(long)]
+        max_delay_ms: Option<u64>,
+        /// Retry-After maximal accepté pour réessayer le même profil, en secondes
+        #[arg(long)]
+        max_retry_after_seconds: Option<u64>,
+        /// Réduction aléatoire du délai, en pourcentage (0 à 50)
+        #[arg(long)]
+        jitter_percent: Option<u8>,
+        /// Revient à la politique par défaut de Nemo avant d'appliquer les autres options.
+        #[arg(long)]
+        reset: bool,
     },
     /// Enregistre un identifiant dans le trousseau système via une saisie masquée.
     SetCredential {

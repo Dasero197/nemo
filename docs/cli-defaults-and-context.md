@@ -51,6 +51,13 @@ Clés actuellement appliquées :
 | `extract.ocr` | Active/désactive l'OCR par défaut de `extract` et `digest prepare` (défaut intégré : `false`) |
 | `extract.ocr_languages` | Langues Tesseract (défaut intégré : `fra+eng`) |
 | `update.check` | Active/désactive la vérification des nouvelles releases au démarrage (défaut : `true`) |
+| `notifications.enabled` | Active/désactive les notifications (défaut : `true`) |
+| `notifications.events` | Événements notifiés : `task_completed`, `task_failed`, `input_required`, séparés par des virgules (défaut : les trois) |
+| `notifications.min_task_seconds` | Travail actif minimal avant de notifier la fin d'une commande (0 à 86400 ; défaut : `30`) |
+| `notifications.input_wait_seconds` | Attente d'une réponse avant le rappel (0 à 3600 ; défaut : `20`) |
+| `notifications.when_focus_unknown` | `notify` ou `skip` quand le terminal ne rapporte pas son focus (défaut : `notify`) |
+| `notifications.backend` | `auto`, `terminal` ou `system` (défaut : `auto`) |
+| `notifications.focus_detection` | Active le *focus reporting* du terminal pendant les opérations longues (défaut : `true`) |
 
 Réactive-la avec `nemo config defaults set update.check true`. La commande
 `nemo upgrade` force toujours une vérification en ligne et ignore ce réglage,

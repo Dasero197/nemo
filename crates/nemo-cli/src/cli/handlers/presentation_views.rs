@@ -392,7 +392,7 @@ fn digest_plan_presentation_model(
         kv.add(
             "Unités Map",
             format!(
-                "{} · entrée totale ≤ {} jetons · budget par unité {}",
+                "{} · entrée totale ≤ {} jetons · contenu ≤ {} par unité, instructions fixes en plus",
                 plan.map_units.len(),
                 input_total,
                 plan.budgets.map_input_tokens

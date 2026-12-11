@@ -206,6 +206,17 @@ impl NemoApp {
         self.retry_processing_job(&input.reference).map(ApplicationResult::ok)
     }
 
+    /// Marque un job comme interrompu après une demande d'arrêt du processus :
+    /// il reste reprenable, contrairement à un échec.
+    pub(super) fn interrupt_after_shutdown(
+        &self,
+        reference: &str,
+        message: &str,
+    ) -> Result<ProcessingJob, AppError> {
+        let failure = ProcessingFailure::new("shutdown_requested", message)?;
+        self.interrupt_processing_job(reference, Some(failure))
+    }
+
     /// Marque comme interrompus un job actif et son run courant.
     pub fn interrupt_processing_job(
         &self,

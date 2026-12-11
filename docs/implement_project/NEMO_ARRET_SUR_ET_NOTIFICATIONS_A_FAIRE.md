@@ -1,8 +1,39 @@
-# Nemo — Arrêt sûr et notifications système (à implémenter plus tard)
+# Nemo — Arrêt sûr et notifications système
 
-Statut : **à faire**, hors périmètre de la phase nemo-ai. Aucune gestion de
-signal ni de notification n'existe aujourd'hui dans le dépôt : pas de
-`ctrlc`, `signal-hook` ni `notify-rust`.
+Statut :
+- **Arrêt sûr : livré** (crate `nemo-shutdown`, voir `docs/developer-guide.md` §9 et
+  `docs/cli-reference.md`). Écarts avec la proposition ci-dessous :
+  - deux gardes, `protect` (écriture sensible) et `activity` (travail long annulable) ;
+  - la confirmation n'est demandée que si une activité ou une protection est en cours ;
+  - la réponse est lue sur `/dev/tty`, pour ne pas disputer l'entrée standard à la commande ;
+  - `signal-hook` sous Unix (signal exact, donc code de sortie exact) et `ctrlc` sous Windows.
+  - Processus externes : `process::isolate` les place dans leur propre groupe de
+    processus, et `process::supervise` les compte comme activités et termine leur
+    groupe à l'arrêt. Cela couvre Whisper, faster-whisper, FFmpeg, les outils PDF et
+    Typst.
+  - Activité gracieuse (`graceful_activity`) : une activité arrêtée sans question,
+    comme la capture audio, qui se finalise.
+  - Couverture : voir la liste « Déjà branchés » du guide développeur §9.
+- **Notifications : livré** (crate `nemo-notify`, voir `docs/cli-reference.md`
+  § Notifications et `docs/developer-guide.md` §9). Écarts avec la section 2 :
+  - pas de dépendance (`notify-rust`, `zbus`) : séquence OSC du terminal d'abord
+    (clic → bon onglet), puis commande système (`notify-send`, `osascript`, toast
+    PowerShell) ;
+  - le retour à la fenêtre au clic n'est garanti que par la voie OSC ; pas
+    d'`xdg-activation` ni d'activation X11 ;
+  - la fin de commande est notifiée une fois, au niveau de `nemo-cli`, avec le temps
+    de travail actif (le temps passé à répondre est retiré) ;
+  - pas de type « arrêt en attente » : la question « Quitter Nemo ? » est une
+    question en attente (`InputRequired`) avec rappel ;
+  - focus reporting seulement pendant les opérations longues (reporters de
+    progression et téléchargement de modèle), en pause pendant la lecture touche
+    par touche ; non suivi sous Windows (focus inconnu) ;
+  - sous tmux ou screen, pas de séquence OSC : notification système ;
+  - questions imbriquées ou simultanées (prompt et question de Ctrl+C) : un seul
+    rappel par fil et un temps de réponse compté une fois ;
+  - réglages : `notifications.enabled`, `events`, `min_task_seconds`,
+    `input_wait_seconds`, `when_focus_unknown`, `backend`, `focus_detection`, et
+    `NEMO_NO_NOTIFY=1`.
 
 Les deux fonctionnalités respectent la règle d'autonomie des crates. Chacune
 est une crate primitive, sans dépendance vers les crates de domaine. Les

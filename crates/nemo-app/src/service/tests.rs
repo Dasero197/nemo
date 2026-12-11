@@ -2593,3 +2593,88 @@ fn accumulate_questions_scans_active_questions_beyond_first_page()
     assert_eq!(outcome.questions[0].source_run_id, "digest-run-page-two");
     Ok(())
 }
+
+#[test]
+fn search_finds_entities_by_metadata_and_documents_by_content()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{SearchInput, SearchKind, SearchProximity, SearchSelection};
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let previous_year = app.create_year("2025-2026", None, None, None)?;
+    app.create_course("Audit", Some(&previous_year.id.short_ref()))?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.id.short_ref())?;
+    let audit = app.create_course("Audit financier", None)?;
+    let finance = app.create_course("Finance", None)?;
+    let session =
+        app.create_session(&audit.id.short_ref(), None, Some("Introduction".to_owned()))?;
+    let source = dir.path().join("plan-de-cours.txt");
+    std::fs::write(&source, "Le risque d'audit dépend du contrôle interne.")?;
+    app.ingest_add(
+        &source,
+        "personal_note",
+        Some(&audit.id.short_ref()),
+        Some(&session.id.short_ref()),
+    )?;
+    app.use_reference(&finance.id.short_ref())?;
+    // Le slug affiché par la recherche est réutilisable comme référence de cours.
+    assert_eq!(app.use_reference(&audit.slug)?, SelectedReference::Course(audit.id));
+    app.use_reference(&finance.id.short_ref())?;
+
+    let search = |query: &str, kinds: Vec<SearchKind>, page: usize, limit: usize| {
+        app.search(&SearchInput { query: query.to_owned(), kinds, page, limit })
+    };
+
+    // « audit 2026 » : les deux cours d'audit (2025-2026 contient aussi 2026), la séance et
+    // le document rattachés au cours d'audit de 2026-2027 ; les types sont mélangés.
+    let results = search("audit 2026", Vec::new(), 1, 20)?;
+    let found: Vec<(SearchKind, &str)> =
+        results.items.iter().map(|item| (item.kind, item.name.as_str())).collect();
+    assert!(found.contains(&(SearchKind::Course, "Audit financier")));
+    assert!(found.contains(&(SearchKind::Course, "Audit")));
+    assert!(found.contains(&(SearchKind::Session, "Introduction")));
+    assert!(found.contains(&(SearchKind::Document, "plan-de-cours.txt")));
+    assert!(!found.iter().any(|(_, name)| *name == "Finance"));
+    assert_eq!(results.counts.get(&SearchKind::Course), Some(&2));
+    let document = results
+        .items
+        .iter()
+        .find(|item| item.kind == SearchKind::Document)
+        .ok_or("document attendu")?;
+    assert_eq!(document.detail.as_deref(), Some("txt"));
+    assert_eq!(document.context.path(), "2026-2027 › Audit financier › Introduction");
+    assert_eq!(document.selection(), Some(SearchSelection::Reference(session.id.to_string())));
+
+    // Contexte actif : le cours Finance, donc l'année 2026-2027 est « contexte ».
+    let years = search("2026", vec![SearchKind::Year], 1, 20)?;
+    assert_eq!(years.items.first().map(|item| item.proximity), Some(SearchProximity::Context));
+    assert_eq!(years.items.first().map(|item| item.name.as_str()), Some("2026-2027"));
+    // La sélection récente du cours d'audit le rend « récent ».
+    app.use_reference(&audit.id.short_ref())?;
+    app.use_reference(&finance.id.short_ref())?;
+    let courses = search("audit", vec![SearchKind::Course], 1, 20)?;
+    assert_eq!(courses.items.first().map(|item| item.proximity), Some(SearchProximity::Recent));
+    assert_eq!(
+        courses.items.first().and_then(|item| item.slug.as_deref()),
+        Some(audit.slug.as_str())
+    );
+
+    // Faute de frappe et texte des documents.
+    assert_eq!(search("audti", vec![SearchKind::Course], 1, 20)?.total, 2);
+    let content = search("controle interne", vec![SearchKind::Content], 1, 20)?;
+    assert_eq!(content.total, 1);
+    let excerpt = content.items.first().ok_or("extrait attendu")?;
+    assert_eq!(excerpt.context.course.as_deref(), Some("Audit financier"));
+    assert!(excerpt.detail.as_deref().is_some_and(|snippet| snippet.contains('[')));
+
+    // Pagination : rangs globaux stables, page hors limites refusée.
+    let first = search("audit", Vec::new(), 1, 2)?;
+    let second = search("audit", Vec::new(), 2, 2)?;
+    assert_eq!(first.total, second.total);
+    assert_eq!(first.total_pages, first.total.div_ceil(2));
+    assert_eq!(second.items.first().map(|item| item.rank), Some(3));
+    assert!(search("audit", Vec::new(), first.total_pages + 1, 2).is_err());
+    assert!(search("audit", Vec::new(), 1, 0).is_err());
+    assert!(search(" -- ", Vec::new(), 1, 10).is_err());
+    Ok(())
+}
