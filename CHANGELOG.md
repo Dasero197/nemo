@@ -136,6 +136,15 @@
 - Le slug d'un cours est accepté partout où une référence de cours l'est
   (par exemple `nemo context use audit-financier`).
 
+- Ajoute `nemo deps remove <ressource>`, qui retire après confirmation une
+  ressource installée par Nemo (jamais un paquet système), et
+  `nemo deps verify`, qui revérifie les fichiers installés à partir de leurs
+  reçus SHA-256 et indique comment remplacer une ressource altérée.
+  `nemo deps remove --all` retire toutes les dépendances installées par Nemo,
+  et `nemo deps upgrade` installe la version que le catalogue installerait
+  aujourd'hui (dernière release du worker, versions épinglées de Typst et de
+  whisper.cpp).
+
 ### Modifié
 
 - Toutes les opérations IA (`digest`, `digest_source_questions`,
@@ -172,8 +181,69 @@
 - `nemo quiz resume|show|abandon` retrouvent une session quelle que soit son
   ancienneté (la recherche ne se limite plus aux 500 plus récentes).
 
+- `nemo-deps` devient un crate primitif sans dépendance `nemo-*`, qui installe
+  les ressources externes sans aucun script.
+  - Un catalogue compilé par plateforme (système, architecture, ABI) décrit
+    les sources dans l'ordre, avec replis et prérequis : paquet système,
+    release GitHub, téléchargement direct épinglé, compilation depuis une
+    archive de sources épinglée à un commit, installation guidée.
+  - Les téléchargements sont HTTPS seulement, reprennent après interruption
+    et sont vérifiés avant usage : empreinte lue sur GitHub pour les releases
+    (refus en son absence), SHA-256 épinglé sinon. Les archives sont
+    extraites dans le processus, avec refus des chemins dangereux.
+  - Ce que Nemo installe est publié atomiquement dans un magasin de
+    ressources (`<données Nemo>/resources/`, données locales sous Windows)
+    avec un reçu par version. La version précédente n'est retirée qu'une fois
+    la nouvelle vérifiée à son emplacement final.
+  - Un refus de `sudo` arrête l'installation ; `--json` produit un seul
+    document et la sortie des outils lancés passe sur la sortie d'erreur.
+  - Un repli qui exige de nouveaux droits ou prérequis est redemandé à
+    l'utilisateur, sauf `--yes`. Seules les erreurs réseau temporaires sont
+    retentées.
+  - Typst passe par le gestionnaire de paquets, sinon par sa release GitHub
+    `v0.15.1`. Le worker faster-whisper vient de sa dernière release.
+    whisper-cli passe par Homebrew, sinon est compilé depuis whisper.cpp
+    `v1.9.6` (dernière release, épinglée au commit de son tag). Typst a
+    aussi une release pour Windows ARM64.
+- Les modèles ASR sont des ressources du magasin (`resources/asr-models/`),
+  téléchargés et publiés avec les primitives de `nemo-deps`.
+- `nemo upgrade` télécharge l'installeur publié avec la dernière release,
+  vérifie son empreinte dans `SHA256SUMS.txt` et l'exécute pour ce tag exact.
+- La compilation PDF (`nemo build`) utilise le Typst installé par Nemo lorsqu'il
+  n'est pas dans le `PATH`.
+
 ### Corrigé
 
+- Catalogue des dépendances vérifié contre les dépôts et les releases au
+  2026-12-11 :
+  - Homebrew : la formule `whisper-cpp` s'appelle désormais `whisper.cpp`.
+  - WinGet : Tesseract vient du paquet officiel `tesseract-ocr.tesseract`
+    (l'ancien `UB-Mannheim.TesseractOCR` est figé depuis 2024) ; comme son
+    installeur n'ajoute rien au `PATH`, Nemo le cherche dans
+    `%ProgramFiles%\Tesseract-OCR` et l'OCR utilise ce chemin.
+  - Tesseract est installé avec les langues `fra` et `eng` utilisées par
+    Nemo ; sous Arch, Pacman ne choisit plus seul un fournisseur de `tessdata`.
+  - Ajout des paquets Pacman `whisper-cpp`, `ollama` et `llama-cpp`, DNF
+    `llama-cpp` et WinGet `ggml.llamacpp`.
+  - APT tourne sans question debconf (`DEBIAN_FRONTEND=noninteractive`) et
+    sans mise à niveau (`--no-upgrade`) ; Homebrew ne met plus à niveau une
+    formule déjà installée ; WinGet installe en mode silencieux.
+  - Le lien vers Visual Studio Build Tools (404) est remplacé.
+  - whisper.cpp passe à `v1.9.6` ; le binaire compilé sort dans le même
+    dossier quel que soit le générateur CMake.
+  - Typst : release Windows ARM64 ajoutée ; sur Mac Intel, sans binaire
+    Homebrew, la release officielle est installée directement.
+- L'export PDF au format US Letter échouait : Typst attend le nom de format
+  `us-letter`, pas `letter`.
+- Un Typst antérieur à 0.14.0 trouvé sur le système était accepté alors que
+  les modèles PDF de Nemo ne compilent pas avec : il est désormais signalé
+  comme inutilisable, et `nemo deps install` installe la release épinglée.
+- `nemo export` applique toujours l'extension `.nemo-pack` (ajoutée si elle
+  manque) et accepte un dossier comme `--output` : le fichier y est nommé
+  d'après l'élément exporté.
+- `nemo export` n'embarque plus les documents retirés du catalogue
+  (`nemo doc remove`), dont l'original n'existe plus, ni leurs liens, preuves
+  et traitements.
 - nemo-ai gaspillait des requêtes sur les modèles qui raisonnent avant de
   répondre : chaque unité était tronquée puis réessayée avec un budget de
   sortie doublé. Les unités suivantes d'une opération démarrent désormais avec
@@ -234,6 +304,13 @@
   `digest/{map,orchestration,persistence,planner,reduce,reduce_persistence}.rs`
   et `service/digest_calibration.rs`) ainsi que la crate `nemo-llm`.
 
+- Supprime les scripts d'installation à l'exécution
+  (`install-github-release-binary.sh`, `install-whisper.cpp.sh`,
+  `install-whisper.ps1`, `download-whisper-model.sh`,
+  `download-whisper-model.ps1`) et le dossier `dependency-scripts` des
+  archives de release. `install.sh` et `install.ps1` restent l'installation
+  initiale et sont publiés comme assets de release.
+
 ### Compatibilité et migration
 
 - Les runs Digest incomplets produits par l'ancien pipeline ne sont ni
@@ -243,6 +320,15 @@
   des profils est réécrit sans eux à la première ouverture.
 - La clé `cli.find_limit` d'un `defaults.json` installé est lue comme
   `cli.search_limit`.
+
+- Le worker faster-whisper installé dans
+  `<données Nemo>/runtime/asr/faster-whisper/current` n'est plus lu : il se
+  réinstalle avec `nemo deps install`. L'ancien dossier est retiré par le
+  désinstalleur.
+- Les modèles ASR de `<cache Nemo>/models/asr` sont déplacés une fois vers
+  `<données Nemo>/resources/asr-models/`. Ils n'ont pas de reçu et
+  n'apparaissent donc pas dans `nemo deps verify` ; `nemo config asr model
+  verify` reste disponible.
 
 ## [0.4.0] — 2026-12-01
 ### Ajouté

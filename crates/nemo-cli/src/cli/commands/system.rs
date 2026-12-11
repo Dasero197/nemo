@@ -71,6 +71,22 @@ pub(crate) enum DepsCommand {
         #[arg(long)]
         all: bool,
     },
+    /// Supprime une ressource installée par Nemo, ou toutes (jamais un paquet système).
+    Remove {
+        /// Identifiant de la ressource, tel qu'affiché par `nemo deps list --json`.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        resource: Option<String>,
+        /// Supprime toutes les dépendances installées par Nemo (les modèles ASR restent).
+        #[arg(long)]
+        all: bool,
+    },
+    /// Met à jour les dépendances installées par Nemo vers la version du catalogue.
+    Upgrade {
+        /// Ressources à mettre à jour ; toutes celles installées par Nemo si omis.
+        resources: Vec<String>,
+    },
+    /// Vérifie l'intégrité des ressources installées par Nemo.
+    Verify,
 }
 
 #[derive(Debug, Args)]

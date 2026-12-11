@@ -186,7 +186,7 @@ L'administration du moteur, des modèles et des profils techniques est centralis
 - `nemo config asr transcribe-set validate <id> [--engine <engine>]` vérifie le schéma et les capacités du moteur actif (ou explicitement choisi) ; `set-default <id>` refuse un profil incompatible.
 - `nemo config asr transcribe-set import <fichier.toml>` importe sans écraser un profil existant ; `export <id> <fichier.toml>` exporte vers un nouveau fichier.
 
-Les préférences `asr.*` sont persistées dans `defaults.toml`, les Transcribe Sets personnalisés dans le répertoire utilisateur `transcribe-sets/` et les modèles sous le cache `models/asr/`. La sortie `--json` et `nemo discover --command config.asr` décrivent les mêmes commandes réellement exposées par Clap.
+Les préférences `asr.*` sont persistées dans `defaults.toml`, les Transcribe Sets personnalisés dans le répertoire utilisateur `transcribe-sets/` et les modèles dans le magasin de ressources `resources/asr-models/` du répertoire de données. La sortie `--json` et `nemo discover --command config.asr` décrivent les mêmes commandes réellement exposées par Clap.
 
 ## Opérations IA communes
 
@@ -214,18 +214,28 @@ Suivi des opérations :
 
 ## Dépendances externes
 
-Le catalogue `nemo-deps` est la source de vérité pour les contrôles et les
-stratégies d'installation. `nemo doctor` vérifie les dépendances `Required` et
+Le catalogue compilé de `nemo-deps` est la source de vérité pour les contrôles
+et les méthodes d'installation (paquets système, releases GitHub, téléchargements
+épinglés, compilation depuis une archive de sources épinglée, guides). Aucun
+script n'est exécuté. `nemo doctor` vérifie les dépendances `Required` et
 `Optional`, puis les prérequis `Conditional` réellement nécessaires au plan de
 résolution sur la plateforme courante. Il reste en lecture seule.
 
-- `nemo deps list` affiche les dépendances, leur statut et les stratégies
-  connues pour la plateforme courante.
+- `nemo deps list` affiche les dépendances, leur statut, la méthode retenue et
+  ses replis pour la plateforme courante.
 - `nemo deps install --needed` propose les entrées `Required` absentes et leurs
   prérequis conditionnels.
 - `nemo deps install --all` inclut aussi les entrées `Optional`.
+- `nemo deps verify` revérifie les fichiers installés par Nemo dans le magasin
+  de ressources ; `nemo deps remove <ressource>` en retire une, et
+  `nemo deps remove --all` les retire toutes (les modèles ASR restent).
+- `nemo deps upgrade [ressource…]` installe la version que le catalogue
+  installerait aujourd'hui (dernière release du worker, version épinglée de
+  Typst ou de whisper.cpp) pour les ressources installées par Nemo. Nemo ne
+  désinstalle ni ne met à jour un paquet système : son gestionnaire s'en charge.
 - Nemo présente les actions, les sources et les étapes manuelles avant de
-  demander confirmation. `--yes` confirme explicitement le plan ; cette option
+  demander confirmation, et redemande confirmation si un repli exige de
+  nouveaux droits ou prérequis. `--yes` confirme explicitement le plan ; cette option
   est nécessaire lorsque le mode interactif n'est pas disponible ou est
   désactivé.
 - `nemo doctor` et `nemo deps list` sont en lecture seule. Les modèles sont
@@ -354,6 +364,9 @@ Usage: nemo deps [OPTIONS] <COMMAND>
 Commands:
   list     Liste les dépendances, leur statut et les méthodes de résolution connues
   install  Installe les dépendances manquantes après affichage du plan
+  remove   Supprime une ressource installée par Nemo, ou toutes (jamais un paquet système)
+  upgrade  Met à jour les dépendances installées par Nemo vers la version du catalogue
+  verify   Vérifie l'intégrité des ressources installées par Nemo
 ```
 
 ## `nemo deps list`
@@ -374,6 +387,39 @@ Usage: nemo deps install [OPTIONS]
 Options:
       --needed          Installe les dépendances requises par les fonctionnalités disponibles
       --all             Installe aussi les dépendances optionnelles
+```
+
+## `nemo deps remove`
+
+```text
+Supprime une ressource installée par Nemo, ou toutes (jamais un paquet système)
+
+Usage: nemo deps remove [OPTIONS] [RESOURCE]
+
+Arguments:
+  [RESOURCE]  Identifiant de la ressource, tel qu'affiché par `nemo deps list --json`
+
+Options:
+      --all             Supprime toutes les dépendances installées par Nemo (les modèles ASR restent)
+```
+
+## `nemo deps upgrade`
+
+```text
+Met à jour les dépendances installées par Nemo vers la version du catalogue
+
+Usage: nemo deps upgrade [OPTIONS] [RESOURCES]...
+
+Arguments:
+  [RESOURCES]...  Ressources à mettre à jour ; toutes celles installées par Nemo si omis
+```
+
+## `nemo deps verify`
+
+```text
+Vérifie l'intégrité des ressources installées par Nemo
+
+Usage: nemo deps verify [OPTIONS]
 ```
 
 ## `nemo config`
@@ -463,7 +509,7 @@ Commands:
   show         Affiche les métadonnées et le chemin résolu d'un modèle
   download     Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier
   verify       Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure
-  remove       Supprime un artefact du cache ASR après confirmation
+  remove       Supprime un modèle ASR installé, après confirmation
   set-default  Définit l'identifiant logique du modèle par défaut
 ```
 
@@ -523,7 +569,7 @@ Options:
 ## `nemo config asr model remove`
 
 ```text
-Supprime un artefact du cache ASR après confirmation
+Supprime un modèle ASR installé, après confirmation
 
 Usage: nemo config asr model remove [OPTIONS] <MODEL>
 
@@ -3157,11 +3203,11 @@ Options:
 ```text
 Exporte une année, un cours, une séance ou un document dans un package portable
 
-Usage: nemo export [OPTIONS] --output <OUTPUT> <SCOPE> <REFERENCE>
+Usage: nemo export [OPTIONS] --output <CHEMIN> <year|course|session|document> <REFERENCE>
 
 Arguments:
-  <SCOPE>
-          Portée exportée
+  <year|course|session|document>
+          Portée exportée : year, course, session ou document
 
           Possible values:
           - year:     Une année académique, ses cours et tout leur contenu
@@ -3173,8 +3219,8 @@ Arguments:
           Année (libellé ou identifiant), cours, séance ou document à exporter
 
 Options:
-  -o, --output <OUTPUT>
-          Fichier package à créer (extension conseillée : .nemo-pack)
+  -o, --output <CHEMIN>
+          Dossier ou nom du package ; l'extension .nemo-pack est toujours appliquée (ajoutée si absente). Un dossier existant reçoit un fichier nommé d'après l'élément exporté
 
       --compression <COMPRESSION>
           Niveau de compression ; sans perte dans tous les cas
@@ -3194,6 +3240,11 @@ Options:
 
       --passphrase-stdin
           Chiffre le package avec la phrase secrète lue sur l'entrée standard (première ligne)
+
+Exemples :
+  nemo export year 2026-2027 --output ~/partages/
+  nemo export course anglais --output ./anglais
+  nemo export session <SESSION_REF> --output ./seance.nemo-pack --encrypt
 ```
 
 ## `nemo import`

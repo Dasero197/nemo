@@ -854,3 +854,61 @@ fn a_file_appearing_after_the_plan_is_never_overwritten() -> TestResult {
 fn parent_directory(path: &str) -> String {
     path.rsplit_once('/').map(|(directory, _)| directory.to_owned()).unwrap_or_default()
 }
+
+#[test]
+fn the_package_extension_is_always_applied() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let with = |name: &str| directory.path().join(name);
+    assert_eq!(package_output_path(&with("cours.nemo-pack"), "x"), with("cours.nemo-pack"));
+    assert_eq!(package_output_path(&with("cours.NEMO-PACK"), "x"), with("cours.NEMO-PACK"));
+    assert_eq!(package_output_path(&with("cours"), "x"), with("cours.nemo-pack"));
+    assert_eq!(package_output_path(&with("cours.zip"), "x"), with("cours.zip.nemo-pack"));
+    assert_eq!(package_output_path(&with("notes.v2"), "x"), with("notes.v2.nemo-pack"));
+    assert_eq!(
+        package_output_path(directory.path(), "Apprentissage automatique"),
+        with("apprentissage-automatique.nemo-pack"),
+        "un dossier existant reçoit un nom dérivé de l'élément exporté"
+    );
+    let mut absent = with("partages").into_os_string();
+    absent.push(std::path::MAIN_SEPARATOR_STR);
+    assert_eq!(
+        package_output_path(Path::new(&absent), "Anglais"),
+        with("partages").join("anglais.nemo-pack"),
+        "un chemin terminé par un séparateur désigne un dossier, jamais un fichier caché"
+    );
+
+    let source = populate(directory.path())?;
+    let report =
+        export(&source.app, ExchangeScope::Course, &source.course_ref, &with("sans-extension"))?;
+    assert_eq!(report.path, with("sans-extension.nemo-pack").display().to_string());
+    assert!(with("sans-extension.nemo-pack").is_file());
+    assert!(!with("sans-extension").exists());
+    Ok(())
+}
+
+#[test]
+fn a_resource_removed_from_the_catalogue_is_left_out_of_the_package() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let removed_file = directory.path().join("retire.txt");
+    std::fs::write(&removed_file, "Ressource retirée ensuite du catalogue.")?;
+    let removed = source.app.ingest_add(
+        &removed_file,
+        "professor_material",
+        Some(&source.course_ref),
+        Some(&source.session_ref),
+    )?;
+    source.app.remove_material(&removed.material.id.to_string())?;
+
+    for (scope, reference, name) in [
+        (ExchangeScope::AcademicYear, source.year_label.as_str(), "annee.nemo-pack"),
+        (ExchangeScope::Course, source.course_ref.as_str(), "cours.nemo-pack"),
+        (ExchangeScope::Session, source.session_ref.as_str(), "seance.nemo-pack"),
+    ] {
+        let report = export(&source.app, scope, reference, &directory.path().join(name))?;
+        assert_eq!(report.records.get("material"), Some(&1), "{name} : seul le document actif");
+        assert_eq!(report.records.get("session_material"), Some(&1), "{name}");
+        assert!(report.exclusions.iter().any(|value| value == "archived_materials"));
+    }
+    Ok(())
+}

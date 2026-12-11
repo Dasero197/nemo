@@ -63,7 +63,7 @@ fn open_lock_file(cache_root: &Path, engine: AsrEngineId, model: AsrModelId) -> 
     })?;
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
         return Err(CoreError::Conflict(format!(
-            "le cache ASR doit être un répertoire réel, non symbolique : {}",
+            "le dossier des modèles ASR doit être un répertoire réel, non symbolique : {}",
             cache_root.display()
         )));
     }

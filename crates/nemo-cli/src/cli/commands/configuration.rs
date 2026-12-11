@@ -90,7 +90,7 @@ pub(crate) enum AsrModelCommand {
         #[arg(long)]
         engine: Option<String>,
     },
-    /// Supprime un artefact du cache ASR après confirmation.
+    /// Supprime un modèle ASR installé, après confirmation.
     Remove {
         /// Modèle logique : tiny, base, small, medium ou large-v3
         model: String,

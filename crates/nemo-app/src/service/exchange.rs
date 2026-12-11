@@ -34,7 +34,31 @@ const EXCLUSIONS: &[&str] = &[
     "review_iterations",
     "navigation_context",
     "logs",
+    "archived_materials",
 ];
+
+/// Chemin effectif d'un package exporté : l'utilisateur choisit le dossier et le nom, mais
+/// l'extension `.nemo-pack` est toujours imposée. Un dossier existant reçoit un fichier nommé
+/// d'après la portée exportée, de même qu'un chemin terminé par un séparateur ; un nom sans
+/// l'extension la reçoit en suffixe, sans rien retirer du nom choisi (`notes.v2` devient
+/// `notes.v2.nemo-pack`).
+pub(super) fn package_output_path(output: &Path, label: &str) -> PathBuf {
+    let names_a_directory = output.as_os_str().to_string_lossy().ends_with(std::path::is_separator);
+    if names_a_directory || output.is_dir() {
+        return output.join(format!("{}.{}", slugify(label), nemo_package::PACKAGE_EXTENSION));
+    }
+    let has_extension = output
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case(nemo_package::PACKAGE_EXTENSION));
+    if has_extension {
+        return output.to_path_buf();
+    }
+    let mut name = output.as_os_str().to_owned();
+    name.push(".");
+    name.push(nemo_package::PACKAGE_EXTENSION);
+    PathBuf::from(name)
+}
 
 /// Portée d'un package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

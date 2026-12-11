@@ -588,11 +588,8 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                 .iter_mut()
                 .find(|profile| profile.id == id)
                 .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-            let mut policy = if reset {
-                nemo_ai::RetryPolicy::default()
-            } else {
-                profile.retry_policy
-            };
+            let mut policy =
+                if reset { nemo_ai::RetryPolicy::default() } else { profile.retry_policy };
             if let Some(value) = max_attempts {
                 policy.max_attempts = value;
             }

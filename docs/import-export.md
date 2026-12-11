@@ -28,8 +28,8 @@ Sommaire :
 ## Exporter
 
 ```bash
-nemo export year 2026-2027 --output ./2026-2027.nemo-pack
-nemo export course anglais --output ./anglais.nemo-pack
+nemo export year 2026-2027 --output ~/partages/            # dossier : nom dérivé de l'année
+nemo export course anglais --output ./anglais               # devient ./anglais.nemo-pack
 nemo export session <SESSION_REF> --output ./seance.nemo-pack
 nemo export document <DOCUMENT_REF> --output ./support.nemo-pack
 nemo export course anglais --output ./anglais.nemo-pack --encrypt   # chiffré
@@ -42,9 +42,17 @@ nemo export course anglais --output ./anglais.nemo-pack --encrypt   # chiffré
 | `session` | La séance, ses documents, ses runs de digest, ses notes et les questions qui s'appuient sur ses documents. |
 | `document` | Le document, ses dérivations (extraction, transcription, audio normalisé, révisions) et les questions qui s'appuient dessus. |
 
+`--output` désigne un dossier ou un nom de fichier. L'extension `.nemo-pack` est toujours
+appliquée : elle est ajoutée si elle manque, sans rien retirer du nom choisi (`notes.v2` donne
+`notes.v2.nemo-pack`). Un dossier existant, ou un chemin terminé par `/`, reçoit un fichier
+nommé d'après l'élément exporté (`apprentissage-automatique.nemo-pack`). Le chemin réellement
+écrit est affiché à la fin de l'export.
+
 Dans chaque cas, le package contient les fichiers originaux, les dérivations, les traitements
 enregistrés, l'index de recherche et l'historique complet des questions : versions, états de
-revue et options.
+revue et options. Un document retiré du catalogue (`nemo doc remove`) n'est jamais exporté :
+son original n'existe plus, et ses liens, preuves et traitements restent avec lui dans le
+vault d'origine.
 
 Options :
 

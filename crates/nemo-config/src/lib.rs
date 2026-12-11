@@ -1012,7 +1012,7 @@ pub fn user_config_directory() -> Result<PathBuf, DefaultsError> {
 /// Renvoie le répertoire de données utilisateur de Nemo.
 ///
 /// `XDG_DATA_HOME` est honoré lorsqu'il est défini et absolu ; à défaut, le
-/// répertoire natif fourni par `ProjectDirs` est utilisé. Les runtimes privés,
+/// répertoire natif fourni par `ProjectDirs` est utilisé. Les ressources gérées,
 /// les defaults installés et les autres données applicatives partagent cette racine.
 pub fn user_data_directory() -> Result<PathBuf, DefaultsError> {
     if let Some(value) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
@@ -1049,7 +1049,29 @@ pub fn user_data_directory() -> Result<PathBuf, DefaultsError> {
     }
 }
 
-/// Renvoie le répertoire de cache utilisateur commun au catalogue des modèles ASR.
+/// Renvoie la racine du magasin de ressources externes gérées par Nemo
+/// (exécutables téléchargés ou compilés, modèles), sous les données utilisateur.
+///
+/// Sous Windows, ces fichiers volumineux et propres à la machine vont dans les
+/// données locales (`%LOCALAPPDATA%`), jamais dans le profil itinérant
+/// synchronisé entre machines. `XDG_DATA_HOME` reste prioritaire partout.
+pub fn user_resources_directory() -> Result<PathBuf, DefaultsError> {
+    #[cfg(windows)]
+    {
+        if std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()).is_none() {
+            return ProjectDirs::from("org", "Nemo", "Nemo")
+                .map(|directories| directories.data_local_dir().join("resources"))
+                .ok_or_else(|| {
+                    DefaultsError::Invalid(
+                        "impossible de déterminer le répertoire de données locales".to_owned(),
+                    )
+                });
+        }
+    }
+    Ok(user_data_directory()?.join("resources"))
+}
+
+/// Renvoie le répertoire de cache utilisateur de Nemo.
 pub fn user_cache_directory() -> Result<PathBuf, DefaultsError> {
     if let Some(value) = std::env::var_os("XDG_CACHE_HOME").filter(|value| !value.is_empty()) {
         let root = PathBuf::from(value);

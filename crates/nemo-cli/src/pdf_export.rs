@@ -243,7 +243,7 @@ pub fn compile_pdf_document(
         theme,
         custom_theme,
         output,
-        Path::new("typst"),
+        &nemo_app::external_resources::program_path(nemo_deps::ResourceId::Typst),
         COMPILE_TIMEOUT,
     )
 }

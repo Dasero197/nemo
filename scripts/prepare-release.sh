@@ -154,11 +154,8 @@ RELEASE_WORKFLOW=.github/workflows/release.yml
 for required_file in \
   LICENSE \
   config/defaults.json \
-  scripts/install-whisper.cpp.sh \
-  scripts/download-whisper-model.sh \
-  scripts/install-whisper.ps1 \
-  scripts/download-whisper-model.ps1 \
-  scripts/install-github-release-binary.sh; do
+  scripts/install.sh \
+  scripts/install.ps1; do
   [[ -f "$required_file" ]] || fail "fichier nécessaire au packaging absent : $required_file"
   grep -Fq "$required_file" "$RELEASE_WORKFLOW" \
     || fail "$required_file existe mais n'est pas référencé par le workflow de release"
@@ -166,8 +163,8 @@ done
 
 grep -Fq 'cargo build --release --locked -p nemo-cli --bin nemo' "$RELEASE_WORKFLOW" \
   || fail "la commande de build du workflow de release a changé ; revois le script de préflight"
-grep -Fq 'sha256sum nemo-* > SHA256SUMS.txt' "$RELEASE_WORKFLOW" \
-  || fail "la génération des sommes SHA-256 est absente du workflow de release"
+grep -Fq 'sha256sum nemo-* install.sh install.ps1 > SHA256SUMS.txt' "$RELEASE_WORKFLOW" \
+  || fail "la génération des sommes SHA-256 (archives et installateurs) est absente du workflow de release"
 grep -Fq 'gh release upload' "$RELEASE_WORKFLOW" \
   || fail "la publication des assets est absente du workflow de release"
 grep -Fq 'cp LICENSE package/nemo/LICENSE' "$RELEASE_WORKFLOW" \
@@ -193,9 +190,7 @@ cargo fmt --all
 
 section "Syntaxe des scripts Unix"
 bash -n scripts/*.sh
-sh -n scripts/install-whisper.cpp.sh
-sh -n scripts/download-whisper-model.sh
-info "Tous les scripts Bash et les scripts POSIX ciblés sont syntaxiquement valides"
+info "Tous les scripts Bash sont syntaxiquement valides"
 
 section "Syntaxe PowerShell"
 if command -v pwsh >/dev/null 2>&1; then
@@ -205,8 +200,6 @@ if command -v pwsh >/dev/null 2>&1; then
     $files = @(
       "scripts/install.ps1",
       "scripts/uninstall.ps1",
-      "scripts/install-whisper.ps1",
-      "scripts/download-whisper-model.ps1",
       "scripts/test-uninstall.ps1"
     )
     foreach ($file in $files) {
@@ -266,17 +259,10 @@ esac
 
 TEMP_DIR="$(mktemp -d)"
 PACKAGE_DIR="$TEMP_DIR/package/nemo"
-mkdir -p "$PACKAGE_DIR/config" "$PACKAGE_DIR/scripts"
+mkdir -p "$PACKAGE_DIR/config"
 cp "$NEMO_BIN" "$PACKAGE_DIR/nemo"
 cp LICENSE "$PACKAGE_DIR/LICENSE"
 cp config/defaults.json "$PACKAGE_DIR/config/defaults.json"
-cp \
-  scripts/install-whisper.cpp.sh \
-  scripts/download-whisper-model.sh \
-  scripts/install-whisper.ps1 \
-  scripts/download-whisper-model.ps1 \
-  scripts/install-github-release-binary.sh \
-  "$PACKAGE_DIR/scripts/"
 
 LOCAL_ARCHIVE="$TEMP_DIR/nemo-preflight-${VERSION}.tar.gz"
 tar -czf "$LOCAL_ARCHIVE" -C "$TEMP_DIR/package" nemo
@@ -286,12 +272,7 @@ tar -tzf "$LOCAL_ARCHIVE" > "$ARCHIVE_LIST" \
 for expected in \
   nemo/nemo \
   nemo/LICENSE \
-  nemo/config/defaults.json \
-  nemo/scripts/install-whisper.cpp.sh \
-  nemo/scripts/download-whisper-model.sh \
-  nemo/scripts/install-whisper.ps1 \
-  nemo/scripts/download-whisper-model.ps1 \
-  nemo/scripts/install-github-release-binary.sh; do
+  nemo/config/defaults.json; do
   grep -Fxq "$expected" "$ARCHIVE_LIST" \
     || fail "fichier absent de l'archive de préflight : $expected"
 done

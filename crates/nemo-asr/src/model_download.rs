@@ -6,30 +6,28 @@
 //! `main`, tag mutable ou fichier non répertorié n'est téléchargé.
 
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    cell::RefCell,
+    fs::{self, OpenOptions},
+    io::Write,
     path::{Component, Path, PathBuf},
-    time::Duration,
 };
 
 use nemo_core::{
     AsrModelId, CoreError, CoreResult, ExecutionProgress, ModelArtifactFormat, ProgressCallback,
     ResolvedModelArtifact,
 };
-use reqwest::{
-    StatusCode,
-    blocking::{Client, Response},
-    header::{CONTENT_RANGE, RANGE},
-};
+use nemo_deps::integrity::Digest as ResourceDigest;
+use nemo_deps::store::{ReceiptSource, ResourceKey, ResourceLock, ResourceStore};
+use nemo_deps::transfer::{DownloadRequest, HttpClient, TransferProgress};
+use nemo_deps::{DepsError, ErrorKind, RetryPolicy, Target};
 use serde::{Deserialize, Serialize};
-use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
 use crate::{AsrModelLock, ModelArtifactDescriptor};
 
 const MANIFEST_SCHEMA_VERSION: u32 = 1;
 const MAX_MODEL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-const COPY_BUFFER_BYTES: usize = 128 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
 const RECEIPT_NAME: &str = ".nemo-model-manifest.json";
 
 /// Résultat d'un téléchargement ou d'une vérification complète.
@@ -129,14 +127,14 @@ pub fn download_model_with_progress(
     let _lease = AsrModelLock::try_lock_exclusive(cache_root, descriptor.engine, descriptor.model)?;
     set_private_directory_permissions(cache_root)?;
 
-    let client = http_client()?;
+    let http = http_client()?;
     let repository = descriptor.repository.ok_or_else(|| model_error("dépôt du modèle absent"))?;
     let revision = descriptor.revision.ok_or_else(|| model_error("révision du modèle absente"))?;
     progress(ExecutionProgress::step_started(format!(
         "Lecture du manifeste épinglé pour {}/{}",
         descriptor.engine, descriptor.model
     )));
-    let manifest = resolve_manifest(&client, descriptor)?;
+    let manifest = resolve_manifest(&http, descriptor)?;
     let target_directory = target_directory(descriptor, cache_root)?;
     progress(ExecutionProgress::activity(format!(
         "Manifeste chargé : {} de données à récupérer pour {}/{}",
@@ -167,18 +165,18 @@ pub fn download_model_with_progress(
         )));
         return Ok(report_for(descriptor, cache_root, manifest, "already_installed"));
     }
-    let staging_root = cache_root.join(".staging");
-    ensure_directory_tree(cache_root, &staging_root)?;
-    let staging = staging_root.join(format!(
-        "{}-{}-{}",
-        descriptor.engine.as_str(),
-        descriptor.model.as_str(),
-        revision
-    ));
-    ensure_directory_tree(cache_root, &staging)?;
+    // Le modèle est une ressource du magasin `nemo-deps` : clé
+    // `<racine>/<moteur>/<modèle>`, version = révision épinglée.
+    let (store, key) = model_store(descriptor, cache_root)?;
+    ensure_directory_tree(cache_root, &cache_root.join(descriptor.engine.as_str()))?;
+    let lock = store.lock(&key).map_err(deps_error)?;
+    // Les fichiers reçus restent dans `.downloads/<révision>` entre deux
+    // tentatives : un `.partial` interrompu y est repris.
+    let downloads = store.downloads(&lock).map_err(deps_error)?.join(revision);
+    ensure_directory_tree(cache_root, &downloads)?;
 
     let download_context = DownloadContext {
-        client: &client,
+        http: &http,
         repository,
         revision,
         engine: descriptor.engine.as_str(),
@@ -187,7 +185,7 @@ pub fn download_model_with_progress(
     };
     let mut completed_bytes = 0_u64;
     for file in &manifest.files {
-        let destination = staging.join(&file.name);
+        let destination = downloads.join(&file.name);
         download_one(&download_context, file, &destination, completed_bytes, progress)?;
         completed_bytes = completed_bytes
             .checked_add(file.size)
@@ -211,31 +209,15 @@ pub fn download_model_with_progress(
     };
     // Reçu puis publication atomique : la fin de l'installation n'est pas coupée.
     let _publishing = nemo_shutdown::protect("installation du modèle ASR");
-    write_receipt(&staging, &receipt)?;
-
-    let staged_artifact = match descriptor.format {
-        ModelArtifactFormat::Ctranslate2Directory => staging.clone(),
-        ModelArtifactFormat::GgmlFile => staging.join(descriptor.artifact_name),
-    };
-    descriptor.validate_path(&staged_artifact)?;
-    let target_parent = target_directory
-        .parent()
-        .ok_or_else(|| model_error("le répertoire parent de l'artefact ASR est absent"))?;
-    ensure_directory_tree(cache_root, target_parent)?;
-    if path_exists_no_follow(&target_directory)? {
-        return Err(model_error(format!(
-            "la destination a été créée pendant le téléchargement : {}",
-            target_directory.display()
-        )));
-    }
-    fs::rename(&staging, &target_directory).map_err(|error| {
-        CoreError::Persistence(format!(
-            "publication atomique du modèle {} / {} vers {} : {error}",
-            descriptor.engine,
-            descriptor.model,
-            target_directory.display()
-        ))
+    publish_model(&PublishedModel {
+        descriptor,
+        store: &store,
+        lock: &lock,
+        downloads: &downloads,
+        receipt: &receipt,
+        target_directory: &target_directory,
     })?;
+    let _ = fs::remove_dir_all(&downloads);
 
     progress(ExecutionProgress::informational(format!(
         "Modèle {}/{} téléchargé, empreintes vérifiées et installé",
@@ -265,8 +247,8 @@ pub fn verify_model(
     descriptor.require_download_ready()?;
     validate_catalog_descriptor(descriptor)?;
     let _lease = AsrModelLock::lock_shared(cache_root, descriptor.engine, descriptor.model)?;
-    let client = http_client()?;
-    let manifest = resolve_manifest(&client, descriptor)?;
+    let http = http_client()?;
+    let manifest = resolve_manifest(&http, descriptor)?;
     let directory = target_directory(descriptor, cache_root)?;
     validate_cache_directory(cache_root, &directory)?;
 
@@ -373,43 +355,121 @@ fn validate_catalog_descriptor(descriptor: ModelArtifactDescriptor) -> CoreResul
     Ok(())
 }
 
-fn http_client() -> CoreResult<Client> {
-    Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(24 * 60 * 60))
-        .redirect(reqwest::redirect::Policy::limited(10))
-        .user_agent(concat!("nemo-asr/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|error| model_error(format!("configuration du client Hugging Face : {error}")))
+fn http_client() -> CoreResult<HttpClient> {
+    HttpClient::new().map_err(deps_error)
+}
+
+/// Magasin et clé d'un modèle : la racine des modèles est elle-même une
+/// sous-arborescence du magasin de ressources.
+fn model_store(
+    descriptor: ModelArtifactDescriptor,
+    models_root: &Path,
+) -> CoreResult<(ResourceStore, ResourceKey)> {
+    let (Some(store_root), Some(prefix)) =
+        (models_root.parent(), models_root.file_name().and_then(|name| name.to_str()))
+    else {
+        return Err(model_error("racine des modèles ASR invalide"));
+    };
+    let key = ResourceKey::new(&format!(
+        "{prefix}/{}/{}",
+        descriptor.engine.as_str(),
+        descriptor.model.as_str()
+    ))
+    .map_err(deps_error)?;
+    Ok((ResourceStore::new(store_root), key))
+}
+
+struct PublishedModel<'a> {
+    descriptor: ModelArtifactDescriptor,
+    store: &'a ResourceStore,
+    lock: &'a ResourceLock,
+    downloads: &'a Path,
+    receipt: &'a ManifestReceipt,
+    target_directory: &'a Path,
+}
+
+/// Déplace les fichiers vérifiés dans une préparation, puis la publie comme
+/// version courante avec son reçu.
+fn publish_model(model: &PublishedModel<'_>) -> CoreResult<()> {
+    let descriptor = model.descriptor;
+    let staging = model.store.staging(model.lock).map_err(deps_error)?;
+    for file in &model.receipt.files {
+        fs::rename(model.downloads.join(&file.name), staging.path().join(&file.name))
+            .map_err(|error| model_error(format!("préparation de {} : {error}", file.name)))?;
+    }
+    write_receipt(staging.path(), model.receipt)?;
+    let (staged_artifact, entry_point) = match descriptor.format {
+        ModelArtifactFormat::Ctranslate2Directory => (staging.path().to_path_buf(), None),
+        ModelArtifactFormat::GgmlFile => {
+            (staging.path().join(descriptor.artifact_name), Some(descriptor.artifact_name))
+        }
+    };
+    descriptor.validate_path(&staged_artifact)?;
+    if path_exists_no_follow(model.target_directory)? {
+        return Err(model_error(format!(
+            "la destination a été créée pendant le téléchargement : {}",
+            model.target_directory.display()
+        )));
+    }
+    let target =
+        Target::current().map_or_else(|_| "unknown".to_owned(), |target| target.to_string());
+    let source = ReceiptSource {
+        kind: "hugging_face".to_owned(),
+        location: format!(
+            "https://huggingface.co/{}@{}",
+            model.receipt.repository, model.receipt.revision
+        ),
+        digest: Some(format!("sha256:{}", model.receipt.manifest_sha256)),
+    };
+    model
+        .store
+        .publish(model.lock, staging, &model.receipt.revision, &target, source, entry_point)
+        .map_err(|error| {
+            CoreError::Persistence(format!(
+                "publication du modèle {} / {} : {error}",
+                descriptor.engine, descriptor.model
+            ))
+        })?;
+    // Le modèle publié a été validé avant publication : une révision
+    // précédente peut être retirée.
+    model.store.prune(model.lock).map_err(deps_error)?;
+    Ok(())
+}
+
+/// Retire un modèle publié dans le magasin (révision, reçu et téléchargements
+/// interrompus). Renvoie `false` s'il n'y était pas enregistré.
+pub fn remove_model(descriptor: ModelArtifactDescriptor, models_root: &Path) -> CoreResult<bool> {
+    let (store, key) = model_store(descriptor, models_root)?;
+    store.remove(&key).map(|removed| removed.is_some()).map_err(deps_error)
 }
 
 fn resolve_manifest(
-    client: &Client,
+    http: &HttpClient,
     descriptor: ModelArtifactDescriptor,
 ) -> CoreResult<ResolvedManifest> {
     let repository = descriptor.repository.ok_or_else(|| model_error("dépôt du modèle absent"))?;
     let revision = descriptor.revision.ok_or_else(|| model_error("révision du modèle absente"))?;
     let url =
         format!("https://huggingface.co/api/models/{repository}/revision/{revision}?blobs=true");
-    let response = client.get(url).send().map_err(|error| {
-        model_error(format!(
-            "lecture des métadonnées Hugging Face de {repository}@{revision} : {error}"
-        ))
-    })?;
-    ensure_https_response(&response)?;
-    let info = response
-        .error_for_status()
+    // L'arrêt demandé par l'utilisateur interrompt aussi les nouvelles tentatives.
+    let shutdown = nemo_shutdown::token();
+    let cancel = || shutdown.is_requested();
+    let body = RetryPolicy::default()
+        .run(
+            &cancel,
+            |_, _, _| {},
+            || http.get_bytes(&url, Some("application/json"), MAX_MANIFEST_BYTES),
+        )
         .map_err(|error| {
             model_error(format!(
-                "réponse Hugging Face invalide pour {repository}@{revision} : {error}"
-            ))
-        })?
-        .json::<HubModelInfo>()
-        .map_err(|error| {
-            model_error(format!(
-                "analyse des métadonnées Hugging Face de {repository}@{revision} : {error}"
+                "lecture des métadonnées Hugging Face de {repository}@{revision} : {error}"
             ))
         })?;
+    let info = serde_json::from_slice::<HubModelInfo>(&body).map_err(|error| {
+        model_error(format!(
+            "analyse des métadonnées Hugging Face de {repository}@{revision} : {error}"
+        ))
+    })?;
 
     if info.sha != revision {
         return Err(model_error(format!(
@@ -487,7 +547,7 @@ fn resolve_manifest(
 }
 
 struct DownloadContext<'a> {
-    client: &'a Client,
+    http: &'a HttpClient,
     repository: &'a str,
     revision: &'a str,
     engine: &'a str,
@@ -525,198 +585,70 @@ fn download_one(
         remove_regular_file(destination)?;
     }
 
-    let partial = destination.with_file_name(format!("{}.partial", expected.name));
-    let mut offset = match fs::symlink_metadata(&partial) {
-        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => metadata.len(),
-        Ok(_) => {
-            return Err(model_error(format!(
-                "fichier partiel non régulier refusé : {}",
-                partial.display()
-            )));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(error) => {
-            return Err(model_error(format!(
-                "inspection du téléchargement partiel {} : {error}",
-                partial.display()
-            )));
-        }
-    };
-    if offset == expected.size {
-        progress(ExecutionProgress::activity(format!(
-            "Vérification du téléchargement partiel terminé : {}",
-            expected.name
-        )));
-        if verify_file(&partial, expected).is_ok() {
-            fs::rename(&partial, destination).map_err(|error| {
-                model_error(format!("finalisation de {} : {error}", destination.display()))
-            })?;
-            report_download_progress(
-                progress,
-                context.engine,
-                context.model,
-                expected,
-                expected.size,
-                completed_before,
-                context.total_size,
-            );
-            return Ok(());
-        }
-        remove_regular_file(&partial)?;
-        offset = 0;
-    } else if offset > expected.size {
-        remove_regular_file(&partial)?;
-        offset = 0;
-    }
-
     let url = format!(
         "https://huggingface.co/{}/resolve/{}/{}",
         context.repository, context.revision, expected.name
     );
-    let mut request = context.client.get(url);
-    if offset > 0 {
-        request = request.header(RANGE, format!("bytes={offset}-"));
-    }
+    let digest = expected_digest(expected)?;
+    let request = DownloadRequest {
+        url: &url,
+        destination,
+        digest: &digest,
+        size: Some(expected.size),
+        max_size: expected.size,
+        accept: None,
+    };
     progress(ExecutionProgress::activity(format!(
         "Connexion au dépôt pour télécharger {} ({})",
         expected.name,
         format_bytes(expected.size)
     )));
-    let mut response = request
-        .send()
-        .map_err(|error| model_error(format!("téléchargement de {} : {error}", expected.name)))?;
-    ensure_https_response(&response)?;
-    let status = response.status();
-    let append = if offset > 0 && status == StatusCode::PARTIAL_CONTENT {
-        let content_range = response
-            .headers()
-            .get(CONTENT_RANGE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
-        let expected_content_range =
-            format!("bytes {}-{}/{}", offset, expected.size - 1, expected.size);
-        if content_range != expected_content_range {
-            return Err(model_error(format!("réponse Range incohérente pour {}", expected.name)));
-        }
-        true
-    } else if status == StatusCode::OK {
-        offset = 0;
-        false
-    } else {
-        return Err(model_error(format!(
-            "réponse HTTP {status} pendant le téléchargement de {}",
+    let shutdown = nemo_shutdown::token();
+    let cancel = || shutdown.is_requested();
+    // Le rappel de progression sert à la fois aux octets reçus et aux
+    // nouveaux essais, jamais en même temps.
+    let progress = RefCell::new(progress);
+    let mut last_reported_percent = None;
+    let result = RetryPolicy::default().run(
+        &cancel,
+        |attempt, error, delay| {
+            (progress.borrow_mut())(ExecutionProgress::activity(format!(
+                "Nouvel essai {attempt} pour {} dans {} s : {error}",
+                expected.name,
+                delay.as_secs()
+            )));
+        },
+        || {
+            context.http.download(
+                &request,
+                &mut |TransferProgress { received, .. }| {
+                    let percent = progress_percent(received, expected.size);
+                    if last_reported_percent != Some(percent) {
+                        last_reported_percent = Some(percent);
+                        report_download_progress(
+                            &mut **progress.borrow_mut(),
+                            context.engine,
+                            context.model,
+                            expected,
+                            received,
+                            completed_before,
+                            context.total_size,
+                        );
+                    }
+                },
+                &cancel,
+            )
+        },
+    );
+    match result {
+        Ok(()) => Ok(()),
+        // Le `.partial` est conservé : la prochaine commande reprend le transfert.
+        Err(error) if error.kind == ErrorKind::Cancelled => Err(model_error(format!(
+            "arrêt demandé : téléchargement de {} suspendu ; relance la commande pour reprendre",
             expected.name
-        )));
-    };
-
-    let mut output_options = OpenOptions::new();
-    output_options.create(true).write(true).append(append).truncate(!append);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        output_options.mode(0o600);
+        ))),
+        Err(error) => Err(model_error(format!("téléchargement de {} : {error}", expected.name))),
     }
-    let mut output = output_options
-        .open(&partial)
-        .map_err(|error| model_error(format!("création de {} : {error}", partial.display())))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        output.set_permissions(fs::Permissions::from_mode(0o600)).map_err(|error| {
-            model_error(format!("protection du fichier partiel {} : {error}", partial.display()))
-        })?;
-    }
-    let mut downloaded = offset;
-    let mut last_reported_percent = progress_percent(downloaded, expected.size);
-    report_download_progress(
-        progress,
-        context.engine,
-        context.model,
-        expected,
-        downloaded,
-        completed_before,
-        context.total_size,
-    );
-    let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
-    loop {
-        if nemo_shutdown::token().is_requested() {
-            // Le fichier `.partial` est conservé : la prochaine commande reprend
-            // le téléchargement à cet octet.
-            let _sync_partial = output.sync_all();
-            return Err(model_error(format!(
-                "arrêt demandé : téléchargement de {} suspendu à {downloaded} / {} octets ; relance la commande pour reprendre",
-                expected.name, expected.size
-            )));
-        }
-        let count = match response.read(&mut buffer) {
-            Ok(count) => count,
-            Err(error) => {
-                let _sync_partial = output.sync_all();
-                return Err(model_error(format!("lecture HTTP de {} : {error}", expected.name)));
-            }
-        };
-        if count == 0 {
-            break;
-        }
-        downloaded = downloaded
-            .checked_add(count as u64)
-            .ok_or_else(|| model_error("compteur de téléchargement hors limites"))?;
-        if downloaded > expected.size {
-            let _sync_partial = output.sync_all();
-            drop(output);
-            remove_regular_file(&partial)?;
-            return Err(model_error(format!(
-                "le serveur a dépassé la taille annoncée pour {}",
-                expected.name
-            )));
-        }
-        output
-            .write_all(&buffer[..count])
-            .map_err(|error| model_error(format!("écriture de {} : {error}", partial.display())))?;
-        let current_percent = progress_percent(downloaded, expected.size);
-        if current_percent != last_reported_percent {
-            report_download_progress(
-                progress,
-                context.engine,
-                context.model,
-                expected,
-                downloaded,
-                completed_before,
-                context.total_size,
-            );
-            last_reported_percent = current_percent;
-        }
-    }
-    output.sync_all().map_err(|error| {
-        model_error(format!("synchronisation de {} : {error}", partial.display()))
-    })?;
-    drop(output);
-
-    if downloaded != expected.size {
-        return Err(model_error(format!(
-            "téléchargement incomplet pour {} : {downloaded} / {} octets ; relance la commande pour reprendre",
-            expected.name, expected.size
-        )));
-    }
-    progress(ExecutionProgress::activity(format!(
-        "Téléchargement de {} terminé ; vérification de son empreinte",
-        expected.name
-    )));
-    verify_file(&partial, expected)?;
-    fs::rename(&partial, destination).map_err(|error| {
-        model_error(format!("publication de {} : {error}", destination.display()))
-    })?;
-    report_download_progress(
-        progress,
-        context.engine,
-        context.model,
-        expected,
-        expected.size,
-        completed_before,
-        context.total_size,
-    );
-    Ok(())
 }
 
 fn report_download_progress(
@@ -767,6 +699,14 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+fn expected_digest(expected: &ManifestFile) -> CoreResult<ResourceDigest> {
+    match expected.digest_kind {
+        DigestKind::LfsSha256 => ResourceDigest::sha256(&expected.digest),
+        DigestKind::GitBlobSha1 => ResourceDigest::git_blob_sha1(&expected.digest),
+    }
+    .map_err(deps_error)
+}
+
 fn verify_file(path: &Path, expected: &ManifestFile) -> CoreResult<()> {
     let metadata = fs::symlink_metadata(path).map_err(|error| {
         model_error(format!("fichier {} absent ou inaccessible : {error}", path.display()))
@@ -777,52 +717,8 @@ fn verify_file(path: &Path, expected: &ManifestFile) -> CoreResult<()> {
             path.display()
         )));
     }
-    let mut file = File::open(path)
-        .map_err(|error| model_error(format!("ouverture de {} : {error}", path.display())))?;
-    let digest = match expected.digest_kind {
-        DigestKind::LfsSha256 => {
-            let mut hasher = Sha256::new();
-            hash_into(&mut file, &mut hasher)?;
-            hex::encode(hasher.finalize())
-        }
-        DigestKind::GitBlobSha1 => {
-            let mut hasher = Sha1::new();
-            hasher.update(format!("blob {}\0", expected.size).as_bytes());
-            hash_into(&mut file, &mut hasher)?;
-            hex::encode(hasher.finalize())
-        }
-    };
-    let final_size = file
-        .metadata()
-        .map_err(|error| {
-            model_error(format!("inspection après empreinte de {} : {error}", path.display()))
-        })?
-        .len();
-    let path_metadata = fs::symlink_metadata(path).map_err(|error| {
-        model_error(format!("inspection finale de {} : {error}", path.display()))
-    })?;
-    if !path_metadata.is_file()
-        || path_metadata.file_type().is_symlink()
-        || final_size != expected.size
-        || path_metadata.len() != expected.size
-        || digest != expected.digest
-    {
-        return Err(model_error(format!("empreinte invalide pour {}", path.display())));
-    }
-    Ok(())
-}
-
-fn hash_into<D: Digest>(reader: &mut File, hasher: &mut D) -> CoreResult<()> {
-    let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
-    loop {
-        let count = reader.read(&mut buffer).map_err(|error| {
-            model_error(format!("lecture pendant le calcul du checksum : {error}"))
-        })?;
-        if count == 0 {
-            return Ok(());
-        }
-        hasher.update(&buffer[..count]);
-    }
+    nemo_deps::integrity::verify_file(path, &expected_digest(expected)?, Some(expected.size))
+        .map_err(|_| model_error(format!("empreinte invalide pour {}", path.display())))
 }
 
 fn write_receipt(directory: &Path, receipt: &ManifestReceipt) -> CoreResult<()> {
@@ -895,17 +791,19 @@ fn resolved_path(descriptor: ModelArtifactDescriptor, cache_root: &Path) -> Path
 fn validate_cache_directory(root: &Path, target: &Path) -> CoreResult<()> {
     let relative = target
         .strip_prefix(root)
-        .map_err(|_| model_error("le répertoire du modèle sort du cache ASR"))?;
+        .map_err(|_| model_error("le répertoire du modèle sort du dossier des modèles ASR"))?;
     let root_metadata = fs::symlink_metadata(root).map_err(|error| {
-        model_error(format!("inspection du cache ASR {} : {error}", root.display()))
+        model_error(format!("inspection du dossier des modèles ASR {} : {error}", root.display()))
     })?;
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
-        return Err(model_error(format!("cache ASR non sûr : {}", root.display())));
+        return Err(model_error(format!("dossier des modèles ASR non sûr : {}", root.display())));
     }
     let mut current = root.to_path_buf();
     for component in relative.components() {
         let Component::Normal(part) = component else {
-            return Err(model_error("composant de chemin non autorisé dans le cache ASR"));
+            return Err(model_error(
+                "composant de chemin non autorisé dans le dossier des modèles ASR",
+            ));
         };
         current.push(part);
         let metadata = fs::symlink_metadata(&current).map_err(|error| {
@@ -919,29 +817,31 @@ fn validate_cache_directory(root: &Path, target: &Path) -> CoreResult<()> {
 }
 
 fn ensure_directory_tree(root: &Path, target: &Path) -> CoreResult<()> {
-    let relative = target
-        .strip_prefix(root)
-        .map_err(|_| model_error("création de répertoire hors du cache ASR refusée"))?;
+    let relative = target.strip_prefix(root).map_err(|_| {
+        model_error("création de répertoire hors du dossier des modèles ASR refusée")
+    })?;
     let root_metadata = fs::symlink_metadata(root).map_err(|error| {
-        model_error(format!("inspection du cache ASR {} : {error}", root.display()))
+        model_error(format!("inspection du dossier des modèles ASR {} : {error}", root.display()))
     })?;
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
         return Err(model_error(format!(
-            "cache ASR non répertoire ou symbolique : {}",
+            "dossier des modèles ASR non répertoire ou symbolique : {}",
             root.display()
         )));
     }
     let mut current = root.to_path_buf();
     for component in relative.components() {
         let Component::Normal(part) = component else {
-            return Err(model_error("composant de chemin non autorisé dans le cache ASR"));
+            return Err(model_error(
+                "composant de chemin non autorisé dans le dossier des modèles ASR",
+            ));
         };
         current.push(part);
         match fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
             Ok(_) => {
                 return Err(model_error(format!(
-                    "répertoire non sûr dans le cache ASR : {}",
+                    "répertoire non sûr dans le dossier des modèles ASR : {}",
                     current.display()
                 )));
             }
@@ -1004,15 +904,12 @@ fn validate_file_name(name: &str) -> CoreResult<()> {
     Ok(())
 }
 
-fn ensure_https_response(response: &Response) -> CoreResult<()> {
-    if response.url().scheme() != "https" {
-        return Err(model_error("le serveur Hugging Face a quitté HTTPS pendant la requête"));
-    }
-    Ok(())
-}
-
 fn model_error(message: impl Into<String>) -> CoreError {
     CoreError::Conflict(message.into())
+}
+
+fn deps_error(error: DepsError) -> CoreError {
+    model_error(error.to_string())
 }
 
 #[cfg(test)]

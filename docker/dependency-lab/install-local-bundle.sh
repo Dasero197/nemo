@@ -37,36 +37,18 @@ tar -xzf "$BUNDLE" -C "$STAGE_DIR"
 SOURCE_DIR="$STAGE_DIR/nemo"
 BINARY="$SOURCE_DIR/nemo"
 DEFAULTS="$SOURCE_DIR/config/defaults.json"
-SCRIPTS_DIR="$SOURCE_DIR/scripts"
 
 [[ -f "$BINARY" && ! -L "$BINARY" ]] || fail 'binaire nemo absent de l’archive'
 [[ -f "$DEFAULTS" && ! -L "$DEFAULTS" ]] || fail 'config/defaults.json absent de l’archive'
-[[ -d "$SCRIPTS_DIR" && ! -L "$SCRIPTS_DIR" ]] || fail 'scripts de support absents de l’archive'
-
-SUPPORT_SCRIPTS=(
-  install-whisper.cpp.sh
-  download-whisper-model.sh
-  install-whisper.ps1
-  download-whisper-model.ps1
-  install-github-release-binary.sh
-)
-for script_name in "${SUPPORT_SCRIPTS[@]}"; do
-  [[ -f "$SCRIPTS_DIR/$script_name" && ! -L "$SCRIPTS_DIR/$script_name" ]] \
-    || fail "script de support absent ou invalide : $script_name"
-done
 
 INSTALL_DIR="$HOME/.local/bin"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/nemo"
-SUPPORT_DIR="$DATA_DIR/dependency-scripts"
-mkdir -p "$INSTALL_DIR" "$SUPPORT_DIR"
+mkdir -p "$INSTALL_DIR" "$DATA_DIR"
 
 install -m 0755 "$BINARY" "$INSTALL_DIR/.nemo-local.tmp"
 mv -f -- "$INSTALL_DIR/.nemo-local.tmp" "$INSTALL_DIR/nemo"
 install -m 0644 "$DEFAULTS" "$DATA_DIR/.defaults-local.tmp"
 mv -f -- "$DATA_DIR/.defaults-local.tmp" "$DATA_DIR/defaults.json"
-for script_name in "${SUPPORT_SCRIPTS[@]}"; do
-  install -m 0644 "$SCRIPTS_DIR/$script_name" "$SUPPORT_DIR/$script_name"
-done
 
 if [[ -f "$SOURCE_DIR/BUILD-INFO.txt" ]]; then
   install -m 0644 "$SOURCE_DIR/BUILD-INFO.txt" "$DATA_DIR/local-build-info.txt"

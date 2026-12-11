@@ -48,22 +48,13 @@ assert_not_contains "$BUILDER_DOCKERFILE" 'groupadd --'
 
 # Construit une archive de test conforme au format du bundle local.
 FAKE_PACKAGE="$TEMP_DIR/fake-package"
-mkdir -p "$FAKE_PACKAGE/nemo/config" "$FAKE_PACKAGE/nemo/scripts"
+mkdir -p "$FAKE_PACKAGE/nemo/config"
 cat > "$FAKE_PACKAGE/nemo/nemo" <<'NEMO'
 #!/usr/bin/env bash
 printf 'Nemo 0.4.0 (test bundle)\n'
 NEMO
 chmod 0755 "$FAKE_PACKAGE/nemo/nemo"
 printf '{}\n' > "$FAKE_PACKAGE/nemo/config/defaults.json"
-for script_name in \
-  install-whisper.cpp.sh \
-  download-whisper-model.sh \
-  install-whisper.ps1 \
-  download-whisper-model.ps1 \
-  install-github-release-binary.sh; do
-  printf '#!/bin/sh\nexit 0\n' > "$FAKE_PACKAGE/nemo/scripts/$script_name"
-done
-mkdir -p "$FAKE_PACKAGE/nemo/scripts"
 printf 'test build info\n' > "$FAKE_PACKAGE/nemo/BUILD-INFO.txt"
 FAKE_BUNDLE="$TEMP_DIR/nemo-local-linux-x86_64.tar.gz"
 tar -czf "$FAKE_BUNDLE" -C "$FAKE_PACKAGE" nemo

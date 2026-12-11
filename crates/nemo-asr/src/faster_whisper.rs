@@ -375,24 +375,6 @@ impl TranscriptionEngine for FasterWhisperEngine {
     }
 }
 
-fn is_regular_non_symlink(path: &Path) -> bool {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() == 0 {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
 fn normalize_worker_architecture(architecture: &str) -> &str {
     match architecture {
         "aarch64" | "arm64" => "arm64",
@@ -401,65 +383,14 @@ fn normalize_worker_architecture(architecture: &str) -> &str {
     }
 }
 
-/// Résout le worker faster-whisper en respectant la priorité des sources locales.
-///
-/// L'override explicite `NEMO_FASTER_WHISPER_WORKER_BIN` est prioritaire, suivi du
-/// runtime privé Nemo, du binaire voisin et enfin du binaire utilisateur dans
-/// `~/.local/bin`. Cette fonction est partagée avec `nemo doctor` pour que le
-/// diagnostic et l'adaptateur exécutent exactement le même worker.
+/// Résout le worker faster-whisper par le gestionnaire de ressources :
+/// `NEMO_FASTER_WHISPER_WORKER_BIN`, version gérée, binaire voisin,
+/// `~/.local/bin`, puis `PATH`. Le diagnostic et l'adaptateur exécutent ainsi
+/// exactement le même worker.
 #[must_use]
 pub fn discover_faster_whisper_worker() -> Option<OsString> {
-    std::env::var_os("NEMO_FASTER_WHISPER_WORKER_BIN")
-        .filter(|value| !value.is_empty())
-        .or_else(installed_worker)
-}
-
-fn installed_worker() -> Option<OsString> {
-    // An installed, app-private runtime always wins over a user-wide development
-    // launcher. This keeps production installs deterministic while still letting
-    // source checkouts use ~/.local/bin when no private bundle is installed.
-    if let Some(worker) = private_runtime_worker() {
-        return Some(worker.into_os_string());
-    }
-
-    let name = worker_program_name();
-    if let Ok(executable) = std::env::current_exe() {
-        if let Some(parent) = executable.parent() {
-            let sibling = parent.join(name);
-            if is_regular_non_symlink(&sibling) {
-                return Some(sibling.into_os_string());
-            }
-        }
-    }
-
-    user_bin_worker().map(PathBuf::into_os_string)
-}
-
-fn private_runtime_worker() -> Option<PathBuf> {
-    let data_directory = nemo_data_directory()?;
-    private_runtime_worker_in(&data_directory)
-}
-
-fn private_runtime_worker_in(nemo_data_directory: &Path) -> Option<PathBuf> {
-    let current =
-        nemo_data_directory.join("runtime").join("asr").join("faster-whisper").join("current");
-    let candidate = if cfg!(windows) {
-        current.join("nemo-faster-whisper-worker.exe")
-    } else {
-        current.join("bin").join("nemo-faster-whisper-worker")
-    };
-    is_regular_non_symlink(&candidate).then_some(candidate)
-}
-
-fn nemo_data_directory() -> Option<PathBuf> {
-    nemo_config::user_data_directory().ok()
-}
-
-fn user_bin_worker() -> Option<PathBuf> {
-    let home =
-        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)?;
-    let candidate = home.join(".local").join("bin").join(worker_program_name());
-    is_regular_non_symlink(&candidate).then_some(candidate)
+    crate::resources::locate_program(nemo_deps::ResourceId::FasterWhisperWorker)
+        .map(PathBuf::into_os_string)
 }
 
 fn worker_program_name() -> &'static str {
@@ -1041,56 +972,6 @@ mod tests {
     use nemo_core::TranscriptionEngine;
     use serde_json::json;
     use std::path::Path;
-
-    #[test]
-    fn private_runtime_worker_is_found_only_at_the_documented_layout()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use std::fs;
-
-        let directory = tempfile::tempdir()?;
-        let current =
-            directory.path().join("runtime").join("asr").join("faster-whisper").join("current");
-        let executable = if cfg!(windows) {
-            current.join("nemo-faster-whisper-worker.exe")
-        } else {
-            current.join("bin").join("nemo-faster-whisper-worker")
-        };
-        let executable_parent = executable
-            .parent()
-            .ok_or_else(|| std::io::Error::other("worker fixture path has no parent"))?;
-        fs::create_dir_all(executable_parent)?;
-        fs::write(&executable, b"worker fixture")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
-        }
-
-        assert_eq!(super::private_runtime_worker_in(directory.path()), Some(executable));
-        Ok(())
-    }
-
-    #[test]
-    fn private_runtime_worker_rejects_a_missing_or_symlinked_launcher()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use std::fs;
-
-        let directory = tempfile::tempdir()?;
-        assert!(super::private_runtime_worker_in(directory.path()).is_none());
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-
-            let current = directory.path().join("runtime/asr/faster-whisper/current/bin");
-            fs::create_dir_all(&current)?;
-            let real_worker = directory.path().join("real-worker");
-            fs::write(&real_worker, b"worker fixture")?;
-            symlink(&real_worker, current.join("nemo-faster-whisper-worker"))?;
-            assert!(super::private_runtime_worker_in(directory.path()).is_none());
-        }
-        Ok(())
-    }
 
     #[test]
     fn worker_architecture_aliases_match_supported_rust_targets() {

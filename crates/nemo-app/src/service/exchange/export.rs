@@ -188,6 +188,18 @@ impl NemoApp {
                 selection.set(table, rows(table, column, &courses)?);
             }
         }
+        // Une ressource retirée du catalogue (`nemo doc remove`) a perdu son original : elle
+        // reste dans le vault comme trace historique mais ne voyage pas. Ses liens de séance,
+        // preuves, notions, traitements et documents de recherche sont écartés avec elle.
+        if let Some(materials) = selection.rows.remove(&ExchangeTable::Materials) {
+            selection.set(
+                ExchangeTable::Materials,
+                materials
+                    .into_iter()
+                    .filter(|row| column_text(row, "archived_at").is_none())
+                    .collect(),
+            );
+        }
         let sessions = selection.ids(ExchangeTable::Sessions);
         let materials = selection.ids(ExchangeTable::Materials);
         let material_set = selection.id_set(ExchangeTable::Materials);
@@ -522,9 +534,10 @@ impl NemoApp {
             input.compression.profile().as_str()
         )));
         let mut relay = |event| relay_package_progress(progress, &shutdown, event);
+        let output = super::package_output_path(&input.output, &label);
         let summary = builder
             .write(
-                &input.output,
+                &output,
                 nemo_package::WriteOptions {
                     profile: input.compression.profile(),
                     overwrite: input.overwrite,

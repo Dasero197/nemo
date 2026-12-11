@@ -11,6 +11,7 @@ mod model_catalog;
 mod model_download;
 mod model_lock;
 mod progress_supervisor;
+pub mod resources;
 mod transcribe_set;
 mod worker_protocol;
 
@@ -21,9 +22,10 @@ pub use model_catalog::{
     ArtifactQualification, MODEL_ARTIFACTS, ModelArtifactDescriptor, artifact_for, logical_models,
 };
 pub use model_download::{
-    ModelDownloadReport, download_model, download_model_with_progress, verify_model,
+    ModelDownloadReport, download_model, download_model_with_progress, remove_model, verify_model,
 };
 pub use model_lock::AsrModelLock;
+pub use resources::{LegacyModels, legacy_models_directory, migrate_legacy_models, models_root};
 pub use transcribe_set::{
     BUILTIN_STANDARD_ID, MAX_TRANSCRIBE_SET_BYTES, TRANSCRIBE_SET_SCHEMA_VERSION, TranscribeSet,
     TranscribeSetError, TranscribeSetStore, TranscribeSetSummary,
@@ -66,14 +68,15 @@ impl Default for WhisperCliEngine {
 }
 
 impl WhisperCliEngine {
-    /// Utilise `whisper-cli` depuis le `PATH` avec le délai de transcription configuré.
+    /// Utilise `whisper-cli` résolu par le gestionnaire de ressources
+    /// (`NEMO_WHISPER_CLI_BIN`, version gérée, binaire voisin, `~/.local/bin`,
+    /// `PATH`), sinon le programme configuré.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            program: Self::whisper_program(
-                std::env::var_os("NEMO_WHISPER_CLI_BIN"),
-                Self::installed_whisper(),
-                OsString::from(nemo_config::defaults().transcription.program.as_str()),
+            program: resources::locate_program(nemo_deps::ResourceId::WhisperCli).map_or_else(
+                || OsString::from(nemo_config::defaults().transcription.program.as_str()),
+                PathBuf::into_os_string,
             ),
             timeout: Duration::from_secs(nemo_config::defaults().transcription.timeout_seconds),
         }
@@ -91,35 +94,6 @@ impl WhisperCliEngine {
     #[must_use]
     pub fn with_program(program: impl Into<OsString>, timeout: Duration) -> Self {
         Self { program: program.into(), timeout }
-    }
-
-    fn whisper_program(
-        environment_override: Option<OsString>,
-        sibling_binary: Option<PathBuf>,
-        configured_program: OsString,
-    ) -> OsString {
-        environment_override
-            .or_else(|| sibling_binary.map(|path| path.into_os_string()))
-            .unwrap_or(configured_program)
-    }
-
-    fn installed_whisper() -> Option<PathBuf> {
-        let executable = std::env::current_exe().ok()?;
-        let name = if cfg!(windows) { "whisper-cli.exe" } else { "whisper-cli" };
-        let sibling = executable.parent()?.join(name);
-        let user_bin = if cfg!(windows) {
-            None
-        } else {
-            Some(std::env::var_os("HOME").map(PathBuf::from)?.join(".local").join("bin").join(name))
-        };
-        Self::select_installed_whisper(&sibling, user_bin.as_deref())
-    }
-
-    fn select_installed_whisper(sibling: &Path, user_bin: Option<&Path>) -> Option<PathBuf> {
-        if is_regular_non_symlink(sibling) {
-            return Some(sibling.to_path_buf());
-        }
-        user_bin.filter(|path| is_regular_non_symlink(path)).map(Path::to_path_buf)
     }
 
     fn execute_transcription(
@@ -239,11 +213,6 @@ impl WhisperCliEngine {
             Err(error) => Err(error),
         }
     }
-}
-
-fn is_regular_non_symlink(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
 }
 
 impl TranscriptionEngine for WhisperCliEngine {
@@ -1134,11 +1103,10 @@ fn external_error(operation: &'static str, message: impl Into<String>) -> CoreEr
 #[cfg(all(test, unix))]
 mod tests {
     use std::{
-        ffi::OsString,
         fs,
         io::Write,
         os::unix::fs::{PermissionsExt, symlink},
-        path::{Path, PathBuf},
+        path::Path,
         time::Duration,
     };
 
@@ -1153,48 +1121,6 @@ mod tests {
             {"timestamps": {"from": "00:00:01.500", "to": "00:00:02.300"}, "offsets": {"from": 1500, "to": 2300}, "text": " La transcription fonctionne."}
         ]
     }"#;
-
-    #[test]
-    fn whisper_program_prefers_explicit_override_then_sibling_binary() {
-        let explicit = OsString::from("custom-whisper");
-        let sibling = PathBuf::from("installed/whisper-cli");
-        let configured = OsString::from("whisper-cli");
-        assert_eq!(
-            WhisperCliEngine::whisper_program(
-                Some(explicit.clone()),
-                Some(sibling.clone()),
-                configured.clone(),
-            ),
-            explicit
-        );
-        assert_eq!(
-            WhisperCliEngine::whisper_program(None, Some(sibling.clone()), configured.clone()),
-            sibling.into_os_string()
-        );
-        assert_eq!(WhisperCliEngine::whisper_program(None, None, configured.clone()), configured);
-    }
-
-    #[test]
-    fn installed_whisper_prefers_sibling_then_user_local_binary()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let directory = tempfile::tempdir()?;
-        let sibling = directory.path().join("sibling").join("whisper-cli");
-        let user_bin = directory.path().join("user-bin").join("whisper-cli");
-        fs::create_dir_all(sibling.parent().ok_or("sibling parent absent")?)?;
-        fs::create_dir_all(user_bin.parent().ok_or("user-bin parent absent")?)?;
-        fs::write(&user_bin, "user binary")?;
-
-        assert_eq!(
-            WhisperCliEngine::select_installed_whisper(&sibling, Some(&user_bin)),
-            Some(user_bin.clone())
-        );
-        fs::write(&sibling, "sibling binary")?;
-        assert_eq!(
-            WhisperCliEngine::select_installed_whisper(&sibling, Some(&user_bin)),
-            Some(sibling)
-        );
-        Ok(())
-    }
 
     fn write_executable(path: &Path, contents: &str) -> Result<(), Box<dyn std::error::Error>> {
         // Publish the script only after its contents and executable bit are ready.

@@ -121,11 +121,9 @@ try {
     Expand-Archive -Path $archive -DestinationPath $tempDirectory
     $stagedBinary = Join-Path $tempDirectory "nemo\nemo.exe"
     $stagedDefaults = Join-Path $tempDirectory "nemo\config\defaults.json"
-    $stagedScripts = Join-Path $tempDirectory "nemo\scripts"
     if (-not (Test-Path -LiteralPath $stagedBinary -PathType Leaf) -or
-        -not (Test-Path -LiteralPath $stagedDefaults -PathType Leaf) -or
-        -not (Test-Path -LiteralPath $stagedScripts -PathType Container)) {
-        throw "Archive invalide : nemo.exe, config/defaults.json ou scripts de dépendances absents"
+        -not (Test-Path -LiteralPath $stagedDefaults -PathType Leaf)) {
+        throw "Archive invalide : nemo.exe ou config/defaults.json absent"
     }
 
     New-Item -ItemType Directory -Path $installDirectory -Force | Out-Null
@@ -136,14 +134,17 @@ try {
     $dataDirectory = Join-Path $env:APPDATA "Nemo\Nemo\data"
     New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
     Copy-Item -LiteralPath $stagedDefaults -Destination (Join-Path $dataDirectory "defaults.json") -Force
-    $supportDirectory = Join-Path $dataDirectory "dependency-scripts"
-    New-Item -ItemType Directory -Path $supportDirectory -Force | Out-Null
-    foreach ($scriptName in @("install-whisper.cpp.sh", "download-whisper-model.sh", "install-whisper.ps1", "download-whisper-model.ps1", "install-github-release-binary.sh")) {
-        $stagedScript = Join-Path $stagedScripts $scriptName
-        if (-not (Test-Path -LiteralPath $stagedScript -PathType Leaf)) {
-            throw "Archive invalide : script de dépendance absent ($scriptName)"
+    # Les versions antérieures copiaient des scripts d'installation de dépendances ;
+    # Nemo installe désormais ses dépendances lui-même (`nemo deps install`).
+    $legacyScripts = Join-Path $dataDirectory "dependency-scripts"
+    if (Test-Path -LiteralPath $legacyScripts -PathType Container) {
+        $legacyItem = Get-Item -LiteralPath $legacyScripts -Force
+        # Une jonction ou un lien est retiré seul, sans jamais suivre sa cible.
+        if ($legacyItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            $legacyItem.Delete()
+        } else {
+            Remove-Item -LiteralPath $legacyScripts -Recurse -Force
         }
-        Copy-Item -LiteralPath $stagedScript -Destination (Join-Path $supportDirectory $scriptName) -Force
     }
 
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")

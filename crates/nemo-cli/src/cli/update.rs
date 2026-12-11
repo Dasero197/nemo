@@ -7,14 +7,26 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use nemo_core::BadgeTone;
+use nemo_deps::NeverCancelled;
+use nemo_deps::github::GithubApi;
+use nemo_deps::model::{ArchiveFormat, AssetName, GithubRelease, Layout, Release};
+use nemo_deps::transfer::{DownloadRequest, HttpClient};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
 const RELEASE_API_URL: &str = "https://api.github.com/repos/Dasero197/nemo/releases/latest";
-const INSTALL_SH_URL: &str =
-    "https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh";
-const INSTALL_PS1_URL: &str =
-    "https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.ps1";
+/// Installateur publié comme asset de chaque release, listé dans ses sommes
+/// SHA-256 : `nemo upgrade` exécute celui de la release visée, jamais celui
+/// d'une branche, et seulement après vérification de son empreinte.
+const INSTALLER_NAME: &str = if cfg!(windows) { "install.ps1" } else { "install.sh" };
+const INSTALLER: GithubRelease = GithubRelease {
+    repository: "Dasero197/nemo",
+    release: Release::Latest,
+    asset: AssetName::Exact { name: INSTALLER_NAME },
+    checksums_asset: Some("SHA256SUMS.txt"),
+    format: ArchiveFormat::Raw,
+    layout: Layout::Executable { path: INSTALLER_NAME, file_name: INSTALLER_NAME },
+};
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const FAILED_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
@@ -188,9 +200,9 @@ pub(super) fn upgrade(json: bool) -> Result<ExitCode> {
     }
     let current =
         Version::parse(env!("CARGO_PKG_VERSION")).context("version courante de Nemo invalide")?;
-    let latest =
-        latest_version(true)?.context("aucune release Nemo valide n'a été trouvée sur GitHub")?;
-    if latest <= current {
+    let http = HttpClient::new().context("création du client HTTP Nemo")?;
+    let installer = fetch_release_installer(&GithubApi::default(), &http)?;
+    if installer.version <= current {
         super::output::emit_notice_to_stderr(
             false,
             super::output::PresentationEventClass::Result,
@@ -205,52 +217,56 @@ pub(super) fn upgrade(json: bool) -> Result<ExitCode> {
         false,
         super::output::PresentationEventClass::Notification,
         &format!(
-            "Mise à jour de Nemo {current} vers {latest}. Téléchargement de l'installateur officiel…"
+            "Mise à jour de Nemo {current} vers {}. Installateur de la release téléchargé et vérifié (SHA-256).",
+            installer.version
         ),
         "Mise à jour",
         BadgeTone::Info,
     )?;
-    let installer = fetch_installer_script()?;
-    run_installer(&installer)?;
+    run_installer(installer)?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn fetch_installer_script() -> Result<String> {
-    let url = if cfg!(windows) { INSTALL_PS1_URL } else { INSTALL_SH_URL };
-    let client = http_client(Duration::from_secs(30))?;
-    fetch_installer_script_from(url, &client)
+/// Installateur de la dernière release, vérifié contre l'empreinte publiée.
+struct ReleaseInstaller {
+    tag: String,
+    version: Version,
+    path: PathBuf,
+    directory: tempfile::TempDir,
 }
 
-fn fetch_installer_script_from(url: &str, client: &reqwest::blocking::Client) -> Result<String> {
-    let response = client
-        .get(url)
-        .send()
-        .with_context(|| format!("téléchargement de l'installateur depuis {url}"))?
-        .error_for_status()
-        .context("GitHub a refusé le téléchargement de l'installateur")?;
-    if response.content_length().is_some_and(|length| length > MAX_RESPONSE_BYTES) {
-        bail!("installateur Nemo téléchargé trop volumineux");
-    }
-    let body = response.bytes().context("lecture de l'installateur téléchargé")?;
-    if body.is_empty() || body.len() as u64 > MAX_RESPONSE_BYTES {
-        bail!("installateur Nemo vide ou trop volumineux");
-    }
-    let script = String::from_utf8(body.to_vec()).context("installateur Nemo non UTF-8")?;
-    if !script.contains("Dasero197/nemo") || !script.contains("SHA256SUMS.txt") {
-        bail!("installateur téléchargé invalide ou sans vérification SHA-256");
-    }
-    Ok(script)
-}
-
-fn run_installer(script: &str) -> Result<()> {
-    let temporary_directory =
+fn fetch_release_installer(api: &GithubApi, http: &HttpClient) -> Result<ReleaseInstaller> {
+    let asset = api
+        .resolve(http, &INSTALLER)
+        .context("recherche de l'installateur de la dernière release Nemo")?;
+    let version = parse_version_tag(&asset.tag)
+        .with_context(|| format!("tag de release Nemo invalide : {}", asset.tag))?;
+    let directory =
         tempfile::tempdir().context("création du répertoire temporaire d'installation")?;
+    let path = directory.path().join(INSTALLER_NAME);
+    http.download(
+        &DownloadRequest {
+            url: &asset.url,
+            destination: &path,
+            digest: &asset.digest,
+            size: Some(asset.size),
+            max_size: MAX_RESPONSE_BYTES,
+            accept: Some("application/octet-stream"),
+        },
+        &mut |_| {},
+        &NeverCancelled,
+    )
+    .context("téléchargement vérifié de l'installateur Nemo")?;
+    Ok(ReleaseInstaller { tag: asset.tag, version, path, directory })
+}
+
+fn run_installer(installer: ReleaseInstaller) -> Result<()> {
     #[cfg(unix)]
     {
-        let script_path = temporary_directory.path().join("install.sh");
-        fs::write(&script_path, script).context("écriture de l'installateur temporaire")?;
         let status = ProcessCommand::new("bash")
-            .arg(&script_path)
+            .arg(&installer.path)
+            .arg("--version")
+            .arg(&installer.tag)
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
@@ -259,19 +275,18 @@ fn run_installer(script: &str) -> Result<()> {
         if !status.success() {
             bail!("l'installateur Nemo a échoué avec le statut {status}");
         }
+        drop(installer.directory);
     }
     #[cfg(windows)]
     {
-        let script_path = temporary_directory.path().join("install.ps1");
-        let wrapper_path = temporary_directory.path().join("run-after-exit.ps1");
-        fs::write(&script_path, script).context("écriture de l'installateur temporaire")?;
+        let wrapper_path = installer.directory.path().join("run-after-exit.ps1");
         fs::write(
             &wrapper_path,
-            r#"param([int]$ParentProcessId, [string]$InstallerPath, [string]$TemporaryDirectory)
+            r#"param([int]$ParentProcessId, [string]$InstallerPath, [string]$Version, [string]$TemporaryDirectory)
 $ErrorActionPreference = "Stop"
 try {
     Wait-Process -Id $ParentProcessId -ErrorAction SilentlyContinue
-    & $InstallerPath
+    & $InstallerPath -Version $Version
 } finally {
     Remove-Item -LiteralPath $TemporaryDirectory -Recurse -Force -ErrorAction SilentlyContinue
 }
@@ -284,16 +299,18 @@ try {
             .arg("-ParentProcessId")
             .arg(std::process::id().to_string())
             .arg("-InstallerPath")
-            .arg(&script_path)
+            .arg(&installer.path)
+            .arg("-Version")
+            .arg(&installer.tag)
             .arg("-TemporaryDirectory")
-            .arg(temporary_directory.path())
+            .arg(installer.directory.path())
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
             .spawn()
             .context("lancement différé de l'installateur Nemo avec PowerShell")?;
         drop(child);
-        let _temporary_path = temporary_directory.keep();
+        let _temporary_path = installer.directory.keep();
         super::output::emit_notice_to_stderr(
             false,
             super::output::PresentationEventClass::Result,
@@ -304,7 +321,7 @@ try {
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = (script, temporary_directory);
+        let _ = installer;
         bail!("mise à jour non prise en charge sur cette plateforme");
     }
     Ok(())
@@ -372,9 +389,12 @@ mod tests {
     #[cfg(unix)]
     use super::run_installer;
     use super::{
-        Version, configured_check_enabled, fetch_installer_script_from, latest_version_from,
+        Version, configured_check_enabled, fetch_release_installer, latest_version_from,
         parse_version_tag, read_cache, write_cache,
     };
+    use nemo_deps::github::GithubApi;
+    use nemo_deps::transfer::HttpClient;
+    use sha2::{Digest, Sha256};
 
     type MockServer = (String, JoinHandle<std::io::Result<()>>);
 
@@ -459,37 +479,79 @@ mod tests {
         Ok(())
     }
 
+    /// Sert les réponses dans l'ordre, une connexion par réponse ; `@BASE@`
+    /// est remplacé par l'adresse du serveur.
+    fn serve_sequence(bodies: Vec<Vec<u8>>) -> Result<MockServer, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let base_for_server = base.clone();
+        let server = thread::spawn(move || {
+            for body in bodies {
+                let body = String::from_utf8_lossy(&body).replace("@BASE@", &base_for_server);
+                let (mut stream, _) = listener.accept()?;
+                let mut request = [0; 4096];
+                let _bytes_read = stream.read(&mut request)?;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes())?;
+                stream.flush()?;
+            }
+            Ok(())
+        });
+        Ok((base, server))
+    }
+
+    fn release_with_installer(script: &str, digest: &str) -> Vec<u8> {
+        format!(
+            r#"{{"tag_name":"v9.0.0","draft":false,"assets":[{{"name":"{}","size":{},"browser_download_url":"@BASE@/download/installer","digest":"sha256:{digest}"}}]}}"#,
+            super::INSTALLER_NAME,
+            script.len()
+        )
+        .into_bytes()
+    }
+
     #[test]
-    fn downloads_and_executes_a_local_installer_fixture() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn runs_the_verified_installer_of_the_release_with_its_tag()
+    -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let marker = directory.path().join("installer-ran");
         let marker = marker.to_string_lossy().replace('\'', "'\\''");
-        let script = format!(
-            "#!/bin/sh\n# https://github.com/Dasero197/nemo\n# SHA256SUMS.txt\nprintf 'ran' > '{marker}'\n"
-        );
-        let (base_url, server) = serve_once(&script)?;
-        let downloaded =
-            fetch_installer_script_from(&format!("{base_url}/install.sh"), &local_http_client()?)?;
+        let script = format!("#!/bin/sh\nprintf '%s ' \"$@\" > '{marker}'\n");
+        let digest = hex::encode(Sha256::digest(script.as_bytes()));
+        let (base_url, server) =
+            serve_sequence(vec![release_with_installer(&script, &digest), script.into_bytes()])?;
+        let installer = fetch_release_installer(
+            &GithubApi { base_url },
+            &HttpClient::allowing_loopback_http()?,
+        )?;
+        assert_eq!(installer.version, Version::new(9, 0, 0));
 
         #[cfg(unix)]
         {
-            run_installer(&downloaded)?;
-            assert_eq!(std::fs::read_to_string(directory.path().join("installer-ran"))?, "ran");
+            run_installer(installer)?;
+            assert_eq!(
+                std::fs::read_to_string(directory.path().join("installer-ran"))?,
+                "--version v9.0.0 "
+            );
         }
-        #[cfg(windows)]
-        assert!(downloaded.contains("SHA256SUMS.txt"));
-
         join_server(server)?;
         Ok(())
     }
 
     #[test]
-    fn rejects_installer_scripts_without_the_release_checksum_contract()
+    fn an_installer_that_does_not_match_its_published_digest_is_refused()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, server) = serve_once("#!/bin/sh\nprintf unsafe\n")?;
-        let result =
-            fetch_installer_script_from(&format!("{base_url}/install.sh"), &local_http_client()?);
+        let script = "#!/bin/sh\nprintf unsafe\n";
+        let (base_url, server) = serve_sequence(vec![
+            release_with_installer(script, &"0".repeat(64)),
+            script.as_bytes().to_vec(),
+        ])?;
+        let result = fetch_release_installer(
+            &GithubApi { base_url },
+            &HttpClient::allowing_loopback_http()?,
+        );
         assert!(result.is_err());
         join_server(server)?;
         Ok(())

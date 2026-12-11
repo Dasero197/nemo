@@ -39,15 +39,10 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          mkdir -p package/nemo/config package/nemo/scripts
+          mkdir -p package/nemo/config
           cp target/release/nemo package/nemo/nemo
           cp LICENSE package/nemo/LICENSE
           cp config/defaults.json package/nemo/config/defaults.json
-          cp scripts/install-whisper.cpp.sh package/nemo/scripts/
-          cp scripts/download-whisper-model.sh package/nemo/scripts/
-          cp scripts/install-whisper.ps1 package/nemo/scripts/
-          cp scripts/download-whisper-model.ps1 package/nemo/scripts/
-          cp scripts/install-github-release-binary.sh package/nemo/scripts/
           tar -czf "$ASSET" -C package nemo
         env:
           ASSET: ${{ matrix.asset }}
@@ -55,11 +50,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path package/nemo/config, package/nemo/scripts -Force | Out-Null
+          New-Item -ItemType Directory -Path package/nemo/config -Force | Out-Null
           Copy-Item target/release/nemo.exe package/nemo/nemo.exe
           Copy-Item LICENSE package/nemo/LICENSE
           Copy-Item config/defaults.json package/nemo/config/defaults.json
-          Copy-Item scripts/install-whisper.cpp.sh, scripts/download-whisper-model.sh, scripts/install-whisper.ps1, scripts/download-whisper-model.ps1, scripts/install-github-release-binary.sh package/nemo/scripts/
           Compress-Archive -Path package/nemo -DestinationPath "${{ matrix.asset }}"
       - name: Upload package
         uses: actions/upload-artifact@v4
@@ -76,14 +70,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
       - name: Download platform packages
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
+      # `nemo update` télécharge l'installateur de la release visée (jamais
+      # celui de la branche) et vérifie son empreinte avant de l'exécuter.
+      - name: Attach installers
+        run: cp scripts/install.sh scripts/install.ps1 release-assets/
       - name: Generate checksums
         working-directory: release-assets
-        run: sha256sum nemo-* > SHA256SUMS.txt
+        run: sha256sum nemo-* install.sh install.ps1 > SHA256SUMS.txt
       - name: Attach assets to release
         env:
           GH_TOKEN: ${{ github.token }}

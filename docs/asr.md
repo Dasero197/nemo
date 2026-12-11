@@ -62,26 +62,24 @@ procède ni à l'installation du worker ni au téléchargement du modèle. Pour
 faster-whisper, la résolution du programme suit cet ordre :
 
 1. `NEMO_FASTER_WHISPER_WORKER_BIN`, lorsqu'il est défini explicitement ;
-2. le runtime privé Nemo, sous `runtime/asr/faster-whisper/current` dans le
-   répertoire de données applicatives ;
+2. le worker installé par `nemo deps install` dans le magasin de ressources
+   (`resources/faster-whisper-worker/<version>/` sous le répertoire de données
+   de Nemo, ou sous `%LOCALAPPDATA%\Nemo\Nemo\data` sous Windows), téléchargé depuis la dernière release du worker et vérifié par
+   son empreinte ;
 3. le worker voisin du binaire Nemo (packaging portable) ;
-4. le worker utilisateur dans `~/.local/bin` (ou `%USERPROFILE%\.local\bin` sous Windows) ;
+4. le worker utilisateur dans `~/.local/bin` (macOS et Linux) ;
 5. le nom du programme dans le `PATH`.
 
-Sous Linux, le runtime privé est placé sous
-`${XDG_DATA_HOME:-$HOME/.local/share}/nemo/runtime/asr/faster-whisper/current`.
-Sur macOS et Windows, sa racine suit le répertoire de données natif fourni par
-`nemo-config::user_data_directory()`. Le launcher Unix est placé dans `bin/`,
-le launcher Windows à la racine de `current/`. Ce chemin constitue le contrat
-d'installation privée ; il ne signifie pas qu'une release officielle du bundle
-est déjà disponible.
+Le magasin de ressources est décrit dans [dependencies.md](dependencies.md).
+L'ancien emplacement `runtime/asr/faster-whisper/current` n'est plus lu : un
+worker installé ainsi doit être réinstallé avec `nemo deps install`.
 
 Pour développer contre un checkout worker indépendant, utilise
 `scripts/start-from-source.sh --worker-source <repo-worker> --setup-worker --`
 (ou son équivalent PowerShell). Pour relier un worker source à une installation
 Nemo locale, `scripts/install-from-source.sh --worker-source <repo-worker>
---setup-worker` installe un petit launcher dans `~/.local/bin`. Le runtime
-privé conserve la priorité sur ce launcher utilisateur. Le worker reste un
+--setup-worker` installe un petit launcher dans `~/.local/bin`. Le worker du
+magasin de ressources conserve la priorité sur ce launcher utilisateur. Le worker reste un
 processus CLI enfant ; il n'ouvre aucun port et ne démarre aucun serveur.
 
 Le worker doit répondre à `--version` et `--capabilities --json` avec un
@@ -127,7 +125,7 @@ coûteuse.
 
 `large-v3-turbo` n'est pas un ID logique Nemo. Les fichiers Turbo présents dans
 le dépôt `ggerganov/whisper.cpp` ne sont donc pas exposés par la CLI et ne sont
-pas ajoutés au cache ASR de Nemo. Le catalogue s'arrête volontairement à
+pas ajoutés aux modèles ASR de Nemo. Le catalogue s'arrête volontairement à
 `large-v3` pour conserver la même liste de cinq IDs sur les deux moteurs.
 
 Le téléchargement utilise toujours une révision immuable, jamais `main` ou un

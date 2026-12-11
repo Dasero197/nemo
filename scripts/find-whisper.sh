@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 HOME_DIR="${HOME:?HOME doit être défini}"
-VERSION="${NEMO_WHISPER_CPP_VERSION:-v1.9.5}"
+VERSION="${NEMO_WHISPER_CPP_VERSION:-v1.9.6}"
 CACHE_ROOT="${XDG_CACHE_HOME:-$HOME_DIR/.cache}/nemo"
 SOURCE_DIR="${NEMO_WHISPER_CPP_SOURCE:-$CACHE_ROOT/src/whisper.cpp-$VERSION}"
 INSTALL_BIN="${NEMO_WHISPER_CLI_BIN:-$HOME_DIR/.local/bin/whisper-cli}"

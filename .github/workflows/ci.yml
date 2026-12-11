@@ -25,7 +25,6 @@ jobs:
         shell: bash
         run: |
           bash -n scripts/*.sh
-          sh -n scripts/install-whisper.cpp.sh scripts/download-whisper-model.sh scripts/install-github-release-binary.sh
           bash scripts/test-release-installers.sh
           bash scripts/test-uninstall.sh
           bash scripts/test-dependency-lab.sh
@@ -35,8 +34,6 @@ jobs:
         run: |
           $null = [scriptblock]::Create((Get-Content scripts/install.ps1 -Raw))
           $null = [scriptblock]::Create((Get-Content scripts/uninstall.ps1 -Raw))
-          $null = [scriptblock]::Create((Get-Content scripts/install-whisper.ps1 -Raw))
-          $null = [scriptblock]::Create((Get-Content scripts/download-whisper-model.ps1 -Raw))
           & scripts/test-uninstall.ps1
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'

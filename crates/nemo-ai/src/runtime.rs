@@ -1303,13 +1303,9 @@ mod tests {
         manager.record_failure("profile-short", &config, &overloaded);
 
         let provider = ScriptedProvider::new([Ok(response())]);
-        let too_short = QuotaManagedProvider::new(
-            &provider,
-            "profile-short",
-            config.clone(),
-            manager.clone(),
-        )?
-        .with_cooldown_mode(CooldownMode::WaitUpTo(Duration::from_millis(10)));
+        let too_short =
+            QuotaManagedProvider::new(&provider, "profile-short", config.clone(), manager.clone())?
+                .with_cooldown_mode(CooldownMode::WaitUpTo(Duration::from_millis(10)));
         assert!(matches!(
             too_short.generate_structured(&request()),
             Err(LlmError::ProviderCoolingDown { .. })

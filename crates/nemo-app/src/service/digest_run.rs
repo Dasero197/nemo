@@ -128,7 +128,8 @@ fn fallback_reason(event: &AiEvent) -> String {
         "" => "indisponible",
         other => other,
     };
-    let from = if from.is_empty() { "le profil précédent".to_owned() } else { format!("`{from}`") };
+    let from =
+        if from.is_empty() { "le profil précédent".to_owned() } else { format!("`{from}`") };
     let pause = event
         .retry_after_ms
         .filter(|wait| *wait > 0)

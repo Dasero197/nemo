@@ -10,15 +10,14 @@ fail() {
   exit 1
 }
 
-for support_script in \
-  scripts/install-whisper.cpp.sh \
-  scripts/download-whisper-model.sh \
-  scripts/install-whisper.ps1 \
-  scripts/download-whisper-model.ps1 \
-  scripts/install-github-release-binary.sh; do
-  grep -Fq "$support_script" "$ROOT_DIR/.github/workflows/release.yml" \
-    || fail "script de dépendance absent du packaging release : $support_script"
-done
+# Nemo installe lui-même ses dépendances : aucun script de dépendance n'est
+# livré, et `nemo update` vérifie l'installateur publié avec la release.
+if grep -Eq 'install-whisper|download-whisper-model|install-github-release-binary|package/nemo/scripts' \
+  "$ROOT_DIR/.github/workflows/release.yml"; then
+  fail "le packaging release livre encore des scripts de dépendance"
+fi
+grep -Fq 'sha256sum nemo-* install.sh install.ps1 > SHA256SUMS.txt' "$ROOT_DIR/.github/workflows/release.yml" \
+  || fail "les installateurs ne sont pas publiés avec leurs sommes SHA-256"
 
 grep -Fq 'cp LICENSE package/nemo/LICENSE' "$ROOT_DIR/.github/workflows/release.yml" \
   || fail "la licence AGPL n'est pas incluse dans le paquet Unix"
@@ -181,127 +180,5 @@ for expected in scripts/install.ps1 scripts/Nemo.psm1 scripts/Nemo.psd1; do
     || fail "fichier PowerShell absent de l'archive : $expected"
 done
 
-
-# Exercise the actual POSIX model downloader with a local curl stub: validate
-# the checksum path, custom destination and refusal to publish corrupt bytes.
-MODEL_FIXTURE="$TEMP_DIR/model-fixture.bin"
-FAKE_BIN="$TEMP_DIR/fake-bin"
-mkdir -p "$FAKE_BIN"
-dd if=/dev/zero of="$MODEL_FIXTURE" bs=1024 count=1024 2>/dev/null
-if command -v sha256sum >/dev/null 2>&1; then
-  MODEL_SHA256="$(sha256sum "$MODEL_FIXTURE" | awk '{print tolower($1)}')"
-else
-  MODEL_SHA256="$(shasum -a 256 "$MODEL_FIXTURE" | awk '{print tolower($1)}')"
-fi
-cat > "$FAKE_BIN/curl" <<'CURL_STUB'
-#!/bin/sh
-set -eu
-output=''
-progress=0
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --output)
-      output="$2"
-      shift 2
-      ;;
-    --progress-bar)
-      progress=1
-      shift
-      ;;
-    *) shift ;;
-  esac
-done
-[ -n "$output" ] || { printf 'missing --output\n' >&2; exit 2; }
-[ "$progress" -eq 1 ] || { printf 'missing --progress-bar\n' >&2; exit 3; }
-printf 'progress-enabled\n' > "$NEMO_TEST_PROGRESS_MARKER"
-cp "$NEMO_TEST_MODEL_FIXTURE" "$output"
-CURL_STUB
-chmod +x "$FAKE_BIN/curl"
-MODEL_DESTINATION="$TEMP_DIR/custom-models/whisper-small.bin"
-(
-  export HOME="$TEMP_DIR/model-home"
-  export XDG_CACHE_HOME="$TEMP_DIR/model-cache"
-  export PATH="$FAKE_BIN:$PATH"
-  export NEMO_TEST_MODEL_FIXTURE="$MODEL_FIXTURE"
-  export NEMO_TEST_PROGRESS_MARKER="$TEMP_DIR/model-progress.txt"
-  export NEMO_WHISPER_MODEL_FILENAME='whisper-small.bin'
-  export NEMO_WHISPER_MODEL_REPOSITORY='test-owner/test-models'
-  export NEMO_WHISPER_MODEL_REVISION='0123456789abcdef0123456789abcdef01234567'
-  export NEMO_WHISPER_MODEL_SHA256="$MODEL_SHA256"
-  export NEMO_WHISPER_MODEL_PATH="$MODEL_DESTINATION"
-  sh "$ROOT_DIR/scripts/download-whisper-model.sh" small >/dev/null
-  [ -f "$MODEL_DESTINATION" ] || fail "le modèle n'a pas été installé dans le chemin personnalisé"
-  grep -Fq 'progress-enabled' "$NEMO_TEST_PROGRESS_MARKER" || fail "le téléchargeur n'a pas demandé la progression curl"
-  if sh "$ROOT_DIR/scripts/download-whisper-model.sh" small >/dev/null 2>&1; then
-    fail "le téléchargeur a écrasé un modèle existant"
-  fi
-  export NEMO_WHISPER_MODEL_PATH="$TEMP_DIR/corrupt-model.bin"
-  export NEMO_WHISPER_MODEL_SHA256='0000000000000000000000000000000000000000000000000000000000000000'
-  if sh "$ROOT_DIR/scripts/download-whisper-model.sh" small >/dev/null 2>&1; then
-    fail "le téléchargeur a accepté un modèle avec un SHA-256 incorrect"
-  fi
-  [ ! -e "$NEMO_WHISPER_MODEL_PATH" ] || fail "un modèle au SHA-256 incorrect a été publié"
-)
-
-
-# Exercise the pinned GitHub release binary installer with a local archive and
-# a curl stub. This validates exact-member extraction, executable mode, and
-# no-overwrite behavior without network access.
-RELEASE_FIXTURE_ROOT="$TEMP_DIR/release-fixture"
-RELEASE_FIXTURE_MEMBER="typst-x86_64-unknown-linux-musl/typst"
-mkdir -p "$(dirname "$RELEASE_FIXTURE_ROOT/$RELEASE_FIXTURE_MEMBER")"
-cat > "$RELEASE_FIXTURE_ROOT/$RELEASE_FIXTURE_MEMBER" <<'TYPST_STUB'
-#!/bin/sh
-[ "${1:-}" = "--version" ] || exit 2
-printf 'typst 0.15.1 (fixture)\n'
-TYPST_STUB
-chmod 0755 "$RELEASE_FIXTURE_ROOT/$RELEASE_FIXTURE_MEMBER"
-RELEASE_FIXTURE_ARCHIVE="$TEMP_DIR/typst-fixture.tar.xz"
-tar -cJf "$RELEASE_FIXTURE_ARCHIVE" -C "$RELEASE_FIXTURE_ROOT" "typst-x86_64-unknown-linux-musl/typst"
-RELEASE_FAKE_BIN="$TEMP_DIR/release-fake-bin"
-mkdir -p "$RELEASE_FAKE_BIN"
-cat > "$RELEASE_FAKE_BIN/curl" <<'RELEASE_CURL_STUB'
-#!/bin/sh
-set -eu
-output=''
-progress=0
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --output) output="$2"; shift 2 ;;
-    --progress-bar) progress=1; shift ;;
-    *) shift ;;
-  esac
-done
-[ -n "$output" ] || exit 2
-[ "$progress" -eq 1 ] || exit 3
-printf 'progress-enabled\n' > "$NEMO_TEST_RELEASE_PROGRESS_MARKER"
-cp "$NEMO_TEST_RELEASE_FIXTURE" "$output"
-RELEASE_CURL_STUB
-chmod +x "$RELEASE_FAKE_BIN/curl"
-RELEASE_HOME="$TEMP_DIR/release-home"
-mkdir -p "$RELEASE_HOME"
-(
-  export HOME="$RELEASE_HOME"
-  export PATH="$RELEASE_FAKE_BIN:$PATH"
-  export NEMO_TEST_RELEASE_FIXTURE="$RELEASE_FIXTURE_ARCHIVE"
-  export NEMO_TEST_RELEASE_PROGRESS_MARKER="$TEMP_DIR/release-progress.txt"
-  sh "$ROOT_DIR/scripts/install-github-release-binary.sh" \
-    typst/typst v0.15.1 typst-x86_64-unknown-linux-musl.tar.xz \
-    typst-x86_64-unknown-linux-musl/typst typst >/dev/null
-  "$HOME/.local/bin/typst" --version | grep -Fq 'typst 0.15.1'
-  grep -Fq 'progress-enabled' "$NEMO_TEST_RELEASE_PROGRESS_MARKER" \
-    || fail "l'installateur Typst n'a pas demandé la progression curl"
-  if sh "$ROOT_DIR/scripts/install-github-release-binary.sh" \
-    typst/typst v0.15.1 typst-x86_64-unknown-linux-musl.tar.xz \
-    typst-x86_64-unknown-linux-musl/typst typst >/dev/null 2>&1; then
-    fail "l'installateur Typst a écrasé un binaire déjà présent"
-  fi
-  "$HOME/.local/bin/typst" --version | grep -Fq 'typst 0.15.1'
-  if sh "$ROOT_DIR/scripts/install-github-release-binary.sh" \
-    typst/typst v0.15.1 typst-x86_64-unknown-linux-musl.tar.xz \
-    ../typst typst >/dev/null 2>&1; then
-    fail "l'installateur Typst a accepté un chemin de membre avec traversal"
-  fi
-)
 
 printf 'Installateurs et archive de revue : vérifications réussies.\n'

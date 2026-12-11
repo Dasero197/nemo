@@ -218,7 +218,8 @@ impl Vault {
         destination_relative: impl AsRef<Path>,
     ) -> Result<bool, VaultError> {
         let existing = self.resolve_relative(existing_relative)?;
-        let metadata = fs::symlink_metadata(&existing).map_err(|error| io_error(&existing, error))?;
+        let metadata =
+            fs::symlink_metadata(&existing).map_err(|error| io_error(&existing, error))?;
         if !metadata.is_file() || metadata.file_type().is_symlink() {
             return Err(VaultError::UnsafePath(existing.display().to_string()));
         }

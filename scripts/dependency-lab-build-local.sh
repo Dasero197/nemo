@@ -37,17 +37,6 @@ docker info >/dev/null 2>&1 || fail 'le démon Docker ne répond pas'
 [[ -f "$ROOT_DIR/rust-toolchain.toml" ]] || fail 'rust-toolchain.toml absent'
 [[ -f "$BUILDER_DOCKERFILE" ]] || fail "Dockerfile builder absent : $BUILDER_DOCKERFILE"
 
-SUPPORT_SCRIPTS=(
-  install-whisper.cpp.sh
-  download-whisper-model.sh
-  install-whisper.ps1
-  download-whisper-model.ps1
-  install-github-release-binary.sh
-)
-for script_name in "${SUPPORT_SCRIPTS[@]}"; do
-  [[ -f "$ROOT_DIR/scripts/$script_name" ]] || fail "script de support absent : scripts/$script_name"
-done
-
 mkdir -p "$BUILD_ROOT"
 
 if [[ "$(id -u)" == 0 ]]; then
@@ -88,15 +77,10 @@ BUILT_BINARY="$TARGET_DIR/release/nemo"
 
 info 'Assemblage du bundle local au format de la release GitHub'
 rm -rf -- "$PACKAGE_ROOT"
-mkdir -p \
-  "$PACKAGE_ROOT/nemo/config" \
-  "$PACKAGE_ROOT/nemo/scripts"
+mkdir -p "$PACKAGE_ROOT/nemo/config"
 
 install -m 0755 "$BUILT_BINARY" "$PACKAGE_ROOT/nemo/nemo"
 install -m 0644 "$ROOT_DIR/config/defaults.json" "$PACKAGE_ROOT/nemo/config/defaults.json"
-for script_name in "${SUPPORT_SCRIPTS[@]}"; do
-  install -m 0644 "$ROOT_DIR/scripts/$script_name" "$PACKAGE_ROOT/nemo/scripts/$script_name"
-done
 
 VERSION="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
 REVISION="unknown"

@@ -283,7 +283,10 @@ impl NemoApp {
         })?;
         let input_manifest_relative = material_directory.join("metadata.json");
         let input_manifest_path = input_manifest_relative.to_string_lossy().replace('\\', "/");
-        let options = nemo_docs::ExtractionOptions { ocr, ocr_languages };
+        // Tesseract peut être hors du PATH (installeur Windows) : le
+        // chemin résolu par nemo-deps est passé explicitement.
+        let tesseract = crate::external_resources::program_path(nemo_deps::ResourceId::Tesseract);
+        let options = nemo_docs::ExtractionOptions { ocr, ocr_languages, tesseract: &tesseract };
         let run_options = serde_json::json!({
             "ocr": options.ocr,
             "ocr_languages": options.ocr_languages,

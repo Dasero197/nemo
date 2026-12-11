@@ -9,6 +9,7 @@ rust-version.workspace = true
 aho-corasick.workspace = true
 nemo-ai.workspace = true
 nemo-config.workspace = true
+nemo-deps.workspace = true
 nemo-package.workspace = true
 nemo-search.workspace = true
 nemo-shutdown.workspace = true
@@ -32,6 +33,7 @@ uuid.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+nemo-deps = { workspace = true, features = ["test-support"] }
 rusqlite.workspace = true
 tempfile.workspace = true
 

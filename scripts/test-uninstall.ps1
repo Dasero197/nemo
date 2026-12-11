@@ -22,7 +22,7 @@ try {
     $vaultDirectory = Join-Path $dataDirectory "vault"
 
     New-Item -ItemType Directory -Path $installDirectory, $configDirectory, (Join-Path $dataDirectory "logs"), $vaultDirectory, $cacheDirectory -Force | Out-Null
-    New-Item -ItemType Directory -Path (Join-Path $dataDirectory "dependency-scripts") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $dataDirectory "dependency-scripts"), (Join-Path $dataDirectory "resources\typst\0.15.1"), (Join-Path $env:LOCALAPPDATA "Nemo\Nemo\data\resources\asr-models\faster-whisper\small\rev"), (Join-Path $dataDirectory "runtime\asr") -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $configDirectory "providers.toml") -Value "providers = []"
     Set-Content -LiteralPath (Join-Path $configDirectory "defaults.toml") -Value "timezone = 'UTC'"
     Set-Content -LiteralPath (Join-Path $dataDirectory "defaults.json") -Value "{}"
@@ -64,6 +64,9 @@ try {
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $dataDirectory "defaults.json"))) "defaults.json subsiste"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $dataDirectory "logs"))) "Les logs subsistent"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $dataDirectory "dependency-scripts"))) "Les scripts utilitaires subsistent"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $dataDirectory "resources"))) "Les ressources installées subsistent"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA "Nemo\Nemo\data"))) "Les ressources locales subsistent"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $dataDirectory "runtime"))) "L'ancien runtime subsiste"
     Assert-True (-not (Test-Path -LiteralPath $cacheDirectory)) "Le cache subsiste"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA "Nemo\Nemo"))) "Le dossier parent du cache subsiste"
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $installDirectory "whisper-cli.exe"))) "whisper-cli subsiste"

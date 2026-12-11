@@ -49,14 +49,19 @@ impl ExportCompressionArg {
 }
 
 #[derive(Debug, Args)]
+#[command(after_help = "Exemples :
+  nemo export year 2026-2027 --output ~/partages/
+  nemo export course anglais --output ./anglais
+  nemo export session <SESSION_REF> --output ./seance.nemo-pack --encrypt")]
 pub(crate) struct ExportArgs {
-    /// Portée exportée.
-    #[arg(value_enum)]
+    /// Portée exportée : year, course, session ou document.
+    #[arg(value_enum, value_name = "year|course|session|document")]
     pub(crate) scope: ExportScopeArg,
     /// Année (libellé ou identifiant), cours, séance ou document à exporter.
     pub(crate) reference: String,
-    /// Fichier package à créer (extension conseillée : .nemo-pack).
-    #[arg(short, long)]
+    /// Dossier ou nom du package ; l'extension .nemo-pack est toujours appliquée (ajoutée si
+    /// absente). Un dossier existant reçoit un fichier nommé d'après l'élément exporté.
+    #[arg(short, long, value_name = "CHEMIN")]
     pub(crate) output: PathBuf,
     /// Niveau de compression ; sans perte dans tous les cas.
     #[arg(long, value_enum, default_value_t)]

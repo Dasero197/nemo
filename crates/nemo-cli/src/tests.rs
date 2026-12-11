@@ -3284,7 +3284,8 @@ fn export_and_import_commands_parse_scopes_targets_and_shortcut()
             ..
         })
     ));
-    let default = Cli::try_parse_from(["nemo", "export", "year", "2026-2027", "-o", "a.nemo-pack"])?;
+    let default =
+        Cli::try_parse_from(["nemo", "export", "year", "2026-2027", "-o", "a.nemo-pack"])?;
     assert!(matches!(
         default.command,
         super::Command::Export(super::commands::ExportArgs {
@@ -3309,11 +3310,14 @@ fn export_and_import_commands_parse_scopes_targets_and_shortcut()
     assert!(matches!(
         plan.command,
         super::Command::Import(super::commands::ImportArgs {
-            command: Some(super::commands::ImportCommand::Plan { target: super::commands::ImportTargetArgs {
-                into_course: Some(_),
-                into_session: Some(_),
-                into_year: None,
-            }, .. }),
+            command: Some(super::commands::ImportCommand::Plan {
+                target: super::commands::ImportTargetArgs {
+                    into_course: Some(_),
+                    into_session: Some(_),
+                    into_year: None,
+                },
+                ..
+            }),
             ..
         })
     ));
@@ -3347,7 +3351,11 @@ fn export_and_import_commands_parse_scopes_targets_and_shortcut()
         Cli::try_parse_from(["nemo", "export", "document", "x", "-o", "a.nemo-pack", "--encrypt"])?;
     assert!(matches!(
         encrypted.command,
-        super::Command::Export(super::commands::ExportArgs { encrypt: true, passphrase_stdin: false, .. })
+        super::Command::Export(super::commands::ExportArgs {
+            encrypt: true,
+            passphrase_stdin: false,
+            ..
+        })
     ));
     let expect = Cli::try_parse_from([
         "nemo",

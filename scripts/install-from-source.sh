@@ -27,7 +27,8 @@ Usage: scripts/install-from-source.sh [--no-path]
 Construit Nemo en mode release depuis ce checkout et l'installe dans
 ~/.local/bin/nemo. Un dépôt worker facultatif peut être utilisé pour installer
 un launcher de développement global qui pointe vers son environnement .venv.
-Le runtime privé Nemo reste prioritaire sur ce launcher utilisateur.
+Un worker installé par `nemo deps install` reste prioritaire sur ce launcher
+utilisateur ; `NEMO_FASTER_WHISPER_WORKER_BIN` prime sur les deux.
 
 Options:
   --worker-source DIR  Dépôt source faster-whisper à utiliser pour le développement.

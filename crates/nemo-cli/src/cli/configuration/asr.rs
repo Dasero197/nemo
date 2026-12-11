@@ -1,8 +1,9 @@
 //! Commandes d'administration ASR centralisées sous `nemo config asr`.
 //!
 //! Les préférences globales restent dans `defaults.toml`, les profils techniques
-//! dans `transcribe-sets/` et les artefacts dans le cache ASR. Les commandes ne
-//! téléchargent jamais un artefact dont le manifeste complet n'est pas qualifié.
+//! dans `transcribe-sets/` et les modèles dans le magasin de ressources
+//! (`resources/asr-models`). Un modèle n'est téléchargé que depuis sa révision
+//! épinglée, et chaque fichier est vérifié avant publication.
 
 use super::*;
 use nemo_asr::{AsrModelLock, TranscribeSetStore, artifact_for, logical_models};
@@ -44,7 +45,16 @@ fn transcribe_set_store() -> Result<TranscribeSetStore> {
 }
 
 fn asr_cache_root() -> Result<PathBuf> {
-    Ok(nemo_config::user_cache_directory()?.join("models").join("asr"))
+    match nemo_asr::migrate_legacy_models() {
+        Ok(nemo_asr::LegacyModels::Moved { from, to }) => crate::nemo_eprintln!(
+            "Modèles ASR déplacés de {} vers {}.",
+            from.display(),
+            to.display()
+        ),
+        Ok(_) => {}
+        Err(error) => crate::nemo_eprintln!("Avertissement : {error}"),
+    }
+    Ok(nemo_asr::models_root()?)
 }
 
 fn parse_engine(value: &str) -> Result<AsrEngineId> {
@@ -347,7 +357,10 @@ fn run_asr_model_command(
             confirm_model_removal(&path, is_default, json, no_interactive, yes)?;
             // Le verrou exclusif échoue immédiatement si une transcription utilise encore ce modèle.
             let _model_lock = AsrModelLock::try_lock_exclusive(&cache_root, engine, model)?;
-            let removed = remove_model_artifact_safely(&cache_root, &path)?;
+            // Un modèle publié dans le magasin est retiré avec son reçu ; un
+            // modèle antérieur au magasin est supprimé fichier par fichier.
+            let removed = nemo_asr::remove_model(descriptor, &cache_root)?
+                || remove_model_artifact_safely(&cache_root, &path)?;
             emit(
                 json,
                 &serde_json::json!({
@@ -491,20 +504,23 @@ fn run_transcribe_set_command(command: TranscribeSetCommand, json: bool) -> Resu
 
 fn model_artifact_exists(cache_root: &Path, target: &Path) -> Result<bool> {
     if !target.starts_with(cache_root) || target == cache_root {
-        bail!("le chemin cible doit être un artefact strictement situé sous le cache ASR");
+        bail!(
+            "le chemin cible doit être un artefact strictement situé sous le dossier des modèles ASR"
+        );
     }
     match fs::symlink_metadata(cache_root) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             bail!(
-                "le cache ASR doit être un répertoire réel, non symbolique : {}",
+                "le dossier des modèles ASR doit être un répertoire réel, non symbolique : {}",
                 cache_root.display()
             );
         }
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => {
-            return Err(error)
-                .with_context(|| format!("inspection du cache ASR {}", cache_root.display()));
+            return Err(error).with_context(|| {
+                format!("inspection du dossier des modèles ASR {}", cache_root.display())
+            });
         }
     }
     let relative = target.strip_prefix(cache_root).context("chemin d'artefact invalide")?;
@@ -517,7 +533,7 @@ fn model_artifact_exists(cache_root: &Path, target: &Path) -> Result<bool> {
         match fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 bail!(
-                    "refus de suivre un lien symbolique dans le cache ASR : {}",
+                    "refus de suivre un lien symbolique dans le dossier des modèles ASR : {}",
                     current.display()
                 );
             }

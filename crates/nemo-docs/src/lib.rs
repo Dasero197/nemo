@@ -104,12 +104,19 @@ pub struct ExtractionOptions<'a> {
     pub ocr: bool,
     /// Langues Tesseract, par exemple `fra+eng`.
     pub ocr_languages: &'a str,
+    /// Exécutable Tesseract à lancer : `tesseract` (cherché dans le `PATH`)
+    /// ou le chemin résolu par l'appelant.
+    pub tesseract: &'a Path,
 }
 
 impl Default for ExtractionOptions<'static> {
     fn default() -> Self {
         let defaults = &nemo_config::defaults().document_extraction;
-        Self { ocr: defaults.ocr, ocr_languages: defaults.ocr_languages.as_str() }
+        Self {
+            ocr: defaults.ocr,
+            ocr_languages: defaults.ocr_languages.as_str(),
+            tesseract: Path::new("tesseract"),
+        }
     }
 }
 
@@ -221,7 +228,7 @@ impl PdfExtractor {
                         }
                         ocr_candidates.push(OcrCandidate {
                             image_index: Some(*image_index),
-                            text: recognize_image(image_path, options.ocr_languages)?,
+                            text: recognize_image(image_path, options)?,
                         });
                     }
                     // If Poppler listed an image but could not publish every expected file,
@@ -229,23 +236,13 @@ impl PdfExtractor {
                     if images.len() != expected_image_count {
                         ocr_candidates.push(OcrCandidate {
                             image_index: None,
-                            text: recognize_rendered_page(
-                                input,
-                                page_number,
-                                temp_dir,
-                                options.ocr_languages,
-                            )?,
+                            text: recognize_rendered_page(input, page_number, temp_dir, options)?,
                         });
                     }
                 } else {
                     ocr_candidates.push(OcrCandidate {
                         image_index: None,
-                        text: recognize_rendered_page(
-                            input,
-                            page_number,
-                            temp_dir,
-                            options.ocr_languages,
-                        )?,
+                        text: recognize_rendered_page(input, page_number, temp_dir, options)?,
                     });
                 }
             }
@@ -474,10 +471,13 @@ fn is_supported_image(path: &Path) -> bool {
     )
 }
 
-fn recognize_image(image: &Path, languages: &str) -> Result<String, DocumentError> {
+fn recognize_image(image: &Path, options: ExtractionOptions<'_>) -> Result<String, DocumentError> {
     let output = run_command(
         "tesseract",
-        Command::new("tesseract").arg(image).arg("stdout").args(["-l", languages]),
+        Command::new(options.tesseract)
+            .arg(image)
+            .arg("stdout")
+            .args(["-l", options.ocr_languages]),
     )?;
     String::from_utf8(output.stdout)
         .map(|text| text.trim().to_owned())
@@ -488,7 +488,7 @@ fn recognize_rendered_page(
     input: &Path,
     page_number: u32,
     temp: &TempDir,
-    languages: &str,
+    options: ExtractionOptions<'_>,
 ) -> Result<String, DocumentError> {
     let prefix = temp.path().join(format!("page-{page_number}-rendered"));
     let page = page_number.to_string();
@@ -499,7 +499,7 @@ fn recognize_rendered_page(
             .arg(input)
             .arg(&prefix),
     )?;
-    recognize_image(&prefix.with_extension("png"), languages)
+    recognize_image(&prefix.with_extension("png"), options)
 }
 
 fn split_pages(text: &str) -> Vec<String> {
@@ -637,7 +637,11 @@ mod tests {
     fn default_options_disable_ocr_and_use_french_english() {
         assert_eq!(
             ExtractionOptions::default(),
-            ExtractionOptions { ocr: false, ocr_languages: "fra+eng" }
+            ExtractionOptions {
+                ocr: false,
+                ocr_languages: "fra+eng",
+                tesseract: Path::new("tesseract")
+            }
         );
     }
 

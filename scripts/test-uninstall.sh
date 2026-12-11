@@ -40,6 +40,8 @@ esac
 mkdir -p \
   "$CONFIG_DIR/pdf/themes/custom" \
   "$DATA_DIR/logs" \
+  "$DATA_DIR/resources/typst/0.15.1" \
+  "$DATA_DIR/runtime/asr/faster-whisper/current" \
   "$DATA_DIR/dependency-scripts" \
   "$DATA_DIR/vault" \
   "$CACHE_DIR/src/whisper.cpp-test" \
@@ -106,6 +108,9 @@ for removed in \
   "$INSTALL_BIN/whisper-cli" \
   "$DATA_DIR/defaults.json" \
   "$DATA_DIR/logs" \
+  "$DATA_DIR/resources" \
+  "$DATA_DIR/runtime" \
+  "$DATA_DIR/dependency-scripts" \
   "$CACHE_DIR" \
   "$WHISPER_CACHE_DIR" \
   "$HOME_TEST/.config/fish/conf.d/nemo-path.fish"; do

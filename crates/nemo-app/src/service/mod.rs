@@ -89,9 +89,8 @@ mod enrichment_strategy;
 mod exchange;
 pub use exchange::{
     ExchangeScope, ExportCompression, ExportPackageInput, ExportPackageReport, ImportConflict,
-    ImportPackageOptions,
-    ImportOutcome, ImportPlanReport, ImportTargetInput, PackageInspection, PreviousImport,
-    human_bytes,
+    ImportOutcome, ImportPackageOptions, ImportPlanReport, ImportTargetInput, PackageInspection,
+    PreviousImport, human_bytes,
 };
 mod ingest;
 mod lifecycle;

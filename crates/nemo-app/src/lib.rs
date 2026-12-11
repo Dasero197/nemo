@@ -5,6 +5,7 @@ mod ai_contracts;
 mod backup;
 mod digest;
 mod error;
+pub mod external_resources;
 mod operations;
 mod resource_lifecycle;
 mod service;
@@ -24,21 +25,17 @@ pub use nemo_domain::{
     ReviewIterationState, ReviewOption, TopicRelation, TopicRelationKind, TopicSuggestionState,
     short_ref_from_str,
 };
+pub use nemo_package::{SecretString, is_encrypted as package_is_encrypted};
 pub use nemo_quiz::{
     GradedAnswer, QuizAnswer, QuizGrade, QuizHistorySnapshot, QuizSession, QuizSessionDetails,
     QuizSessionState,
 };
-pub use nemo_package::{SecretString, is_encrypted as package_is_encrypted};
 pub use nemo_search::Proximity as SearchProximity;
 pub use operations::{
     OperationActionCallback, OperationContext, OperationJournalRunError, run_with_events,
     run_with_interaction_events, run_with_operation_events, run_with_operation_journal,
 };
 pub use service::{
-    ExchangeScope, ExportCompression, ExportPackageInput, ExportPackageReport, ImportConflict,
-    ImportPackageOptions,
-    ImportOutcome, ImportPlanReport, ImportTargetInput, PackageInspection, PreviousImport,
-    human_bytes,
     AccumulatedQuestionEntry, AccumulatedQuestionsOutcome, AccumulatedTopicEntry,
     AccumulatedTopicsOutcome, ActiveAudioCapture, AiRunCheckpointSummary, AiRunInspection,
     AnkiExportCard, AsrPreflight, AudioCaptureOutcome, AudioCaptureRecoveryCandidate,
@@ -50,13 +47,15 @@ pub use service::{
     DigestReviewDecision, DigestReviewDraft, DigestReviewItem, DigestReviewOutcome,
     DigestRunDiffOutcome, DigestRunDisposition, DigestRunMode, DigestRunOutcome,
     DigestRunPreflight, DigestRunSummary, DigestSourceCoverageDiff, DigestSourceCoverageSnapshot,
-    DoctorCheck, DoctorReport, IngestOutcome, NemoApp, PdfExtractionOutcome, ProcessingJobDetails,
-    QuestionDetails, QuestionDraftGenerationOutcome, QuestionListEntry, QuizStatistics,
-    SearchContext, SearchKind, SearchResultItem, SearchResults, SearchSelection, TodaySummary,
-    TopicSuggestionRunOutcome, TranscriptionAutomaticRepair, TranscriptionEditDraft,
-    TranscriptionOutcome, TranscriptionQuarantineReconciliationOutcome,
+    DoctorCheck, DoctorReport, ExchangeScope, ExportCompression, ExportPackageInput,
+    ExportPackageReport, ImportConflict, ImportOutcome, ImportPackageOptions, ImportPlanReport,
+    ImportTargetInput, IngestOutcome, NemoApp, PackageInspection, PdfExtractionOutcome,
+    PreviousImport, ProcessingJobDetails, QuestionDetails, QuestionDraftGenerationOutcome,
+    QuestionListEntry, QuizStatistics, SearchContext, SearchKind, SearchResultItem, SearchResults,
+    SearchSelection, TodaySummary, TopicSuggestionRunOutcome, TranscriptionAutomaticRepair,
+    TranscriptionEditDraft, TranscriptionOutcome, TranscriptionQuarantineReconciliationOutcome,
     TranscriptionRecoveryReport, TranscriptionRevisionOutcome, TranscriptionSegmentEdit,
-    default_timezone,
+    default_timezone, human_bytes,
 };
 pub use use_cases::{
     // Quiz — mutations

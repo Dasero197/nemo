@@ -326,7 +326,8 @@ const fn paper_size_name(size: crate::PaperSize) -> &'static str {
     match size {
         crate::PaperSize::A4 => "a4",
         crate::PaperSize::A5 => "a5",
-        crate::PaperSize::Letter => "letter",
+        // Nom Typst du format US Letter.
+        crate::PaperSize::Letter => "us-letter",
     }
 }
 
@@ -991,6 +992,14 @@ mod tests {
         .expect("source Typst");
         assert!(!source.contains(r##"#text("Définition", weight: "bold""##));
         assert!(source.contains("une variable aléatoire associe une valeur à chaque issue."));
+    }
+
+    #[test]
+    fn paper_sizes_use_names_typst_accepts() {
+        // Typst refuse « letter » : le format US Letter s'appelle « us-letter ».
+        assert_eq!(paper_size_name(crate::PaperSize::A4), "a4");
+        assert_eq!(paper_size_name(crate::PaperSize::A5), "a5");
+        assert_eq!(paper_size_name(crate::PaperSize::Letter), "us-letter");
     }
 
     #[test]

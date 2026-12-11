@@ -21,6 +21,26 @@ fn user_directories(vault_root: &Path) -> Result<(PathBuf, PathBuf), AppError> {
     Ok((sandbox.join("config"), sandbox.join("cache")))
 }
 
+/// Racine des modèles ASR, dans le magasin de ressources de l'utilisateur.
+/// Les modèles d'un ancien cache y sont déplacés une fois ; un échec (autre
+/// volume) n'empêche pas d'ouvrir le vault et reste signalé par `nemo doctor`.
+#[cfg(not(test))]
+fn asr_models_root(_cache_directory: &Path) -> Result<PathBuf, AppError> {
+    match nemo_asr::migrate_legacy_models() {
+        Ok(nemo_asr::LegacyModels::Moved { from, to }) => {
+            tracing::info!(from = %from.display(), to = %to.display(), "modèles ASR déplacés");
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "déplacement des anciens modèles ASR impossible"),
+    }
+    Ok(nemo_asr::models_root()?)
+}
+
+#[cfg(test)]
+fn asr_models_root(cache_directory: &Path) -> Result<PathBuf, AppError> {
+    Ok(cache_directory.join("models").join("asr"))
+}
+
 #[cfg(test)]
 fn resolved_asr_preferences() -> Result<AsrPreferences, AppError> {
     let builtin_defaults = nemo_config::initialize()?;
@@ -169,7 +189,7 @@ impl NemoApp {
         let repository: Arc<dyn NemoRepository> = store.clone();
         let search_repository: Arc<dyn SearchRepository> = store.clone();
         let (config_directory, cache_directory) = user_directories(vault.root())?;
-        let asr_model_cache_root = cache_directory.join("models").join("asr");
+        let asr_model_cache_root = asr_models_root(&cache_directory)?;
         let transcribe_set_store =
             TranscribeSetStore::new(config_directory.join("transcribe-sets"));
         let asr_preflight_token = Uuid::now_v7();
@@ -216,7 +236,7 @@ impl NemoApp {
         };
         descriptor.validate_path(&path).map_err(|error| {
             CoreError::Conflict(format!(
-                "{error} ; le modèle `{model}` doit être présent dans le cache ASR attendu. Aucun téléchargement automatique n'est autorisé tant que son manifeste n'est pas qualifié ; consulte `nemo config asr model show {model}`."
+                "{error} ; le modèle `{model}` doit être installé ; Nemo ne le télécharge jamais automatiquement : lance `nemo config asr model download {model}`."
             ))
         })?;
         Ok(path)

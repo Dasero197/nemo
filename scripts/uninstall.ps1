@@ -13,6 +13,8 @@ $installDirectory = Join-Path $env:LOCALAPPDATA "Programs\Nemo"
 $configDirectory = Join-Path $env:APPDATA "Nemo\Nemo\config"
 $dataDirectory = Join-Path $env:APPDATA "Nemo\Nemo\data"
 $cacheDirectory = Join-Path $env:LOCALAPPDATA "Nemo\Nemo\cache"
+# Ressources installées par Nemo (exécutables, modèles) : données locales.
+$localDataDirectory = Join-Path $env:LOCALAPPDATA "Nemo\Nemo\data"
 $nemoBinary = Join-Path $installDirectory "nemo.exe"
 $whisperBinary = Join-Path $installDirectory "whisper-cli.exe"
 
@@ -27,7 +29,8 @@ $guardPaths = @(
     $installDirectory,
     (Join-Path $env:LOCALAPPDATA "Nemo"),
     (Join-Path $env:LOCALAPPDATA "Nemo\Nemo"),
-    $cacheDirectory
+    $cacheDirectory,
+    $localDataDirectory
 )
 foreach ($guardPath in $guardPaths) {
     if (Test-Path -LiteralPath $guardPath) {
@@ -45,6 +48,9 @@ function Write-Plan {
     Write-Output "  SUPPRIMER dossier : $configDirectory"
     Write-Output "  SUPPRIMER fichier : $(Join-Path $dataDirectory 'defaults.json')"
     Write-Output "  SUPPRIMER dossier : $(Join-Path $dataDirectory 'logs')"
+    Write-Output "  SUPPRIMER dossier : $(Join-Path $localDataDirectory 'resources')"
+    Write-Output "  SUPPRIMER dossier : $(Join-Path $dataDirectory 'resources')"
+    Write-Output "  SUPPRIMER dossier : $(Join-Path $dataDirectory 'runtime')"
     Write-Output "  SUPPRIMER dossier : $(Join-Path $dataDirectory 'dependency-scripts')"
     Write-Output "  SUPPRIMER dossier : $cacheDirectory"
     Write-Output "  RETIRER du PATH utilisateur : $installDirectory"
@@ -148,6 +154,11 @@ Remove-ManagedFile $whisperBinary
 Remove-ManagedTree $configDirectory
 Remove-ManagedFile (Join-Path $dataDirectory "defaults.json")
 Remove-ManagedTree (Join-Path $dataDirectory "logs")
+# Ressources installées par `nemo deps install` et modèles ASR, puis
+# emplacements des versions antérieures.
+Remove-ManagedTree (Join-Path $localDataDirectory "resources")
+Remove-ManagedTree (Join-Path $dataDirectory "resources")
+Remove-ManagedTree (Join-Path $dataDirectory "runtime")
 Remove-ManagedTree (Join-Path $dataDirectory "dependency-scripts")
 Remove-ManagedTree $cacheDirectory
 
@@ -157,6 +168,7 @@ Remove-EmptyDirectory (Join-Path $env:APPDATA "Nemo\Nemo")
 Remove-EmptyDirectory (Join-Path $env:APPDATA "Nemo")
 Remove-EmptyDirectory $installDirectory
 Remove-EmptyDirectory (Join-Path $env:LOCALAPPDATA "Programs")
+Remove-EmptyDirectory $localDataDirectory
 Remove-EmptyDirectory (Join-Path $env:LOCALAPPDATA "Nemo\Nemo")
 Remove-EmptyDirectory (Join-Path $env:LOCALAPPDATA "Nemo")
 

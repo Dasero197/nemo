@@ -60,7 +60,7 @@ pub struct ModelArtifactDescriptor {
 }
 
 impl ModelArtifactDescriptor {
-    /// Construit le chemin sous la racine dédiée `<cache>/models/asr`.
+    /// Construit le chemin sous la racine des modèles (`resources/asr-models`).
     ///
     /// Les deux formats sont placés sous un sous-dossier portant la révision immuable
     /// afin qu'une mise à jour upstream ne remplace jamais un modèle déjà installé.

@@ -984,6 +984,13 @@ pub(super) fn emit_table(
     emit_presentation(json, &model)
 }
 
+/// Sortie standard des outils lancés par `nemo deps install` (apt, brew,
+/// cmake…) : redirigée vers la sortie d'erreur, pour que la sortie standard de
+/// Nemo ne contienne que son résultat, JSON compris.
+pub(crate) fn tool_output() -> std::process::Stdio {
+    std::process::Stdio::from(std::io::stderr())
+}
+
 #[cfg(test)]
 mod support_contract_tests {
     use super::{
