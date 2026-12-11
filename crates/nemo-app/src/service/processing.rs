@@ -143,6 +143,9 @@ impl NemoApp {
 
     /// Ajoute une tentative explicite à un job digest arrivé à sa limite.
     /// Le plafond est persisté avec comparaison optimiste avant de relancer le job.
+    /// Ajoute une tentative à un job Digest arrivé à son plafond : la reprise
+    /// d'une opération nemo-ai ne rejoue que les étapes non validées, aucune
+    /// limite métier ne s'applique donc.
     pub(super) fn extend_digest_job_attempt_limit(&self, reference: &str) -> Result<u32, AppError> {
         let job = self.resolve_processing_job(reference)?;
         if job.job_type != ProcessingJobType::Digest
@@ -150,17 +153,12 @@ impl NemoApp {
             || job.attempt_count != job.max_attempts
         {
             return Err(CoreError::Conflict(
-                "--force ne peut étendre que la limite d'un job digest échoué/interrompu et arrivé à son plafond".to_owned(),
+                "seul un job digest échoué ou interrompu, arrivé à son plafond, peut recevoir une tentative supplémentaire".to_owned(),
             ).into());
         }
         let new_max_attempts = job.max_attempts.checked_add(1).ok_or_else(|| {
             CoreError::Conflict("le plafond de tentatives ne peut plus être augmenté".to_owned())
         })?;
-        if new_max_attempts > MAX_FORCED_DIGEST_JOB_ATTEMPTS {
-            return Err(CoreError::Conflict(format!(
-                "plafond absolu atteint : Nemo autorise au maximum {MAX_FORCED_DIGEST_JOB_ATTEMPTS} tentatives pour un job digest"
-            )).into());
-        }
         self.repository.extend_processing_job_attempt_limit(
             job.id,
             job.state,

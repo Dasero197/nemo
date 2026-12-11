@@ -1,133 +1,98 @@
+//! Enrichissement pédagogique hors sources : activé explicitement, exécuté
+//! par le moteur `nemo-ai` puis intégré au digest validé.
+
 use super::*;
 
-const DIGEST_ENRICHMENT_OUTPUT_BUDGET_CAP: u32 = 2_048;
+use super::enrichment_strategy::{
+    ENRICHMENT_OPERATION_TYPE, ENRICHMENT_SEMANTIC_VERSION, EnrichmentInput, EnrichmentStrategy,
+};
+use crate::ai_contracts::DigestEnrichmentBatch;
+use serde::Deserialize;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Bilan de l'enrichissement, repris dans le manifeste du run Digest.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct DigestEnrichmentSummary {
     pub item_count: usize,
-    pub estimated_input_tokens: u64,
-    pub reported_input_tokens: Option<u64>,
-    pub reported_output_tokens: Option<u64>,
+    pub ai_operation_id: Option<String>,
+    pub token_usage: Option<nemo_ai::AiUsageSummary>,
+}
+
+/// Paramètres d'un enrichissement de digest.
+pub(super) struct DigestEnrichmentRequest<'a> {
+    pub draft: &'a mut DigestDraft,
+    pub run_directory: &'a Path,
+    pub run_id: &'a str,
+    pub instructions: Option<&'a str>,
+    pub route: nemo_ai::AiRoute<'a>,
+    pub evidence_sources: &'a [DigestEvidenceSource],
+    /// Politique du run Digest : un `--recompute` recalcule aussi cette étape.
+    pub policy: nemo_ai::AiRunPolicy,
 }
 
 impl NemoApp {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn enrich_digest_if_requested(
+    /// Génère des compléments pédagogiques rattachés aux éléments sources du
+    /// digest. L'appelant décide de l'activation (option explicite ou default).
+    pub(super) fn enrich_digest(
         &self,
-        draft: &mut DigestDraft,
-        run_directory: &Path,
-        run_id: &str,
-        instructions: Option<&str>,
-        provider_profile: &ProviderProfile,
-        provider: &dyn LlmProvider,
-        evidence_sources: &[DigestEvidenceSource],
+        request: DigestEnrichmentRequest<'_>,
+        progress: &mut ProgressCallback<'_>,
     ) -> Result<DigestEnrichmentSummary, AppError> {
-        let Some(instructions) = instructions.filter(|text| requests_explicit_enrichment(text))
-        else {
-            return Ok(DigestEnrichmentSummary::default());
-        };
+        let DigestEnrichmentRequest {
+            draft,
+            run_directory,
+            run_id,
+            instructions,
+            route,
+            evidence_sources,
+            policy,
+        } = request;
         let source_items = draft
             .items
             .iter()
-            .filter(|item| item.effective_origin_type() != nemo_llm::DigestOriginType::AiEnriched)
+            .filter(|item| {
+                item.effective_origin_type() != nemo_domain::digest::DigestOriginType::AiEnriched
+            })
             .cloned()
             .collect::<Vec<_>>();
         if source_items.is_empty() {
             return Ok(DigestEnrichmentSummary::default());
         }
-
-        let allowed_topics = source_items
+        let authorized_topics = source_items
             .iter()
             .flat_map(|item| item.topic_ids.iter().cloned())
-            .collect::<std::collections::BTreeSet<_>>();
-        let allowed_topic_ids = allowed_topics.iter().cloned().collect::<Vec<_>>();
-        let context = serde_json::json!({
-            "user_instructions": instructions,
-            "source_items": source_items.iter().map(|item| serde_json::json!({
-                "id": item.id,
-                "kind": item.kind,
-                "subtype": item.subtype,
-                "content": item.content,
-                "topic_ids": item.topic_ids,
-                "purposes": item.purposes,
-                "importance": item.importance,
-            })).collect::<Vec<_>>(),
-            "authorized_topics": allowed_topics,
-        });
-        let user_prompt = serde_json::to_string_pretty(&context).map_err(|error| {
-            CoreError::Persistence(format!("sérialisation du contexte d'enrichissement : {error}"))
-        })?;
-        let response_schema = nemo_llm::digest_enrichment_schema()?;
-        let budgets = provider_profile.digest_token_budgets().map_err(|error| {
-            CoreError::Conflict(format!("budgets d'enrichissement invalides : {error}"))
-        })?;
-        let request = StructuredRequest {
-            model: provider_profile.model.clone(),
-            prompt_version: nemo_llm::DIGEST_ENRICHMENT_PROMPT_VERSION.to_owned(),
-            system_prompt: nemo_llm::digest_enrichment_system_prompt().to_owned(),
-            user_prompt,
-            response_schema,
-            temperature: provider_profile.temperature,
-            max_output_tokens: budgets
-                .single_shot_output_tokens
-                .clamp(1, DIGEST_ENRICHMENT_OUTPUT_BUDGET_CAP),
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let source_item_ids = source_items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+        let input = EnrichmentInput {
+            user_instructions: instructions.map(str::to_owned),
+            source_items,
+            authorized_topics,
         };
-        request.validate()?;
-        let canonical_prompt = CanonicalPrompt {
-            system_instructions: request.system_prompt.clone(),
-            user_prompt: request.user_prompt.clone(),
-            source_content: String::new(),
-            json_schema: serde_json::to_string(&request.response_schema).map_err(|error| {
-                CoreError::Persistence(format!(
-                    "sérialisation du schéma d'enrichissement : {error}"
-                ))
-            })?,
-            metadata: String::new(),
-            tools: String::new(),
-            conversation_overhead: "{\"role\":\"user\"}".to_owned(),
-            multimodal_descriptors: String::new(),
-        };
-        let (safe, accounting, _) = BudgetEngine::safe_request(
-            provider_profile,
-            &canonical_prompt,
-            u64::from(request.max_output_tokens),
-        )
-        .map_err(|error| {
-            CoreError::Conflict(format!("comptabilisation du prompt d'enrichissement : {error}"))
-        })?;
-        if !safe {
-            return Err(CoreError::Conflict(
-                "le prompt d'enrichissement dépasse le budget sûr du profil fournisseur".to_owned(),
-            )
-            .into());
-        }
+        let input_value = input.to_value()?;
+        let strategy = EnrichmentStrategy::new(input, route.profile.temperature);
 
         let artifact_directory = run_directory.join("enrichment");
         self.vault.ensure_directory(&artifact_directory)?;
-        self.write_new_digest_artifact(
-            &artifact_directory.join("request.json"),
-            &serde_json::to_vec_pretty(&request).map_err(|error| {
-                CoreError::Persistence(format!(
-                    "sérialisation de la requête d'enrichissement : {error}"
-                ))
-            })?,
-        )?;
-        let response = provider.generate_structured(&request)?;
-        self.write_new_digest_artifact(
-            &artifact_directory.join("raw-response.json"),
-            &serde_json::to_vec_pretty(&response).map_err(|error| {
-                CoreError::Persistence(format!(
-                    "sérialisation de la réponse brute d'enrichissement : {error}"
-                ))
-            })?,
-        )?;
-        provider.validate_response(&response, &request.model)?;
-        let batch = nemo_llm::DigestEnrichmentBatch::parse_and_validate(
-            &response.output_text,
-            &source_items,
-            &allowed_topic_ids,
-        )?;
-        let enriched_items = batch.into_digest_items(Some("user_instructions"));
+        let (outcome, _) = super::digest_run::execute_on_engine(
+            super::digest_run::EngineCall {
+                vault: &self.vault,
+                route,
+                strategy: &strategy,
+                input: &input_value,
+                operation_id: None,
+                policy,
+                label: "Enrichissement pédagogique IA",
+            },
+            run_id,
+            progress,
+        );
+        let (value, report) = outcome?;
+        let batch = DigestEnrichmentBatch::deserialize(&value).map_err(|error| {
+            CoreError::Persistence(format!("compléments renvoyés illisibles : {error}"))
+        })?;
+        let instruction_ref = instructions.map(|_| "user_instructions");
+        let enriched_items = batch.into_digest_items(instruction_ref);
         let mut item_ids = draft.items.iter().map(|item| item.id.as_str()).collect::<HashSet<_>>();
         if enriched_items.iter().any(|item| !item_ids.insert(item.id.as_str())) {
             return Err(CoreError::Conflict(
@@ -138,21 +103,29 @@ impl NemoApp {
         }
         let summary = DigestEnrichmentSummary {
             item_count: enriched_items.len(),
-            estimated_input_tokens: accounting.upper_bound_total_tokens,
-            reported_input_tokens: response.usage.and_then(|usage| usage.input_tokens),
-            reported_output_tokens: response.usage.and_then(|usage| usage.output_tokens),
+            ai_operation_id: Some(report.operation_id.clone()),
+            token_usage: report.usage.clone(),
         };
         let artifact = serde_json::json!({
-            "schema_version": 1,
+            "schema_version": 2,
             "artifact_kind": "digest_enrichment",
             "run_id": run_id,
-            "prompt_version": nemo_llm::DIGEST_ENRICHMENT_PROMPT_VERSION,
-            "instruction_sha256": hex::encode(Sha256::digest(instructions.as_bytes())),
-            "source_item_ids": source_items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            "prompt_version": crate::ai_contracts::DIGEST_ENRICHMENT_PROMPT_VERSION,
+            "semantic_version": ENRICHMENT_SEMANTIC_VERSION,
+            "ai_operation_id": report.operation_id,
+            "ai_operation_type": ENRICHMENT_OPERATION_TYPE,
+            "generation_mode": match report.mode {
+                nemo_ai::AiExecutionMode::OneShot => "single_shot",
+                nemo_ai::AiExecutionMode::MapReduce => "map_reduce",
+            },
+            "map_unit_count": report.map_units,
+            "reused_checkpoints": report.reused_checkpoints,
+            "reused_result": report.reused_result,
+            "token_usage": report.usage,
+            "instruction_sha256": instructions
+                .map(|text| hex::encode(Sha256::digest(text.as_bytes()))),
+            "source_item_ids": source_item_ids,
             "item_count": summary.item_count,
-            "estimated_input_tokens": summary.estimated_input_tokens,
-            "reported_input_tokens": summary.reported_input_tokens,
-            "reported_output_tokens": summary.reported_output_tokens,
             "items": enriched_items,
         });
         self.write_new_digest_artifact(
@@ -167,37 +140,4 @@ impl NemoApp {
         draft.validate(evidence_sources)?;
         Ok(summary)
     }
-}
-
-fn requests_explicit_enrichment(instructions: &str) -> bool {
-    let normalized = instructions
-        .chars()
-        .flat_map(char::to_lowercase)
-        .map(|character| match character {
-            'à' | 'á' | 'â' | 'ä' => 'a',
-            'ç' => 'c',
-            'è' | 'é' | 'ê' | 'ë' => 'e',
-            'ì' | 'í' | 'î' | 'ï' => 'i',
-            'ñ' => 'n',
-            'ò' | 'ó' | 'ô' | 'ö' => 'o',
-            'ù' | 'ú' | 'û' | 'ü' => 'u',
-            'ý' | 'ÿ' => 'y',
-            other => other,
-        })
-        .collect::<String>();
-    [
-        "hors des sources",
-        "au dela des sources",
-        "connaissances generales",
-        "complement pedagogique",
-        "enrichissement pedagogique",
-        "exemple complementaire",
-        "analogie complementaire",
-        "exercice supplementaire",
-        "complement genere",
-        "generer des complements",
-        "genere des complements",
-    ]
-    .iter()
-    .any(|phrase| normalized.contains(phrase))
 }

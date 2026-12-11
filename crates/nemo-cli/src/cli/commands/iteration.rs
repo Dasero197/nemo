@@ -6,8 +6,10 @@ pub(crate) enum IterCommand {
     Start {
         /// Adaptateur à revoir : topics, digest ou questions.
         kind: String,
+        /// Séance dont revoir les suggestions (`kind=topics` uniquement)
         #[arg(long)]
         session: Option<String>,
+        /// Cours ciblé (`kind=topics` ou `questions`) ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,
         /// Run de digest pour `kind=digest`.
@@ -27,23 +29,43 @@ pub(crate) enum IterCommand {
     /// Suspend l'itération courante pour la reprendre plus tard.
     Pause,
     /// Enregistre ou remplace le choix d'un élément sans l'appliquer.
-    Choose { item: String, option: String },
+    Choose {
+        /// Élément de l'itération courante : référence complète ou courte
+        item: String,
+        /// Clé d'option proposée : accept ou approve, reject, defer, respond ; correct pour un digest
+        option: String,
+    },
     /// Enregistre une réponse ou un avis libre pour un élément.
-    Respond { item: String, text: String },
+    Respond {
+        /// Élément de l'itération courante : référence complète ou courte
+        item: String,
+        /// Réponse ou avis libre (8 000 caractères max)
+        text: String,
+    },
     /// Enregistre une correction structurée d'un élément de digest.
     Correct {
+        /// Élément de l'itération courante : référence complète ou courte
         item: String,
+        /// Contenu corrigé (20 000 caractères max)
         #[arg(long)]
         content: Option<String>,
+        /// LaTeX corrigé (20 000 caractères max)
         #[arg(long)]
         latex: Option<String>,
+        /// Explication corrigée (20 000 caractères max)
         #[arg(long)]
         explanation: Option<String>,
     },
     /// Applique le même choix provisoire à tous les éléments.
-    All { option: String },
+    All {
+        /// Clé d'option appliquée à chaque élément : accept ou approve, reject, defer, respond
+        option: String,
+    },
     /// Revoit les choix en conservant les dernières options sélectionnées.
-    Revise { item: Option<String> },
+    Revise {
+        /// Élément à partir duquel reprendre la revue ; absent, le premier élément
+        item: Option<String>,
+    },
     /// Confirme le récapitulatif et applique les décisions du type de revue.
     Confirm,
     /// Annule l'itération ; aucun élément métier n'est modifié.

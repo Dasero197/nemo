@@ -4,7 +4,7 @@ Nemo distingue volontairement deux mécanismes indépendants.
 
 ## 1. Defaults : quel outil ou quelle configuration utiliser ?
 
-Les defaults modifiables avec cette commande sont des choix de configuration utilisateur. Ils vivent hors du vault, dans `defaults.toml` sous le répertoire de configuration de Nemo. Les profils de fournisseurs restent décrits dans `providers.toml`. Aucun secret n'est écrit dans ces fichiers. Ils se superposent aux valeurs livrées dans `config/defaults.json`, documentées dans [Defaults applicatifs](./defaults-configuration.md) : ce dernier est chargé et validé une seule fois par `nemo-config`, tandis que `defaults.toml` contient les préférences locales.
+Les defaults modifiables avec cette commande sont des choix de configuration utilisateur. Ils vivent hors du vault, dans `defaults.toml` sous le répertoire de configuration de Nemo. Les profils de fournisseurs sont décrits par `nemo-ai` dans `ai/providers.toml`. Aucun secret n'est écrit dans ces fichiers. Ils se superposent aux valeurs livrées dans `config/defaults.json`, documentées dans [Defaults applicatifs](./defaults-configuration.md) : ce dernier est chargé et validé une seule fois par `nemo-config`, tandis que `defaults.toml` contient les préférences locales.
 
 Commandes :
 
@@ -32,8 +32,10 @@ Clés actuellement appliquées :
 
 | Clé | Effet |
 |---|---|
+| `vault.path` | Vault utilisé sans `--vault` ni `NEMO_VAULT` (chemin absolu ; enregistré par `nemo init` et `nemo setup`) |
 | `digest.provider` | Référence d'un profil de `nemo config providers` |
 | `digest.detail_level` | Détail pédagogique des nouveaux digests (`concise`, `standard`, `detailed`; défaut livré : `detailed`) |
+| `digest.enrichment` | Active par défaut la passe d'enrichissement pédagogique hors sources (`true`/`false` ; défaut livré : `false`). Exemple : `nemo config defaults set digest.enrichment true`. `digest run --enrich`/`--no-enrich` l'emporte. L'enrichissement fait partie de l'empreinte des entrées : l'activer ou le désactiver produit un nouveau run au lieu de réutiliser le précédent |
 | `digest.temperature` | Température LLM pour les digests (0 à 2, sinon profil fournisseur) |
 | `digest.timeout_seconds` | Timeout HTTP du digest (1 à 600 secondes, sinon profil fournisseur) |
 | `question_generation.max_questions` | Plafond de questions candidates par `nemo questions generate` (1 à 500 ; défaut livré : `50`) |
@@ -45,7 +47,8 @@ Clés actuellement appliquées :
 | `asr.language` | Langue globale ASR (`auto` par défaut) |
 | `asr.timeout_seconds` | Limite d'exécution du moteur (1 à 86400 secondes) |
 | `asr.whisper_cpp_program` | Exécutable `whisper-cli` utilisé lorsque whisper.cpp est sélectionné |
-| `extract.ocr` | Active/désactive l'OCR par défaut (défaut intégré : `false`) |
+| `asr.legacy_model_reference` | Référence historique conservée par la migration ASR ; non modifiable et jamais chargée |
+| `extract.ocr` | Active/désactive l'OCR par défaut de `extract` et `digest prepare` (défaut intégré : `false`) |
 | `extract.ocr_languages` | Langues Tesseract (défaut intégré : `fra+eng`) |
 | `update.check` | Active/désactive la vérification des nouvelles releases au démarrage (défaut : `true`) |
 
@@ -62,7 +65,8 @@ Les valeurs initiales des clés ci-dessus sont embarquées dans la section
 Le JSON central comporte aussi les autres réglages techniques et produit (audio,
 transcription, LLM, PDF et CLI) ; ils ne sont pas nécessairement modifiables via
 `nemo config defaults`.
-`nemo config defaults show` affiche les valeurs effectives.
+`nemo config defaults show` affiche les valeurs effectives et
+`nemo config defaults list` les clés acceptées avec leurs contraintes.
 
 Les anciennes clés `digest.model` et `digest.max_output_tokens` sont conservées
 pour compatibilité de lecture mais sont obsolètes et ignorées : le modèle et les
@@ -85,9 +89,11 @@ Résolution d'un choix de fournisseur de digest :
 
 1. valeur explicitement donnée à la commande (`--provider`) ;
 2. référence `digest.provider` dans les defaults ;
-3. ancienne sélection explicite via `nemo config providers use` ;
-4. s'il ne reste qu'un profil, il est automatiquement retenu ;
+3. provider par défaut de la capacité `text_generation` (`nemo config providers use`) ;
+4. s'il ne reste qu'un profil compatible, il est automatiquement retenu ;
 5. s'il existe plusieurs profils sans choix par défaut, Nemo refuse de deviner et affiche les références possibles.
+
+`digest.provider` ne concerne que le Digest. La génération de questions et les suggestions de topics suivent les étapes 1, 3, 4 et 5 sans consulter les préférences `digest.*`.
 
 Les mêmes règles de priorité s'appliquent aux autres clés : argument explicite, default configuré, puis valeur intégrée sûre ou absence explicite de configuration. Les clés non encore raccordées à une fonctionnalité ne sont pas publiées dans la liste des clés prises en charge.
 

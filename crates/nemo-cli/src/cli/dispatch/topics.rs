@@ -158,45 +158,34 @@ pub(super) fn dispatch(
                     };
                     emit(cli.json, &topic)?;
                 }
-                TopicsCommand::Suggest { session, provider, model } => {
+                TopicsCommand::Suggest { session, provider, model, recompute } => {
                     let session = app
                         .resolve_session_for_context_use_case(&ResolveSessionForContextInput {
                             session_reference: session.clone(),
                         })?
                         .data;
                     let session_reference = session.id.to_string();
-                    let registry = load_provider_registry(&provider_config_path()?)?;
-                    let defaults = load_defaults(&defaults_config_path()?)?;
-                    let available = registry
-                        .providers
-                        .iter()
-                        .map(|profile| profile.id.clone())
-                        .collect::<Vec<_>>();
-                    let resolved_provider = defaults
-                        .resolve(
-                            "digest.provider",
-                            provider.as_deref(),
-                            registry.default_provider.as_deref(),
-                            &available,
-                        )
-                        .context(
-                            "impossible de choisir le fournisseur LLM pour les suggestions topics",
-                        )?;
-                    let mut profile =
-                        registry.get(&resolved_provider.value).cloned().with_context(|| {
-                            format!("profil fournisseur `{}` introuvable", resolved_provider.value)
-                        })?;
-                    apply_digest_profile_defaults(&mut profile, model.as_deref(), &defaults)?;
-                    let adapter =
-                        ProviderAdapter::from_profile(profile.clone(), &KeyringCredentialResolver)?;
+                    // Les suggestions passent par le runtime partagé (quotas, retries,
+                    // fallbacks) et demandent `text_generation` sans réutiliser la
+                    // préférence du Digest.
+                    let route = resolve_ai_route(
+                        &provider_config_store()?,
+                        &AiRouteChoice {
+                            explicit_provider: provider.as_deref(),
+                            explicit_model: model.as_deref(),
+                            preference: None,
+                            every_route: AiRouteOverrides::default(),
+                            no_fallback: false,
+                        },
+                    )?;
                     let outcome =
                         run_with_cli_operation_events("topics.suggest", cli.json, |progress| {
                             app.suggest_topics_for_session_use_case(
                                 &SuggestTopicsForSessionInput {
                                     session_reference: session_reference.clone(),
+                                    recompute,
                                 },
-                                &profile,
-                                &adapter,
+                                route.as_route(),
                                 progress,
                             )
                             .map(|result| result.data)

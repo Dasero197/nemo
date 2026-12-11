@@ -13,6 +13,9 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(error) => {
             crate::nemo_eprintln!("erreur: {error:#}");
+            if let Some(hint) = cli::missing_credential_hint(&error) {
+                crate::nemo_eprintln!("{hint}");
+            }
             ExitCode::from(2)
         }
     }

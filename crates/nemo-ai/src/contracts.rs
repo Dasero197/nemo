@@ -245,7 +245,12 @@ pub enum LlmError {
     #[error("réponse du fournisseur invalide : {0}")]
     InvalidResponse(String),
     #[error("échec de tous les profils fournisseur admissibles : {summary}")]
-    ProviderFallbackExhausted { summary: String },
+    ProviderFallbackExhausted {
+        summary: String,
+        /// Profils écartés faute d'identifiant local : l'interface peut proposer
+        /// de le configurer sans analyser le résumé.
+        missing_credential_profiles: Vec<String>,
+    },
     #[error(
         "profil fournisseur `{profile_id}` en cooldown (réessayer dans environ {retry_after_ms} ms)"
     )]

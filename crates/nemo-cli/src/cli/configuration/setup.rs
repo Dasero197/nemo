@@ -92,9 +92,9 @@ pub(crate) fn run_setup_with_config_directory(
 
     // Lire et valider la configuration utilisateur avant toute création de vault :
     // un registre corrompu ou un profil invalide ne doit pas laisser un setup partiel.
-    let providers_path = config_directory.join("providers.toml");
+    let providers_store = provider_config_store_in(config_directory);
     let defaults_path = config_directory.join("defaults.toml");
-    let mut registry = load_provider_registry(&providers_path)?;
+    let mut registry = load_provider_registry(&providers_store)?;
     let mut defaults = load_defaults(&defaults_path)?;
     let mut credential_stored_in_keyring = false;
 
@@ -186,7 +186,7 @@ pub(crate) fn run_setup_with_config_directory(
     if let Some(options) = provider_options {
         let profile =
             configure_setup_provider(&mut registry, &mut defaults, options, make_default)?;
-        save_provider_registry(&providers_path, &registry)?;
+        save_provider_registry(&providers_store, &registry)?;
         if make_default {
             save_defaults(&defaults_path, &defaults)?;
         }

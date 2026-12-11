@@ -27,7 +27,7 @@ Bienvenue ! Ce guide t'aide à configurer ton environnement et à contribuer eff
 | ALSA (Linux) | En-têtes requis pour compiler la capture audio CPAL | Paquet de développement de la distribution (par ex. `libasound2-dev` sur Debian/Ubuntu ou `alsa-lib-devel` sur Fedora) |
 | FFmpeg / FFprobe | Runtime audio | Après compilation, `cargo run --bin nemo -- deps install --needed` ou `nemo deps install --needed` |
 | Poppler | Extraction PDF | Même commande `nemo deps install --needed` |
-| Worker faster-whisper ou `whisper-cli` et modèle ASR local | Tests réels ASR | Voir [`asr.md`](./asr.md) ; le worker faster-whisper est fourni manuellement et les téléchargements de modèles Nemo restent bloqués avant qualification des manifestes |
+| Worker faster-whisper ou `whisper-cli` et modèle ASR local | Tests réels ASR | Voir [`asr.md`](./asr.md) ; le worker faster-whisper est fourni manuellement, les modèles se téléchargent avec `nemo config asr model download` |
 | Tesseract / Typst / runtimes LLM locaux | Fonctionnalités optionnelles | `nemo deps install --all` |
 | Git, CMake, Make et compilateur C++ | Construction de whisper.cpp | Prérequis conditionnels décrits par `nemo-deps` ; Windows utilise les composants C++ x64 de Visual Studio Build Tools, pas GNU Make |
 
@@ -134,15 +134,15 @@ nemo/
 │   ├── nemo-app/         # Orchestration des cas d'usage
 │   ├── nemo-cli/         # Interface CLI (Clap, dispatch, handlers, output)
 │   ├── nemo-media/       # Inspection et normalisation des médias
-│   ├── nemo-asr/         # Adaptateur whisper.cpp
+│   ├── nemo-asr/         # Adaptateurs ASR faster-whisper / whisper.cpp et catalogue de modèles
 │   ├── nemo-docs/        # Extraction PDF / OCR
-│   ├── nemo-llm/         # Contrats LLM, providers, adapters, retry et runtime
+│   ├── nemo-ai/          # Moteur IA : providers, routage, quotas, exécution, checkpoints, usage
 │   ├── nemo-export/      # Sélection documentaire, thèmes et rendu Typst/PDF
 │   ├── nemo-web/         # Serveur local de quiz et réception de fichiers
 │   └── nemo-quiz/        # Logique quiz pure
 ├── config/defaults.json  # Valeurs par défaut centralisées
 ├── schemas/              # Schémas JSON (defaults, digest, vault…)
-├── prompts/              # Templates de prompts LLM versionnés
+├── prompts/              # Prompts LLM versionnés (inclus à la compilation par nemo-app)
 ├── templates/            # Templates Typst
 ├── docs/                 # Documentation
 ├── scripts/              # Scripts utilitaires
@@ -157,8 +157,9 @@ commande.
 
 1. **`nemo-domain` est pur** : zéro dépendance vers adaptateurs, SQLite, CLI, async ou LLM.
 2. **Les cas d'usage de `nemo-app` consomment des ports (traits) déclarés dans `nemo-core`**, jamais des adaptateurs.
-3. **Les adaptateurs** (store, llm, asr, docs…) **implémentent les ports** de `nemo-core`.
+3. **Les adaptateurs** (store, media, asr, docs…) **implémentent les ports** de `nemo-core`.
 4. **Le CLI** (`nemo-cli`) **ne contient pas de logique métier** — il délègue à `nemo-app`.
+5. **Toute IA passe par `nemo-ai`** : ce crate autonome ne dépend, côté Nemo, que de `nemo-config` et `nemo-vault`. Hors de `nemo-ai`, le code de production n'appelle jamais `.generate_structured(` ni `AiOperationStore` ; il exécute une stratégie via `AiRoute::execute`. `scripts/check-nemo-ai-architecture.sh` (tâche `ai-architecture` de `verify.sh`) le vérifie.
 
 ---
 
@@ -214,7 +215,11 @@ un contrôle ciblé ou un lot complet :
 ./scripts/verify.sh quality
 
 # Contrats, tests et contrôle des licences
+# (`contracts` inclut le contrôle d'architecture `ai-architecture`)
 ./scripts/verify.sh contracts test licenses
+
+# Seulement l'autonomie et les frontières de nemo-ai
+./scripts/verify.sh ai-architecture
 
 # Tout vérifier localement, prérequis compris
 ./scripts/verify.sh all
@@ -301,6 +306,28 @@ ci: add Windows cross-compilation target
 7. Vérifie `nemo discover` : l'arbre est construit depuis les définitions Clap, pas depuis une liste manuelle.
 8. Mets à jour `docs/cli-reference.md` et les guides concernés.
 
+### Ajouter ou modifier une opération IA
+
+Une opération IA (digest, questions sources, enrichissement, brouillons de
+questions, suggestions de topics…) se compose de deux parties :
+
+1. **Le contrat métier** dans `crates/nemo-app/src/ai_contracts/` : prompt
+   versionné (`prompts/`), schéma JSON (`schemas/`) et validation de la
+   réponse. Changer la sémantique d'un prompt ou d'un schéma impose une
+   nouvelle version : la version sémantique de l'opération fait partie de
+   l'empreinte des entrées, sinon un ancien résultat serait réutilisé.
+2. **La stratégie** dans `crates/nemo-app/src/service/<nom>_strategy.rs` :
+   unités de travail, requêtes One-Shot/Map/Reduce, validation des preuves et
+   assemblage. Elle est exécutée par `AiRoute::execute` ; le moteur décide du
+   mode, des budgets, des quotas, des retries, des fallbacks et des checkpoints.
+
+La commande métier qui lance l'opération respecte la règle de relance du moteur :
+résultat réutilisé sur entrées identiques, reprise depuis les checkpoints si
+l'opération est incomplète, nouvelle opération seulement avec `--recompute`.
+Le cas d'usage ne doit pas repersister un résultat réutilisé. Ajoute les tests
+de stratégie et de reprise, puis lance `./scripts/verify.sh ai-architecture`.
+Voir [Moteur IA `nemo-ai`](./nemo-ai-engine.md).
+
 ---
 
 ### Ajouter ou modifier une dépendance externe
@@ -357,6 +384,7 @@ Les constantes de sécurité (tailles maximales, timeouts, limites de payload) r
 ## Ressources
 
 - [Architecture détaillée](./architecture.md)
+- [Moteur IA `nemo-ai`](./nemo-ai-engine.md)
 - [Référence CLI](./cli-reference.md)
 - [Checklist de publication open source](./open-source-release-checklist.md)
 - [Spécification fonctionnelle](./specification/nemo-specification-implementation-v1.0.md)

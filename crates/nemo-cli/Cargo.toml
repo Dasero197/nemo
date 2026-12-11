@@ -23,7 +23,7 @@ nemo-core = { path = "../nemo-core" }
 nemo-docs = { path = "../nemo-docs" }
 nemo-domain = { path = "../nemo-domain" }
 nemo-export = { path = "../nemo-export" }
-nemo-llm = { path = "../nemo-llm" }
+nemo-ai.workspace = true
 nemo-web = { path = "../nemo-web" }
 rpassword.workspace = true
 reqwest.workspace = true

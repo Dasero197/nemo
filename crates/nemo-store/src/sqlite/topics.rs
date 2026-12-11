@@ -448,7 +448,7 @@ impl TopicRepository for SqliteStore {
         validation_state: &str,
         created_at: &str,
         suggestions: &[TopicSuggestion],
-    ) -> CoreResult<()> {
+    ) -> CoreResult<Vec<TopicSuggestion>> {
         if run_id.trim().is_empty()
             || provider.trim().is_empty()
             || model.trim().is_empty()
@@ -467,6 +467,7 @@ impl TopicRepository for SqliteStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
         let mut unique_targets = HashSet::with_capacity(suggestions.len());
+        let mut persisted = Vec::with_capacity(suggestions.len());
         transaction.execute(
             "INSERT INTO assistance_runs(id,purpose,provider,model,input_manifest_path,output_path,validation_state,created_at)
              VALUES (?1,'topic_suggestions',?2,?3,?4,?5,?6,?7)",
@@ -563,24 +564,61 @@ impl TopicRepository for SqliteStore {
             let evidence_json = serde_json::to_string(&suggestion.evidence).map_err(|error| {
                 CoreError::Persistence(format!("sérialisation des preuves de topic : {error}"))
             })?;
-            transaction.execute(
-                "INSERT INTO tag_suggestions(id,target_type,target_id,suggested_label,canonical_topic_id,model_run_id,confidence,state,created_at,reason,evidence_json)
-                 VALUES (?1,'session',?2,?3,?4,?5,?6,'pending',?7,?8,?9)",
-                params![
-                    suggestion.id.to_string(),
-                    suggestion.target_session_id.to_string(),
-                    suggestion.suggested_label,
-                    suggestion.suggested_topic_id.map(|value| value.to_string()),
-                    run_id,
-                    suggestion.confidence,
-                    suggestion.created_at.to_rfc3339(),
-                    suggestion.reason,
-                    evidence_json,
-                ],
-            ).map_err(map_sql_error)?;
+            // Une proposition qui vise la même cible qu'une suggestion encore en
+            // attente pour la séance la remplace sur place : même identifiant,
+            // contenu du nouveau run. Les suggestions décidées ne sont jamais modifiées.
+            let replaced = pending_suggestion_with_target(
+                &transaction,
+                &target_session_id,
+                suggestion.suggested_topic_id.map(|value| value.to_string()).as_deref(),
+                suggestion.suggested_label.as_deref(),
+            )?;
+            let effective_id = if let Some(existing_id) = replaced {
+                transaction
+                    .execute(
+                        "UPDATE tag_suggestions SET model_run_id=?2,confidence=?3,reason=?4,evidence_json=?5
+                         WHERE id=?1 AND state='pending'",
+                        params![
+                            existing_id,
+                            run_id,
+                            suggestion.confidence,
+                            suggestion.reason,
+                            evidence_json,
+                        ],
+                    )
+                    .map_err(map_sql_error)?;
+                existing_id
+            } else {
+                let id = suggestion.id.to_string();
+                transaction.execute(
+                    "INSERT INTO tag_suggestions(id,target_type,target_id,suggested_label,canonical_topic_id,model_run_id,confidence,state,created_at,reason,evidence_json)
+                     VALUES (?1,'session',?2,?3,?4,?5,?6,'pending',?7,?8,?9)",
+                    params![
+                        id,
+                        target_session_id,
+                        suggestion.suggested_label,
+                        suggestion.suggested_topic_id.map(|value| value.to_string()),
+                        run_id,
+                        suggestion.confidence,
+                        suggestion.created_at.to_rfc3339(),
+                        suggestion.reason,
+                        evidence_json,
+                    ],
+                ).map_err(map_sql_error)?;
+                id
+            };
+            let stored = transaction
+                .query_row(
+                    "SELECT id,target_id,suggested_label,canonical_topic_id,model_run_id,confidence,state,created_at,reason,evidence_json
+                     FROM tag_suggestions WHERE id=?1",
+                    params![effective_id],
+                    row_to_topic_suggestion,
+                )
+                .map_err(map_sql_error)?;
+            persisted.push(stored);
         }
         transaction.commit().map_err(map_sql_error)?;
-        Ok(())
+        Ok(persisted)
     }
 
     fn list_topic_suggestions(
@@ -1057,4 +1095,46 @@ fn validate_topic_parent(
         }
     }
     Ok(())
+}
+
+/// Suggestion encore en attente de la séance qui vise la même cible : même
+/// topic existant, ou même nouveau label (comparé sans casse ni espaces de bord).
+fn pending_suggestion_with_target(
+    transaction: &rusqlite::Transaction<'_>,
+    session_id: &str,
+    topic_id: Option<&str>,
+    label: Option<&str>,
+) -> CoreResult<Option<String>> {
+    let mut statement = transaction
+        .prepare(
+            "SELECT id,canonical_topic_id,suggested_label FROM tag_suggestions
+             WHERE target_type='session' AND target_id=?1 AND state='pending' AND model_run_id IS NOT NULL
+             ORDER BY created_at,id",
+        )
+        .map_err(map_sql_error)?;
+    let rows = statement
+        .query_map(params![session_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(map_sql_error)?;
+    let wanted_label = label.map(|value| value.trim().to_lowercase());
+    for row in rows {
+        let (id, existing_topic, existing_label) = row.map_err(map_sql_error)?;
+        let same_target = match (topic_id, wanted_label.as_deref()) {
+            (Some(topic_id), _) => existing_topic.as_deref() == Some(topic_id),
+            (None, Some(label)) => {
+                existing_topic.is_none()
+                    && existing_label.is_some_and(|value| value.trim().to_lowercase() == label)
+            }
+            (None, None) => false,
+        };
+        if same_target {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }

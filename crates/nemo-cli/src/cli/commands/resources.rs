@@ -106,7 +106,10 @@ pub(crate) enum IngestCommand {
     /// Liste les captures récupérables ; l'import nécessite une sélection explicite.
     Recover(IngestRecoverArgs),
     /// Supprime une capture récupérable encore présente en staging.
-    Discard { capture_id: String },
+    Discard {
+        /// Identifiant UUID exact de la capture (voir `nemo ingest recover`)
+        capture_id: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -160,11 +163,18 @@ pub(crate) enum DocCommand {
     /// Liste les ressources.
     List(DocListArgs),
     /// Affiche les métadonnées d'une ressource.
-    Show { reference: String },
+    Show {
+        /// Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+        reference: String,
+    },
     /// Ouvre le fichier original d'une ressource dans l'application système.
-    Open { reference: String },
+    Open {
+        /// Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+        reference: String,
+    },
     /// Lie une ressource à une ou plusieurs séances du même cours.
     Link {
+        /// Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
         resource: String,
         /// Séances cibles ; défaut : séance active.
         #[arg(value_name = "SESSION", num_args = 0..)]
@@ -172,11 +182,15 @@ pub(crate) enum DocCommand {
     },
     /// Retire une association sans supprimer le fichier.
     Unlink {
+        /// Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
         resource: String,
         /// Séance cible ; défaut : séance active.
         #[arg(long)]
         session: Option<String>,
     },
-    /// Retire une ressource du catalogue actif en conservant ses preuves et runs.
-    Remove { reference: String },
+    /// Retire une ressource du catalogue et supprime son fichier source ; preuves et runs sont conservés.
+    Remove {
+        /// Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+        reference: String,
+    },
 }

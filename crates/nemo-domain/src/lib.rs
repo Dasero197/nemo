@@ -1,6 +1,7 @@
 //! Types métier de Nemo. Ce crate ne dépend d'aucune infrastructure.
 #![forbid(unsafe_code)]
 
+pub mod digest;
 mod entities;
 mod error;
 mod ids;

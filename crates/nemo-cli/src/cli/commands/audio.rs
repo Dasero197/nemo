@@ -37,27 +37,38 @@ pub(crate) enum AudioCommand {
     Devices,
     /// Liste les ressources audio persistées.
     List {
+        /// Limite aux ressources liées à cette séance ; combinable avec --course et --year, qui doivent la contenir
         #[arg(long)]
         session: Option<String>,
+        /// Limite aux ressources de ce cours ; combinable avec --year, qui doit le contenir
         #[arg(long)]
         course: Option<String>,
+        /// Limite aux ressources des cours de cette année
         #[arg(long)]
         year: Option<String>,
     },
     /// Affiche les métadonnées et l'état de traitement d'une ressource audio.
     Show {
+        /// Identifiant complet ou court exact de la ressource audio
         audio_id: String,
+        /// Exige que la ressource soit liée à cette séance ; combinable avec --course et --year, qui doivent la contenir
         #[arg(long)]
         session: Option<String>,
+        /// Exige que la ressource appartienne à ce cours ; combinable avec --year, qui doit le contenir
         #[arg(long)]
         course: Option<String>,
+        /// Exige que la ressource appartienne à un cours de cette année
         #[arg(long)]
         year: Option<String>,
     },
     /// Inspecte les flux et métadonnées audio d'une ressource importée.
-    Inspect { reference: String },
+    Inspect {
+        /// Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+        reference: String,
+    },
     /// Ouvre l'original ou la dernière dérivation normalisée dans l'application système.
     Play {
+        /// Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
         reference: String,
         /// Ouvre la dernière dérivation WAV normalisée au lieu du fichier original.
         #[arg(long)]
@@ -65,6 +76,7 @@ pub(crate) enum AudioCommand {
     },
     /// Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR sans modifier l'original.
     Normalize {
+        /// Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
         reference: String,
         /// Chaîne déterministe appliquée avant la conversion mono 16 kHz.
         #[arg(long, value_enum, default_value = nemo_config::defaults().cli.audio_enhancement.as_str())]

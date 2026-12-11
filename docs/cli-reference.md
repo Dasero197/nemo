@@ -20,6 +20,23 @@
 - La vérification périodique des releases se configure avec `nemo config defaults set update.check false|true`. `nemo upgrade` (alias `nemo update`) ignore ce réglage et le cache, vérifie en ligne puis lance l'installateur officiel à jour.
 - `-h/--help` affiche l’aide ; `-V/--version` affiche la version.
 
+## Organisation des commandes
+
+`nemo --help` présente les commandes dans l'ordre du parcours d'étude ; les sections générées plus bas suivent le même ordre.
+
+| Groupe | Commandes | Rôle |
+|---|---|---|
+| Démarrage et configuration | `setup`, `init`, `doctor`, `deps`, `config`, `upgrade` | Créer le vault, vérifier l'environnement, configurer fournisseurs IA, ASR et defaults. |
+| Organisation académique | `year`, `course`, `session`, `context`, `today` | Structurer années, cours et séances ; choisir le contexte courant. |
+| Sources | `ingest`, `doc`, `audio`, `transcribe`, `transcript`, `extract` | Importer ou enregistrer, préparer l'audio, transcrire et valider, extraire le texte des PDF. |
+| Étude assistée par IA et revue | `digest`, `review`, `runs`, `topics`, `questions`, `iter`, `quiz`, `stats`, `ai` | Générer le digest, le relire, organiser les notions, produire des questions, réviser, suivre les opérations IA. |
+| Recherche | `find`, `index`, `open` | Retrouver un contenu indexé ou ouvrir une ressource. |
+| Documents PDF | `build`, `pdf` | Compiler les fiches PDF et gérer les thèmes Typst. |
+| Traitements, sauvegardes, historique | `jobs`, `backup`, `restore`, `history` | Piloter les jobs, sauvegarder et restaurer le vault, versionner avec Git. |
+| Découverte | `discover` | Décrire toute la CLI (aussi en JSON). |
+
+Parcours type d'une séance : `nemo context set …` → `nemo ingest add <fichier>` ou `nemo ingest record` → `nemo transcribe <audio>` → `nemo transcript validate <audio>` → `nemo digest prepare` → `nemo digest plan` → `nemo digest run` → `nemo review …` ou `nemo iter start digest` → `nemo topics suggest` → `nemo questions generate` → `nemo quiz` → `nemo build`.
+
 ## Découverte et contexte
 
 - `nemo discover [--json] [--command <commande>]` expose récursivement les commandes réelles, leurs arguments, descriptions et sous-commandes.
@@ -27,7 +44,7 @@
 - `nemo context use <référence>` sélectionne un cours ou une séance.
 - `nemo context show [--course <référence>]` affiche le contexte courant et l'état de la journée ; `nemo context clear` conserve l'historique.
 
-## Années et audio
+## Années, cours et audio
 
 - `nemo year rename <référence> <nouveau-label>` renomme une année sans changer ses dépendances.
 - `nemo year archive <référence>` désactive une année sans supprimer ses cours, séances ou documents.
@@ -38,14 +55,6 @@
 - `nemo ingest add <fichier> [--noise-sample-seconds 5|10|15|20]` et `nemo ingest record [--noise-sample-seconds 5|10|15|20]` associent facultativement un préambule de bruit conservé dans le fichier ; en interactif, Nemo demande si le préambule est présent.
 - `nemo audio normalize <ressource> --enhance minimal|speech|lecture-room [--noise-sample-seconds <secondes>] [--open]` produit une dérivation indépendante de l'original. Les alias `passthrough` et `broadcast` restent acceptés.
 - `nemo audio play <ressource> [--normalized]` ouvre l'original ou la dernière dérivation normalisée.
-
-## Opérations IA communes
-
-- `nemo ai list` liste les opérations persistantes.
-- `nemo ai show <operation-id>` affiche son état, ses tentatives et les fichiers conservés.
-- `nemo ai retry <operation-id>` rejoue les étapes locales sans nouvel appel fournisseur.
-- `nemo ai repair <operation-id> --file <correction.json>` applique une correction, puis revalide localement.
-- `nemo digest inspect|retry|repair` fournit les variantes compatibles avec le parcours Digest.
 
 ## Transcriptions
 
@@ -61,15 +70,33 @@ L'administration du moteur, des modèles et des profils techniques est centralis
 - `nemo config asr show` affiche les préférences effectives, le modèle actif, le chemin de cache et la validité du Transcribe Set sélectionné.
 - `nemo config asr engine show` affiche le moteur actif ; `nemo config asr engine set faster-whisper|whisper.cpp` change le moteur après validation de la compatibilité du Transcribe Set par défaut.
 - `nemo config asr model list [--engine <engine>]` et `show <model> [--engine <engine>]` exposent le catalogue logique, le format physique, la quantification, le chemin et l'état local.
-- `nemo config asr model verify <model> [--engine <engine>]` contrôle la structure requise du fichier GGML ou du répertoire CTranslate2. Tant qu'aucun manifeste n'est qualifié, cette vérification ne certifie pas la provenance ni les checksums.
+- `nemo config asr model verify <model> [--engine <engine>]` interroge en ligne la révision Hugging Face épinglée, compare la taille et le SHA-256 de chaque fichier installé, puis contrôle la structure du fichier GGML ou du répertoire CTranslate2. Elle nécessite une connexion à Hugging Face et ne modifie aucun fichier.
 - `nemo config asr model set-default <model>` met à jour l'ID logique global. Le modèle peut être sélectionné avant son installation ; le préflight de transcription signalera alors son absence.
 - `nemo config asr model remove <model> [--engine <engine>]` demande une confirmation et refuse la suppression si une transcription détient le verrou d'utilisation du modèle. En non-interactif ou avec `--json`, passe `--yes` après avoir vérifié le chemin.
-- `nemo config asr model download <model> [--engine <engine>]` est exposée dans l'aide et la découverte, mais refuse actuellement les artefacts sans révision immuable, taille qualifiée et SHA-256 exhaustif. Aucun téléchargement n'est tenté sur la base d'une branche ou d'une URL mutable.
+- `nemo config asr model download <model> [--engine <engine>]` télécharge un modèle du catalogue depuis sa révision Hugging Face épinglée (`Systran/faster-whisper-*`, `ggerganov/whisper.cpp`) : les objets LFS sont vérifiés en SHA-256 et les blobs Git en SHA-1 Git, puis le modèle est publié par renommage atomique. Un téléchargement interrompu reprend depuis ses fichiers `.partial`. Un artefact sans révision immuable qualifiée est refusé ; aucun téléchargement n'est tenté depuis une branche ou une URL mutable.
 - `nemo config asr transcribe-set list|show <id>` consulte les profils intégrés et personnalisés ; `clone <source> <id>` crée une copie éditable.
 - `nemo config asr transcribe-set validate <id> [--engine <engine>]` vérifie le schéma et les capacités du moteur actif (ou explicitement choisi) ; `set-default <id>` refuse un profil incompatible.
 - `nemo config asr transcribe-set import <fichier.toml>` importe sans écraser un profil existant ; `export <id> <fichier.toml>` exporte vers un nouveau fichier.
 
 Les préférences `asr.*` sont persistées dans `defaults.toml`, les Transcribe Sets personnalisés dans le répertoire utilisateur `transcribe-sets/` et les modèles sous le cache `models/asr/`. La sortie `--json` et `nemo discover --command config.asr` décrivent les mêmes commandes réellement exposées par Clap.
+
+## Opérations IA communes
+
+Toute fonctionnalité IA (digest, questions sources, enrichissement, questions, suggestions de topics) s'exécute dans le moteur `nemo-ai` : choix one-shot ou Map-Reduce selon les budgets du profil, lots, checkpoints, reprise et enregistrement de l'usage. Il n'existe pas de reprise locale séparée.
+
+Règle de relance, identique pour toutes ces opérations :
+
+- **Entrées identiques, opération terminée** : la commande renvoie le résultat existant (`reused_existing`) ; aucun appel IA, rien n'est recalculé ni repersisté. Les entrées comprennent les sources, les options métier et le couple profil/modèle.
+- **Entrées identiques, opération incomplète** : seules les unités non validées sont rejouées ; les checkpoints validés sont réutilisés.
+- **`--recompute`** (`digest run`, `questions generate`, `topics suggest`) force un nouveau calcul. Le résultat est fusionné avec l'existant : les nouveaux éléments s'ajoutent, et pour les topics une proposition qui vise la même cible qu'une suggestion encore en attente la remplace. Les brouillons de questions existants sont transmis au modèle pour éviter les doublons ; un digest recalculé crée un nouveau run comparable avec `nemo runs diff`.
+- Changer de sources, d'options, de profil ou de modèle produit une nouvelle empreinte, donc une nouvelle opération, sans `--recompute`.
+
+Suivi des opérations :
+
+- `nemo ai list [--type <type>] [--limit <n>]` liste les opérations du moteur dans le vault, les plus récentes d'abord (`digest`, `digest_source_questions`, `digest_enrichment`, `question_drafts`, `topic_suggestions`).
+- `nemo ai show <operation-id>` affiche l'état, le rapport d'exécution et les unités validées (checkpoints) : étape, profil, modèle, version de prompt, appel fournisseur et usage.
+- `nemo ai usage [--days <n>] [--operation <id>] [--type <type>] [--provider <profil>] [--model <modèle>] [--by profile|kind|model|capability|operation|day]` totalise la consommation enregistrée par `nemo-ai` pour tous les vaults (requêtes, jetons estimés et rapportés, durée, attentes de quota, coûts connus) et peut la regrouper. Les coûts n'apparaissent que si une tarification est configurée.
+- `nemo digest runs show <run>` donne le diagnostic d'un run Digest précis (étapes, budgets, usage, opération nemo-ai).
 
 ## Comparaison des ressources
 
@@ -95,39 +122,15 @@ résolution sur la plateforme courante. Il reste en lecture seule.
   désactivé.
 - `nemo doctor` et `nemo deps list` sont en lecture seule. Les modèles sont
   administrés sous `nemo config asr model` et non par `nemo deps install`.
-  Le téléchargement `model download` reste bloqué tant que le manifeste complet
-  (révision immuable, taille et SHA-256 de tous les fichiers) n'est pas qualifié ;
-  `model verify` contrôle uniquement la structure locale.
+  `model download` télécharge depuis une révision Hugging Face épinglée et
+  vérifie chaque fichier ; `model verify` compare en ligne les empreintes des
+  fichiers installés à cette même révision.
 
-### `nemo deps`
+Les options globales `--json` et `--no-interactive` exigent `--yes` pour exécuter un plan d'installation.
 
-```text
-Gestion des dépendances externes
+## Aide de chaque commande
 
-Usage: nemo deps <COMMAND>
-
-Commands:
-  list     Liste les dépendances et les méthodes de résolution connues
-  install  Installe les dépendances manquantes après affichage du plan
-```
-
-### `nemo deps install`
-
-```text
-Usage: nemo deps install [OPTIONS]
-
-Options:
-      --needed  Installe les dépendances requises par les fonctionnalités disponibles
-      --all     Installe aussi les dépendances optionnelles
-      --yes     Confirme le plan sans demander de saisie interactive
-```
-
-Les options globales `--json`, `--no-interactive`, `--vault`, `--quiet`,
-`--info` et `--debug` restent disponibles selon les règles habituelles de la
-CLI. En mode `--json` ou `--no-interactive`, passe `--yes` pour autoriser
-l'exécution du plan.
-
-Les blocs suivants reproduisent l’aide Clap complète de toutes les commandes et sous-commandes, y compris leurs arguments positionnels, options, valeurs de `ValueEnum`, defaults et règles de conflit/requis. Les defaults d'application sont validés avant l'analyse des arguments puis lus depuis l'instance partagée en mémoire. Les options globales peuvent apparaître à nouveau dans l’aide des sous-commandes.
+Les blocs suivants reproduisent l’aide Clap de toutes les commandes et sous-commandes, dans l'ordre de `nemo --help` : arguments positionnels, options, valeurs de `ValueEnum`, defaults et règles de conflit/requis. Les options globales (`--vault`, `--json`, `--quiet`, `--info`, `--debug`, `--no-interactive`, `--yes`, `-h/--help`), décrites plus haut, sont acceptées par toutes les commandes et ne sont pas répétées. Les defaults d'application sont validés avant l'analyse des arguments puis lus depuis l'instance partagée en mémoire.
 
 `nemo config defaults show|list|set|reset` gère les préférences utilisateur persistées dans `defaults.toml`. `list` décrit les clés prises en charge, leurs types et contraintes. Ce mécanisme est distinct du fichier livré `config/defaults.json` : les valeurs applicatives ne sont pas modifiées par `set` ou `reset`. Les arguments explicites d'une commande priment sur les préférences utilisateur, elles-mêmes prioritaires sur les defaults livrés.
 
@@ -141,73 +144,41 @@ Usage: nemo [OPTIONS] <COMMAND>
 Commands:
   setup       Configure Nemo pas à pas (vault, fuseau horaire et fournisseur IA facultatif)
   init        Initialise un nouveau vault
+  doctor      Diagnostique l'environnement et, s'il existe, le vault
+  deps        Vérifie et installe explicitement les dépendances externes
+  config      Gère la configuration utilisateur (fournisseurs IA, defaults) et celle du vault
   upgrade     Vérifie et installe explicitement la dernière version de Nemo
-  year        Gestion des années académiques
-  course      Gestion des cours/matières
-  session     Gestion des séances (occurrences de cours)
+  year        Gère les années académiques
+  course      Gère les cours (matières) d'une année
+  session     Gère les séances, occurrences datées d'un cours
   context     Consulte et gère le contexte académique courant
-  ingest      Import de fichiers sources dans la bibliothèque d'un cours
-  doc         Gestion des ressources et de leurs associations aux séances
+  today       Affiche la vue locale de la journée
+  ingest      Importe des fichiers sources (PDF, texte, audio) dans la bibliothèque d'un cours
+  doc         Gère les ressources importées et leurs associations aux séances
   audio       Inspecte et prépare les ressources audio locales
   transcribe  Transcrit une ressource audio importée avec Whisper local
+  transcript  Consulte, récupère et corrige les transcriptions
   extract     Extrait le texte natif d'un PDF, avec OCR facultatif
-  find        Recherche dans les notes et contenus textuels indexés
-  index       Maintenance de l'index de recherche local
-  digest      Prépare et génère les digests de cours
+  digest      Prépare, planifie et génère les digests de séance avec le moteur nemo-ai
   review      Consulte, corrige, approuve ou adopte les éléments d'un digest
-  runs        Compare les runs digest immuables d'une même séance
+  runs        Compare les runs Digest immuables d'une même séance
   topics      Gère la taxonomie des notions et leurs associations
   questions   Gère la banque de questions et ses versions immuables
+  iter        Revue humaine itérative, élément par élément, des propositions de digest, topics ou questions
   quiz        Démarre, reprend, consulte et exporte les quiz
   stats       Affiche les statistiques locales
-  iter        Revue humaine itérative
-  transcript  Consulte, récupère et corrige les transcriptions
+  ai          Consulte les opérations du moteur nemo-ai et la consommation IA enregistrée
+  find        Recherche dans les notes et contenus textuels indexés
+  index       Reconstruit l'index de recherche local
+  open        Ouvre une ressource Nemo par identifiant, ou un chemin existant
   build       Compile un document PDF ou consulte le catalogue de construction
   pdf         Gère les thèmes PDF Typst
   jobs        Consulte et pilote les traitements enregistrés
-  backup      Crée, liste et vérifie les sauvegardes
-  restore     Prévalide ou restaure un snapshot
+  backup      Crée, liste et vérifie les sauvegardes du vault
+  restore     Prévalide ou restaure une sauvegarde du vault
   history     Consulte et gère l'historique Git du vault
-  config      Configuration utilisateur et configuration du vault
-  open        Ouvre une ressource Nemo par identifiant ou un chemin historique
-  doctor      Diagnostique l'environnement et, s'il existe, le vault
-  deps        Vérifie et installe explicitement les dépendances externes
-  today       Vue locale de la journée
-  help        Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-  -V, --version         Print version
+  discover    Découvre récursivement toutes les commandes, options et contraintes
 ```
-
-## `nemo upgrade`
-
-```text
-Vérifie et installe explicitement la dernière version de Nemo
-
-Usage: nemo upgrade [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Demande au renderer de masquer les progressions et notifications ; les débuts/fins de tâche et événements importants restent visibles
-      --info            Enregistre les événements techniques INFO et supérieurs dans les fichiers journaux
-      --debug           Enregistre les événements techniques DEBUG et supérieurs dans les fichiers journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-La commande `upgrade` n'accepte pas `--json`, car les sorties de l'installateur
-sont relayées directement. Elle télécharge le script depuis la branche `main` ;
-sur Windows, le processus d'installation attend la fermeture de Nemo avant de
-remplacer le binaire en cours d'utilisation.
 
 ## `nemo setup`
 
@@ -218,20 +189,13 @@ Usage: nemo setup [OPTIONS]
 
 Options:
       --timezone <TIMEZONE>        Fuseau horaire IANA du nouveau vault ; les vaults existants conservent le leur
-      --vault <VAULT>              Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                       Produit une sortie JSON destinée aux scripts
       --provider <PROVIDER>        Type de fournisseur IA à configurer (anthropic, gemini, openai, openai-compatible, ollama, llama-cpp)
       --model <MODEL>              Identifiant exact du modèle à utiliser
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive             Interdit les questions interactives ; les paramètres requis doivent être fournis
       --provider-id <PROVIDER_ID>  Identifiant local du profil ; défaut : `<provider>-main`
       --base-url <BASE_URL>        URL racine personnalisée ; sinon l'URL recommandée du type choisi
-      --yes                        Confirme les opérations qui affichent un aperçu et demandent normalement un accord
       --api-key-env <API_KEY_ENV>  Nom de la variable d'environnement contenant la clé API, jamais la clé elle-même
       --default-provider           Sélectionne le profil configuré comme défaut pour les digests
       --skip-provider              Ignore l'étape facultative de configuration d'un fournisseur IA
-  -h, --help                       Print help
 ```
 
 ## `nemo init`
@@ -243,38 +207,731 @@ Usage: nemo init [OPTIONS]
 
 Options:
       --timezone <TIMEZONE>  Fuseau horaire IANA (défaut : Africa/Porto-Novo)
-      --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                 Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                 Print help
 ```
+
+## `nemo doctor`
+
+```text
+Diagnostique l'environnement et, s'il existe, le vault
+
+Usage: nemo doctor [OPTIONS]
+
+Options:
+      --full            Ajoute une entrée informative sans lancer de benchmark ni de traitement lourd
+```
+
+`nemo doctor` exécute toujours les contrôles système du catalogue `nemo-deps`,
+même avant l'initialisation d'un vault. Si aucun vault n'existe, un statut
+informatif indique que les contrôles propres au vault sont reportés et suggère
+`nemo setup` ou `nemo init`. Lorsqu'un vault existe et peut être ouvert, les
+contrôles internes (écriture, espace disque et SQLite) sont également exécutés.
+Un vault existant mais invalide reste une erreur, mais n'empêche pas les contrôles
+système de s'exécuter. En JSON, l'absence de vault est représentée par le statut
+`not_configured` et ne provoque pas à elle seule un code de sortie en échec.
+Un outil absent est présenté selon son importance et la résolution possible pour
+la plateforme : un outil optionnel n'est pas une erreur
+bloquante, et les prérequis de build ne sont affichés que lorsqu'ils sont
+nécessaires. Pour installer les éléments manquants, utilise
+`nemo deps install --needed` ou `--all` après avoir consulté le plan.
+
+## `nemo deps`
+
+```text
+Vérifie et installe explicitement les dépendances externes
+
+Usage: nemo deps [OPTIONS] <COMMAND>
+
+Commands:
+  list     Liste les dépendances, leur statut et les méthodes de résolution connues
+  install  Installe les dépendances manquantes après affichage du plan
+```
+
+## `nemo deps list`
+
+```text
+Liste les dépendances, leur statut et les méthodes de résolution connues
+
+Usage: nemo deps list [OPTIONS]
+```
+
+## `nemo deps install`
+
+```text
+Installe les dépendances manquantes après affichage du plan
+
+Usage: nemo deps install [OPTIONS]
+
+Options:
+      --needed          Installe les dépendances requises par les fonctionnalités disponibles
+      --all             Installe aussi les dépendances optionnelles
+```
+
+## `nemo config`
+
+```text
+Gère la configuration utilisateur (fournisseurs IA, defaults) et celle du vault
+
+Usage: nemo config [OPTIONS] <COMMAND>
+
+Commands:
+  show       Affiche la configuration du vault courant (`nemo-vault.toml`)
+  asr        Configure le moteur local, le modèle et les profils techniques de transcription
+  defaults   Consulte et modifie les choix par défaut, séparés du contexte courant
+  providers  Gère les profils LLM dans la configuration utilisateur, hors du vault
+```
+
+## `nemo config show`
+
+```text
+Affiche la configuration du vault courant (`nemo-vault.toml`)
+
+Usage: nemo config show [OPTIONS]
+```
+
+## `nemo config asr`
+
+```text
+Configure le moteur local, le modèle et les profils techniques de transcription
+
+Usage: nemo config asr [OPTIONS] <COMMAND>
+
+Commands:
+  show            Affiche la configuration ASR effective et l'état des ressources locales
+  engine          Choisit le moteur de transcription par défaut
+  model           Consulte et gère les modèles ASR du catalogue
+  transcribe-set  Gère les profils techniques versionnés de transcription
+```
+
+## `nemo config asr show`
+
+```text
+Affiche la configuration ASR effective et l'état des ressources locales
+
+Usage: nemo config asr show [OPTIONS]
+```
+
+## `nemo config asr engine`
+
+```text
+Choisit le moteur de transcription par défaut
+
+Usage: nemo config asr engine [OPTIONS] <COMMAND>
+
+Commands:
+  show  Affiche le moteur par défaut et sa compatibilité avec le set actif
+  set   Sélectionne faster-whisper ou whisper.cpp
+```
+
+## `nemo config asr engine show`
+
+```text
+Affiche le moteur par défaut et sa compatibilité avec le set actif
+
+Usage: nemo config asr engine show [OPTIONS]
+```
+
+## `nemo config asr engine set`
+
+```text
+Sélectionne faster-whisper ou whisper.cpp
+
+Usage: nemo config asr engine set [OPTIONS] <ENGINE>
+
+Arguments:
+  <ENGINE>  Moteur : faster-whisper ou whisper.cpp
+```
+
+## `nemo config asr model`
+
+```text
+Consulte et gère les modèles ASR du catalogue
+
+Usage: nemo config asr model [OPTIONS] <COMMAND>
+
+Commands:
+  list         Liste les modèles logiques et l'état de leurs artefacts pour un moteur
+  show         Affiche les métadonnées et le chemin résolu d'un modèle
+  download     Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier
+  verify       Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure
+  remove       Supprime un artefact du cache ASR après confirmation
+  set-default  Définit l'identifiant logique du modèle par défaut
+```
+
+## `nemo config asr model list`
+
+```text
+Liste les modèles logiques et l'état de leurs artefacts pour un moteur
+
+Usage: nemo config asr model list [OPTIONS]
+
+Options:
+      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
+```
+
+## `nemo config asr model show`
+
+```text
+Affiche les métadonnées et le chemin résolu d'un modèle
+
+Usage: nemo config asr model show [OPTIONS] <MODEL>
+
+Arguments:
+  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
+
+Options:
+      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
+```
+
+## `nemo config asr model download`
+
+```text
+Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier
+
+Usage: nemo config asr model download [OPTIONS] <MODEL>
+
+Arguments:
+  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
+
+Options:
+      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
+```
+
+## `nemo config asr model verify`
+
+```text
+Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure
+
+Usage: nemo config asr model verify [OPTIONS] <MODEL>
+
+Arguments:
+  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
+
+Options:
+      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
+```
+
+## `nemo config asr model remove`
+
+```text
+Supprime un artefact du cache ASR après confirmation
+
+Usage: nemo config asr model remove [OPTIONS] <MODEL>
+
+Arguments:
+  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
+
+Options:
+      --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
+```
+
+## `nemo config asr model set-default`
+
+```text
+Définit l'identifiant logique du modèle par défaut
+
+Usage: nemo config asr model set-default [OPTIONS] <MODEL>
+
+Arguments:
+  <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3 (pour le moteur par défaut)
+```
+
+## `nemo config asr transcribe-set`
+
+```text
+Gère les profils techniques versionnés de transcription
+
+Usage: nemo config asr transcribe-set [OPTIONS] <COMMAND>
+
+Commands:
+  list         Liste le profil intégré et les profils personnalisés
+  show         Affiche un profil complet
+  clone        Clone un profil existant vers un nouvel identifiant utilisateur
+  validate     Valide un profil et sa compatibilité avec le moteur demandé ou actif
+  set-default  Sélectionne le profil technique par défaut
+  export       Exporte un profil vers un nouveau fichier TOML
+  import       Importe un profil TOML sans écraser un profil existant
+```
+
+## `nemo config asr transcribe-set list`
+
+```text
+Liste le profil intégré et les profils personnalisés
+
+Usage: nemo config asr transcribe-set list [OPTIONS]
+```
+
+## `nemo config asr transcribe-set show`
+
+```text
+Affiche un profil complet
+
+Usage: nemo config asr transcribe-set show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil de transcription
+```
+
+## `nemo config asr transcribe-set clone`
+
+```text
+Clone un profil existant vers un nouvel identifiant utilisateur
+
+Usage: nemo config asr transcribe-set clone [OPTIONS] <SOURCE> <ID>
+
+Arguments:
+  <SOURCE>  Identifiant du profil à copier
+  <ID>      Identifiant du nouveau profil
+```
+
+## `nemo config asr transcribe-set validate`
+
+```text
+Valide un profil et sa compatibilité avec le moteur demandé ou actif
+
+Usage: nemo config asr transcribe-set validate [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil de transcription
+
+Options:
+      --engine <ENGINE>  Moteur à vérifier : faster-whisper ou whisper.cpp ; sinon moteur par défaut
+```
+
+## `nemo config asr transcribe-set set-default`
+
+```text
+Sélectionne le profil technique par défaut
+
+Usage: nemo config asr transcribe-set set-default [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil, compatible avec le moteur par défaut
+```
+
+## `nemo config asr transcribe-set export`
+
+```text
+Exporte un profil vers un nouveau fichier TOML
+
+Usage: nemo config asr transcribe-set export [OPTIONS] <ID> <OUTPUT>
+
+Arguments:
+  <ID>      Identifiant du profil à exporter
+  <OUTPUT>  Chemin du fichier TOML à créer
+```
+
+## `nemo config asr transcribe-set import`
+
+```text
+Importe un profil TOML sans écraser un profil existant
+
+Usage: nemo config asr transcribe-set import [OPTIONS] <INPUT>
+
+Arguments:
+  <INPUT>  Fichier TOML du profil à importer
+```
+
+## `nemo config defaults`
+
+```text
+Consulte et modifie les choix par défaut, séparés du contexte courant
+
+Usage: nemo config defaults [OPTIONS] <COMMAND>
+
+Commands:
+  show   Affiche les valeurs configurées et le fournisseur effectif (ou l'ambiguïté)
+  list   Liste les clés prises en charge, leurs types et leurs contraintes
+  set    Définit un default ; pour digest.provider, VALUE est un identifiant de profil
+  reset  Efface un default ; sans clé, efface toute la table
+```
+
+## `nemo config defaults show`
+
+```text
+Affiche les valeurs configurées et le fournisseur effectif (ou l'ambiguïté)
+
+Usage: nemo config defaults show [OPTIONS]
+```
+
+## `nemo config defaults list`
+
+```text
+Liste les clés prises en charge, leurs types et leurs contraintes
+
+Usage: nemo config defaults list [OPTIONS]
+```
+
+Cette commande fonctionne sans vault initialisé et affiche les clés modifiables,
+leurs types, les valeurs autorisées et les contraintes. Les clés `digest.model`
+et `digest.max_output_tokens` y sont signalées comme obsolètes et non modifiables.
+
+## `nemo config defaults set`
+
+```text
+Définit un default ; pour digest.provider, VALUE est un identifiant de profil
+
+Usage: nemo config defaults set [OPTIONS] <KEY> <VALUE>
+
+Arguments:
+  <KEY>    Clé à définir (voir `nemo config defaults list`)
+  <VALUE>  Valeur, validée selon le type et les contraintes de la clé
+```
+
+## `nemo config defaults reset`
+
+```text
+Efface un default ; sans clé, efface toute la table
+
+Usage: nemo config defaults reset [OPTIONS] [KEY]
+
+Arguments:
+  [KEY]  Clé à effacer ; absente, toutes les valeurs sont effacées
+```
+
+## `nemo config providers`
+
+```text
+Gère les profils LLM dans la configuration utilisateur, hors du vault
+
+Usage: nemo config providers [OPTIONS] <COMMAND>
+
+Commands:
+  list                    Liste les profils sans tester leur connectivité
+  inspect                 Inspecte le contrat de capacités complet d'un profil
+  add                     Ajoute ou met à jour un profil fournisseur
+  remove                  Supprime un profil ; les identifiants conservés dans le trousseau ne sont pas supprimés
+  use                     Sélectionne le fournisseur utilisé par défaut
+  set-fallbacks           Définit les profils alternatifs dans l'ordre ; sans --fallback, efface la chaîne
+  set-context-limit       Modifie la limite de contexte déclarée sans remplacer les autres réglages du profil
+  set-model-limits        Déclare les capacités techniques du modèle associé au profil
+  set-tokenizer           Configure le backend tokenizer et ses métadonnées locales pour un provider
+  set-request-accounting  Configure les surcoûts en tokens ajoutés par le format de requête
+  set-budget-ratios       Modifie les ratios de budget one-shot/Map-Reduce du profil, communs à toutes les opérations IA
+  set-runtime             Configure les limites RPM/TPM, la concurrence et le cooldown d'un profil
+  set-credential          Enregistre un identifiant dans le trousseau système via une saisie masquée
+  credential-status       Vérifie la disponibilité de l'identifiant sans afficher sa valeur
+  remove-credential       Supprime l'identifiant d'un profil du trousseau système
+  remove-all-credentials  Supprime les identifiants de tous les profils configurés du trousseau système
+```
+
+## `nemo config providers list`
+
+```text
+Liste les profils sans tester leur connectivité
+
+Usage: nemo config providers list [OPTIONS]
+```
+
+## `nemo config providers inspect`
+
+```text
+Inspecte le contrat de capacités complet d'un profil
+
+Usage: nemo config providers inspect [OPTIONS] <PROVIDER>
+
+Arguments:
+  <PROVIDER>  Identifiant du profil (casse ignorée)
+```
+
+## `nemo config providers add`
+
+```text
+Ajoute ou met à jour un profil fournisseur
+
+Usage: nemo config providers add [OPTIONS] --kind <KIND> --model <MODEL> <ID>
+
+Arguments:
+  <ID>  Identifiant local stable (par exemple openai-main ou ollama-local)
+
+Options:
+      --kind <KIND>
+          Type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp
+      --model <MODEL>
+          Identifiant exact du modèle sur le fournisseur choisi
+      --base-url <BASE_URL>
+          URL racine facultative ; utile pour les API compatibles OpenAI et les serveurs locaux
+      --allow-insecure-http
+          Autorise HTTP non chiffré pour cet endpoint distant de confiance [alias: --force-http]
+      --api-key-env <API_KEY_ENV>
+          Nom de variable d'environnement contenant la clé API, jamais la clé elle-même
+      --timeout-seconds <TIMEOUT_SECONDS>
+          Délai maximal en secondes (1 à 600) [default: 120]
+      --max-context-tokens <MAX_CONTEXT_TOKENS>
+          Taille de contexte maximale déclarée pour ce modèle
+      --max-supported-output-tokens <MAX_SUPPORTED_OUTPUT_TOKENS>
+          Capacité maximale de sortie déclarée par le fournisseur pour ce modèle
+      --temperature <TEMPERATURE>
+          Température (0 à 2) [default: 0.2]
+      --default
+          Définit ce profil comme fournisseur par défaut
+```
+
+## `nemo config providers remove`
+
+```text
+Supprime un profil ; les identifiants conservés dans le trousseau ne sont pas supprimés
+
+Usage: nemo config providers remove [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil fournisseur
+```
+
+## `nemo config providers use`
+
+```text
+Sélectionne le fournisseur utilisé par défaut
+
+Usage: nemo config providers use [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil fournisseur
+```
+
+## `nemo config providers set-fallbacks`
+
+```text
+Définit les profils alternatifs dans l'ordre ; sans --fallback, efface la chaîne
+
+Usage: nemo config providers set-fallbacks [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil fournisseur
+
+Options:
+      --fallback <FALLBACK_PROFILES>  Profil alternatif, essayé dans l'ordre donné ; option répétable
+```
+
+## `nemo config providers set-context-limit`
+
+```text
+Modifie la limite de contexte déclarée sans remplacer les autres réglages du profil
+
+Usage: nemo config providers set-context-limit [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil fournisseur
+
+Options:
+      --tokens <TOKENS>  Taille de contexte déclarée, en tokens
+      --clear            Efface la limite déclarée ; le profil n'a plus de taille de contexte connue
+```
+
+## `nemo config providers set-model-limits`
+
+```text
+Déclare les capacités techniques du modèle associé au profil
+
+Usage: nemo config providers set-model-limits [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil fournisseur
+
+Options:
+      --max-context-tokens <MAX_CONTEXT_TOKENS>
+          Taille de la fenêtre de contexte du modèle, en tokens
+      --max-input-tokens <MAX_INPUT_TOKENS>
+          Capacité d'entrée maximale du modèle, en tokens (bornée par la fenêtre de contexte)
+      --max-output-capacity-tokens <MAX_OUTPUT_CAPACITY_TOKENS>
+          Capacité de sortie maximale du modèle, en tokens
+      --context-accounting <CONTEXT_ACCOUNTING>
+          shared-window ou separate-input-output
+      --context-utilization-percent <CONTEXT_UTILIZATION_PERCENT>
+          Pourcentage maximal de contexte utilisable (1 à 100)
+      --output-utilization-percent <OUTPUT_UTILIZATION_PERCENT>
+          Pourcentage maximal de sortie utilisable (1 à 100)
+      --max-estimation-error-percent <MAX_ESTIMATION_ERROR_PERCENT>
+          Incertitude maximale autorisée pour un estimateur non exact
+      --context-safety-reserve-tokens <CONTEXT_SAFETY_RESERVE_TOKENS>
+          Réserve fixe non allouable côté contexte/entrée
+      --output-safety-reserve-tokens <OUTPUT_SAFETY_RESERVE_TOKENS>
+          Réserve fixe non allouable côté sortie
+```
+
+## `nemo config providers set-tokenizer`
+
+```text
+Configure le backend tokenizer et ses métadonnées locales pour un provider
+
+Usage: nemo config providers set-tokenizer [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil fournisseur
+
+Options:
+      --backend <BACKEND>
+          Backend : provider-estimate, tiktoken, hugging-face, sentencepiece ou provider-reported
+      --encoding <ENCODING>
+          Nom de l'encodage tiktoken ; obligatoire avec le backend tiktoken
+      --tokenizer-file <TOKENIZER_FILE>
+          Fichier tokenizer local, relatif au répertoire de configuration ; requis par hugging-face et sentencepiece
+      --revision <REVISION>
+          Révision déclarée du tokenizer, conservée comme métadonnée
+      --sha256 <SHA256>
+          Empreinte SHA-256 attendue du fichier tokenizer (64 caractères hexadécimaux) ; requise avec --tokenizer-file
+      --counting-scope <COUNTING_SCOPE>
+          Partie de la requête comptée : text-only, chat-messages, chat-messages-and-tools ou provider-specific
+      --allow-estimator-fallback <ALLOW_ESTIMATOR_FALLBACK>
+          true ou false : autorise l'estimateur local si le tokenizer exact est indisponible [possible values: true, false]
+      --uncertainty-percent <UNCERTAINTY_PERCENT>
+          Incertitude des estimations non exactes (0 à 100), plafonnée par max-estimation-error-percent
+```
+
+## `nemo config providers set-request-accounting`
+
+```text
+Configure les surcoûts en tokens ajoutés par le format de requête
+
+Usage: nemo config providers set-request-accounting [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil fournisseur
+
+Options:
+      --fixed-overhead-tokens <FIXED_OVERHEAD_TOKENS>
+          Surcoût fixe ajouté à chaque requête, en tokens
+      --per-message-overhead-tokens <PER_MESSAGE_OVERHEAD_TOKENS>
+          Surcoût ajouté par message, en tokens
+      --per-tool-overhead-tokens <PER_TOOL_OVERHEAD_TOKENS>
+          Surcoût ajouté par outil déclaré, en tokens
+```
+
+## `nemo config providers set-budget-ratios`
+
+```text
+Modifie les ratios de budget one-shot/Map-Reduce du profil, communs à toutes les opérations IA
+
+Usage: nemo config providers set-budget-ratios [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil fournisseur
+
+Options:
+      --context-overhead-divisor <CONTEXT_OVERHEAD_DIVISOR>
+          Réserve pour instructions, schémas et métadonnées : contexte ÷ ce diviseur
+      --single-shot-input-context-divisor <SINGLE_SHOT_INPUT_CONTEXT_DIVISOR>
+          Budget d'entrée one-shot (seuil de bascule Map-Reduce) : entrée utilisable ÷ ce diviseur
+      --single-shot-output-capacity-divisor <SINGLE_SHOT_OUTPUT_CAPACITY_DIVISOR>
+          Plafond de sortie one-shot : sortie utilisable ÷ ce diviseur
+      --single-shot-output-compression-divisor <SINGLE_SHOT_OUTPUT_COMPRESSION_DIVISOR>
+          Sortie one-shot attendue : tokens d'entrée ÷ ce diviseur (taux de compression)
+      --map-input-context-divisor <MAP_INPUT_CONTEXT_DIVISOR>
+          Budget d'entrée d'une unité Map : entrée utilisable ÷ ce diviseur
+      --map-output-capacity-divisor <MAP_OUTPUT_CAPACITY_DIVISOR>
+          Plafond de sortie d'une réponse Map : sortie utilisable ÷ ce diviseur
+      --reduce-input-context-divisor <REDUCE_INPUT_CONTEXT_DIVISOR>
+          Budget d'entrée d'un groupe Reduce : entrée utilisable ÷ ce diviseur
+      --reduce-output-capacity-divisor <REDUCE_OUTPUT_CAPACITY_DIVISOR>
+          Plafond de sortie d'une réponse Reduce : sortie utilisable ÷ ce diviseur
+      --reduce-fan-in-multiplier <REDUCE_FAN_IN_MULTIPLIER>
+          Multiplicateur du fan-in Reduce : enfants max = map-input × ce facteur ÷ reduce-input ÷ fan-in
+      --reduce-fan-in-divisor <REDUCE_FAN_IN_DIVISOR>
+          Diviseur du fan-in Reduce théorique (enfants max par groupe, au moins 2)
+      --output-escalation-multiplier <OUTPUT_ESCALATION_MULTIPLIER>
+          Multiplicateur du plafond de sortie quand une réponse tronquée est relancée (> 1)
+      --tokens-per-byte-numerator <TOKENS_PER_BYTE_NUMERATOR>
+          Numérateur du ratio d'estimation tokens par octet UTF-8
+      --tokens-per-byte-denominator <TOKENS_PER_BYTE_DENOMINATOR>
+          Dénominateur du ratio d'estimation tokens par octet UTF-8
+```
+
+## `nemo config providers set-runtime`
+
+```text
+Configure les limites RPM/TPM, la concurrence et le cooldown d'un profil
+
+Usage: nemo config providers set-runtime [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil fournisseur
+
+Options:
+      --rpm <RPM>
+          Requêtes maximales sur une fenêtre glissante de 60 secondes
+      --tpm <TPM>
+          Tokens maximaux sur une fenêtre glissante de 60 secondes
+      --concurrency <CONCURRENCY>
+          Nombre maximal de requêtes simultanées (au moins 1)
+      --cooldown-base-seconds <COOLDOWN_BASE_SECONDS>
+          Cooldown de base après un échec définitif, en secondes (au moins 1)
+      --cooldown-max-seconds <COOLDOWN_MAX_SECONDS>
+          Plafond du cooldown exponentiel, en secondes (au moins la base)
+      --clear-rpm
+          Retire la limite RPM
+      --clear-tpm
+          Retire la limite TPM
+```
+
+## `nemo config providers set-credential`
+
+```text
+Enregistre un identifiant dans le trousseau système via une saisie masquée
+
+Usage: nemo config providers set-credential [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil fournisseur
+```
+
+## `nemo config providers credential-status`
+
+```text
+Vérifie la disponibilité de l'identifiant sans afficher sa valeur
+
+Usage: nemo config providers credential-status [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil fournisseur
+```
+
+## `nemo config providers remove-credential`
+
+```text
+Supprime l'identifiant d'un profil du trousseau système
+
+Usage: nemo config providers remove-credential [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant du profil fournisseur
+```
+
+## `nemo config providers remove-all-credentials`
+
+```text
+Supprime les identifiants de tous les profils configurés du trousseau système
+
+Usage: nemo config providers remove-all-credentials [OPTIONS]
+```
+
+## `nemo upgrade`
+
+```text
+Vérifie et installe explicitement la dernière version de Nemo
+
+Usage: nemo upgrade [OPTIONS]
+```
+
+La commande `upgrade` n'accepte pas `--json`, car les sorties de l'installateur
+sont relayées directement. Elle télécharge le script depuis la branche `main` ;
+sur Windows, le processus d'installation attend la fermeture de Nemo avant de
+remplacer le binaire en cours d'utilisation.
 
 ## `nemo year`
 
 ```text
-Gestion des années académiques
+Gère les années académiques
 
 Usage: nemo year [OPTIONS] <COMMAND>
 
 Commands:
-  new   Crée une année académique
-  list  Liste les années académiques
-  use   Active une année
-  show  Affiche une année
-  help  Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  new      Crée une année académique
+  list     Liste les années académiques
+  use      Active une année
+  show     Affiche une année
+  rename   Renomme une année sans modifier ses dépendances
+  archive  Retire une année de la sélection active sans supprimer ses ressources
 ```
+
 ## `nemo year new`
 
 ```text
@@ -283,19 +940,12 @@ Crée une année académique
 Usage: nemo year new [OPTIONS] <LABEL>
 
 Arguments:
-  <LABEL>  
+  <LABEL>  Libellé de l'année (par exemple 2025-2026)
 
 Options:
-      --start <START>        
-      --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --end <END>            
-      --json                 Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --timezone <TIMEZONE>  
-      --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                 Print help
+      --start <START>        Date de début (AAAA-MM-JJ)
+      --end <END>            Date de fin (AAAA-MM-JJ), postérieure ou égale au début
+      --timezone <TIMEZONE>  Fuseau horaire IANA (par exemple Europe/Paris) ; sinon fuseau du vault
 ```
 
 ## `nemo year list`
@@ -304,15 +954,6 @@ Options:
 Liste les années académiques
 
 Usage: nemo year list [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo year use`
@@ -323,16 +964,7 @@ Active une année
 Usage: nemo year use [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Année : libellé, identifiant complet ou court
 ```
 
 ## `nemo year show`
@@ -343,41 +975,47 @@ Affiche une année
 Usage: nemo year show [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
+  <REFERENCE>  Année : libellé, identifiant complet ou court
+```
 
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+## `nemo year rename`
+
+```text
+Renomme une année sans modifier ses dépendances
+
+Usage: nemo year rename [OPTIONS] <REFERENCE> <LABEL>
+
+Arguments:
+  <REFERENCE>  Année : libellé, identifiant complet ou court
+  <LABEL>      Nouveau libellé
+```
+
+## `nemo year archive`
+
+```text
+Retire une année de la sélection active sans supprimer ses ressources
+
+Usage: nemo year archive [OPTIONS] <REFERENCE>
+
+Arguments:
+  <REFERENCE>  Année : libellé, identifiant complet ou court
 ```
 
 ## `nemo course`
 
 ```text
-Gestion des cours/matières
+Gère les cours (matières) d'une année
 
 Usage: nemo course [OPTIONS] <COMMAND>
 
 Commands:
-  new      Crée un cours dans l'année active ou avec --year
-  list     Liste les cours
-  show     Affiche un cours
-  rename   Renomme un cours sans changer son identifiant
-  archive  Archive un cours sans supprimer son historique
-  help     Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  new                          Crée un cours dans l'année active ou avec --year
+  list                         Liste les cours
+  show                         Affiche un cours
+  rename                       Renomme un cours sans changer son identifiant
+  transcription-profile-set    Modifie les champs fournis du profil ASR persistant d'un cours
+  transcription-profile-reset  Efface le profil ASR du cours explicite ou du cours courant
+  archive                      Archive un cours sans supprimer son historique
 ```
 
 ## `nemo course new`
@@ -388,17 +1026,10 @@ Crée un cours dans l'année active ou avec --year
 Usage: nemo course new [OPTIONS] <NAME>
 
 Arguments:
-  <NAME>  
+  <NAME>  Nom du cours
 
 Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --year <YEAR>     
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+      --year <YEAR>     Année : libellé, identifiant complet ou court ; sinon année active
 ```
 
 ## `nemo course list`
@@ -409,14 +1040,7 @@ Liste les cours
 Usage: nemo course list [OPTIONS]
 
 Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --year <YEAR>     
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+      --year <YEAR>     Année : libellé, identifiant complet ou court ; sinon toutes les années
 ```
 
 ## `nemo course show`
@@ -427,16 +1051,7 @@ Affiche un cours
 Usage: nemo course show [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Cours : nom, identifiant complet ou court
 ```
 
 ## `nemo course rename`
@@ -447,17 +1062,38 @@ Renomme un cours sans changer son identifiant
 Usage: nemo course rename [OPTIONS] <REFERENCE> <NAME>
 
 Arguments:
-  <REFERENCE>  
-  <NAME>       
+  <REFERENCE>  Cours : nom, identifiant complet ou court
+  <NAME>       Nouveau nom
+```
+
+## `nemo course transcription-profile-set`
+
+```text
+Modifie les champs fournis du profil ASR persistant d'un cours
+
+Usage: nemo course transcription-profile-set [OPTIONS] [REFERENCE]
+
+Arguments:
+  [REFERENCE]  Cours cible ; à défaut, cours courant ou cours unique de l'année active
 
 Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+      --language <LANGUAGE>  Langue prioritaire unique du cours : auto, fr, en, pt, etc
+      --clear-language       Efface la langue du cours et rétablit l'héritage global
+      --prompt <PROMPT>      Contexte permanent envoyé au prompt initial de Whisper
+      --clear-prompt         Efface le prompt permanent
+      --lexicon <LEXICON>    Fichier UTF-8 contenant un terme du lexique par ligne
+      --clear-lexicon        Efface le lexique permanent
+```
+
+## `nemo course transcription-profile-reset`
+
+```text
+Efface le profil ASR du cours explicite ou du cours courant
+
+Usage: nemo course transcription-profile-reset [OPTIONS] [REFERENCE]
+
+Arguments:
+  [REFERENCE]  Cours cible ; à défaut, cours courant ou cours unique de l'année active
 ```
 
 ## `nemo course archive`
@@ -468,22 +1104,13 @@ Archive un cours sans supprimer son historique
 Usage: nemo course archive [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Cours : nom, identifiant complet ou court
 ```
 
 ## `nemo session`
 
 ```text
-Gestion des séances (occurrences de cours)
+Gère les séances, occurrences datées d'un cours
 
 Usage: nemo session [OPTIONS] <COMMAND>
 
@@ -493,16 +1120,6 @@ Commands:
   show     Affiche une séance
   rename   Renomme une séance
   archive  Archive une séance
-  help     Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo session new`
@@ -514,15 +1131,8 @@ Usage: nemo session new [OPTIONS]
 
 Options:
       --course <COURSE>  Cours propriétaire ; à défaut, cours courant ou cours unique de l'année active
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --date <DATE>      
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --title <TITLE>    
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
+      --date <DATE>      Date de la séance (AAAA-MM-JJ) ; sinon date du jour du vault
+      --title <TITLE>    Titre ; sinon « Séance du `DATE` »
 ```
 
 ## `nemo session list`
@@ -533,14 +1143,7 @@ Liste les séances du cours courant ou de --course
 Usage: nemo session list [OPTIONS]
 
 Options:
-      --course <COURSE>  
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
+      --course <COURSE>  Cours : nom, identifiant complet ou court ; sinon cours courant, ou toutes les séances
 ```
 
 ## `nemo session show`
@@ -551,16 +1154,7 @@ Affiche une séance
 Usage: nemo session show [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Séance : titre, identifiant complet ou court
 ```
 
 ## `nemo session rename`
@@ -571,17 +1165,8 @@ Renomme une séance
 Usage: nemo session rename [OPTIONS] <REFERENCE> <TITLE>
 
 Arguments:
-  <REFERENCE>  
-  <TITLE>      
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Séance : titre, identifiant complet ou court
+  <TITLE>      Nouveau titre
 ```
 
 ## `nemo session archive`
@@ -592,16 +1177,7 @@ Archive une séance
 Usage: nemo session archive [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Séance : titre, identifiant complet ou court
 ```
 
 ## `nemo context`
@@ -616,17 +1192,6 @@ Commands:
   use    Sélectionne un cours ou une séance par référence
   set    Configure une ou plusieurs dimensions du contexte actif
   clear  Efface le contexte actif sans supprimer l'historique des sélections récentes
-  help   Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --debug           Enregistre les événements DEBUG dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo context show`
@@ -638,14 +1203,6 @@ Usage: nemo context show [OPTIONS]
 
 Options:
       --course <COURSE>  Filtre les informations sur un cours
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --debug           Enregistre les événements DEBUG dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo context use`
@@ -656,17 +1213,7 @@ Sélectionne un cours ou une séance par référence
 Usage: nemo context use [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --debug           Enregistre les événements DEBUG dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Cours ou séance : nom, identifiant complet ou court, préfixe course:/session:, last ou @N
 ```
 
 ## `nemo context set`
@@ -677,17 +1224,9 @@ Configure une ou plusieurs dimensions du contexte actif
 Usage: nemo context set [OPTIONS]
 
 Options:
-      --year <YEAR>      Année académique à sélectionner
-      --course <COURSE>  Cours à sélectionner
-      --session <SESSION> Séance à sélectionner
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --debug            Enregistre les événements DEBUG dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
+      --year <YEAR>        Année académique à sélectionner
+      --course <COURSE>    Cours à sélectionner
+      --session <SESSION>  Séance à sélectionner
 ```
 
 ## `nemo context clear`
@@ -696,22 +1235,20 @@ Options:
 Efface le contexte actif sans supprimer l'historique des sélections récentes
 
 Usage: nemo context clear [OPTIONS]
+```
 
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --debug           Enregistre les événements DEBUG dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+## `nemo today`
+
+```text
+Affiche la vue locale de la journée
+
+Usage: nemo today [OPTIONS]
 ```
 
 ## `nemo ingest`
 
 ```text
-Import de fichiers sources dans la bibliothèque d'un cours
+Importe des fichiers sources (PDF, texte, audio) dans la bibliothèque d'un cours
 
 Usage: nemo ingest [OPTIONS] <COMMAND>
 
@@ -720,16 +1257,6 @@ Commands:
   record   Enregistre le microphone dans une séance avec des contrôles adaptés au terminal
   recover  Liste les captures récupérables ; l'import nécessite une sélection explicite
   discard  Supprime une capture récupérable encore présente en staging
-  help     Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo ingest add`
@@ -743,18 +1270,12 @@ Arguments:
   [PATH]  Fichier source local à importer ; l'original n'est jamais modifié
 
 Options:
-      --upload             Reçoit un seul fichier depuis un appareil du réseau local au lieu d'un chemin local
-      --vault <VAULT>      Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json               Produit une sortie JSON destinée aux scripts
-      --upload-tunnel      Expose l'import LAN via un Cloudflare Quick Tunnel HTTPS temporaire
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --source <SOURCE>    Provenance intellectuelle : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other
-      --course <COURSE>    Cours propriétaire ; facultatif si --session est fourni
-      --no-interactive     Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --session <SESSION>  Séance cible ; permet de déduire le cours propriétaire
-      --yes                Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help               Print help
+      --upload                          Reçoit un seul fichier depuis un appareil du réseau local au lieu d'un chemin local
+      --upload-tunnel                   Expose l'import LAN via un Cloudflare Quick Tunnel HTTPS temporaire
+      --source <SOURCE>                 Provenance intellectuelle : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other
+      --course <COURSE>                 Cours propriétaire ; facultatif si --session est fourni
+      --session <SESSION>               Séance cible ; permet de déduire le cours propriétaire
+      --noise-sample-seconds <SECONDS>  Le début du fichier contient 5, 10, 15 ou 20 secondes de bruit ambiant sans parole
 ```
 
 ## `nemo ingest record`
@@ -764,18 +1285,15 @@ Enregistre le microphone dans une séance avec des contrôles adaptés au termin
 
 Usage: nemo ingest record [OPTIONS] [COMMAND]
 
+Commands:
+  devices  Liste les périphériques d'entrée audio locaux
+
 Options:
-      --session <SESSION>  Séance cible ; défaut : séance active ou séance unique du contexte
-      --vault <VAULT>      Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json               Produit une sortie JSON destinée aux scripts
-      --source <SOURCE>    Provenance intellectuelle ; demandée interactivement si elle est absente
-      --device <DEVICE>    Identifiant exact d'un périphérique listé par `nemo audio devices`
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --debug              Enregistre les événements DEBUG dans les journaux
-      --no-interactive     Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help               Print help
+      --session <SESSION>               Séance cible ; défaut : séance active ou séance unique du contexte
+      --source <SOURCE>                 Provenance intellectuelle ; demandée interactivement si elle est absente
+      --device <DEVICE>                 Identifiant exact d'un périphérique listé par `nemo audio devices`
+      --duration <SECONDS>              Arrête automatiquement la capture après cette durée (1 à 86 400 secondes). Obligatoire avec --json, --no-interactive ou sans terminal
+      --noise-sample-seconds <SECONDS>  Enregistre ce préambule de bruit avant le début du cours (5, 10, 15 ou 20 secondes). L'audio est conservé en entier et le préambule sert uniquement à l'apprentissage du bruit
 ```
 
 ## `nemo ingest record devices`
@@ -784,16 +1302,6 @@ Options:
 Liste les périphériques d'entrée audio locaux
 
 Usage: nemo ingest record devices [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --debug           Enregistre les événements DEBUG dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo ingest recover`
@@ -805,14 +1313,7 @@ Usage: nemo ingest recover [OPTIONS]
 
 Options:
       --session <SESSION>    Filtre les captures sur une séance
-      --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --import <CAPTURE_ID>  Importe explicitement une capture par son identifiant exact
-      --json                 Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                 Print help
 ```
 
 ## `nemo ingest discard`
@@ -823,22 +1324,13 @@ Supprime une capture récupérable encore présente en staging
 Usage: nemo ingest discard [OPTIONS] <CAPTURE_ID>
 
 Arguments:
-  <CAPTURE_ID>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <CAPTURE_ID>  Identifiant UUID exact de la capture (voir `nemo ingest recover`)
 ```
 
 ## `nemo doc`
 
 ```text
-Gestion des ressources et de leurs associations aux séances
+Gère les ressources importées et leurs associations aux séances
 
 Usage: nemo doc [OPTIONS] <COMMAND>
 
@@ -849,17 +1341,7 @@ Commands:
   open    Ouvre le fichier original d'une ressource dans l'application système
   link    Lie une ressource à une ou plusieurs séances du même cours
   unlink  Retire une association sans supprimer le fichier
-  remove  Supprime définitivement une ressource, ses dérivées et ses liens
-  help    Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  remove  Retire une ressource du catalogue et supprime son fichier source ; preuves et runs sont conservés
 ```
 
 ## `nemo doc add`
@@ -873,18 +1355,12 @@ Arguments:
   [PATH]  Fichier source local à importer ; l'original n'est jamais modifié
 
 Options:
-      --upload             Reçoit un seul fichier depuis un appareil du réseau local au lieu d'un chemin local
-      --vault <VAULT>      Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json               Produit une sortie JSON destinée aux scripts
-      --upload-tunnel      Expose l'import LAN via un Cloudflare Quick Tunnel HTTPS temporaire
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --source <SOURCE>    Provenance intellectuelle : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other
-      --course <COURSE>    Cours propriétaire ; facultatif si --session est fourni
-      --no-interactive     Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --session <SESSION>  Séance cible ; permet de déduire le cours propriétaire
-      --yes                Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help               Print help
+      --upload                          Reçoit un seul fichier depuis un appareil du réseau local au lieu d'un chemin local
+      --upload-tunnel                   Expose l'import LAN via un Cloudflare Quick Tunnel HTTPS temporaire
+      --source <SOURCE>                 Provenance intellectuelle : professor_lecture, professor_material, exercise, lab_report, personal_note, external_reference, other
+      --course <COURSE>                 Cours propriétaire ; facultatif si --session est fourni
+      --session <SESSION>               Séance cible ; permet de déduire le cours propriétaire
+      --noise-sample-seconds <SECONDS>  Le début du fichier contient 5, 10, 15 ou 20 secondes de bruit ambiant sans parole
 ```
 
 ## `nemo doc list`
@@ -895,16 +1371,10 @@ Liste les ressources
 Usage: nemo doc list [OPTIONS]
 
 Options:
-      --all                  Affiche toutes les ressources du vault, même celles qui ne sont liées à aucune séance
-      --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
+      --all                  Affiche toutes les ressources actives du vault, même celles qui ne sont liées à aucune séance
+      --archived             Affiche uniquement les ressources archivées ; peut être combiné avec --course ou --session
       --course [<COURSE>]    Limite à un cours ; sans valeur, utilise le cours courant
-      --json                 Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
       --session [<SESSION>]  Limite à une séance ; sans valeur, utilise la séance courante
-      --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                 Print help
 ```
 
 ## `nemo doc show`
@@ -915,16 +1385,7 @@ Affiche les métadonnées d'une ressource
 Usage: nemo doc show [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
 ## `nemo doc open`
@@ -935,16 +1396,7 @@ Ouvre le fichier original d'une ressource dans l'application système
 Usage: nemo doc open [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
 ## `nemo doc link`
@@ -955,17 +1407,8 @@ Lie une ressource à une ou plusieurs séances du même cours
 Usage: nemo doc link [OPTIONS] <RESOURCE> [SESSION]...
 
 Arguments:
-  <RESOURCE>    
+  <RESOURCE>    Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
   [SESSION]...  Séances cibles ; défaut : séance active
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo doc unlink`
@@ -976,37 +1419,21 @@ Retire une association sans supprimer le fichier
 Usage: nemo doc unlink [OPTIONS] <RESOURCE>
 
 Arguments:
-  <RESOURCE>  
+  <RESOURCE>  Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 
 Options:
       --session <SESSION>  Séance cible ; défaut : séance active
-      --vault <VAULT>      Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json               Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive     Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help               Print help
 ```
 
 ## `nemo doc remove`
 
 ```text
-Supprime définitivement une ressource, ses dérivées et ses liens
+Retire une ressource du catalogue et supprime son fichier source ; preuves et runs sont conservés
 
 Usage: nemo doc remove [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
 ## `nemo audio`
@@ -1018,19 +1445,11 @@ Usage: nemo audio [OPTIONS] <COMMAND>
 
 Commands:
   devices    Liste les périphériques d'entrée audio locaux
+  list       Liste les ressources audio persistées
+  show       Affiche les métadonnées et l'état de traitement d'une ressource audio
   inspect    Inspecte les flux et métadonnées audio d'une ressource importée
   play       Ouvre l'original ou la dernière dérivation normalisée dans l'application système
   normalize  Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR sans modifier l'original
-  help       Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo audio devices`
@@ -1039,15 +1458,35 @@ Options:
 Liste les périphériques d'entrée audio locaux
 
 Usage: nemo audio devices [OPTIONS]
+```
+
+## `nemo audio list`
+
+```text
+Liste les ressources audio persistées
+
+Usage: nemo audio list [OPTIONS]
 
 Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+      --session <SESSION>  Limite aux ressources liées à cette séance ; combinable avec --course et --year, qui doivent la contenir
+      --course <COURSE>    Limite aux ressources de ce cours ; combinable avec --year, qui doit le contenir
+      --year <YEAR>        Limite aux ressources des cours de cette année
+```
+
+## `nemo audio show`
+
+```text
+Affiche les métadonnées et l'état de traitement d'une ressource audio
+
+Usage: nemo audio show [OPTIONS] <AUDIO_ID>
+
+Arguments:
+  <AUDIO_ID>  Identifiant complet ou court exact de la ressource audio
+
+Options:
+      --session <SESSION>  Exige que la ressource soit liée à cette séance ; combinable avec --course et --year, qui doivent la contenir
+      --course <COURSE>    Exige que la ressource appartienne à ce cours ; combinable avec --year, qui doit le contenir
+      --year <YEAR>        Exige que la ressource appartienne à un cours de cette année
 ```
 
 ## `nemo audio inspect`
@@ -1058,16 +1497,7 @@ Inspecte les flux et métadonnées audio d'une ressource importée
 Usage: nemo audio inspect [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
 ## `nemo audio play`
@@ -1078,17 +1508,10 @@ Ouvre l'original ou la dernière dérivation normalisée dans l'application syst
 Usage: nemo audio play [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
+  <REFERENCE>  Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 
 Options:
       --normalized      Ouvre la dernière dérivation WAV normalisée au lieu du fichier original
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo audio normalize`
@@ -1099,20 +1522,12 @@ Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR sans modifier l'original
 Usage: nemo audio normalize [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
+  <REFERENCE>  Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 
 Options:
-      --enhance <ENHANCE>  Profil audio [default: speech] [possible values: minimal, speech, lecture-room]
-      --noise-sample-seconds <SECONDS>  Préambule de bruit conservé dans le fichier (5, 10, 15 ou 20 secondes)
-      --open               Ouvre la dérivation produite avec l'application système
-      --vault <VAULT>      Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json               Produit une sortie JSON destinée aux scripts
-      --open               Ouvre la dérivation produite avec l'application système
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive     Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help               Print help
+      --enhance <ENHANCE>               Chaîne déterministe appliquée avant la conversion mono 16 kHz [default: speech] [possible values: minimal, speech, lecture-room]
+      --open                            Ouvre la dérivation produite avec l'application système
+      --noise-sample-seconds <SECONDS>  Remplace la durée de préambule de bruit associée à la ressource (5, 10, 15 ou 20 secondes)
 ```
 
 ## `nemo transcribe`
@@ -1126,1397 +1541,15 @@ Arguments:
   <REFERENCE>  Référence de la ressource audio importée
 
 Options:
-      --model <MODEL_ID>     ID logique du catalogue pour cette exécution ; sinon modèle configuré sous `nemo config asr model`
-      --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                 Produit une sortie JSON destinée aux scripts
-      --language <LANGUAGE>  Langue prioritaire unique de cette exécution ; sinon profil du cours puis défaut global
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --threads <THREADS>    Nombre de threads CPU ponctuel (1 à 64) ; sinon valeur du Transcribe Set actif
-      --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --prompt <PROMPT>      Contexte initial complémentaire au profil du cours
-      --lexicon <LEXICON>    Fichier UTF-8 contenant un terme du lexique par ligne
-      --replace-prompt       Remplace le prompt du cours au lieu de le compléter
-      --replace-lexicon      Remplace le lexique du cours au lieu de le compléter
-      --enhance <ENHANCE>    Profil audio : minimal, speech ou lecture-room
-      --noise-sample-seconds <SECONDS>  Préambule de bruit (5, 10, 15 ou 20 secondes)
-      --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                 Print help
-```
-
-## `nemo extract`
-
-```text
-Extrait le texte natif d'un PDF, avec OCR facultatif
-
-Usage: nemo extract [OPTIONS] <REFERENCE>
-
-Arguments:
-  <REFERENCE>  Référence d'une ressource PDF importée
-
-Options:
-      --ocr                            Active l'OCR complémentaire des images intégrées et des pages à texte natif très faible
-      --vault <VAULT>                  Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                           Produit une sortie JSON destinée aux scripts
-      --no-ocr                         Désactive l'OCR même si un default l'active
-      --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; sinon default puis fra+eng
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive                 Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --output <OUTPUT>                Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé
-      --open                           Ouvre l'extraction dans l'application système
-      --yes                            Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                           Print help
-```
-
-## `nemo find`
-
-```text
-Recherche dans les notes et contenus textuels indexés
-
-Usage: nemo find [OPTIONS] <QUERY>
-
-Arguments:
-  <QUERY>  Termes à rechercher (tous les termes doivent correspondre)
-
-Options:
-      --limit <LIMIT>   Nombre maximal de résultats (1 à 100) [default: 10]
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo index`
-
-```text
-Maintenance de l'index de recherche local
-
-Usage: nemo index [OPTIONS] <COMMAND>
-
-Commands:
-  rebuild  Reconstruit l'index FTS5 depuis ses documents canoniques
-  help     Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo index rebuild`
-
-```text
-Reconstruit l'index FTS5 depuis ses documents canoniques
-
-Usage: nemo index rebuild [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo digest`
-
-```text
-Prépare et génère les digests de cours
-
-Usage: nemo digest [OPTIONS] <COMMAND>
-
-Commands:
-  prepare   Prépare les documents et transcriptions approuvées ; aucun LLM n'est appelé
-  run       Génère un digest avec le fournisseur configuré et conserve un run à relire
-  runs      Liste les runs Map-Reduce disposant de checkpoints de reprise
-  resume    Reprend un run Map-Reduce interrompu dans une nouvelle tentative immuable
-  plan      Explique le plan adaptatif avant génération
-  estimate  Estime les composants du prompt avant génération
-  usage     Affiche l'usage enregistré d'un run
-  help      Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo digest prepare`
-
-```text
-Prépare les documents et transcriptions approuvées ; aucun LLM n'est appelé
-
-Usage: nemo digest prepare [OPTIONS] [SESSION]
-
-Arguments:
-  [SESSION]  Référence de séance ; sinon contexte courant ou séance unique du contexte
-
-Options:
-      --ocr                            Active l'OCR complémentaire des images intégrées et des pages PDF à texte natif très faible
-      --vault <VAULT>                  Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                           Produit une sortie JSON destinée aux scripts
-      --no-ocr                         Désactive l'OCR même si un default l'active
-      --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; sinon default puis fra+eng
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --exclude <RESSOURCE>            Exclut une ressource liée à la séance ; option répétable
-      --no-interactive                 Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                            Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                           Print help
-```
-
-## `nemo digest run`
-
-```text
-Génère un digest avec le fournisseur configuré et conserve un run à relire
-
-Usage: nemo digest run [OPTIONS] [SESSION]
-
-Arguments:
-  [SESSION]  Référence de séance ; sinon contexte courant ou séance unique du contexte
-
-Options:
-      --provider <PROVIDER>        Identifiant du profil dans `nemo config providers`; défaut : profil sélectionné
-      --vault <VAULT>              Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                       Produit une sortie JSON destinée aux scripts
-      --model <MODEL>              Remplace le modèle du profil pour ce run uniquement
-      --detail-level <DETAIL_LEVEL> Niveau de détail : concise, standard ou detailed ; défaut global Nemo [possible values: concise, standard, detailed]
-      --packet <PACKET_REFERENCE>  Référence complète ou courte du paquet préparé ; défaut : dernier paquet préparé
-      --instructions <INSTRUCTIONS> Consigne ponctuelle qui complète le prompt Nemo
-      --instructions-file <FILE> Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive             Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                        Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                       Print help
-```
-
-## `nemo digest runs`
-
-```text
-Liste les runs Map-Reduce disposant de checkpoints de reprise
-
-Usage: nemo digest runs [OPTIONS] <COMMAND>
-
-Commands:
-  list  Liste les derniers runs Map-Reduce reprenables ou nécessitant une vérification
-  show  Affiche les budgets d'un run existant
-  help  Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo digest runs list`
-
-```text
-Liste les derniers runs Map-Reduce reprenables ou nécessitant une vérification
-
-Usage: nemo digest runs list [OPTIONS]
-
-Options:
-      --limit <LIMIT>   [default: 20]
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo digest runs show`
-
-```text
-Affiche les budgets d'un run existant
-
-Usage: nemo digest runs show [OPTIONS] <RUN_REF>
-
-Arguments:
-  <RUN_REF>  
-
-Options:
-      --budget          
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo digest resume`
-
-```text
-Reprend un run Map-Reduce interrompu dans une nouvelle tentative immuable
-
-Usage: nemo digest resume [OPTIONS] <RUN_REFERENCE>
-
-Arguments:
-  <RUN_REFERENCE>  Référence courte ou complète du run Map-Reduce interrompu
-
-Options:
-      --force           Autorise une tentative supplémentaire si le plafond du job est atteint (dans la limite absolue de Nemo)
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo digest plan`
-
-```text
-Explique le plan adaptatif avant génération
-
-Usage: nemo digest plan [OPTIONS] <REFERENCE>
-
-Arguments:
-  <REFERENCE>  Référence de séance ou du paquet préparé
-
-Options:
-      --explain              Affiche les marges, compteurs et raisons de décision
-      --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                 Produit une sortie JSON destinée aux scripts
-      --provider <PROVIDER>  Profil fournisseur à inspecter ; défaut : fournisseur digest sélectionné
-      --packet <PACKET>      Paquet préparé facultatif ; défaut : dernier paquet de la séance
-      --instructions <INSTRUCTIONS> Consigne ponctuelle qui complète le prompt Nemo
-      --instructions-file <FILE> Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                 Print help
-```
-
-## `nemo digest estimate`
-
-```text
-Estime les composants du prompt avant génération
-
-Usage: nemo digest estimate [OPTIONS] <REFERENCE>
-
-Arguments:
-  <REFERENCE>  Référence de séance ou du paquet préparé
-
-Options:
-      --provider <PROVIDER>  
-      --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                 Produit une sortie JSON destinée aux scripts
-      --packet <PACKET>      
-      --instructions <INSTRUCTIONS> Consigne ponctuelle qui complète le prompt Nemo
-      --instructions-file <FILE> Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                 Print help
-```
-
-## `nemo digest usage`
-
-```text
-Affiche l'usage enregistré d'un run
-
-Usage: nemo digest usage [OPTIONS] <RUN_REF>
-
-Arguments:
-  <RUN_REF>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo review`
-
-```text
-Consulte, corrige, approuve ou adopte les éléments d'un digest
-
-Usage: nemo review [OPTIONS] <RUN_REFERENCE> [COMMAND]
-
-Commands:
-  approve  Approuve un élément après vérification humaine
-  reject   Rejette un élément avec un motif conservé dans l'historique
-  edit     Corrige le contenu, le LaTeX et/ou l'explication ; l'élément repasse en attente
-  adopt    Adopte uniquement les éléments approuvés en notes Markdown versionnées
-  help     Print this message or the help of the given subcommand(s)
-
-Arguments:
-  <RUN_REFERENCE>  Référence courte ou complète du run digest
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo review approve`
-
-```text
-Approuve un élément après vérification humaine
-
-Usage: nemo review <RUN_REFERENCE> approve [OPTIONS] <ITEM_ID>
-
-Arguments:
-  <ITEM_ID>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo review reject`
-
-```text
-Rejette un élément avec un motif conservé dans l'historique
-
-Usage: nemo review <RUN_REFERENCE> reject [OPTIONS] <ITEM_ID>
-
-Arguments:
-  <ITEM_ID>  
-
-Options:
-      --reason <REASON>  
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo review edit`
-
-```text
-Corrige le contenu, le LaTeX et/ou l'explication ; l'élément repasse en attente
-
-Usage: nemo review <RUN_REFERENCE> edit [OPTIONS] <ITEM_ID>
-
-Arguments:
-  <ITEM_ID>  
-
-Options:
-      --content <CONTENT>          
-      --vault <VAULT>              Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                       Produit une sortie JSON destinée aux scripts
-      --latex <LATEX>              
-      --explanation <EXPLANATION>  
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive             Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                        Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                       Print help
-```
-
-## `nemo review adopt`
-
-```text
-Adopte uniquement les éléments approuvés en notes Markdown versionnées
-
-Usage: nemo review <RUN_REFERENCE> adopt [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo runs`
-
-```text
-Compare les runs digest immuables d'une même séance
-
-Usage: nemo runs [OPTIONS] <COMMAND>
-
-Commands:
-  diff  Compare le run indiqué au précédent run réussi de sa séance
-  help  Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo runs diff`
-
-```text
-Compare le run indiqué au précédent run réussi de sa séance
-
-Usage: nemo runs diff [OPTIONS] <REFERENCE>
-
-Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo topics`
-
-```text
-Gère la taxonomie des notions et leurs associations
-
-Usage: nemo topics [OPTIONS] <COMMAND>
-
-Commands:
-  list         Liste les notions du cours courant ou de --course
-  new          Crée une notion canonique manuelle
-  rename       Renomme une notion et conserve l'ancien nom comme alias
-  merge        Fusionne une notion source dans une notion cible du même cours
-  relate       Ajoute une relation orientée entre deux notions du même cours
-  relations    Liste les relations entrantes et sortantes d'une notion
-  attach       Associe une notion à une séance ou à une ressource
-  detach       Retire une association sans supprimer la notion
-  suggest      Propose des rattachements de topics pour une séance avec le fournisseur IA configuré
-  suggestions  Liste les suggestions en attente ou déjà décidées
-  accept       Accepte une suggestion et crée/associe le topic si nécessaire
-  reject       Rejette une suggestion sans modifier la taxonomie
-  help         Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo topics list`
-
-```text
-Liste les notions du cours courant ou de --course
-
-Usage: nemo topics list [OPTIONS]
-
-Options:
-      --course <COURSE>  
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo topics new`
-
-```text
-Crée une notion canonique manuelle
-
-Usage: nemo topics new [OPTIONS] <NAME>
-
-Arguments:
-  <NAME>  
-
-Options:
-      --course <COURSE>            Cours propriétaire ; à défaut, cours courant ou cours unique de l'année active
-      --vault <VAULT>              Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                       Produit une sortie JSON destinée aux scripts
-      --parent <PARENT>            Topic parent facultatif, obligatoirement du même cours
-      --alias <ALIASES>            Alias de recherche ; l'option peut être répétée
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --description <DESCRIPTION>  Description courte de la notion
-      --no-interactive             Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                        Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                       Print help
-```
-
-## `nemo topics rename`
-
-```text
-Renomme une notion et conserve l'ancien nom comme alias
-
-Usage: nemo topics rename [OPTIONS] <REFERENCE> <NAME>
-
-Arguments:
-  <REFERENCE>  
-  <NAME>       
-
-Options:
-      --course <COURSE>  
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo topics merge`
-
-```text
-Fusionne une notion source dans une notion cible du même cours
-
-Usage: nemo topics merge [OPTIONS] <SOURCE> <TARGET>
-
-Arguments:
-  <SOURCE>  
-  <TARGET>  
-
-Options:
-      --course <COURSE>  
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo topics relate`
-
-```text
-Ajoute une relation orientée entre deux notions du même cours
-
-Usage: nemo topics relate [OPTIONS] --kind <KIND> <SOURCE> <TARGET>
-
-Arguments:
-  <SOURCE>  
-  <TARGET>  
-
-Options:
-      --kind <KIND>      related_to, prerequisite_of, part_of ou contrasts_with
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --course <COURSE>  
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo topics relations`
-
-```text
-Liste les relations entrantes et sortantes d'une notion
-
-Usage: nemo topics relations [OPTIONS] <REFERENCE>
-
-Arguments:
-  <REFERENCE>  
-
-Options:
-      --course <COURSE>  
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo topics attach`
-
-```text
-Associe une notion à une séance ou à une ressource
-
-Usage: nemo topics attach [OPTIONS] <TOPIC>
-
-Arguments:
-  <TOPIC>  
-
-Options:
-      --session <SESSION>    Séance cible ; défaut : séance active ; exclusif avec --material
-      --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                 Produit une sortie JSON destinée aux scripts
-      --material <MATERIAL>  Ressource cible ; exclusif avec --session
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                 Print help
-```
-
-## `nemo topics detach`
-
-```text
-Retire une association sans supprimer la notion
-
-Usage: nemo topics detach [OPTIONS] <TOPIC>
-
-Arguments:
-  <TOPIC>  
-
-Options:
-      --session <SESSION>    Séance cible ; défaut : séance active ; exclusif avec --material
-      --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                 Produit une sortie JSON destinée aux scripts
-      --material <MATERIAL>  Ressource cible ; exclusif avec --session
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                 Print help
-```
-
-## `nemo topics suggest`
-
-```text
-Propose des rattachements de topics pour une séance avec le fournisseur IA configuré
-
-Usage: nemo topics suggest [OPTIONS] [SESSION]
-
-Arguments:
-  [SESSION]  Séance cible ; sinon séance active ou séance unique du contexte
-
-Options:
-      --provider <PROVIDER>  
-      --vault <VAULT>        Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                 Produit une sortie JSON destinée aux scripts
-      --model <MODEL>        
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive       Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                  Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                 Print help
-```
-
-## `nemo topics suggestions`
-
-```text
-Liste les suggestions en attente ou déjà décidées
-
-Usage: nemo topics suggestions [OPTIONS]
-
-Options:
-      --course <COURSE>  
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --state <STATE>    pending, accepted ou rejected
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo topics accept`
-
-```text
-Accepte une suggestion et crée/associe le topic si nécessaire
-
-Usage: nemo topics accept [OPTIONS] <REFERENCE>
-
-Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo topics reject`
-
-```text
-Rejette une suggestion sans modifier la taxonomie
-
-Usage: nemo topics reject [OPTIONS] <REFERENCE>
-
-Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo questions`
-
-```text
-Gère la banque de questions et ses versions immuables
-
-Usage: nemo questions [OPTIONS] <COMMAND>
-
-Commands:
-  generate  Génère des questions brouillon depuis les éléments approuvés d'un digest
-  new       Crée une question en brouillon depuis un fichier JSON validé
-  list      Liste les questions du cours courant ou de --course
-  show      Affiche une question et toutes ses versions
-  versions  Liste les versions immuables d'une question
-  revise    Crée une nouvelle version brouillon sans modifier l'historique
-  archive   Archive une question et toutes ses versions sans les supprimer
-  help      Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo questions new`
-
-```text
-Crée une question en brouillon depuis un fichier JSON validé ou affiche un exemple
-
-Usage: nemo questions new [OPTIONS]
-
-Options:
-      --input <INPUT>    Fichier JSON UTF-8 décrivant le contenu de la question (requis sauf avec --example)
-      --example          Affiche des exemples valides pour chaque type de question
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --course <COURSE>  Cours propriétaire ; à défaut, cours courant ou cours unique du contexte
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --debug            Enregistre les événements DEBUG dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo questions generate`
-
-```text
-Génère des questions brouillon depuis les éléments approuvés d'un digest
-
-Usage: nemo questions generate [OPTIONS] --run <RUN>
-
-Options:
-      --run <RUN>                  Run digest dont les éléments approuvés serviront de base
-      --topic <TOPICS>             Topics acceptés à utiliser ; option répétable
-      --provider <PROVIDER>        Profil fournisseur ; défaut : fournisseur sélectionné pour les digests
-      --model <MODEL>              Modèle du profil pour cette génération uniquement
-      --max-questions <MAX_QUESTIONS>  Nombre maximal de questions candidates ; défaut global Nemo
-      --vault <VAULT>              Chemin du vault Nemo (défaut : répertoire de données utilisateur)
-      --json                       Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive             Interdit les questions interactives
-      --yes                        Confirme les opérations qui affichent un aperçu
-  -h, --help                       Print help
-```
-
-## `nemo questions list`
-
-```text
-Liste les questions du cours courant ou de --course
-
-Usage: nemo questions list [OPTIONS]
-
-Options:
-      --course <COURSE>  
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --state <STATE>    draft, active, disabled ou archived
-      --limit <LIMIT>    Nombre maximal de questions (1 à 500) [default: 50]
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo questions show`
-
-```text
-Affiche une question et toutes ses versions
-
-Usage: nemo questions show [OPTIONS] <REFERENCE>
-
-Arguments:
-  <REFERENCE>  
-
-Options:
-      --course <COURSE>  
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo questions versions`
-
-```text
-Liste les versions immuables d'une question
-
-Usage: nemo questions versions [OPTIONS] <REFERENCE>
-
-Arguments:
-  <REFERENCE>  
-
-Options:
-      --course <COURSE>  
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo questions revise`
-
-```text
-Crée une nouvelle version brouillon ou affiche un exemple de fichier
-
-Usage: nemo questions revise [OPTIONS]
-
-Arguments:
-  [REFERENCE]  Référence de la question (requise sauf avec --example)
-
-Options:
-      --input <INPUT>    Fichier JSON UTF-8 contenant le nouveau contenu complet (requis sauf avec --example)
-      --example          Affiche des exemples valides pour chaque type de question
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --course <COURSE>  Cours propriétaire ; à défaut, cours courant ou cours unique du contexte
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --debug            Enregistre les événements DEBUG dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo questions archive`
-
-```text
-Archive une question et toutes ses versions sans les supprimer
-
-Usage: nemo questions archive [OPTIONS] <REFERENCE>
-
-Arguments:
-  <REFERENCE>  
-
-Options:
-      --course <COURSE>  
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo quiz`
-
-```text
-Démarre, reprend, consulte et exporte les quiz
-
-Usage: nemo quiz [OPTIONS] [COMMAND]
-
-Commands:
-  resume       Reprend une session in_progress par référence complète ou courte
-  abandon      Abandonne explicitement une session en cours
-  show         Affiche une session et ses réponses enregistrées sans la modifier
-  sessions     Liste les sessions récentes
-  export-anki  Exporte les questions actives approuvées au format Anki TSV
-  web          Démarre un quiz dans le navigateur ou sur un iPhone du réseau local
-  help         Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>
-          Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json
-          Produit une sortie JSON destinée aux scripts
-      --quiet
-          Réduit les messages non essentiels
-      --no-interactive
-          Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes
-          Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-      --course <COURSE>
-          Cours propriétaire ; à défaut, cours courant ou cours unique du contexte
-      --topic <TOPICS>
-          Notion incluse ; l'option peut être répétée
-      --mode <MODE>
-          Mode du moteur de composition (seul le mode déterministe est disponible ici) [default: deterministic] [possible values: deterministic]
-      --count <COUNT>
-          Nombre de questions souhaité (1 à 100) ; défaut global Nemo
-      --repeat-after-days <REPEAT_AFTER_DAYS>
-          Jours minimum avant de reproposer une question déjà répondue ; défaut global Nemo
-      --answer <ANSWERS>
-          Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
-  -h, --help
-          Print help
-```
-
-## `nemo quiz resume`
-
-```text
-Reprend une session in_progress par référence complète ou courte
-
-Usage: nemo quiz resume [OPTIONS] <REFERENCE>
-
-Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json              Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-      --answer <ANSWERS>  Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
-  -h, --help              Print help
-```
-
-## `nemo quiz abandon`
-
-```text
-Abandonne explicitement une session en cours
-
-Usage: nemo quiz abandon [OPTIONS] <REFERENCE>
-
-Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json              Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-      --answer <ANSWERS>  Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
-  -h, --help              Print help
-```
-
-## `nemo quiz show`
-
-```text
-Affiche une session et ses réponses enregistrées sans la modifier
-
-Usage: nemo quiz show [OPTIONS] <REFERENCE>
-
-Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json              Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-      --answer <ANSWERS>  Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
-  -h, --help              Print help
-```
-
-## `nemo quiz sessions`
-
-```text
-Liste les sessions récentes
-
-Usage: nemo quiz sessions [OPTIONS]
-
-Options:
-      --course <COURSE>   
-      --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json              Produit une sortie JSON destinée aux scripts
-      --limit <LIMIT>     [default: 20]
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-      --answer <ANSWERS>  Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
-  -h, --help              Print help
-```
-
-## `nemo quiz export-anki`
-
-```text
-Exporte les questions actives approuvées au format Anki TSV
-
-Usage: nemo quiz export-anki [OPTIONS] --output <OUTPUT>
-
-Options:
-      --output <OUTPUT>   Fichier TSV de destination ; il doit ne pas exister
-      --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --course <COURSE>   
-      --json              Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --topic <TOPICS>    Filtre inclusif par notion ; option répétable
-      --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-      --answer <ANSWERS>  Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
-  -h, --help              Print help
-```
-
-## `nemo quiz web`
-
-```text
-Démarre un quiz dans le navigateur ou sur un iPhone du réseau local
-
-Usage: nemo quiz web [OPTIONS]
-
-Options:
-      --lan               Autorise explicitement les connexions depuis le réseau local
-      --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json              Produit une sortie JSON destinée aux scripts
-      --ttl <TTL>         Durée de validité du serveur et du jeton (1 à 1440 minutes) [default: 30]
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-      --answer <ANSWERS>  Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
-  -h, --help              Print help
-```
-
-## `nemo stats`
-
-```text
-Affiche les statistiques locales
-
-Usage: nemo stats [OPTIONS]
-
-Options:
-      --course <COURSE>  Cours propriétaire ; à défaut, cours courant ou cours unique du contexte
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --topic <TOPICS>   Filtre inclusif par notion ; option répétable
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --sessions         Affiche aussi les sessions individuelles
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo iter`
-
-```text
-Revue humaine itérative
-
-Usage: nemo iter [OPTIONS] [COMMAND]
-
-Commands:
-  start    Démarre une itération de revue depuis un type de propositions
-  show     Affiche l'itération courante et ses derniers choix
-  history  Consulte les dernières itérations, réponses et corrections humaines
-  resume   Reprend l'itération suspendue à sa position sauvegardée
-  pause    Suspend l'itération courante pour la reprendre plus tard
-  choose   Enregistre ou remplace le choix d'un élément sans l'appliquer
-  respond  Enregistre une réponse ou un avis libre pour un élément
-  correct  Enregistre une correction structurée d'un élément de digest
-  all      Applique le même choix provisoire à tous les éléments
-  revise   Revoit les choix en conservant les dernières options sélectionnées
-  confirm  Confirme le récapitulatif et applique les décisions du type de revue
-  cancel   Annule l'itération ; aucun élément métier n'est modifié
-  help     Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo iter start`
-
-```text
-Démarre une itération de revue depuis un type de propositions
-
-Usage: nemo iter start [OPTIONS] <KIND>
-
-Arguments:
-  <KIND>  Adaptateur à revoir : topics, digest ou questions
-
-Options:
-      --session <SESSION>  
-      --vault <VAULT>      Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --course <COURSE>    
-      --json               Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --run <RUN>          Run de digest pour `kind=digest`
-      --no-interactive     Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help               Print help
-```
-
-## `nemo iter show`
-
-```text
-Affiche l'itération courante et ses derniers choix
-
-Usage: nemo iter show [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo iter history`
-
-```text
-Consulte les dernières itérations, réponses et corrections humaines
-
-Usage: nemo iter history [OPTIONS]
-
-Options:
-      --limit <LIMIT>   Nombre maximal d'itérations à afficher (1 à 100) [default: 10]
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo iter resume`
-
-```text
-Reprend l'itération suspendue à sa position sauvegardée
-
-Usage: nemo iter resume [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo iter pause`
-
-```text
-Suspend l'itération courante pour la reprendre plus tard
-
-Usage: nemo iter pause [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo iter choose`
-
-```text
-Enregistre ou remplace le choix d'un élément sans l'appliquer
-
-Usage: nemo iter choose [OPTIONS] <ITEM> <OPTION>
-
-Arguments:
-  <ITEM>    
-  <OPTION>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo iter respond`
-
-```text
-Enregistre une réponse ou un avis libre pour un élément
-
-Usage: nemo iter respond [OPTIONS] <ITEM> <TEXT>
-
-Arguments:
-  <ITEM>  
-  <TEXT>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo iter correct`
-
-```text
-Enregistre une correction structurée d'un élément de digest
-
-Usage: nemo iter correct [OPTIONS] <ITEM>
-
-Arguments:
-  <ITEM>  
-
-Options:
-      --content <CONTENT>          
-      --vault <VAULT>              Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                       Produit une sortie JSON destinée aux scripts
-      --latex <LATEX>              
-      --explanation <EXPLANATION>  
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive             Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                        Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                       Print help
-```
-
-## `nemo iter all`
-
-```text
-Applique le même choix provisoire à tous les éléments
-
-Usage: nemo iter all [OPTIONS] <OPTION>
-
-Arguments:
-  <OPTION>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo iter revise`
-
-```text
-Revoit les choix en conservant les dernières options sélectionnées
-
-Usage: nemo iter revise [OPTIONS] [ITEM]
-
-Arguments:
-  [ITEM]  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo iter confirm`
-
-```text
-Confirme le récapitulatif et applique les décisions du type de revue
-
-Usage: nemo iter confirm [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo iter cancel`
-
-```text
-Annule l'itération ; aucun élément métier n'est modifié
-
-Usage: nemo iter cancel [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+      --model <MODEL_ID>                ID logique d'un modèle du catalogue pour cette exécution ; à défaut, modèle configuré
+      --threads <THREADS>               Override ponctuel des threads CPU (1 à 64), non persistant ; sinon valeur du Transcribe Set
+      --language <LANGUAGE>             Langue prioritaire de cette exécution ; remplace celle du cours
+      --prompt <PROMPT>                 Contexte additionnel transmis au moteur ASR (400 caractères max après composition)
+      --lexicon <LEXICON>               Fichier UTF-8 contenant un terme du lexique par ligne
+      --enhance <ENHANCE>               Profil audio préparé avant l'ASR ; par défaut speech [default: speech] [possible values: minimal, speech, lecture-room]
+      --noise-sample-seconds <SECONDS>  Remplace le préambule de bruit associé à la ressource (5, 10, 15 ou 20 secondes)
+      --replace-prompt                  Remplace le prompt permanent du cours au lieu de le compléter
+      --replace-lexicon                 Remplace le lexique permanent du cours au lieu de le compléter
 ```
 
 ## `nemo transcript`
@@ -2527,22 +1560,12 @@ Consulte, récupère et corrige les transcriptions
 Usage: nemo transcript [OPTIONS] <COMMAND>
 
 Commands:
-  recover    Récupère les données déjà écrites par un job ASR échoué sans relancer l'inférence
+  recover    Récupère le JSON Whisper brut d'un job échoué sans relancer l'inférence
   show       Affiche ou exporte la dernière version approuvée (ou le brut si aucune révision n'existe)
   edit       Prépare ou ouvre un document de travail ; enregistrer/fermer ne valide jamais
-  path       Affiche le chemin absolu d'un document de travail
-  validate   Valide explicitement le document principal et crée une révision approuvée
-  reconcile  Réévalue la quarantaine et réintègre les corrections valides sans approuver le principal
-  help     Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  path       Affiche le chemin absolu d'un document de travail, sans ouvrir d'éditeur
+  validate   Valide explicitement le brouillon et crée une nouvelle révision approuvée
+  reconcile  Réévalue la quarantaine et ajoute les blocs valides au brouillon principal sans l'approuver
 ```
 
 ## `nemo transcript recover`
@@ -2554,15 +1577,6 @@ Usage: nemo transcript recover [OPTIONS] <JOB_REFERENCE>
 
 Arguments:
   <JOB_REFERENCE>  Référence courte ou complète du job de transcription échoué/interrompu
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur)
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo transcript show`
@@ -2591,31 +1605,15 @@ Options:
           
           [default: text]
 
-      --vault <VAULT>
-          Chemin du vault Nemo (défaut : répertoire de données utilisateur)
           
           [env: NEMO_VAULT=]
 
-      --json
-          Produit une sortie JSON destinée aux scripts
 
       --output <OUTPUT>
           Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé
 
       --open
           Ouvre le fichier exporté avec l'application système associée
-
-      --quiet
-          Réduit les messages non essentiels
-
-      --no-interactive
-          Interdit les questions interactives ; les paramètres requis doivent être fournis
-
-      --yes
-          Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-
-  -h, --help
-          Print help (see a summary with '-h')
 ```
 
 ## `nemo transcript edit`
@@ -2630,16 +1628,9 @@ Arguments:
   [LEGACY_RUN_REFERENCE]  Référence courte ou complète du run Whisper (ancienne syntaxe job run)
 
 Options:
-      --editor <EDITOR>      Exécutable de l'éditeur ; sinon NEMO_EDITOR, VISUAL, EDITOR puis l'application système sont consultés
-      --editor-arg <EDITOR_ARG>  Argument répété transmis à l'éditeur (par ex. --wait)
-      --quarantine           Ouvre le document de quarantaine plutôt que le document principal
-      --vault <VAULT>        Chemin du vault Nemo
-      --json                 Produit une sortie JSON destinée aux scripts
-      --quiet                Masque les progressions et notifications non essentielles via le renderer
-      --info                 Enregistre les événements INFO dans les journaux
-      --no-interactive       Interdit les questions interactives
-      --yes                  Confirme les opérations qui affichent un aperçu
-  -h, --help                 Print help
+      --editor <EDITOR>           Exécutable de l'éditeur ; sinon NEMO_EDITOR, VISUAL, EDITOR puis l'application système sont consultés
+      --editor-arg <EDITOR_ARGS>  Argument répété transmis à l'éditeur (par exemple --editor-arg=--wait pour VS Code/Zed)
+      --quarantine                Ouvre le document de quarantaine au lieu du brouillon principal
 ```
 
 Le document de travail persiste sous `.nemo/transcript-workspaces/` dans le
@@ -2655,8 +1646,12 @@ Affiche le chemin absolu d'un document de travail, sans ouvrir d'éditeur
 
 Usage: nemo transcript path [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
 
+Arguments:
+  <REFERENCE>             Référence du matériau audio ; pour compatibilité, le job peut précéder le run
+  [LEGACY_RUN_REFERENCE]  Référence courte ou complète du run Whisper (ancienne syntaxe job run)
+
 Options:
-      --quarantine  Retourne le document de quarantaine plutôt que le principal
+      --quarantine      Retourne le chemin du fichier de quarantaine plutôt que celui du brouillon principal
 ```
 
 Le document est préparé s'il n'existe pas. Le chemin affiché peut être ouvert
@@ -2665,12 +1660,16 @@ manuellement dans n'importe quel éditeur compatible.
 ## `nemo transcript validate`
 
 ```text
-Vérifie et approuve explicitement le document principal, puis crée une nouvelle révision
+Valide explicitement le brouillon et crée une nouvelle révision approuvée
 
 Usage: nemo transcript validate [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
 
+Arguments:
+  <REFERENCE>             Référence du matériau audio ; pour compatibilité, le job peut précéder le run
+  [LEGACY_RUN_REFERENCE]  Référence courte ou complète du run Whisper (ancienne syntaxe job run)
+
 Options:
-      --document <DOCUMENT>  Document édité ; par défaut le brouillon Nemo du run
+      --document <DOCUMENT>  Document édité ; par défaut, le brouillon Nemo associé au run
 ```
 
 La commande relit le document depuis le disque, vérifie sa provenance et les
@@ -2679,11 +1678,13 @@ invariants de transcription. Seule cette opération crée une révision approuv�
 ## `nemo transcript reconcile`
 
 ```text
-Réévalue la quarantaine et réintègre les blocs valides sans approuver le transcript principal
+Réévalue la quarantaine et ajoute les blocs valides au brouillon principal sans l'approuver
 
-Usage: nemo transcript reconcile <REFERENCE> [LEGACY_RUN_REFERENCE]
+Usage: nemo transcript reconcile [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
 
-Options: (aucune)
+Arguments:
+  <REFERENCE>             Référence du matériau audio ; pour compatibilité, le job peut précéder le run
+  [LEGACY_RUN_REFERENCE]  Référence courte ou complète du run Whisper (ancienne syntaxe job run)
 ```
 
 La commande utilise le document de quarantaine persistant fourni par
@@ -2692,6 +1693,1026 @@ rejoignent le document principal, les corrections invalides restent en
 quarantaine. Une commande `validate` séparée est nécessaire pour approuver le
 résultat principal.
 
+## `nemo extract`
+
+```text
+Extrait le texte natif d'un PDF, avec OCR facultatif
+
+Usage: nemo extract [OPTIONS] <REFERENCE>
+
+Arguments:
+  <REFERENCE>  Référence d'une ressource PDF importée
+
+Options:
+      --ocr                            Active l'OCR complémentaire des images intégrées et des pages à texte natif très faible
+      --no-ocr                         Désactive l'OCR même si un default l'active
+      --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json
+      --output <OUTPUT>                Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé
+      --open                           Ouvre l'extraction dans l'application système
+```
+
+## `nemo digest`
+
+```text
+Prépare, planifie et génère les digests de séance avec le moteur nemo-ai
+
+Usage: nemo digest [OPTIONS] <COMMAND>
+
+Commands:
+  prepare   Prépare les documents et transcriptions approuvées ; aucun LLM n'est appelé
+  plan      Plan à blanc du moteur nemo-ai : mode, budgets et unités Map, sans appel fournisseur
+  estimate  Estime les jetons d'entrée et de sortie du run, sans appel fournisseur
+  run       Génère un digest à relire ; reprend un run incomplet ou réutilise un run terminé aux mêmes entrées (`--recompute`, `--resume`, `--abandon` pour décider autrement)
+  resume    Reprend un run Digest échoué ou interrompu : seules les étapes non validées sont rejouées
+  runs      Liste, inspecte et sélectionne les runs Digest (reprenables, à vérifier ou valides)
+```
+
+## `nemo digest prepare`
+
+```text
+Prépare les documents et transcriptions approuvées ; aucun LLM n'est appelé
+
+Usage: nemo digest prepare [OPTIONS] [SESSION]
+
+Arguments:
+  [SESSION]  Référence de séance ; sinon contexte courant ou séance unique du contexte
+
+Options:
+      --ocr                            Active l'OCR complémentaire des images intégrées et des pages PDF à texte natif très faible
+      --no-ocr                         Désactive l'OCR même si un default l'active
+      --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json
+      --exclude <RESSOURCE>            Exclut une ressource liée à la séance ; option répétable
+```
+
+## `nemo digest plan`
+
+```text
+Plan à blanc du moteur nemo-ai : mode, budgets et unités Map, sans appel fournisseur
+
+Usage: nemo digest plan [OPTIONS] [SESSION]
+
+Arguments:
+  [SESSION]  Référence de séance ; sinon contexte courant ou séance unique du contexte
+
+Options:
+      --explain                      Détaille chaque unité Map (éléments regroupés, jetons estimés)
+      --provider <PROVIDER>          Profil fournisseur à inspecter ; défaut : fournisseur digest sélectionné
+      --model <MODEL>                Modèle attendu ; doit correspondre à celui du profil (un autre modèle exige son propre profil)
+      --detail-level <DETAIL_LEVEL>  Niveau de détail planifié : concise, standard ou detailed ; défaut global Nemo [possible values: concise, standard, detailed]
+      --packet <PACKET>              Paquet préparé facultatif ; défaut : dernier paquet de la séance
+      --instructions <INSTRUCTIONS>  Consigne ponctuelle qui complète le prompt Nemo
+      --instructions-file <FILE>     Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
+```
+
+## `nemo digest estimate`
+
+```text
+Estime les jetons d'entrée et de sortie du run, sans appel fournisseur
+
+Usage: nemo digest estimate [OPTIONS] [SESSION]
+
+Arguments:
+  [SESSION]  Référence de séance ; sinon contexte courant ou séance unique du contexte
+
+Options:
+      --provider <PROVIDER>          Profil fournisseur à estimer ; défaut : fournisseur digest sélectionné
+      --model <MODEL>                Modèle attendu ; doit correspondre à celui du profil (un autre modèle exige son propre profil)
+      --detail-level <DETAIL_LEVEL>  Niveau de détail planifié : concise, standard ou detailed ; défaut global Nemo [possible values: concise, standard, detailed]
+      --packet <PACKET>              Paquet préparé facultatif ; défaut : dernier paquet de la séance
+      --instructions <INSTRUCTIONS>  Consigne ponctuelle qui complète le prompt Nemo
+      --instructions-file <FILE>     Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
+```
+
+## `nemo digest run`
+
+```text
+Génère un digest à relire ; reprend un run incomplet ou réutilise un run terminé aux mêmes entrées (`--recompute`, `--resume`, `--abandon` pour décider autrement)
+
+Usage: nemo digest run [OPTIONS] [SESSION]
+
+Arguments:
+  [SESSION]  Référence de séance ; sinon contexte courant ou séance unique du contexte
+
+Options:
+      --provider <PROVIDER>          Identifiant du profil dans `nemo config providers`; défaut : profil sélectionné
+      --model <MODEL>                Modèle attendu ; doit correspondre à celui du profil (un autre modèle exige son propre profil)
+      --detail-level <DETAIL_LEVEL>  Niveau de détail : concise, standard ou detailed ; défaut global Nemo [possible values: concise, standard, detailed]
+      --packet <PACKET_REFERENCE>    Référence complète ou courte du paquet préparé ; défaut : dernier paquet préparé
+      --instructions <INSTRUCTIONS>  Consigne ponctuelle qui complète le prompt Nemo
+      --instructions-file <FILE>     Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
+      --no-fallback                  Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives [alias: --primary-only]
+      --recompute                    Recalcule entièrement, même si un run terminé existe aux mêmes entrées
+      --abandon                      Abandonne les runs incomplets de la séance, puis recalcule sur les entrées actuelles
+      --resume <RUN>                 Reprend ce run incomplet avec ses entrées, son profil et son modèle d'origine
+      --enrich                       Ajoute des compléments pédagogiques hors sources, marqués et à revoir (default `digest.enrichment`)
+      --no-enrich                    Désactive l'enrichissement même si le default `digest.enrichment` l'active
+```
+
+Avant toute génération, `digest run` calcule sans appel IA l'empreinte métier des entrées. Cette empreinte couvre la version sémantique Digest, les sources du paquet, le niveau de détail, la consigne et l'activation de l'enrichissement (`--enrich`/`--no-enrich`, default `digest.enrichment`) ; le profil et le modèle sont comparés à part. La commande examine ensuite les runs de la séance :
+
+- **Dans un terminal**, sans `--json` ni `--no-interactive`, Nemo pose une question dès qu'un run existe : reprendre, abandonner, réutiliser, recalculer ou annuler.
+- **Sinon**, Nemo applique les règles automatiques :
+  - Un run incomplet aux mêmes entrées est repris ; seules ses étapes non validées sont rejouées.
+  - Un run terminé aux mêmes entrées est renvoyé tel quel (`disposition: reused_existing`), sans nouveau run ni appel fournisseur.
+  - Un run incomplet sur d'autres entrées bloque la génération jusqu'à `--resume <run>` ou `--abandon`.
+- `--recompute` crée toujours un nouveau run. Il est refusé tant qu'un run incomplet attend une décision.
+- `--abandon` annule les runs incomplets de la séance, puis recalcule.
+- Les runs de l'ancien pipeline ne bloquent jamais une génération.
+
+## `nemo digest resume`
+
+```text
+Reprend un run Digest échoué ou interrompu : seules les étapes non validées sont rejouées
+
+Usage: nemo digest resume [OPTIONS] <RUN_REFERENCE>
+
+Arguments:
+  <RUN_REFERENCE>  Référence courte ou complète du run Digest échoué ou interrompu
+
+Options:
+      --no-fallback     Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives [alias: --primary-only]
+```
+
+## `nemo digest runs`
+
+```text
+Liste, inspecte et sélectionne les runs Digest (reprenables, à vérifier ou valides)
+
+Usage: nemo digest runs [OPTIONS] <COMMAND>
+
+Commands:
+  list    Liste les derniers runs Digest reprenables ou nécessitant une vérification
+  show    Affiche le diagnostic d'un run : étapes, budgets, usage IA enregistré et opération nemo-ai
+  select  Sélectionne un run digest précis ou le dernier run valide d'une séance
+```
+
+## `nemo digest runs list`
+
+```text
+Liste les derniers runs Digest reprenables ou nécessitant une vérification
+
+Usage: nemo digest runs list [OPTIONS]
+
+Options:
+      --limit <LIMIT>   Nombre maximal de runs affichés [default: 20]
+```
+
+## `nemo digest runs show`
+
+```text
+Affiche le diagnostic d'un run : étapes, budgets, usage IA enregistré et opération nemo-ai
+
+Usage: nemo digest runs show [OPTIONS] <RUN_REF>
+
+Arguments:
+  <RUN_REF>  Référence du run Digest (identifiant complet ou court)
+
+Options:
+      --budget          Limite l'affichage au profil, au modèle, au mode et au rapport de budget
+```
+
+## `nemo digest runs select`
+
+```text
+Sélectionne un run digest précis ou le dernier run valide d'une séance
+
+Usage: nemo digest runs select [OPTIONS]
+
+Options:
+      --session <SESSION>  Référence de séance ; sinon contexte courant ou séance unique du contexte
+      --run <RUN>          Run Digest à sélectionner ; absent, le dernier run valide de la séance
+```
+
+## `nemo review`
+
+```text
+Consulte, corrige, approuve ou adopte les éléments d'un digest
+
+Usage: nemo review [OPTIONS] <RUN_REFERENCE> [COMMAND]
+
+Commands:
+  approve  Approuve un élément après vérification humaine
+  reject   Rejette un élément avec un motif conservé dans l'historique
+  edit     Corrige le contenu, le LaTeX et/ou l'explication ; l'élément repasse en attente
+  adopt    Adopte uniquement les éléments approuvés en notes Markdown versionnées
+
+Arguments:
+  <RUN_REFERENCE>  Référence courte ou complète du run digest
+```
+
+## `nemo review approve`
+
+```text
+Approuve un élément après vérification humaine
+
+Usage: nemo review <RUN_REFERENCE> approve [OPTIONS] <ITEM_ID>
+
+Arguments:
+  <ITEM_ID>  Identifiant exact de l'élément dans le digest du run
+```
+
+## `nemo review reject`
+
+```text
+Rejette un élément avec un motif conservé dans l'historique
+
+Usage: nemo review <RUN_REFERENCE> reject [OPTIONS] <ITEM_ID>
+
+Arguments:
+  <ITEM_ID>  Identifiant exact de l'élément dans le digest du run
+
+Options:
+      --reason <REASON>  Motif du rejet (2 000 caractères max) ; défaut : « rejeté lors de la revue humaine »
+```
+
+## `nemo review edit`
+
+```text
+Corrige le contenu, le LaTeX et/ou l'explication ; l'élément repasse en attente
+
+Usage: nemo review <RUN_REFERENCE> edit [OPTIONS] <ITEM_ID>
+
+Arguments:
+  <ITEM_ID>  Identifiant exact de l'élément dans le digest du run
+
+Options:
+      --content <CONTENT>          Contenu corrigé (20 000 caractères max)
+      --latex <LATEX>              LaTeX corrigé (20 000 caractères max)
+      --explanation <EXPLANATION>  Explication corrigée (20 000 caractères max)
+```
+
+## `nemo review adopt`
+
+```text
+Adopte uniquement les éléments approuvés en notes Markdown versionnées
+
+Usage: nemo review <RUN_REFERENCE> adopt [OPTIONS]
+```
+
+## `nemo runs`
+
+```text
+Compare les runs Digest immuables d'une même séance
+
+Usage: nemo runs [OPTIONS] <COMMAND>
+
+Commands:
+  diff  Compare le run indiqué au précédent run réussi de sa séance ou à une base explicite
+```
+
+## `nemo runs diff`
+
+```text
+Compare le run indiqué au précédent run réussi de sa séance ou à une base explicite
+
+Usage: nemo runs diff [OPTIONS] <REFERENCE>
+
+Arguments:
+  <REFERENCE>  Run cible à comparer
+
+Options:
+      --against <RUN>   Run de base antérieur ; sans cette option, le précédent run valide est choisi
+```
+
+## `nemo topics`
+
+```text
+Gère la taxonomie des notions et leurs associations
+
+Usage: nemo topics [OPTIONS] <COMMAND>
+
+Commands:
+  list         Liste les notions du cours courant ou de --course
+  compare      Signale les doublons exacts ou formulations similaires sans les supprimer
+  accumulate   Accumule les notions validées sur plusieurs runs d'une séance en conservant la provenance
+  new          Crée une notion canonique manuelle
+  rename       Renomme une notion et conserve l'ancien nom comme alias
+  merge        Fusionne une notion source dans une notion cible du même cours
+  relate       Ajoute une relation orientée entre deux notions du même cours
+  relations    Liste les relations entrantes et sortantes d'une notion
+  attach       Associe une notion à une séance ou à une ressource
+  detach       Retire une association sans supprimer la notion
+  suggest      Propose des rattachements de topics pour une séance ; sur des entrées identiques, renvoie les suggestions précédentes sans appel IA (`--recompute` pour recalculer)
+  suggestions  Liste les suggestions en attente ou déjà décidées
+  accept       Accepte une suggestion et crée/associe le topic si nécessaire
+  reject       Rejette une suggestion sans modifier la taxonomie
+```
+
+## `nemo topics list`
+
+```text
+Liste les notions du cours courant ou de --course
+
+Usage: nemo topics list [OPTIONS]
+
+Options:
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
+```
+
+## `nemo topics compare`
+
+```text
+Signale les doublons exacts ou formulations similaires sans les supprimer
+
+Usage: nemo topics compare [OPTIONS]
+
+Options:
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
+```
+
+## `nemo topics accumulate`
+
+```text
+Accumule les notions validées sur plusieurs runs d'une séance en conservant la provenance
+
+Usage: nemo topics accumulate [OPTIONS]
+
+Options:
+      --session <SESSION>  Référence de séance ; sinon contexte courant ou séance unique du contexte
+      --run <RUNS>         Run à inclure (préfixe d'identifiant) ; option répétable ; absent, tous les runs de la séance
+```
+
+## `nemo topics new`
+
+```text
+Crée une notion canonique manuelle
+
+Usage: nemo topics new [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Nom de la notion
+
+Options:
+      --course <COURSE>            Cours propriétaire ; à défaut, cours courant ou cours unique de l'année active
+      --parent <PARENT>            Topic parent facultatif, obligatoirement du même cours
+      --alias <ALIASES>            Alias de recherche ; l'option peut être répétée
+      --description <DESCRIPTION>  Description courte de la notion
+```
+
+## `nemo topics rename`
+
+```text
+Renomme une notion et conserve l'ancien nom comme alias
+
+Usage: nemo topics rename [OPTIONS] <REFERENCE> <NAME>
+
+Arguments:
+  <REFERENCE>  Notion : nom, slug, alias, identifiant complet ou court
+  <NAME>       Nouveau nom ; l'ancien est conservé comme alias
+
+Options:
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
+```
+
+## `nemo topics merge`
+
+```text
+Fusionne une notion source dans une notion cible du même cours
+
+Usage: nemo topics merge [OPTIONS] <SOURCE> <TARGET>
+
+Arguments:
+  <SOURCE>  Notion absorbée : nom, slug, alias, identifiant complet ou court
+  <TARGET>  Notion conservée : nom, slug, alias, identifiant complet ou court
+
+Options:
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
+```
+
+## `nemo topics relate`
+
+```text
+Ajoute une relation orientée entre deux notions du même cours
+
+Usage: nemo topics relate [OPTIONS] --kind <KIND> <SOURCE> <TARGET>
+
+Arguments:
+  <SOURCE>  Notion d'origine de la relation : nom, slug, alias, identifiant complet ou court
+  <TARGET>  Notion de destination de la relation : nom, slug, alias, identifiant complet ou court
+
+Options:
+      --kind <KIND>      related_to, prerequisite_of, part_of ou contrasts_with
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
+```
+
+## `nemo topics relations`
+
+```text
+Liste les relations entrantes et sortantes d'une notion
+
+Usage: nemo topics relations [OPTIONS] <REFERENCE>
+
+Arguments:
+  <REFERENCE>  Notion : nom, slug, alias, identifiant complet ou court
+
+Options:
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
+```
+
+## `nemo topics attach`
+
+```text
+Associe une notion à une séance ou à une ressource
+
+Usage: nemo topics attach [OPTIONS] <TOPIC>
+
+Arguments:
+  <TOPIC>  Notion : nom, slug, alias, identifiant complet ou court
+
+Options:
+      --session <SESSION>    Séance cible ; défaut : séance active ; exclusif avec --material
+      --material <MATERIAL>  Ressource cible ; exclusif avec --session
+```
+
+## `nemo topics detach`
+
+```text
+Retire une association sans supprimer la notion
+
+Usage: nemo topics detach [OPTIONS] <TOPIC>
+
+Arguments:
+  <TOPIC>  Notion : nom, slug, alias, identifiant complet ou court
+
+Options:
+      --session <SESSION>    Séance cible ; défaut : séance active ; exclusif avec --material
+      --material <MATERIAL>  Ressource cible ; exclusif avec --session
+```
+
+## `nemo topics suggest`
+
+```text
+Propose des rattachements de topics pour une séance ; sur des entrées identiques, renvoie les suggestions précédentes sans appel IA (`--recompute` pour recalculer)
+
+Usage: nemo topics suggest [OPTIONS] [SESSION]
+
+Arguments:
+  [SESSION]  Séance cible ; sinon séance active ou séance unique du contexte
+
+Options:
+      --provider <PROVIDER>  Profil fournisseur ; défaut : fournisseur `text_generation` sélectionné
+      --model <MODEL>        Modèle attendu ; doit correspondre à celui du profil
+      --recompute            Recalcule même si les entrées sont identiques ; une proposition de même cible remplace la suggestion encore en attente
+```
+
+## `nemo topics suggestions`
+
+```text
+Liste les suggestions en attente ou déjà décidées
+
+Usage: nemo topics suggestions [OPTIONS]
+
+Options:
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
+      --state <STATE>    pending, accepted ou rejected
+```
+
+## `nemo topics accept`
+
+```text
+Accepte une suggestion et crée/associe le topic si nécessaire
+
+Usage: nemo topics accept [OPTIONS] <REFERENCE>
+
+Arguments:
+  <REFERENCE>  Suggestion : identifiant complet ou court
+```
+
+## `nemo topics reject`
+
+```text
+Rejette une suggestion sans modifier la taxonomie
+
+Usage: nemo topics reject [OPTIONS] <REFERENCE>
+
+Arguments:
+  <REFERENCE>  Suggestion : identifiant complet ou court
+```
+
+## `nemo questions`
+
+```text
+Gère la banque de questions et ses versions immuables
+
+Usage: nemo questions [OPTIONS] <COMMAND>
+
+Commands:
+  generate    Génère des questions brouillon depuis les éléments approuvés d'un digest
+  new         Crée une question en brouillon depuis un fichier JSON validé ou affiche un exemple
+  list        Liste les questions du cours courant ou de --course
+  compare     Signale les doublons exacts ou formulations similaires sans suppression
+  accumulate  Accumule les questions validées sur plusieurs runs d'une séance en conservant la provenance
+  show        Affiche une question et toutes ses versions
+  versions    Liste les versions immuables d'une question
+  revise      Crée une nouvelle version brouillon ou affiche un exemple de fichier
+  archive     Archive une question et toutes ses versions sans les supprimer
+```
+
+## `nemo questions generate`
+
+```text
+Génère des questions brouillon depuis les éléments approuvés d'un digest
+
+Usage: nemo questions generate [OPTIONS] --run <RUN>
+
+Options:
+      --run <RUN>                      Run digest dont les éléments approuvés serviront de base
+      --topic <TOPICS>                 Topics acceptés à utiliser ; sinon ceux acceptés pour la séance du run
+      --provider <PROVIDER>            Profil fournisseur ; défaut : fournisseur `text_generation` sélectionné
+      --model <MODEL>                  Modèle du profil pour cette génération uniquement
+      --max-questions <MAX_QUESTIONS>  Nombre maximal de questions candidates ; défaut global Nemo
+      --no-fallback                    Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives [alias: --primary-only]
+      --recompute                      Recalcule même si les entrées sont identiques ; les énoncés déjà présents ne sont pas recréés
+```
+
+## `nemo questions new`
+
+```text
+Crée une question en brouillon depuis un fichier JSON validé ou affiche un exemple
+
+Usage: nemo questions new [OPTIONS]
+
+Options:
+      --input <INPUT>    Fichier JSON UTF-8 décrivant le contenu de la question (requis sauf avec --example)
+      --example          Affiche des exemples valides pour chaque type de question
+      --course <COURSE>  Cours propriétaire ; à défaut, cours courant ou cours unique du contexte
+```
+
+## `nemo questions list`
+
+```text
+Liste les questions du cours courant ou de --course
+
+Usage: nemo questions list [OPTIONS]
+
+Options:
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
+      --state <STATE>    draft, active, disabled ou archived
+      --limit <LIMIT>    Nombre maximal de questions (1 à 500) [default: 50]
+```
+
+## `nemo questions compare`
+
+```text
+Signale les doublons exacts ou formulations similaires sans suppression
+
+Usage: nemo questions compare [OPTIONS]
+
+Options:
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
+      --limit <LIMIT>    Nombre maximal de questions comparées [default: 100]
+```
+
+## `nemo questions accumulate`
+
+```text
+Accumule les questions validées sur plusieurs runs d'une séance en conservant la provenance
+
+Usage: nemo questions accumulate [OPTIONS]
+
+Options:
+      --session <SESSION>  Référence de séance ; sinon contexte courant ou séance unique du contexte
+      --run <RUNS>         Run à inclure (préfixe d'identifiant) ; option répétable ; absent, tous les runs de la séance
+```
+
+## `nemo questions show`
+
+```text
+Affiche une question et toutes ses versions
+
+Usage: nemo questions show [OPTIONS] <REFERENCE>
+
+Arguments:
+  <REFERENCE>  Question : identifiant complet ou court
+
+Options:
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
+```
+
+## `nemo questions versions`
+
+```text
+Liste les versions immuables d'une question
+
+Usage: nemo questions versions [OPTIONS] <REFERENCE>
+
+Arguments:
+  <REFERENCE>  Question : identifiant complet ou court
+
+Options:
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
+```
+
+## `nemo questions revise`
+
+```text
+Crée une nouvelle version brouillon ou affiche un exemple de fichier
+
+Usage: nemo questions revise [OPTIONS] [REFERENCE]
+
+Arguments:
+  [REFERENCE]  Référence de la question (requise sauf avec --example)
+
+Options:
+      --input <INPUT>    Fichier JSON UTF-8 contenant le nouveau contenu complet (requis sauf avec --example)
+      --example          Affiche des exemples valides pour chaque type de question
+      --course <COURSE>  Cours propriétaire ; à défaut, cours courant ou cours unique du contexte
+```
+
+## `nemo questions archive`
+
+```text
+Archive une question et toutes ses versions sans les supprimer
+
+Usage: nemo questions archive [OPTIONS] <REFERENCE>
+
+Arguments:
+  <REFERENCE>  Question : identifiant complet ou court
+
+Options:
+      --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
+```
+
+## `nemo iter`
+
+```text
+Revue humaine itérative, élément par élément, des propositions de digest, topics ou questions
+
+Usage: nemo iter [OPTIONS] [COMMAND]
+
+Commands:
+  start    Démarre une itération de revue depuis un type de propositions
+  show     Affiche l'itération courante et ses derniers choix
+  history  Consulte les dernières itérations, réponses et corrections humaines
+  resume   Reprend l'itération suspendue à sa position sauvegardée
+  pause    Suspend l'itération courante pour la reprendre plus tard
+  choose   Enregistre ou remplace le choix d'un élément sans l'appliquer
+  respond  Enregistre une réponse ou un avis libre pour un élément
+  correct  Enregistre une correction structurée d'un élément de digest
+  all      Applique le même choix provisoire à tous les éléments
+  revise   Revoit les choix en conservant les dernières options sélectionnées
+  confirm  Confirme le récapitulatif et applique les décisions du type de revue
+  cancel   Annule l'itération ; aucun élément métier n'est modifié
+```
+
+## `nemo iter start`
+
+```text
+Démarre une itération de revue depuis un type de propositions
+
+Usage: nemo iter start [OPTIONS] <KIND>
+
+Arguments:
+  <KIND>  Adaptateur à revoir : topics, digest ou questions
+
+Options:
+      --session <SESSION>  Séance dont revoir les suggestions (`kind=topics` uniquement)
+      --course <COURSE>    Cours ciblé (`kind=topics` ou `questions`) ; sinon cours courant ou cours unique de l'année active
+      --run <RUN>          Run de digest pour `kind=digest`
+```
+
+## `nemo iter show`
+
+```text
+Affiche l'itération courante et ses derniers choix
+
+Usage: nemo iter show [OPTIONS]
+```
+
+## `nemo iter history`
+
+```text
+Consulte les dernières itérations, réponses et corrections humaines
+
+Usage: nemo iter history [OPTIONS]
+
+Options:
+      --limit <LIMIT>   Nombre maximal d'itérations à afficher (1 à 100) [default: 10]
+```
+
+## `nemo iter resume`
+
+```text
+Reprend l'itération suspendue à sa position sauvegardée
+
+Usage: nemo iter resume [OPTIONS]
+```
+
+## `nemo iter pause`
+
+```text
+Suspend l'itération courante pour la reprendre plus tard
+
+Usage: nemo iter pause [OPTIONS]
+```
+
+## `nemo iter choose`
+
+```text
+Enregistre ou remplace le choix d'un élément sans l'appliquer
+
+Usage: nemo iter choose [OPTIONS] <ITEM> <OPTION>
+
+Arguments:
+  <ITEM>    Élément de l'itération courante : référence complète ou courte
+  <OPTION>  Clé d'option proposée : accept ou approve, reject, defer, respond ; correct pour un digest
+```
+
+## `nemo iter respond`
+
+```text
+Enregistre une réponse ou un avis libre pour un élément
+
+Usage: nemo iter respond [OPTIONS] <ITEM> <TEXT>
+
+Arguments:
+  <ITEM>  Élément de l'itération courante : référence complète ou courte
+  <TEXT>  Réponse ou avis libre (8 000 caractères max)
+```
+
+## `nemo iter correct`
+
+```text
+Enregistre une correction structurée d'un élément de digest
+
+Usage: nemo iter correct [OPTIONS] <ITEM>
+
+Arguments:
+  <ITEM>  Élément de l'itération courante : référence complète ou courte
+
+Options:
+      --content <CONTENT>          Contenu corrigé (20 000 caractères max)
+      --latex <LATEX>              LaTeX corrigé (20 000 caractères max)
+      --explanation <EXPLANATION>  Explication corrigée (20 000 caractères max)
+```
+
+## `nemo iter all`
+
+```text
+Applique le même choix provisoire à tous les éléments
+
+Usage: nemo iter all [OPTIONS] <OPTION>
+
+Arguments:
+  <OPTION>  Clé d'option appliquée à chaque élément : accept ou approve, reject, defer, respond
+```
+
+## `nemo iter revise`
+
+```text
+Revoit les choix en conservant les dernières options sélectionnées
+
+Usage: nemo iter revise [OPTIONS] [ITEM]
+
+Arguments:
+  [ITEM]  Élément à partir duquel reprendre la revue ; absent, le premier élément
+```
+
+## `nemo iter confirm`
+
+```text
+Confirme le récapitulatif et applique les décisions du type de revue
+
+Usage: nemo iter confirm [OPTIONS]
+```
+
+## `nemo iter cancel`
+
+```text
+Annule l'itération ; aucun élément métier n'est modifié
+
+Usage: nemo iter cancel [OPTIONS]
+```
+
+## `nemo quiz`
+
+```text
+Démarre, reprend, consulte et exporte les quiz
+
+Usage: nemo quiz [OPTIONS] [COMMAND]
+
+Commands:
+  resume       Reprend une session in_progress par référence complète ou courte
+  abandon      Abandonne explicitement une session en cours
+  show         Affiche une session et ses réponses enregistrées sans la modifier
+  sessions     Liste les sessions récentes
+  export-anki  Exporte les questions actives approuvées au format Anki TSV
+  web          Démarre un quiz dans le navigateur ou sur un iPhone du réseau local
+
+Options:
+      --course <COURSE>
+          Cours propriétaire ; à défaut, cours courant ou cours unique du contexte
+      --topic <TOPICS>
+          Notion incluse ; l'option peut être répétée
+      --resource <RESOURCES>
+          Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
+      --mode <MODE>
+          Mode du moteur de composition (seul le mode déterministe est disponible ici) [default: deterministic] [possible values: deterministic]
+      --count <COUNT>
+          Nombre de questions souhaité (1 à 100) ; défaut global Nemo
+      --repeat-after-days <REPEAT_AFTER_DAYS>
+          Jours minimum avant de reproposer une question déjà répondue ; défaut global Nemo
+      --answer <ANSWERS>
+          Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
+```
+
+## `nemo quiz resume`
+
+```text
+Reprend une session in_progress par référence complète ou courte
+
+Usage: nemo quiz resume [OPTIONS] <REFERENCE>
+
+Arguments:
+  <REFERENCE>  Session de quiz : identifiant complet ou court
+
+Options:
+      --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
+      --answer <ANSWERS>      Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
+```
+
+## `nemo quiz abandon`
+
+```text
+Abandonne explicitement une session en cours
+
+Usage: nemo quiz abandon [OPTIONS] <REFERENCE>
+
+Arguments:
+  <REFERENCE>  Session de quiz : identifiant complet ou court
+
+Options:
+      --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
+      --answer <ANSWERS>      Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
+```
+
+## `nemo quiz show`
+
+```text
+Affiche une session et ses réponses enregistrées sans la modifier
+
+Usage: nemo quiz show [OPTIONS] <REFERENCE>
+
+Arguments:
+  <REFERENCE>  Session de quiz : identifiant complet ou court
+
+Options:
+      --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
+      --answer <ANSWERS>      Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
+```
+
+## `nemo quiz sessions`
+
+```text
+Liste les sessions récentes
+
+Usage: nemo quiz sessions [OPTIONS]
+
+Options:
+      --course <COURSE>       Limite aux sessions de ce cours ; sinon tous les cours
+      --limit <LIMIT>         Nombre maximal de sessions affichées [default: 20]
+      --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
+      --answer <ANSWERS>      Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
+```
+
+## `nemo quiz export-anki`
+
+```text
+Exporte les questions actives approuvées au format Anki TSV
+
+Usage: nemo quiz export-anki [OPTIONS] --output <OUTPUT>
+
+Options:
+      --output <OUTPUT>       Fichier TSV de destination ; il doit ne pas exister
+      --course <COURSE>       Cours cible ; sinon cours courant ou cours unique de l'année active
+      --topic <TOPICS>        Filtre inclusif par notion ; option répétable
+      --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
+      --answer <ANSWERS>      Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
+```
+
+## `nemo quiz web`
+
+```text
+Démarre un quiz dans le navigateur ou sur un iPhone du réseau local
+
+Usage: nemo quiz web [OPTIONS]
+
+Options:
+      --lan                   Autorise explicitement les connexions depuis le réseau local
+      --ttl <TTL>             Durée de validité du serveur et du jeton (1 à 1440 minutes) [default: 30]
+      --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
+      --answer <ANSWERS>      Réponse scriptée par question (clé ou liste de clés séparées par des virgules) ; répétable
+```
+
+## `nemo stats`
+
+```text
+Affiche les statistiques locales
+
+Usage: nemo stats [OPTIONS]
+
+Options:
+      --course <COURSE>  Cours propriétaire ; à défaut, cours courant ou cours unique du contexte
+      --topic <TOPICS>   Filtre inclusif par notion ; option répétable
+      --sessions         Affiche aussi les sessions individuelles
+```
+
+## `nemo ai`
+
+```text
+Consulte les opérations du moteur nemo-ai et la consommation IA enregistrée
+
+Usage: nemo ai [OPTIONS] <COMMAND>
+
+Commands:
+  list   Liste les opérations du moteur nemo-ai du vault, les plus récentes d'abord
+  show   Inspecte une opération : état, rapport et unités validées (checkpoints)
+  usage  Consommation enregistrée par nemo-ai (tous vaults), avec filtres et regroupement
+```
+
+## `nemo ai list`
+
+```text
+Liste les opérations du moteur nemo-ai du vault, les plus récentes d'abord
+
+Usage: nemo ai list [OPTIONS]
+
+Options:
+      --type <OPERATION_TYPE>  Type d'opération : digest, digest_source_questions, digest_enrichment, question_drafts, topic_suggestions…
+      --limit <LIMIT>          Nombre maximal d'opérations affichées [default: 20]
+```
+
+## `nemo ai show`
+
+```text
+Inspecte une opération : état, rapport et unités validées (checkpoints)
+
+Usage: nemo ai show [OPTIONS] <OPERATION_ID>
+
+Arguments:
+  <OPERATION_ID>  Identifiant exact de l'opération (voir `nemo ai list`)
+```
+
+## `nemo ai usage`
+
+```text
+Consommation enregistrée par nemo-ai (tous vaults), avec filtres et regroupement
+
+Usage: nemo ai usage [OPTIONS]
+
+Options:
+      --days <DAYS>            Fenêtre en jours, jusqu'à maintenant ; défaut : tout l'historique
+      --operation <OPERATION>  Une opération précise (toutes ses exécutions et reprises)
+      --type <OPERATION_TYPE>  Type d'opération (digest, question_drafts…)
+      --provider <PROVIDER>    Profil fournisseur
+      --model <MODEL>          Modèle
+      --by <BY>                Regroupe les totaux par profil, type de fournisseur, modèle, capacité, opération ou jour [possible values: profile, kind, model, capability, operation, day]
+```
+
+## `nemo find`
+
+```text
+Recherche dans les notes et contenus textuels indexés
+
+Usage: nemo find [OPTIONS] <QUERY>
+
+Arguments:
+  <QUERY>  Termes à rechercher (tous les termes doivent correspondre)
+
+Options:
+      --limit <LIMIT>   Nombre maximal de résultats (1 à 100) [default: 10]
+```
+
+## `nemo index`
+
+```text
+Reconstruit l'index de recherche local
+
+Usage: nemo index [OPTIONS] <COMMAND>
+
+Commands:
+  rebuild  Reconstruit l'index FTS5 depuis ses documents canoniques
+```
+
+## `nemo index rebuild`
+
+```text
+Reconstruit l'index FTS5 depuis ses documents canoniques
+
+Usage: nemo index rebuild [OPTIONS]
+```
+
+## `nemo open`
+
+```text
+Ouvre une ressource Nemo par identifiant, ou un chemin existant
+
+Usage: nemo open [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  Identifiant court/complet d'une ressource Nemo ou chemin existant
+```
+
 ## `nemo build`
 
 ```text
@@ -2699,31 +2720,25 @@ Compile un document PDF ou consulte le catalogue de construction
 
 Usage: nemo build [OPTIONS] [SESSION] [COMMAND]
 
+Commands:
+  list-builds    Liste les fichiers déjà construits et enregistrés pour un cours
+  list-elements  Affiche le catalogue PDF d'une séance sans lancer de rendu
+
 Arguments:
   [SESSION]  Référence d'une séance ; sinon contexte courant ou séance unique du contexte
 
 Options:
+      --run <RUN>                    Run Digest précis ; absent, le dernier run valide de la séance est utilisé
       --format <FORMAT>              Format demandé : pdf pour compiler, typst pour écrire la source [default: pdf] [possible values: pdf, typst]
-      --vault <VAULT>                Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                         Produit une sortie JSON destinée aux scripts
       --profile <PROFILE>            Profil pédagogique ; défaut : understanding [default: understanding] [possible values: essential, understanding, practice, exam, complete]
       --include <INCLUDE>            Catégories à inclure à la place du profil
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
+      --resource <RESOURCES>         Ressource source à conserver dans le document ; l'option peut être répétée
       --exclude <EXCLUDE>            Catégories à retirer du profil
-      --no-interactive               Interdit les questions interactives ; les paramètres requis doivent être fournis
       --detail-level <DETAIL_LEVEL>  Variante de contenu à sélectionner sans modifier le contenu canonique [default: standard] [possible values: compact, standard, detailed]
-      --yes                          Confirme les opérations qui affichent un aperçu et demandent normalement un accord
       --open                         Ouvre le fichier produit avec l'application système associée
-      --output <OUTPUT>              Écrit un nouveau fichier de sortie ; sans cette option, le PDF utilise un nom Nemo unique
+      --output <OUTPUT>              Écrit un nouveau fichier de sortie ; sans cette option, un nom Nemo unique est choisi
       --theme <THEME>                Thème personnalisé installé via `nemo pdf theme init`
       --theme-file <THEME_FILE>      Charge un thème TOML local sans template personnalisé
-  -h, --help                         Print help
-
-Commands:
-  list-builds    Liste les fichiers déjà construits et enregistrés pour un cours
-  list-elements  Affiche le catalogue PDF d'une séance sans lancer de rendu
-  help           Print this message or the help of the given subcommand(s)
 ```
 
 ## `nemo build list-builds`
@@ -2735,14 +2750,6 @@ Usage: nemo build list-builds [OPTIONS] --course <COURSE>
 
 Options:
       --course <COURSE>  Référence du cours à inspecter
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --debug            Enregistre les événements DEBUG dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
 ```
 
 ## `nemo build list-elements`
@@ -2756,18 +2763,12 @@ Arguments:
   [SESSION]  Référence d'une séance ; sinon contexte courant ou séance unique du contexte
 
 Options:
+      --run <RUN>                    Run Digest précis ; absent, le dernier run valide de la séance est utilisé
       --profile <PROFILE>            Profil pédagogique utilisé pour présenter la sélection [possible values: essential, understanding, practice, exam, complete]
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --include <INCLUDE>            Catégories à inclure à la place du profil
-      --json            Produit une sortie JSON destinée aux scripts
       --exclude <EXCLUDE>            Catégories à retirer du profil
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --debug           Enregistre les événements DEBUG dans les journaux
+      --resource <RESOURCES>         Ressource source à conserver dans le catalogue ; l'option peut être répétée
       --detail-level <DETAIL_LEVEL>  Variante de contenu à sélectionner sans modifier le contenu canonique [possible values: compact, standard, detailed]
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 `nemo build list-builds --course <cours>` liste les sorties PDF et Typst cataloguées, leur disponibilité et leur commande `nemo open`. `nemo build list-elements [séance]` montre le catalogue de contenu avant rendu. Les nouvelles sorties sont cataloguées automatiquement; les fichiers créés avant cette fonctionnalité ou en dehors de `nemo build` ne sont pas ajoutés rétroactivement.
@@ -2781,16 +2782,6 @@ Usage: nemo pdf [OPTIONS] <COMMAND>
 
 Commands:
   theme  Gère les thèmes Typst stockés dans la configuration utilisateur
-  help   Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo pdf theme`
@@ -2803,18 +2794,8 @@ Usage: nemo pdf theme [OPTIONS] <COMMAND>
 Commands:
   list      Liste les thèmes installés
   init      Crée un nouveau thème de départ sans écraser un thème existant
-  validate  Valide le thème et compile un document de démonstration complet
-  demo      Génère un PDF complet avec le renderer intégré ou un template installé
-  help      Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  validate  Valide le thème et compile un document de fixture complet
+  demo      Génère un PDF de démonstration avec toutes les catégories et données Typst
 ```
 
 ## `nemo pdf theme list`
@@ -2823,15 +2804,6 @@ Options:
 Liste les thèmes installés
 
 Usage: nemo pdf theme list [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo pdf theme init`
@@ -2842,42 +2814,24 @@ Crée un nouveau thème de départ sans écraser un thème existant
 Usage: nemo pdf theme init [OPTIONS] <NAME>
 
 Arguments:
-  <NAME>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <NAME>  Nom du thème à créer (ASCII alphanumérique, `-` et `_`)
 ```
 
 ## `nemo pdf theme validate`
 
 ```text
-Valide le thème et compile un document de démonstration complet
+Valide le thème et compile un document de fixture complet
 
 Usage: nemo pdf theme validate [OPTIONS] <NAME>
 
 Arguments:
-  <NAME>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <NAME>  Nom du thème installé
 ```
 
 ## `nemo pdf theme demo`
 
 ```text
-Génère un PDF complet avec le renderer intégré ou un template installé
+Génère un PDF de démonstration avec toutes les catégories et données Typst
 
 Usage: nemo pdf theme demo [OPTIONS] [NAME]
 
@@ -2886,14 +2840,7 @@ Arguments:
 
 Options:
       --output <OUTPUT>  Chemin du PDF à créer ; sans cette option, un nom Nemo est choisi
-      --open              Ouvre le PDF après sa création
-      --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json              Produit une sortie JSON destinée aux scripts
-      --quiet             Masque les progressions et notifications non essentielles via le renderer
-      --info              Enregistre les événements INFO dans les journaux
-      --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help              Print help
+      --open             Ouvre le PDF après sa création
 ```
 
 ## `nemo jobs`
@@ -2908,16 +2855,6 @@ Commands:
   show    Affiche un job et son historique de tentatives
   retry   Remet en file un job échoué ou interrompu
   cancel  Annule un job en attente ou en cours
-  help    Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo jobs list`
@@ -2929,14 +2866,7 @@ Usage: nemo jobs list [OPTIONS]
 
 Options:
       --state <STATE>   Filtre les jobs par état
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
       --limit <LIMIT>   Nombre maximal de jobs (1 à 100) [default: 20]
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo jobs show`
@@ -2947,16 +2877,7 @@ Affiche un job et son historique de tentatives
 Usage: nemo jobs show [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Job : identifiant complet ou préfixe
 ```
 
 ## `nemo jobs retry`
@@ -2967,16 +2888,7 @@ Remet en file un job échoué ou interrompu
 Usage: nemo jobs retry [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Job : identifiant complet ou préfixe
 ```
 
 ## `nemo jobs cancel`
@@ -2987,40 +2899,23 @@ Annule un job en attente ou en cours
 Usage: nemo jobs cancel [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Job : identifiant complet ou préfixe
 ```
 
 ## `nemo backup`
 
 ```text
-Crée, liste et vérifie les sauvegardes
+Crée, liste et vérifie les sauvegardes du vault
 
 Usage: nemo backup [OPTIONS] [COMMAND]
 
 Commands:
   list    Liste les sauvegardes du vault sans recalculer leurs empreintes
   verify  Vérifie le manifest, les SHA-256 et l'inventaire d'une sauvegarde
-  help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
       --exclude-media   Exclut explicitement les fichiers médias d'origine et les dérivations audio
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
       --verify          Relit indépendamment le manifest et vérifie les empreintes après la copie
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo backup list`
@@ -3029,15 +2924,6 @@ Options:
 Liste les sauvegardes du vault sans recalculer leurs empreintes
 
 Usage: nemo backup list [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo backup verify`
@@ -3048,22 +2934,13 @@ Vérifie le manifest, les SHA-256 et l'inventaire d'une sauvegarde
 Usage: nemo backup verify [OPTIONS] <REFERENCE>
 
 Arguments:
-  <REFERENCE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  <REFERENCE>  Sauvegarde du vault : UUID complet ou préfixe d'au moins 8 caractères
 ```
 
 ## `nemo restore`
 
 ```text
-Prévalide ou restaure un snapshot
+Prévalide ou restaure une sauvegarde du vault
 
 Usage: nemo restore [OPTIONS] --to <DESTINATION> <BACKUP_PATH>
 
@@ -3072,14 +2949,7 @@ Arguments:
 
 Options:
       --to <DESTINATION>  Nouveau dossier de destination ; il doit ne pas exister
-      --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
       --dry-run           Vérifie manifest, empreintes, configuration, migrations et index sans créer la destination
-      --json              Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help              Print help
 ```
 
 ## `nemo history`
@@ -3096,19 +2966,9 @@ Commands:
   checkpoint  Crée un commit des seuls artefacts versionnables autorisés
   sync        Envoie les commits vers l'upstream configuré après aperçu et confirmation
   restore     Copie un artefact versionné vers une nouvelle destination, sans écrasement
-  help        Print this message or the help of the given subcommand(s)
 
 Arguments:
-  [GIT_ARGUMENTS]...  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  [GIT_ARGUMENTS]...
 ```
 
 ## `nemo history status`
@@ -3117,15 +2977,6 @@ Options:
 Affiche l'état du dépôt du vault
 
 Usage: nemo history status [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo history log`
@@ -3137,13 +2988,6 @@ Usage: nemo history log [OPTIONS]
 
 Options:
       --limit <LIMIT>   Nombre d'entrées à afficher (1 à 100) [default: 20]
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo history diff`
@@ -3154,16 +2998,7 @@ Affiche les différences depuis REF, ou depuis le dernier commit
 Usage: nemo history diff [OPTIONS] [REFERENCE]
 
 Arguments:
-  [REFERENCE]  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+  [REFERENCE]  Révision Git de comparaison ; absente, HEAD
 ```
 
 ## `nemo history checkpoint`
@@ -3175,13 +3010,6 @@ Usage: nemo history checkpoint [OPTIONS]
 
 Options:
       --message <MESSAGE>  Message du commit ; par défaut, un message daté est généré
-      --vault <VAULT>      Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json               Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive     Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help               Print help
 ```
 
 ## `nemo history sync`
@@ -3190,15 +3018,6 @@ Options:
 Envoie les commits vers l'upstream configuré après aperçu et confirmation
 
 Usage: nemo history sync [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
 ```
 
 ## `nemo history restore`
@@ -3209,696 +3028,20 @@ Copie un artefact versionné vers une nouvelle destination, sans écrasement
 Usage: nemo history restore [OPTIONS] --to <DESTINATION> <REFERENCE> <PATH>
 
 Arguments:
-  <REFERENCE>  
-  <PATH>       
+  <REFERENCE>  Révision Git contenant l'artefact
+  <PATH>       Chemin de l'artefact versionné, relatif à la racine du vault
 
 Options:
-      --to <DESTINATION>  
-      --vault <VAULT>     Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json              Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive    Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes               Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help              Print help
+      --to <DESTINATION>  Fichier de destination hors du vault ; il ne doit pas exister
 ```
 
-## `nemo config`
+## `nemo discover`
 
 ```text
-Configuration utilisateur et configuration du vault
+Découvre récursivement toutes les commandes, options et contraintes
 
-Usage: nemo config [OPTIONS] <COMMAND>
-
-Commands:
-  show       
-  defaults   Consulte et modifie les choix par défaut, séparés du contexte courant
-  providers  Gère les profils LLM dans la configuration utilisateur, hors du vault
-  help       Print this message or the help of the given subcommand(s)
+Usage: nemo discover [OPTIONS]
 
 Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo config show`
-
-```text
-Usage: nemo config show [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo config defaults`
-
-```text
-Consulte et modifie les choix par défaut, séparés du contexte courant
-
-Usage: nemo config defaults [OPTIONS] <COMMAND>
-
-Commands:
-  show   Affiche les valeurs configurées et le fournisseur effectif (ou l'ambiguïté)
-  list   Liste les clés prises en charge, leurs types et leurs contraintes
-  set    Définit un default ; pour digest.provider, VALUE est un identifiant de profil
-  reset  Efface un default ; sans clé, efface toute la table
-  help   Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo config defaults list`
-
-```text
-Liste les clés prises en charge, leurs types et leurs contraintes
-
-Usage: nemo config defaults list [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --debug           Enregistre les événements DEBUG dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-Cette commande fonctionne sans vault initialisé et affiche les clés modifiables,
-leurs types, les valeurs autorisées et les contraintes. Les clés `digest.model`
-et `digest.max_output_tokens` y sont signalées comme obsolètes et non modifiables.
-
-## `nemo config defaults show`
-
-```text
-Affiche les valeurs configurées et le fournisseur effectif (ou l'ambiguïté)
-
-Usage: nemo config defaults show [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo config defaults set`
-
-```text
-Définit un default ; pour digest.provider, VALUE est un identifiant de profil
-
-Usage: nemo config defaults set [OPTIONS] <KEY> <VALUE>
-
-Arguments:
-  <KEY>    
-  <VALUE>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo config defaults reset`
-
-```text
-Efface un default ; sans clé, efface toute la table
-
-Usage: nemo config defaults reset [OPTIONS] [KEY]
-
-Arguments:
-  [KEY]  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo config providers`
-
-```text
-Gère les profils LLM dans la configuration utilisateur, hors du vault
-
-Usage: nemo config providers [OPTIONS] <COMMAND>
-
-Commands:
-  list                    Liste les profils sans tester leur connectivité
-  inspect                 Inspecte le contrat de capacités complet d'un profil
-  add                     Ajoute ou met à jour un profil fournisseur
-  remove                  Supprime un profil ; les identifiants conservés dans le trousseau ne sont pas supprimés
-  use                     Sélectionne le fournisseur utilisé par défaut
-  set-fallbacks           Définit les profils alternatifs dans l'ordre ; sans --fallback, efface la chaîne
-  set-context-limit       Modifie la limite de contexte déclarée sans remplacer les autres réglages du profil
-  set-model-limits        Déclare les capacités techniques du modèle associé au profil
-  set-tokenizer           Configure le backend tokenizer et ses métadonnées locales pour un provider
-  set-request-accounting  Configure les surcoûts du format de requête et le comptage multimodal
-  set-digest-ratios       Modifie les ratios de calcul one-shot/Map-Reduce propres à un profil
-  set-runtime             Configure les limites RPM/TPM, la concurrence et le cooldown d'un profil
-  set-credential          Enregistre un identifiant dans le trousseau système via une saisie masquée
-  credential-status       Vérifie la disponibilité de l'identifiant sans afficher sa valeur
-  remove-credential       Supprime l'identifiant d'un profil du trousseau système
-  help                    Print this message or the help of the given subcommand(s)
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo config providers list`
-
-```text
-Liste les profils sans tester leur connectivité
-
-Usage: nemo config providers list [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo config providers inspect`
-
-```text
-Inspecte le contrat de capacités complet d'un profil
-
-Usage: nemo config providers inspect [OPTIONS] <PROVIDER>
-
-Arguments:
-  <PROVIDER>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo config providers add`
-
-```text
-Ajoute ou met à jour un profil fournisseur
-
-Usage: nemo config providers add [OPTIONS] --kind <KIND> --model <MODEL> <ID>
-
-Arguments:
-  <ID>  Identifiant local stable (par exemple openai-main ou ollama-local)
-
-Options:
-      --kind <KIND>
-          Type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp
-      --vault <VAULT>
-          Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json
-          Produit une sortie JSON destinée aux scripts
-      --model <MODEL>
-          Identifiant exact du modèle sur le fournisseur choisi
-      --base-url <BASE_URL>
-          URL racine facultative ; utile pour les API compatibles OpenAI et les serveurs locaux
-      --allow-insecure-http
-          Autorise HTTP non chiffré pour cet endpoint distant de confiance [alias: --force-http]
-      --quiet
-          Réduit les messages non essentiels
-      --api-key-env <API_KEY_ENV>
-          Nom de variable d'environnement contenant la clé API, jamais la clé elle-même
-      --no-interactive
-          Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --timeout-seconds <TIMEOUT_SECONDS>
-          Délai maximal en secondes (1 à 600) [default: 120]
-      --yes
-          Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-      --max-context-tokens <MAX_CONTEXT_TOKENS>
-          Taille de contexte maximale déclarée pour ce modèle
-      --max-supported-output-tokens <MAX_SUPPORTED_OUTPUT_TOKENS>
-          Capacité maximale de sortie déclarée par le fournisseur pour ce modèle
-      --temperature <TEMPERATURE>
-          Température (0 à 2) [default: 0.2]
-      --default
-          Définit ce profil comme fournisseur par défaut
-  -h, --help
-          Print help
-```
-
-## `nemo config providers remove`
-
-```text
-Supprime un profil ; les identifiants conservés dans le trousseau ne sont pas supprimés
-
-Usage: nemo config providers remove [OPTIONS] <ID>
-
-Arguments:
-  <ID>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo config providers use`
-
-```text
-Sélectionne le fournisseur utilisé par défaut
-
-Usage: nemo config providers use [OPTIONS] <ID>
-
-Arguments:
-  <ID>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo config providers set-fallbacks`
-
-```text
-Définit les profils alternatifs dans l'ordre ; sans --fallback, efface la chaîne
-
-Usage: nemo config providers set-fallbacks [OPTIONS] <ID>
-
-Arguments:
-  <ID>  
-
-Options:
-      --fallback <FALLBACK_PROFILES>  
-      --vault <VAULT>                 Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json                          Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive                Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes                           Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help                          Print help
-```
-
-## `nemo config providers set-context-limit`
-
-```text
-Modifie la limite de contexte déclarée sans remplacer les autres réglages du profil
-
-Usage: nemo config providers set-context-limit [OPTIONS] <ID>
-
-Arguments:
-  <ID>  
-
-Options:
-      --tokens <TOKENS>  
-      --vault <VAULT>    Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json             Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive   Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes              Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help             Print help
-```
-
-## `nemo config providers set-model-limits`
-
-```text
-Déclare les capacités techniques du modèle associé au profil
-
-Usage: nemo config providers set-model-limits [OPTIONS] <ID>
-
-Arguments:
-  <ID>  
-
-Options:
-      --max-context-tokens <MAX_CONTEXT_TOKENS>
-          
-      --vault <VAULT>
-          Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json
-          Produit une sortie JSON destinée aux scripts
-      --max-input-tokens <MAX_INPUT_TOKENS>
-          
-      --max-output-capacity-tokens <MAX_OUTPUT_CAPACITY_TOKENS>
-          
-      --quiet
-          Réduit les messages non essentiels
-      --context-accounting <CONTEXT_ACCOUNTING>
-          shared-window ou separate-input-output
-      --no-interactive
-          Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --context-utilization-percent <CONTEXT_UTILIZATION_PERCENT>
-          Pourcentage maximal de contexte utilisable (1 à 100)
-      --yes
-          Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-      --output-utilization-percent <OUTPUT_UTILIZATION_PERCENT>
-          Pourcentage maximal de sortie utilisable (1 à 100)
-      --max-estimation-error-percent <MAX_ESTIMATION_ERROR_PERCENT>
-          Incertitude maximale autorisée pour un estimateur non exact
-      --context-safety-reserve-tokens <CONTEXT_SAFETY_RESERVE_TOKENS>
-          Réserve fixe non allouable côté contexte/entrée
-      --output-safety-reserve-tokens <OUTPUT_SAFETY_RESERVE_TOKENS>
-          Réserve fixe non allouable côté sortie
-  -h, --help
-          Print help
-```
-
-## `nemo config providers set-tokenizer`
-
-```text
-Configure le backend tokenizer et ses métadonnées locales pour un provider
-
-Usage: nemo config providers set-tokenizer [OPTIONS] <ID>
-
-Arguments:
-  <ID>  
-
-Options:
-      --backend <BACKEND>
-          
-      --vault <VAULT>
-          Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --encoding <ENCODING>
-          
-      --json
-          Produit une sortie JSON destinée aux scripts
-      --quiet
-          Réduit les messages non essentiels
-      --tokenizer-file <TOKENIZER_FILE>
-          
-      --no-interactive
-          Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --revision <REVISION>
-          
-      --sha256 <SHA256>
-          
-      --yes
-          Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-      --counting-scope <COUNTING_SCOPE>
-          
-      --allow-estimator-fallback <ALLOW_ESTIMATOR_FALLBACK>
-          [possible values: true, false]
-      --uncertainty-percent <UNCERTAINTY_PERCENT>
-          
-  -h, --help
-          Print help
-```
-
-## `nemo config providers set-request-accounting`
-
-```text
-Configure les surcoûts du format de requête et le comptage multimodal
-
-Usage: nemo config providers set-request-accounting [OPTIONS] <ID>
-
-Arguments:
-  <ID>  
-
-Options:
-      --fixed-overhead-tokens <FIXED_OVERHEAD_TOKENS>
-          
-      --vault <VAULT>
-          Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json
-          Produit une sortie JSON destinée aux scripts
-      --per-message-overhead-tokens <PER_MESSAGE_OVERHEAD_TOKENS>
-          
-      --per-tool-overhead-tokens <PER_TOOL_OVERHEAD_TOKENS>
-          
-      --quiet
-          Réduit les messages non essentiels
-      --multimodal-accounting <MULTIMODAL_ACCOUNTING>
-          
-      --no-interactive
-          Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes
-          Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help
-          Print help
-```
-
-## `nemo config providers set-digest-ratios`
-
-```text
-Modifie les ratios de calcul one-shot/Map-Reduce propres à un profil
-
-Usage: nemo config providers set-digest-ratios [OPTIONS] <ID>
-
-Arguments:
-  <ID>  
-
-Options:
-      --context-overhead-divisor <CONTEXT_OVERHEAD_DIVISOR>
-          
-      --vault <VAULT>
-          Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json
-          Produit une sortie JSON destinée aux scripts
-      --single-shot-input-context-divisor <SINGLE_SHOT_INPUT_CONTEXT_DIVISOR>
-          
-      --quiet
-          Réduit les messages non essentiels
-      --single-shot-output-capacity-divisor <SINGLE_SHOT_OUTPUT_CAPACITY_DIVISOR>
-          
-      --no-interactive
-          Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --single-shot-output-compression-divisor <SINGLE_SHOT_OUTPUT_COMPRESSION_DIVISOR>
-          
-      --map-input-context-divisor <MAP_INPUT_CONTEXT_DIVISOR>
-          
-      --yes
-          Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-      --map-overlap-divisor <MAP_OVERLAP_DIVISOR>
-          
-      --map-output-capacity-divisor <MAP_OUTPUT_CAPACITY_DIVISOR>
-          
-      --reduce-input-context-divisor <REDUCE_INPUT_CONTEXT_DIVISOR>
-          
-      --reduce-output-capacity-divisor <REDUCE_OUTPUT_CAPACITY_DIVISOR>
-          
-      --reduce-output-group-balance-divisor <REDUCE_OUTPUT_GROUP_BALANCE_DIVISOR>
-          
-      --reduce-fan-in-divisor <REDUCE_FAN_IN_DIVISOR>
-          
-      --output-escalation-multiplier <OUTPUT_ESCALATION_MULTIPLIER>
-          
-      --tokens-per-byte-numerator <TOKENS_PER_BYTE_NUMERATOR>
-          
-      --tokens-per-byte-denominator <TOKENS_PER_BYTE_DENOMINATOR>
-          
-  -h, --help
-          Print help
-```
-
-## `nemo config providers set-runtime`
-
-```text
-Configure les limites RPM/TPM, la concurrence et le cooldown d'un profil
-
-Usage: nemo config providers set-runtime [OPTIONS] <ID>
-
-Arguments:
-  <ID>  
-
-Options:
-      --rpm <RPM>
-          
-      --vault <VAULT>
-          Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json
-          Produit une sortie JSON destinée aux scripts
-      --tpm <TPM>
-          
-      --concurrency <CONCURRENCY>
-          
-      --quiet
-          Réduit les messages non essentiels
-      --cooldown-base-seconds <COOLDOWN_BASE_SECONDS>
-          
-      --no-interactive
-          Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --cooldown-max-seconds <COOLDOWN_MAX_SECONDS>
-          
-      --yes
-          Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-      --clear-rpm
-          Retire la limite RPM
-      --clear-tpm
-          Retire la limite TPM
-  -h, --help
-          Print help
-```
-
-## `nemo config providers set-credential`
-
-```text
-Enregistre un identifiant dans le trousseau système via une saisie masquée
-
-Usage: nemo config providers set-credential [OPTIONS] <ID>
-
-Arguments:
-  <ID>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo config providers credential-status`
-
-```text
-Vérifie la disponibilité de l'identifiant sans afficher sa valeur
-
-Usage: nemo config providers credential-status [OPTIONS] <ID>
-
-Arguments:
-  <ID>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo config providers remove-credential`
-
-```text
-Supprime l'identifiant d'un profil du trousseau système
-
-Usage: nemo config providers remove-credential [OPTIONS] <ID>
-
-Arguments:
-  <ID>  
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo open`
-
-```text
-Ouvre une ressource Nemo par identifiant ou un chemin (syntaxe historique)
-
-Usage: nemo open [OPTIONS] <TARGET>
-
-Arguments:
-  <TARGET>  Identifiant court/complet d'une ressource Nemo ou chemin existant
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --debug           Enregistre les événements DEBUG dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-## `nemo doctor`
-
-```text
-Diagnostique l'environnement et, s'il existe, le vault
-
-Usage: nemo doctor [OPTIONS]
-
-Options:
-      --full            Ajoute une entrée informative sans lancer de benchmark ni de traitement lourd
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
-```
-
-`nemo doctor` exécute toujours les contrôles système du catalogue `nemo-deps`,
-même avant l'initialisation d'un vault. Si aucun vault n'existe, un statut
-informatif indique que les contrôles propres au vault sont reportés et suggère
-`nemo setup` ou `nemo init`. Lorsqu'un vault existe et peut être ouvert, les
-contrôles internes (écriture, espace disque et SQLite) sont également exécutés.
-Un vault existant mais invalide reste une erreur, mais n'empêche pas les contrôles
-système de s'exécuter. En JSON, l'absence de vault est représentée par le statut
-`not_configured` et ne provoque pas à elle seule un code de sortie en échec.
-Un outil absent est présenté selon son importance et la résolution possible pour
-la plateforme : un outil optionnel n'est pas une erreur
-bloquante, et les prérequis de build ne sont affichés que lorsqu'ils sont
-nécessaires. Pour installer les éléments manquants, utilise
-`nemo deps install --needed` ou `--all` après avoir consulté le plan.
-
-## `nemo today`
-
-```text
-Vue locale de la journée
-
-Usage: nemo today [OPTIONS]
-
-Options:
-      --vault <VAULT>   Chemin du vault Nemo (défaut : répertoire de données utilisateur) [env: NEMO_VAULT=]
-      --json            Produit une sortie JSON destinée aux scripts
-      --quiet           Masque les progressions et notifications non essentielles via le renderer
-      --info            Enregistre les événements INFO dans les journaux
-      --no-interactive  Interdit les questions interactives ; les paramètres requis doivent être fournis
-      --yes             Confirme les opérations qui affichent un aperçu et demandent normalement un accord
-  -h, --help            Print help
+      --command <COMMAND>  Limite l'arbre à une commande ou un chemin imbriqué (ex. `digest.runs.list`). Les segments peuvent aussi être séparés par des espaces ou `/`
 ```

@@ -17,7 +17,6 @@ nemo-domain = { path = "../nemo-domain" }
 nemo-export = { path = "../nemo-export" }
 nemo-docs = { path = "../nemo-docs" }
 nemo-media = { path = "../nemo-media" }
-nemo-llm = { path = "../nemo-llm" }
 nemo-quiz = { path = "../nemo-quiz" }
 nemo-store = { path = "../nemo-store" }
 nemo-vault = { path = "../nemo-vault" }

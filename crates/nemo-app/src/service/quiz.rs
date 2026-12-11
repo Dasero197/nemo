@@ -122,11 +122,11 @@ impl NemoApp {
         let query = reference.trim();
         let matches = self
             .repository
-            .list_quiz_sessions(None, 500)?
+            .list_quiz_session_ids()?
             .into_iter()
-            .filter(|session| id_matches(&session.id.to_string(), query))
+            .filter(|id| id_matches(&id.to_string(), query))
             .collect::<Vec<_>>();
-        let session = match matches.len() {
+        let session_id = match matches.len() {
             0 => {
                 return Err(CoreError::NotFound {
                     entity: "session de quiz",
@@ -140,12 +140,12 @@ impl NemoApp {
             _ => {
                 return Err(CoreError::AmbiguousReference {
                     reference: query.to_owned(),
-                    matches: matches.iter().map(|item| item.id.short_ref()).collect(),
+                    matches: matches.iter().map(|id| id.short_ref()).collect(),
                 }
                 .into());
             }
         };
-        self.repository.get_quiz_session(session.id)?.ok_or_else(|| {
+        self.repository.get_quiz_session(session_id)?.ok_or_else(|| {
             CoreError::NotFound { entity: "session de quiz", reference: query.to_owned() }.into()
         })
     }

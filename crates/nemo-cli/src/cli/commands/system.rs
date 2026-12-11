@@ -90,7 +90,10 @@ pub(crate) enum BackupCommand {
     /// Liste les sauvegardes du vault sans recalculer leurs empreintes.
     List,
     /// Vérifie le manifest, les SHA-256 et l'inventaire d'une sauvegarde.
-    Verify { reference: String },
+    Verify {
+        /// Sauvegarde du vault : UUID complet ou préfixe d'au moins 8 caractères
+        reference: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -141,9 +144,18 @@ pub(crate) enum JobsCommand {
     /// Liste les jobs récents.
     List(JobsListArgs),
     /// Affiche un job et son historique de tentatives.
-    Show { reference: String },
+    Show {
+        /// Job : identifiant complet ou préfixe
+        reference: String,
+    },
     /// Remet en file un job échoué ou interrompu.
-    Retry { reference: String },
+    Retry {
+        /// Job : identifiant complet ou préfixe
+        reference: String,
+    },
     /// Annule un job en attente ou en cours.
-    Cancel { reference: String },
+    Cancel {
+        /// Job : identifiant complet ou préfixe
+        reference: String,
+    },
 }

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use nemo_llm::{DigestItem, DigestItemKind};
+use nemo_domain::digest::{DigestItem, DigestItemKind};
 use serde::{Deserialize, Serialize};
 
 /// Catégories publiques utilisables dans `--include` et `--exclude`.

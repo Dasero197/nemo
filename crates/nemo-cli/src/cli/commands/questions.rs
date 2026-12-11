@@ -15,27 +15,35 @@ pub(crate) enum QuestionsCommand {
     List(QuestionListArgs),
     /// Signale les doublons exacts ou formulations similaires sans suppression.
     Compare {
+        /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,
+        /// Nombre maximal de questions comparées
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
     /// Accumule les questions validées sur plusieurs runs d'une séance en conservant la provenance.
     Accumulate {
+        /// Référence de séance ; sinon contexte courant ou séance unique du contexte
         #[arg(long)]
         session: Option<String>,
+        /// Run à inclure (préfixe d'identifiant) ; option répétable ; absent, tous les runs de la séance
         #[arg(long = "run")]
         runs: Vec<String>,
     },
     /// Affiche une question et toutes ses versions.
     Show {
+        /// Question : identifiant complet ou court
         reference: String,
+        /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,
     },
     /// Liste les versions immuables d'une question.
     Versions {
+        /// Question : identifiant complet ou court
         reference: String,
+        /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,
     },
@@ -43,7 +51,9 @@ pub(crate) enum QuestionsCommand {
     Revise(QuestionReviseArgs),
     /// Archive une question et toutes ses versions sans les supprimer.
     Archive {
+        /// Question : identifiant complet ou court
         reference: String,
+        /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,
     },
@@ -70,7 +80,7 @@ pub(crate) struct QuestionGenerateArgs {
     /// Topics acceptés à utiliser ; sinon ceux acceptés pour la séance du run.
     #[arg(long = "topic", action = clap::ArgAction::Append)]
     pub(crate) topics: Vec<String>,
-    /// Profil fournisseur ; défaut : fournisseur sélectionné pour les digests.
+    /// Profil fournisseur ; défaut : fournisseur `text_generation` sélectionné.
     #[arg(long)]
     pub(crate) provider: Option<String>,
     /// Modèle du profil pour cette génération uniquement.
@@ -82,6 +92,10 @@ pub(crate) struct QuestionGenerateArgs {
     /// Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives.
     #[arg(long = "no-fallback", visible_alias = "primary-only")]
     pub(crate) no_fallback: bool,
+    /// Recalcule même si les entrées sont identiques ; les énoncés déjà présents ne sont
+    /// pas recréés.
+    #[arg(long)]
+    pub(crate) recompute: bool,
 }
 
 #[derive(Debug, Args)]
@@ -102,6 +116,7 @@ pub(crate) struct QuestionReviseArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct QuestionListArgs {
+    /// Cours cible ; sinon cours courant ou cours unique de l'année active
     #[arg(long)]
     pub(crate) course: Option<String>,
     /// draft, active, disabled ou archived.

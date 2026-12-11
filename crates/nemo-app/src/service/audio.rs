@@ -37,14 +37,44 @@ impl NemoApp {
         course_reference: Option<&str>,
         year_reference: Option<&str>,
     ) -> Result<Vec<AudioResourceSummary>, AppError> {
-        let mut materials = if let Some(reference) = session_reference {
-            let session = self.resolve_session_for_context(Some(reference))?;
+        // Les filtres sont hiérarchiques (séance ⊂ cours ⊂ année) : tous ceux fournis
+        // doivent désigner la même branche, puis le plus étroit délimite la liste.
+        let session = session_reference
+            .map(|reference| self.resolve_session_for_context(Some(reference)))
+            .transpose()?;
+        let course =
+            course_reference.map(|reference| self.resolve_course(reference)).transpose()?;
+        let year = year_reference.map(|reference| self.resolve_year(reference)).transpose()?;
+        let session_course = match &session {
+            Some(session) => self.repository.get_course(session.course_id)?,
+            None => None,
+        };
+        if let (Some(session), Some(course)) = (&session, &course)
+            && session.course_id != course.id
+        {
+            return Err(CoreError::Conflict(format!(
+                "la séance `{}` n'appartient pas au cours `{}`",
+                session.title, course.name
+            ))
+            .into());
+        }
+        if let Some(year) = &year {
+            let scoped_course = course.as_ref().or(session_course.as_ref());
+            if let Some(scoped_course) = scoped_course
+                && scoped_course.academic_year_id != year.id
+            {
+                return Err(CoreError::Conflict(format!(
+                    "le cours `{}` n'appartient pas à l'année `{}`",
+                    scoped_course.name, year.label
+                ))
+                .into());
+            }
+        }
+        let mut materials = if let Some(session) = &session {
             self.repository.list_session_materials(session.id)?
-        } else if let Some(reference) = course_reference {
-            let course = self.resolve_course(reference)?;
+        } else if let Some(course) = &course {
             self.repository.list_materials(Some(course.id))?
-        } else if let Some(reference) = year_reference {
-            let year = self.resolve_year(reference)?;
+        } else if let Some(year) = &year {
             let mut result = Vec::new();
             for course in self.repository.list_courses(Some(year.id))? {
                 result.extend(self.repository.list_materials(Some(course.id))?);

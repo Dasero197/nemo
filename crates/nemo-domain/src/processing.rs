@@ -571,9 +571,16 @@ impl ProcessingJob {
         Ok(())
     }
 
-    /// Annule un job en attente ou en cours.
+    /// Annule un job en attente ou en cours, ou abandonne un job échoué ou
+    /// interrompu : il ne sera plus repris.
     pub fn mark_cancelled(&mut self) -> Result<(), DomainError> {
-        if !matches!(self.state, crate::JobState::Queued | crate::JobState::Running) {
+        if !matches!(
+            self.state,
+            crate::JobState::Queued
+                | crate::JobState::Running
+                | crate::JobState::Failed
+                | crate::JobState::Interrupted
+        ) {
             return Err(DomainError::InvalidTransition {
                 entity: "processing_job",
                 from: self.state.to_string(),
@@ -698,6 +705,25 @@ mod tests {
         assert_eq!(job.progress, 1.0);
         assert!(job.retry().is_err());
         assert!(job.start_attempt(metadata()?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_job_can_be_abandoned_but_not_cancelled_twice()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut job = ProcessingJob::with_max_attempts(
+            ProcessingTarget::Material(MaterialId::new()),
+            ProcessingJobType::Extraction,
+            3,
+        )?;
+        job.start_attempt(metadata()?)?;
+        job.mark_failed(crate::ProcessingFailure::new("engine_failed", "moteur indisponible")?)?;
+        assert!(crate::JobState::Failed.can_transition_to(crate::JobState::Cancelled));
+        assert!(crate::JobState::Interrupted.can_transition_to(crate::JobState::Cancelled));
+        job.mark_cancelled()?;
+        assert_eq!(job.state, crate::JobState::Cancelled);
+        assert!(job.mark_cancelled().is_err());
+        assert!(job.retry().is_err());
         Ok(())
     }
 

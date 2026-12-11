@@ -70,21 +70,6 @@ impl FromStr for ProviderTokenCountingScope {
     }
 }
 
-impl FromStr for ProviderMultimodalAccounting {
-    type Err = ProviderConfigError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "unsupported" => Ok(Self::Unsupported),
-            "provider-reported" | "provider_reported" => Ok(Self::ProviderReported),
-            "configured-estimate" | "configured_estimate" => Ok(Self::ConfiguredEstimate),
-            other => Err(ProviderConfigError::Invalid(format!(
-                "multimodal_accounting inconnu `{other}` ; valeurs : unsupported, provider-reported, configured-estimate"
-            ))),
-        }
-    }
-}
-
 /// Limites d'exécution non secrètes appliquées par le gestionnaire runtime.
 ///
 /// Les quotas RPM/TPM restent optionnels : Nemo ne déduit jamais les limites
@@ -167,18 +152,6 @@ pub enum ProviderTokenCountingScope {
     ChatMessages,
     ChatMessagesAndTools,
     ProviderSpecific,
-}
-
-/// Traitement des coûts de contenu multimodal non représentables comme texte simple.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderMultimodalAccounting {
-    /// Le profil ne prend pas en charge ce type de contenu.
-    Unsupported,
-    /// Le fournisseur calcule ces coûts ; Nemo les lit dans l'usage retourné.
-    ProviderReported,
-    /// Un estimateur configuré dans le profil calcule un coût conservateur.
-    ConfiguredEstimate,
 }
 
 /// Configuration du tokenizer et de la politique d'estimation d'un modèle.
@@ -274,7 +247,6 @@ pub struct ProviderRequestAccounting {
     pub fixed_overhead_tokens: u32,
     pub per_message_overhead_tokens: u32,
     pub per_tool_overhead_tokens: u32,
-    pub multimodal_accounting: ProviderMultimodalAccounting,
 }
 
 impl Default for ProviderRequestAccounting {
@@ -284,11 +256,6 @@ impl Default for ProviderRequestAccounting {
             fixed_overhead_tokens: defaults.fixed_overhead_tokens,
             per_message_overhead_tokens: defaults.per_message_overhead_tokens,
             per_tool_overhead_tokens: defaults.per_tool_overhead_tokens,
-            multimodal_accounting: parse_default_enum(
-                &defaults.multimodal_accounting,
-                "llm.request_accounting.multimodal_accounting",
-                ProviderMultimodalAccounting::Unsupported,
-            ),
         }
     }
 }
@@ -321,10 +288,6 @@ pub struct ProviderOutputEstimation {
     pub map_output_percent: u8,
     pub reduce_output_percent: u8,
     pub expected_output_percent_of_input: u8,
-    /// Ancien réglage Digest conservé pour le round-trip des profils historiques.
-    /// Le moteur générique délègue l'overlap à la stratégie, qui encode ce contexte
-    /// dans les unités sémantiques réellement utilisées par `build_map`.
-    pub map_overlap_percent: u8,
     pub output_escalation_multiplier: u32,
     pub reduce_group_shrink_percent: u8,
 }
@@ -337,7 +300,6 @@ impl Default for ProviderOutputEstimation {
             map_output_percent: defaults.map_output_percent,
             reduce_output_percent: defaults.reduce_output_percent,
             expected_output_percent_of_input: defaults.expected_output_percent_of_input,
-            map_overlap_percent: defaults.map_overlap_percent,
             output_escalation_multiplier: defaults.output_escalation_multiplier,
             reduce_group_shrink_percent: defaults.reduce_group_shrink_percent,
         }
@@ -388,7 +350,6 @@ impl ProviderModelContract {
             estimation.single_shot_output_percent,
             estimation.map_output_percent,
             estimation.reduce_output_percent,
-            estimation.map_overlap_percent,
             estimation.expected_output_percent_of_input,
             estimation.reduce_group_shrink_percent,
         ]
@@ -478,23 +439,17 @@ pub struct ProviderTokenBudgetRatios {
     pub single_shot_output_compression_divisor: u32,
     /// Fraction du contexte allouée au contenu d'une unité Map.
     pub map_input_context_divisor: u32,
-    /// Ratio historique conservé pour lire les profils existants.
-    /// Le moteur générique ne fabrique pas d'overlap à partir d'un ratio technique :
-    /// les stratégies ajoutent tout contexte sémantique nécessaire à leurs unités.
-    pub map_overlap_divisor: u32,
     /// Fraction de la capacité de sortie allouée à une réponse Map.
     pub map_output_capacity_divisor: u32,
     /// Fraction du contexte allouée à l'entrée d'un groupe Reduce.
     pub reduce_input_context_divisor: u32,
     /// Fraction de la capacité de sortie allouée à une réponse Reduce initiale.
     pub reduce_output_capacity_divisor: u32,
-    /// Diviseur qui réserve une capacité de sortie regroupable dans la prochaine passe Reduce.
-    pub reduce_output_group_balance_divisor: u32,
+    /// Multiplie le fan-in Reduce théorique (profondeur Map rapportée à la profondeur
+    /// Reduce) avant application de `reduce_fan_in_divisor`.
+    pub reduce_fan_in_multiplier: u32,
     /// Diviseur du fan-in théorique pour limiter dynamiquement la taille des groupes Reduce.
     pub reduce_fan_in_divisor: u32,
-    /// Ancien champ conservé pour le round-trip des profils ; le multiplicateur actif
-    /// est `model_contract.output_estimation.output_escalation_multiplier`.
-    pub output_escalation_multiplier: u32,
     /// Numérateur du ratio tokens estimés par octet UTF-8.
     pub tokens_per_byte_numerator: u32,
     /// Dénominateur du ratio tokens estimés par octet UTF-8.
@@ -515,19 +470,15 @@ struct ProviderTokenBudgetRatiosOverrides {
     #[serde(default)]
     map_input_context_divisor: Option<u32>,
     #[serde(default)]
-    map_overlap_divisor: Option<u32>,
-    #[serde(default)]
     map_output_capacity_divisor: Option<u32>,
     #[serde(default)]
     reduce_input_context_divisor: Option<u32>,
     #[serde(default)]
     reduce_output_capacity_divisor: Option<u32>,
-    #[serde(default)]
-    reduce_output_group_balance_divisor: Option<u32>,
+    #[serde(default, alias = "reduce_output_group_balance_divisor")]
+    reduce_fan_in_multiplier: Option<u32>,
     #[serde(default)]
     reduce_fan_in_divisor: Option<u32>,
-    #[serde(default)]
-    output_escalation_multiplier: Option<u32>,
     #[serde(default)]
     tokens_per_byte_numerator: Option<u32>,
     #[serde(default)]
@@ -543,13 +494,11 @@ impl Default for ProviderTokenBudgetRatios {
             single_shot_output_capacity_divisor: defaults.single_shot_output_capacity_divisor,
             single_shot_output_compression_divisor: defaults.single_shot_output_compression_divisor,
             map_input_context_divisor: defaults.map_input_context_divisor,
-            map_overlap_divisor: defaults.map_overlap_divisor,
             map_output_capacity_divisor: defaults.map_output_capacity_divisor,
             reduce_input_context_divisor: defaults.reduce_input_context_divisor,
             reduce_output_capacity_divisor: defaults.reduce_output_capacity_divisor,
-            reduce_output_group_balance_divisor: defaults.reduce_output_group_balance_divisor,
+            reduce_fan_in_multiplier: defaults.reduce_fan_in_multiplier,
             reduce_fan_in_divisor: defaults.reduce_fan_in_divisor,
-            output_escalation_multiplier: defaults.output_escalation_multiplier,
             tokens_per_byte_numerator: defaults.tokens_per_byte_numerator,
             tokens_per_byte_denominator: defaults.tokens_per_byte_denominator,
         }
@@ -578,9 +527,6 @@ impl<'de> Deserialize<'de> for ProviderTokenBudgetRatios {
         if let Some(value) = overrides.map_input_context_divisor {
             ratios.map_input_context_divisor = value;
         }
-        if let Some(value) = overrides.map_overlap_divisor {
-            ratios.map_overlap_divisor = value;
-        }
         if let Some(value) = overrides.map_output_capacity_divisor {
             ratios.map_output_capacity_divisor = value;
         }
@@ -590,14 +536,11 @@ impl<'de> Deserialize<'de> for ProviderTokenBudgetRatios {
         if let Some(value) = overrides.reduce_output_capacity_divisor {
             ratios.reduce_output_capacity_divisor = value;
         }
-        if let Some(value) = overrides.reduce_output_group_balance_divisor {
-            ratios.reduce_output_group_balance_divisor = value;
+        if let Some(value) = overrides.reduce_fan_in_multiplier {
+            ratios.reduce_fan_in_multiplier = value;
         }
         if let Some(value) = overrides.reduce_fan_in_divisor {
             ratios.reduce_fan_in_divisor = value;
-        }
-        if let Some(value) = overrides.output_escalation_multiplier {
-            ratios.output_escalation_multiplier = value;
         }
         if let Some(value) = overrides.tokens_per_byte_numerator {
             ratios.tokens_per_byte_numerator = value;
@@ -616,18 +559,16 @@ impl ProviderTokenBudgetRatios {
             || self.single_shot_output_capacity_divisor == 0
             || self.single_shot_output_compression_divisor == 0
             || self.map_input_context_divisor == 0
-            || self.map_overlap_divisor == 0
             || self.map_output_capacity_divisor == 0
             || self.reduce_input_context_divisor == 0
             || self.reduce_output_capacity_divisor == 0
-            || self.reduce_output_group_balance_divisor == 0
+            || self.reduce_fan_in_multiplier == 0
             || self.reduce_fan_in_divisor == 0
-            || self.output_escalation_multiplier <= 1
             || self.tokens_per_byte_numerator == 0
             || self.tokens_per_byte_denominator == 0
         {
             return Err(ProviderConfigError::Invalid(
-                "les ratios de tokens et le ratio de tokenisation doivent être strictement positifs ; le multiplicateur d'escalade doit être supérieur à 1".to_owned(),
+                "les ratios de tokens et le ratio de tokenisation doivent être strictement positifs".to_owned(),
             ));
         }
         Ok(())

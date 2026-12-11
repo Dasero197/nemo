@@ -620,6 +620,26 @@ impl QuizRepository for SqliteStore {
         collect_rows(rows)
     }
 
+    fn list_quiz_session_ids(&self) -> CoreResult<Vec<QuizSessionId>> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let mut statement = connection
+            .prepare("SELECT id FROM quiz_sessions WHERE quiz_plan_id IS NOT NULL")
+            .map_err(map_sql_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                id.parse::<QuizSessionId>().map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })
+            })
+            .map_err(map_sql_error)?;
+        collect_rows(rows)
+    }
+
     fn quiz_history(&self, course_id: CourseId) -> CoreResult<QuizHistorySnapshot> {
         use std::collections::BTreeMap;
         let connection = self.lock_store().map_err(CoreError::Persistence)?;

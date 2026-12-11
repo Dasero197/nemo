@@ -523,8 +523,8 @@ impl NemoApp {
                 CoreError::Conflict("le digest a changé pendant sa lecture".to_owned()).into()
             );
         }
-        let digest: nemo_llm::DigestDraft =
-            serde_json::from_slice(&digest_bytes).map_err(|error| {
+        let digest: nemo_domain::digest::DigestDraft = serde_json::from_slice(&digest_bytes)
+            .map_err(|error| {
                 CoreError::Persistence(format!("artefact digest JSON invalide : {error}"))
             })?;
         if !supports_digest_schema_version(digest.schema_version)
@@ -569,7 +569,7 @@ impl NemoApp {
         run_directory: &Path,
         run_id: &str,
         digest_sha256: &str,
-        digest: &nemo_llm::DigestDraft,
+        digest: &nemo_domain::digest::DigestDraft,
     ) -> Result<Option<LoadedDigestReviewSnapshot>, AppError> {
         let review_relative = run_directory.join("reviews");
         let review_absolute = self.vault.resolve_relative(&review_relative)?;
@@ -881,6 +881,17 @@ impl NemoApp {
                 ))
                 .into()),
             }
+        } else if let Some(active) = self
+            .read_prepared_packet_pointer(
+                session_id,
+                super::digest_context::PREPARED_PACKET_ACTIVE_FILE,
+            )?
+            .and_then(|pointer| {
+                candidates.iter().position(|candidate| candidate.packet_id == pointer.packet_id)
+            })
+        {
+            // Paquet actif : le dernier préparé ou réutilisé par `digest prepare`.
+            candidates.swap_remove(active)
         } else {
             candidates
                 .into_iter()

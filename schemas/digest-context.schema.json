@@ -11,6 +11,7 @@
     "session_title": {"type": "string", "minLength": 1},
     "created_at": {"type": "string", "format": "date-time"},
     "status": {"const": "prepared_for_ai_generation"},
+    "input_fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "lexicon_terms": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 64}, "maxItems": 128},
     "chunks": {
       "type": "array",

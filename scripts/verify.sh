@@ -143,6 +143,8 @@ for task in "${TASKS[@]}"; do
       ./scripts/check-cli-renderer.sh
       section "Contrat d'observabilité applicative"
       ./scripts/check-observability.sh
+      section "Autonomie architecturale de nemo-ai"
+      ./scripts/check-nemo-ai-architecture.sh
       section "Développement local du worker faster-whisper"
       ./scripts/test-worker-source.sh
       ;;

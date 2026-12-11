@@ -641,6 +641,12 @@ pub struct RunDigestInput {
     pub detail_level: DigestDetailLevel,
     #[serde(default)]
     pub user_instructions: Option<String>,
+    /// Décision face aux runs existants de la séance ; `auto` par défaut.
+    #[serde(default)]
+    pub mode: crate::DigestRunMode,
+    /// Enrichissement pédagogique hors sources, activé explicitement.
+    #[serde(default)]
+    pub enrich: bool,
 }
 
 /// Entrée de reprise d'un run Digest avec son niveau de détail explicite.
@@ -648,7 +654,6 @@ pub struct RunDigestInput {
 #[serde(deny_unknown_fields)]
 pub struct ResumeDigestRunInput {
     pub run_reference: String,
-    pub force: bool,
     pub detail_level: DigestDetailLevel,
 }
 
@@ -657,6 +662,10 @@ pub struct ResumeDigestRunInput {
 #[serde(deny_unknown_fields)]
 pub struct SuggestTopicsForSessionInput {
     pub session_reference: String,
+    /// Recalcule même si les entrées sont identiques, puis fusionne avec les
+    /// suggestions en attente ; sinon le résultat précédent est renvoyé.
+    #[serde(default)]
+    pub recompute: bool,
 }
 
 /// Entrée de génération de questions candidates à partir d'un Digest revu.
@@ -666,6 +675,10 @@ pub struct GenerateQuestionDraftsInput {
     pub run_reference: String,
     pub topic_references: Vec<String>,
     pub max_questions: usize,
+    /// Recalcule même si les entrées sont identiques ; les questions déjà
+    /// présentes (même énoncé) ne sont pas recréées.
+    #[serde(default)]
+    pub recompute: bool,
 }
 
 // ─── Ingestion, recherche et traitements ─────────────────────────────────────
@@ -734,31 +747,21 @@ pub struct CancelProcessingJobInput {
     pub reference: String,
 }
 
-/// Entrée de consultation de la liste des opérations IA persistées.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ListAiOperationsInput {}
-
-/// Entrée de consultation d'une opération IA.
+/// Entrée de consultation des opérations du moteur `nemo-ai`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ShowAiOperationInput {
-    pub operation_id: String,
+pub struct ListAiRunsInput {
+    /// Type d'opération (`digest`, `question_drafts`…) ; `None` pour tous.
+    #[serde(default)]
+    pub operation_type: Option<String>,
+    pub limit: usize,
 }
 
-/// Entrée de reprise locale d'une opération IA sans nouvel appel fournisseur.
+/// Entrée de consultation d'une opération du moteur `nemo-ai`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RetryAiOperationInput {
+pub struct ShowAiRunInput {
     pub operation_id: String,
-}
-
-/// Entrée de correction humaine d'une opération IA.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CorrectAiOperationInput {
-    pub operation_id: String,
-    pub correction: serde_json::Value,
 }
 
 /// Entrée de consultation du catalogue des sauvegardes locales.
@@ -900,6 +903,12 @@ pub struct InspectDigestPlanInput {
     pub packet_reference: Option<String>,
     #[serde(default)]
     pub user_instructions: Option<String>,
+    /// Niveau de détail planifié ; le plan dépend du prompt réellement rendu.
+    #[serde(default)]
+    pub detail_level: DigestDetailLevel,
+    /// Enrichissement activé : il entre dans l'empreinte métier du run.
+    #[serde(default)]
+    pub enrich: bool,
 }
 
 /// Entrée de diagnostic des artefacts et budgets d'un run Digest.
@@ -1012,31 +1021,31 @@ mod tests {
         AbandonQuizInput, AdoptDigestNotesInput, AnswerQuizInput, ArchiveQuestionInput,
         AttachTopicToMaterialInput, AttachTopicToSessionInput, BuildDigestExportDocumentInput,
         CancelProcessingJobInput, ChooseAllReviewItemsInput, ChooseReviewItemInput,
-        CompareQuestionFormulationsInput, CompareTopicFormulationsInput, CorrectAiOperationInput,
-        CorrectReviewItemInput, CreateBackupInput, CreateCourseInput, CreateQuestionDraftInput,
-        CreateSessionInput, CreateTopicInput, CreateYearInput, CurrentReviewIterationInput,
-        DecideTopicSuggestionInput, DetachTopicFromMaterialInput, DetachTopicFromSessionInput,
-        DiffDigestRunsInput, DigestReviewAction, DigestRunDiagnosticsInput,
-        DiscardAudioCaptureInput, DoctorInput, EditDigestItemInput, ExportAnkiCardsInput,
-        ExtractPdfInput, FindInput, FinishQuizInput, GenerateQuestionDraftsInput, IngestAddInput,
-        InspectAudioInput, InspectDigestPlanInput, LinkMaterialInput, ListAiOperationsInput,
-        ListAudioCaptureRecoveriesInput, ListAudioInputDevicesInput, ListAudioResourcesInput,
-        ListBackupsInput, ListCoursesInput, ListProcessingJobsInput, ListQuestionsInput,
-        ListQuizSessionsInput, ListResumableDigestRunsInput, ListReviewIterationHistoryInput,
-        ListSessionsInput, ListTopicSuggestionsInput, ListTopicsInput, ListYearsInput,
-        LoadDigestExportCatalogInput, LoadDigestReviewInput, LoadTranscriptionEditDraftInput,
-        MergeTopicsInput, NormalizeAudioInput, PrepareDigestContextInput, QuizStatisticsInput,
+        CompareQuestionFormulationsInput, CompareTopicFormulationsInput, CorrectReviewItemInput,
+        CreateBackupInput, CreateCourseInput, CreateQuestionDraftInput, CreateSessionInput,
+        CreateTopicInput, CreateYearInput, CurrentReviewIterationInput, DecideTopicSuggestionInput,
+        DetachTopicFromMaterialInput, DetachTopicFromSessionInput, DiffDigestRunsInput,
+        DigestReviewAction, DigestRunDiagnosticsInput, DiscardAudioCaptureInput, DoctorInput,
+        EditDigestItemInput, ExportAnkiCardsInput, ExtractPdfInput, FindInput, FinishQuizInput,
+        GenerateQuestionDraftsInput, IngestAddInput, InspectAudioInput, InspectDigestPlanInput,
+        LinkMaterialInput, ListAiRunsInput, ListAudioCaptureRecoveriesInput,
+        ListAudioInputDevicesInput, ListAudioResourcesInput, ListBackupsInput, ListCoursesInput,
+        ListProcessingJobsInput, ListQuestionsInput, ListQuizSessionsInput,
+        ListResumableDigestRunsInput, ListReviewIterationHistoryInput, ListSessionsInput,
+        ListTopicSuggestionsInput, ListTopicsInput, ListYearsInput, LoadDigestExportCatalogInput,
+        LoadDigestReviewInput, LoadTranscriptionEditDraftInput, MergeTopicsInput,
+        NormalizeAudioInput, PrepareDigestContextInput, QuizStatisticsInput,
         RebuildSearchIndexInput, RecoverAudioCaptureInput, RecoverTranscriptionInput,
         RelateTopicsInput, RemoveMaterialInput, RenameTopicInput, ReopenReviewIterationInput,
         ResolveCourseForContextInput, ResolveSessionForContextInput,
         ResolveTranscriptionForMaterialInput, RespondReviewItemInput, RestoreBackupInput,
-        ResumeDigestRunInput, RetryAiOperationInput, RetryProcessingJobInput,
-        ReviewDigestItemInput, ReviseQuestionInput, RunDigestInput, SaveTranscriptionRevisionInput,
-        ShowAiOperationInput, ShowCourseInput, ShowProcessingJobInput, ShowQuizSessionInput,
-        StartDigestReviewIterationInput, StartQuestionReviewIterationInput, StartQuizInput,
-        StartTopicSuggestionReviewInput, SuggestTopicsForSessionInput, TodayInput,
-        TopicSuggestionDecision, TranscribeAudioInput, UnlinkMaterialInput, UseReferenceInput,
-        UseYearInput, VerifyBackupInput, VerifyBackupPathInput,
+        ResumeDigestRunInput, RetryProcessingJobInput, ReviewDigestItemInput, ReviseQuestionInput,
+        RunDigestInput, SaveTranscriptionRevisionInput, ShowAiRunInput, ShowCourseInput,
+        ShowProcessingJobInput, ShowQuizSessionInput, StartDigestReviewIterationInput,
+        StartQuestionReviewIterationInput, StartQuizInput, StartTopicSuggestionReviewInput,
+        SuggestTopicsForSessionInput, TodayInput, TopicSuggestionDecision, TranscribeAudioInput,
+        UnlinkMaterialInput, UseReferenceInput, UseYearInput, VerifyBackupInput,
+        VerifyBackupPathInput,
     };
     use std::path::PathBuf;
 
@@ -1080,16 +1089,10 @@ mod tests {
             )
             .is_err()
         );
-        assert!(serde_json::from_str::<ListAiOperationsInput>(r#"{"extra":true}"#).is_err());
+        assert!(serde_json::from_str::<ListAiRunsInput>(r#"{"limit":1,"extra":true}"#).is_err());
         assert!(
-            serde_json::from_str::<ShowAiOperationInput>(r#"{"operation_id":"op-1","extra":true}"#)
+            serde_json::from_str::<ShowAiRunInput>(r#"{"operation_id":"op-1","extra":true}"#)
                 .is_err()
-        );
-        assert!(
-            serde_json::from_str::<RetryAiOperationInput>(
-                r#"{"operation_id":"op-1","extra":true}"#
-            )
-            .is_err()
         );
         assert!(serde_json::from_str::<DoctorInput>(r#"{"full":false,"extra":true}"#).is_err());
         assert!(serde_json::from_str::<ListBackupsInput>(r#"{"extra":true}"#).is_err());
@@ -1273,13 +1276,10 @@ mod tests {
         let decoded: IngestAddInput = serde_json::from_slice(&encoded)?;
         assert_eq!(decoded, ingest);
 
-        let correction = CorrectAiOperationInput {
-            operation_id: "operation-1".to_owned(),
-            correction: serde_json::json!({"approved": true}),
-        };
-        let encoded = serde_json::to_vec(&correction)?;
-        let decoded: CorrectAiOperationInput = serde_json::from_slice(&encoded)?;
-        assert_eq!(decoded, correction);
+        let runs = ListAiRunsInput { operation_type: Some("digest".to_owned()), limit: 5 };
+        let encoded = serde_json::to_vec(&runs)?;
+        let decoded: ListAiRunsInput = serde_json::from_slice(&encoded)?;
+        assert_eq!(decoded, runs);
         Ok(())
     }
 

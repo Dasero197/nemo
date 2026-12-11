@@ -30,7 +30,10 @@ pub(crate) enum HistoryCommand {
         limit: u8,
     },
     /// Affiche les différences depuis REF, ou depuis le dernier commit.
-    Diff { reference: Option<String> },
+    Diff {
+        /// Révision Git de comparaison ; absente, HEAD
+        reference: Option<String>,
+    },
     /// Crée un commit des seuls artefacts versionnables autorisés.
     Checkpoint {
         /// Message du commit ; par défaut, un message daté est généré.
@@ -41,8 +44,11 @@ pub(crate) enum HistoryCommand {
     Sync,
     /// Copie un artefact versionné vers une nouvelle destination, sans écrasement.
     Restore {
+        /// Révision Git contenant l'artefact
         reference: String,
+        /// Chemin de l'artefact versionné, relatif à la racine du vault
         path: String,
+        /// Fichier de destination hors du vault ; il ne doit pas exister
         #[arg(long = "to")]
         destination: PathBuf,
     },

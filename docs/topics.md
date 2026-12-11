@@ -2,7 +2,26 @@
 
 La taxonomie est **manuelle et déterministe** : un topic représente une
 notion canonique dans un cours, pas un label global au vault ni une suggestion
-IA adoptée automatiquement.
+IA adoptée automatiquement. Les topics servent à organiser les séances et
+ressources, à cibler la génération de questions et à filtrer les quiz.
+
+## Flux d'usage typique
+
+```bash
+# Proposer des topics pour une séance à partir de ses sources (appel IA)
+nemo topics suggest <session-ref>
+
+# Relire les propositions et confirmer les décisions en une fois
+nemo iter start topics --session <session-ref>
+
+# Les topics acceptés pour la séance servent ensuite à générer des questions
+nemo questions generate --run <digest-run-ref>
+```
+
+On peut aussi construire la taxonomie à la main (`nemo topics new`, `attach`,
+`relate`), sans aucun appel IA. Attention : `nemo questions generate` n'utilise
+que les topics **acceptés via une suggestion** pour la séance du run ; un topic
+seulement rattaché à la main n'y suffit pas.
 
 ## Portée et invariants
 
@@ -44,26 +63,77 @@ nemo topics detach regularisation --material <material-ref>
 # Sélectionner explicitement un autre cours.
 nemo topics list --course <course-ref>
 nemo topics new "Validation croisée" --course <course-ref>
+
+# Repérer les doublons exacts ou formulations proches, sans rien supprimer.
+nemo topics compare --course <course-ref>
+
+# Lister, dédupliqués et avec leur provenance, les topics acceptés issus de
+# plusieurs runs de suggestions d'une séance (lecture seule).
+nemo topics accumulate --session <session-ref> [--run <suggestion-run>]...
 ```
 
 Les références de topic peuvent être un UUID complet, un préfixe court, le nom, le slug ou un alias. Une référence ambiguë produit une erreur et ne choisit jamais arbitrairement une notion. Les commandes de consultation et de gestion par défaut utilisent le cours courant ou, s'il est unique, le cours actif de l'année sélectionnée ; elles ne changent pas le contexte courant.
 
 ## Suggestions assistées
 
-Nemo peut proposer des topics pour une séance à partir de son contenu approuvé,
-avec le fournisseur IA configuré. Une suggestion reste en attente : elle ne
-modifie pas la taxonomie et ne rattache rien tant qu'une personne ne l'a pas
-acceptée.
+Nemo peut proposer des topics pour une séance à partir de ses sources, avec le
+fournisseur IA configuré. Une suggestion reste en attente : elle ne modifie pas
+la taxonomie et ne rattache rien tant qu'une personne ne l'a pas acceptée.
 
 ```bash
-nemo topics suggest <session-ref>
+nemo topics suggest [<session-ref>] [--provider <profile-id>] [--recompute]
 nemo topics suggestions --state pending
 nemo iter start topics --session <session-ref>
 nemo topics accept <suggestion-ref>
 nemo topics reject <suggestion-ref>
 ```
 
-La revue interactive permet de choisir puis confirmer plusieurs décisions.
-L'acceptation valide les références et applique le rattachement de façon
-transactionnelle. Les topics et leurs suggestions restent limités au cours
-ciblé ; les relations entre topics demeurent distinctes de la hiérarchie.
+`nemo iter start topics` est le chemin recommandé : il présente chaque
+proposition avec ses preuves, permet de choisir puis de confirmer plusieurs
+décisions en une transaction (voir [Revue humaine interactive](./review-iterations.md)).
+`accept` et `reject` décident d'une suggestion isolée. L'acceptation valide les
+références, crée le topic si la suggestion propose un nouveau libellé, puis le
+rattache à la séance, de façon transactionnelle. Le rejet ne modifie pas la
+taxonomie. Les topics et leurs suggestions restent limités au cours ciblé.
+
+### Ce que fait `topics suggest`
+
+- **Entrées.** Le paquet de sources de la séance, construit comme pour le
+  digest (documents et transcriptions approuvées ; un paquet aux sources
+  inchangées est réutilisé), et la liste des topics existants du cours. La
+  séance et le cours ne doivent pas être archivés ; sans extrait exploitable,
+  aucun appel IA n'est fait.
+- **Exécution.** C'est une opération `topic_suggestions` du moteur `nemo-ai` :
+  une requête si tout tient dans le budget One-Shot du profil, sinon des lots
+  Map fusionnés localement, sans Reduce IA (voir
+  [Moteur IA `nemo-ai`](./nemo-ai-engine.md)). Chaque proposition vise soit un
+  topic existant du cours, soit un nouveau libellé, et cite des preuves issues
+  des ressources liées à la séance.
+- **Fournisseur.** `--provider`, sinon le profil `text_generation` par défaut ;
+  la préférence `digest.provider` ne s'applique pas. `--model` doit
+  correspondre au modèle du profil.
+- **Persistance.** Chaque calcul écrit
+  `.nemo/assistance/topic-suggestions/<run-id>/` (`input.json`,
+  `suggestions.json`, `manifest.json` avec profil, modèle, `ai_operation_id`,
+  mode, usage) et enregistre les suggestions `pending` dans la base du vault.
+
+### Relancer `topics suggest`
+
+- **Entrées identiques** (sources, topics du cours, profil et modèle) : les
+  suggestions précédentes sont renvoyées sans appel IA, sans nouveau run ni
+  nouvelle suggestion.
+- **Calcul incomplet** : il reprend depuis ses lots déjà validés.
+- **`--recompute`** ou entrées modifiées : un nouveau run est calculé puis
+  fusionné avec les suggestions existantes de la séance. Une proposition qui
+  vise la même cible (même topic existant, ou même libellé normalisé — espaces
+  de bord retirés, casse ignorée) qu'une suggestion **encore en attente** la
+  remplace en place : même identifiant de suggestion, contenu du nouveau run.
+  Les nouvelles cibles sont ajoutées. Une suggestion déjà acceptée ou rejetée
+  n'est jamais modifiée.
+
+Exemple : après avoir importé une nouvelle ressource dans la séance, relancer
+`nemo topics suggest <session-ref>` (les sources ont changé, donc nouveau
+calcul) met à jour les propositions encore en attente et ajoute celles qui
+manquaient, sans toucher aux décisions déjà prises.
+
+Les relations entre topics demeurent distinctes de la hiérarchie.

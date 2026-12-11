@@ -1,4 +1,4 @@
-use crate::{AiCapability, ProviderKind, ProviderProfile};
+use crate::{AiCapability, ProviderKind, ProviderProfile, StructuredRequest, StructuredResponse};
 
 #[test]
 fn capability_names_are_stable_and_functional() {
@@ -74,4 +74,44 @@ fn reduce_fan_in_is_derived_from_profile_ratios_and_has_a_safe_minimum()
     profile.token_budget_ratios.reduce_fan_in_divisor = u32::MAX;
     assert_eq!(profile.token_budgets()?.reduce_max_children, 2);
     Ok(())
+}
+
+#[test]
+fn structured_response_without_profile_id_remains_backward_compatible() {
+    let raw = r#"{"provider_id":"openai","model":"model-a","output_text":"{}","raw_response":null,"usage":null}"#;
+    let parsed = serde_json::from_str::<StructuredResponse>(raw);
+    assert!(parsed.as_ref().is_ok_and(|response| response.provider_profile_id.is_none()));
+    assert!(parsed.is_ok_and(|response| response.validate_for("openai", "model-a").is_ok()));
+}
+
+#[test]
+fn provider_response_must_match_requested_identity_and_size() {
+    let response = StructuredResponse {
+        provider_id: "ollama".to_owned(),
+        provider_profile_id: None,
+        model: "gemma-local".to_owned(),
+        output_text: "{}".to_owned(),
+        raw_response: None,
+        usage: None,
+        finish_reason: None,
+    };
+    assert!(response.validate_for("ollama", "gemma-local").is_ok());
+    assert!(response.validate_for("other", "gemma-local").is_err());
+}
+
+#[test]
+fn structured_request_rejects_invalid_bounds() {
+    let request = StructuredRequest {
+        model: "model-a".to_owned(),
+        prompt_version: "digest-v6".to_owned(),
+        system_prompt: "system".to_owned(),
+        user_prompt: "user".to_owned(),
+        response_schema: serde_json::json!({"type": "object"}),
+        temperature: 0.2,
+        max_output_tokens: 4_096,
+    };
+    assert!(request.validate().is_ok());
+    let mut invalid = request;
+    invalid.temperature = f32::NAN;
+    assert!(invalid.validate().is_err());
 }

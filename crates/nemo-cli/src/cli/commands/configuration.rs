@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum ConfigCommand {
+    /// Affiche la configuration du vault courant (`nemo-vault.toml`).
     Show,
     /// Configure le moteur local, le modèle et les profils techniques de transcription.
     Asr {
@@ -50,7 +51,10 @@ pub(crate) enum AsrEngineCommand {
     /// Affiche le moteur par défaut et sa compatibilité avec le set actif.
     Show,
     /// Sélectionne faster-whisper ou whisper.cpp.
-    Set { engine: String },
+    Set {
+        /// Moteur : faster-whisper ou whisper.cpp
+        engine: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -58,35 +62,47 @@ pub(crate) enum AsrEngineCommand {
 pub(crate) enum AsrModelCommand {
     /// Liste les modèles logiques et l'état de leurs artefacts pour un moteur.
     List {
+        /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
         #[arg(long)]
         engine: Option<String>,
     },
     /// Affiche les métadonnées et le chemin résolu d'un modèle.
     Show {
+        /// Modèle logique : tiny, base, small, medium ou large-v3
         model: String,
+        /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
         #[arg(long)]
         engine: Option<String>,
     },
-    /// Télécharge un artefact uniquement lorsque son manifeste est intégralement qualifié.
+    /// Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier.
     Download {
+        /// Modèle logique : tiny, base, small, medium ou large-v3
         model: String,
+        /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
         #[arg(long)]
         engine: Option<String>,
     },
-    /// Vérifie la structure locale de l'artefact sans prétendre vérifier sa provenance.
+    /// Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure.
     Verify {
+        /// Modèle logique : tiny, base, small, medium ou large-v3
         model: String,
+        /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
         #[arg(long)]
         engine: Option<String>,
     },
     /// Supprime un artefact du cache ASR après confirmation.
     Remove {
+        /// Modèle logique : tiny, base, small, medium ou large-v3
         model: String,
+        /// Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
         #[arg(long)]
         engine: Option<String>,
     },
     /// Définit l'identifiant logique du modèle par défaut.
-    SetDefault { model: String },
+    SetDefault {
+        /// Modèle logique : tiny, base, small, medium ou large-v3 (pour le moteur par défaut)
+        model: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -95,21 +111,42 @@ pub(crate) enum TranscribeSetCommand {
     /// Liste le profil intégré et les profils personnalisés.
     List,
     /// Affiche un profil complet.
-    Show { id: String },
+    Show {
+        /// Identifiant du profil de transcription
+        id: String,
+    },
     /// Clone un profil existant vers un nouvel identifiant utilisateur.
-    Clone { source: String, id: String },
+    Clone {
+        /// Identifiant du profil à copier
+        source: String,
+        /// Identifiant du nouveau profil
+        id: String,
+    },
     /// Valide un profil et sa compatibilité avec le moteur demandé ou actif.
     Validate {
+        /// Identifiant du profil de transcription
         id: String,
+        /// Moteur à vérifier : faster-whisper ou whisper.cpp ; sinon moteur par défaut
         #[arg(long)]
         engine: Option<String>,
     },
     /// Sélectionne le profil technique par défaut.
-    SetDefault { id: String },
+    SetDefault {
+        /// Identifiant du profil, compatible avec le moteur par défaut
+        id: String,
+    },
     /// Exporte un profil vers un nouveau fichier TOML.
-    Export { id: String, output: PathBuf },
+    Export {
+        /// Identifiant du profil à exporter
+        id: String,
+        /// Chemin du fichier TOML à créer
+        output: PathBuf,
+    },
     /// Importe un profil TOML sans écraser un profil existant.
-    Import { input: PathBuf },
+    Import {
+        /// Fichier TOML du profil à importer
+        input: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -119,9 +156,17 @@ pub(crate) enum DefaultsCommand {
     /// Liste les clés prises en charge, leurs types et leurs contraintes.
     List,
     /// Définit un default ; pour digest.provider, VALUE est un identifiant de profil.
-    Set { key: String, value: String },
+    Set {
+        /// Clé à définir (voir `nemo config defaults list`)
+        key: String,
+        /// Valeur, validée selon le type et les contraintes de la clé
+        value: String,
+    },
     /// Efface un default ; sans clé, efface toute la table.
-    Reset { key: Option<String> },
+    Reset {
+        /// Clé à effacer ; absente, toutes les valeurs sont effacées
+        key: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -129,7 +174,10 @@ pub(crate) enum ContextCommand {
     /// Affiche le contexte courant et l'état de la journée.
     Show(StatusArgs),
     /// Sélectionne un cours ou une séance par référence.
-    Use { reference: String },
+    Use {
+        /// Cours ou séance : nom, identifiant complet ou court, préfixe course:/session:, last ou @N
+        reference: String,
+    },
     /// Configure une ou plusieurs dimensions du contexte actif.
     Set(ContextSetArgs),
     /// Efface le contexte actif sans supprimer l'historique des sélections récentes.
@@ -154,7 +202,10 @@ pub(crate) enum ProviderConfigCommand {
     /// Liste les profils sans tester leur connectivité.
     List,
     /// Inspecte le contrat de capacités complet d'un profil.
-    Inspect { provider: String },
+    Inspect {
+        /// Identifiant du profil (casse ignorée)
+        provider: String,
+    },
     /// Ajoute ou met à jour un profil fournisseur.
     Add {
         /// Identifiant local stable (par exemple openai-main ou ollama-local).
@@ -191,28 +242,45 @@ pub(crate) enum ProviderConfigCommand {
         default: bool,
     },
     /// Supprime un profil ; les identifiants conservés dans le trousseau ne sont pas supprimés.
-    Remove { id: String },
+    Remove {
+        /// Identifiant du profil fournisseur
+        id: String,
+    },
     /// Sélectionne le fournisseur utilisé par défaut.
-    Use { id: String },
+    Use {
+        /// Identifiant du profil fournisseur
+        id: String,
+    },
     /// Définit les profils alternatifs dans l'ordre ; sans --fallback, efface la chaîne.
     SetFallbacks {
+        /// Identifiant du profil fournisseur
         id: String,
+        /// Profil alternatif, essayé dans l'ordre donné ; option répétable
         #[arg(long = "fallback", action = clap::ArgAction::Append)]
         fallback_profiles: Vec<String>,
     },
     /// Modifie la limite de contexte déclarée sans remplacer les autres réglages du profil.
     SetContextLimit {
+        /// Identifiant du profil fournisseur
         id: String,
-        #[arg(long)]
+        /// Taille de contexte déclarée, en tokens
+        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
         tokens: Option<u32>,
+        /// Efface la limite déclarée ; le profil n'a plus de taille de contexte connue
+        #[arg(long)]
+        clear: bool,
     },
     /// Déclare les capacités techniques du modèle associé au profil.
     SetModelLimits {
+        /// Identifiant du profil fournisseur
         id: String,
+        /// Taille de la fenêtre de contexte du modèle, en tokens
         #[arg(long)]
         max_context_tokens: Option<u32>,
+        /// Capacité d'entrée maximale du modèle, en tokens (bornée par la fenêtre de contexte)
         #[arg(long)]
         max_input_tokens: Option<u32>,
+        /// Capacité de sortie maximale du modèle, en tokens
         #[arg(long)]
         max_output_capacity_tokens: Option<u32>,
         /// shared-window ou separate-input-output.
@@ -236,79 +304,108 @@ pub(crate) enum ProviderConfigCommand {
     },
     /// Configure le backend tokenizer et ses métadonnées locales pour un provider.
     SetTokenizer {
+        /// Identifiant du profil fournisseur
         id: String,
+        /// Backend : provider-estimate, tiktoken, hugging-face, sentencepiece ou provider-reported
         #[arg(long)]
         backend: Option<String>,
+        /// Nom de l'encodage tiktoken ; obligatoire avec le backend tiktoken
         #[arg(long)]
         encoding: Option<String>,
+        /// Fichier tokenizer local, relatif au répertoire de configuration ; requis par hugging-face et sentencepiece
         #[arg(long)]
         tokenizer_file: Option<String>,
+        /// Révision déclarée du tokenizer, conservée comme métadonnée
         #[arg(long)]
         revision: Option<String>,
+        /// Empreinte SHA-256 attendue du fichier tokenizer (64 caractères hexadécimaux) ; requise avec --tokenizer-file
         #[arg(long)]
         sha256: Option<String>,
+        /// Partie de la requête comptée : text-only, chat-messages, chat-messages-and-tools ou provider-specific
         #[arg(long)]
         counting_scope: Option<String>,
+        /// true ou false : autorise l'estimateur local si le tokenizer exact est indisponible
         #[arg(long, action = clap::ArgAction::Set)]
         allow_estimator_fallback: Option<bool>,
+        /// Incertitude des estimations non exactes (0 à 100), plafonnée par max-estimation-error-percent
         #[arg(long)]
         uncertainty_percent: Option<u8>,
     },
-    /// Configure les surcoûts du format de requête et le comptage multimodal.
+    /// Configure les surcoûts en tokens ajoutés par le format de requête.
     SetRequestAccounting {
+        /// Identifiant du profil fournisseur
         id: String,
+        /// Surcoût fixe ajouté à chaque requête, en tokens
         #[arg(long)]
         fixed_overhead_tokens: Option<u32>,
+        /// Surcoût ajouté par message, en tokens
         #[arg(long)]
         per_message_overhead_tokens: Option<u32>,
+        /// Surcoût ajouté par outil déclaré, en tokens
         #[arg(long)]
         per_tool_overhead_tokens: Option<u32>,
-        #[arg(long)]
-        multimodal_accounting: Option<String>,
     },
-    /// Modifie les ratios de calcul one-shot/Map-Reduce propres à un profil.
-    SetDigestRatios {
+    /// Modifie les ratios de budget one-shot/Map-Reduce du profil, communs à toutes les opérations IA.
+    SetBudgetRatios {
+        /// Identifiant du profil fournisseur
         id: String,
+        /// Réserve pour instructions, schémas et métadonnées : contexte ÷ ce diviseur
         #[arg(long)]
         context_overhead_divisor: Option<u32>,
+        /// Budget d'entrée one-shot (seuil de bascule Map-Reduce) : entrée utilisable ÷ ce diviseur
         #[arg(long)]
         single_shot_input_context_divisor: Option<u32>,
+        /// Plafond de sortie one-shot : sortie utilisable ÷ ce diviseur
         #[arg(long)]
         single_shot_output_capacity_divisor: Option<u32>,
+        /// Sortie one-shot attendue : tokens d'entrée ÷ ce diviseur (taux de compression)
         #[arg(long)]
         single_shot_output_compression_divisor: Option<u32>,
+        /// Budget d'entrée d'une unité Map : entrée utilisable ÷ ce diviseur
         #[arg(long)]
         map_input_context_divisor: Option<u32>,
-        #[arg(long)]
-        map_overlap_divisor: Option<u32>,
+        /// Plafond de sortie d'une réponse Map : sortie utilisable ÷ ce diviseur
         #[arg(long)]
         map_output_capacity_divisor: Option<u32>,
+        /// Budget d'entrée d'un groupe Reduce : entrée utilisable ÷ ce diviseur
         #[arg(long)]
         reduce_input_context_divisor: Option<u32>,
+        /// Plafond de sortie d'une réponse Reduce : sortie utilisable ÷ ce diviseur
         #[arg(long)]
         reduce_output_capacity_divisor: Option<u32>,
+        /// Multiplicateur du fan-in Reduce : enfants max = map-input × ce facteur ÷ reduce-input ÷ fan-in
         #[arg(long)]
-        reduce_output_group_balance_divisor: Option<u32>,
+        reduce_fan_in_multiplier: Option<u32>,
+        /// Diviseur du fan-in Reduce théorique (enfants max par groupe, au moins 2)
         #[arg(long)]
         reduce_fan_in_divisor: Option<u32>,
+        /// Multiplicateur du plafond de sortie quand une réponse tronquée est relancée (> 1)
         #[arg(long)]
         output_escalation_multiplier: Option<u32>,
+        /// Numérateur du ratio d'estimation tokens par octet UTF-8
         #[arg(long)]
         tokens_per_byte_numerator: Option<u32>,
+        /// Dénominateur du ratio d'estimation tokens par octet UTF-8
         #[arg(long)]
         tokens_per_byte_denominator: Option<u32>,
     },
     /// Configure les limites RPM/TPM, la concurrence et le cooldown d'un profil.
     SetRuntime {
+        /// Identifiant du profil fournisseur
         id: String,
+        /// Requêtes maximales sur une fenêtre glissante de 60 secondes
         #[arg(long)]
         rpm: Option<u32>,
+        /// Tokens maximaux sur une fenêtre glissante de 60 secondes
         #[arg(long)]
         tpm: Option<u64>,
+        /// Nombre maximal de requêtes simultanées (au moins 1)
         #[arg(long)]
         concurrency: Option<u32>,
+        /// Cooldown de base après un échec définitif, en secondes (au moins 1)
         #[arg(long)]
         cooldown_base_seconds: Option<u64>,
+        /// Plafond du cooldown exponentiel, en secondes (au moins la base)
         #[arg(long)]
         cooldown_max_seconds: Option<u64>,
         /// Retire la limite RPM.
@@ -319,11 +416,20 @@ pub(crate) enum ProviderConfigCommand {
         clear_tpm: bool,
     },
     /// Enregistre un identifiant dans le trousseau système via une saisie masquée.
-    SetCredential { id: String },
+    SetCredential {
+        /// Identifiant du profil fournisseur
+        id: String,
+    },
     /// Vérifie la disponibilité de l'identifiant sans afficher sa valeur.
-    CredentialStatus { id: String },
+    CredentialStatus {
+        /// Identifiant du profil fournisseur
+        id: String,
+    },
     /// Supprime l'identifiant d'un profil du trousseau système.
-    RemoveCredential { id: String },
+    RemoveCredential {
+        /// Identifiant du profil fournisseur
+        id: String,
+    },
     /// Supprime les identifiants de tous les profils configurés du trousseau système.
     RemoveAllCredentials,
 }

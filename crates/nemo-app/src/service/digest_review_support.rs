@@ -100,7 +100,7 @@ pub(super) fn export_reviewed_items(
 
 pub(super) fn validate_review_item_ids(
     items: &[StoredDigestReviewItem],
-    digest: &nemo_llm::DigestDraft,
+    digest: &nemo_domain::digest::DigestDraft,
 ) -> Result<(), AppError> {
     let known_ids = digest.items.iter().map(|item| item.id.as_str()).collect::<HashSet<_>>();
     if items.iter().any(|item| !known_ids.contains(item.item_id.as_str())) {
@@ -227,52 +227,54 @@ pub(super) fn validate_digest_correction_fields(
     Ok(())
 }
 
-pub(super) fn digest_item_kind_label(kind: nemo_llm::DigestItemKind) -> &'static str {
+pub(super) fn digest_item_kind_label(kind: nemo_domain::digest::DigestItemKind) -> &'static str {
     match kind {
-        nemo_llm::DigestItemKind::CourseOutline => "Plan du cours",
-        nemo_llm::DigestItemKind::Section => "Section",
-        nemo_llm::DigestItemKind::Summary => "Résumé",
-        nemo_llm::DigestItemKind::Definition => "Définition",
-        nemo_llm::DigestItemKind::Formula => "Formule",
-        nemo_llm::DigestItemKind::Example => "Exemple",
-        nemo_llm::DigestItemKind::Exercise => "Exercice",
-        nemo_llm::DigestItemKind::ProfessorEmphasis => "Point souligné par le professeur",
-        nemo_llm::DigestItemKind::Uncertainty => "Point à clarifier",
-        nemo_llm::DigestItemKind::GlossaryEntry => "Entrée de glossaire",
-        nemo_llm::DigestItemKind::FlashcardDraft => "Carte mémoire proposée",
-        nemo_llm::DigestItemKind::QuestionDraft => "Question proposée",
-        nemo_llm::DigestItemKind::EssentialPoint => "Point essentiel",
-        nemo_llm::DigestItemKind::ComprehensionQuestion => "Question de compréhension",
-        nemo_llm::DigestItemKind::Application => "Application pratique",
-        nemo_llm::DigestItemKind::KeyCommand => "Commande clé",
-        nemo_llm::DigestItemKind::Comparison => "Comparaison",
-        nemo_llm::DigestItemKind::ExamGuidance => "Préparation à l'évaluation",
-        nemo_llm::DigestItemKind::RevisionChecklist => "Liste de révision",
-        nemo_llm::DigestItemKind::Principle => "Principe",
-        nemo_llm::DigestItemKind::Prerequisite => "Prérequis",
-        nemo_llm::DigestItemKind::TheoremOrLaw => "Théorème ou loi",
-        nemo_llm::DigestItemKind::Assumption => "Hypothèse",
-        nemo_llm::DigestItemKind::ProofOutline => "Ébauche de démonstration",
-        nemo_llm::DigestItemKind::Algorithm => "Algorithme",
-        nemo_llm::DigestItemKind::Procedure => "Procédure",
-        nemo_llm::DigestItemKind::WorkflowStep => "Étape de workflow",
-        nemo_llm::DigestItemKind::CaseStudy => "Étude de cas",
-        nemo_llm::DigestItemKind::Counterexample => "Contre-exemple",
-        nemo_llm::DigestItemKind::Analogy => "Analogie",
-        nemo_llm::DigestItemKind::Limitation => "Limite",
-        nemo_llm::DigestItemKind::TradeOff => "Compromis",
-        nemo_llm::DigestItemKind::CommonPitfall => "Piège courant",
+        nemo_domain::digest::DigestItemKind::CourseOutline => "Plan du cours",
+        nemo_domain::digest::DigestItemKind::Section => "Section",
+        nemo_domain::digest::DigestItemKind::Summary => "Résumé",
+        nemo_domain::digest::DigestItemKind::Definition => "Définition",
+        nemo_domain::digest::DigestItemKind::Formula => "Formule",
+        nemo_domain::digest::DigestItemKind::Example => "Exemple",
+        nemo_domain::digest::DigestItemKind::Exercise => "Exercice",
+        nemo_domain::digest::DigestItemKind::ProfessorEmphasis => {
+            "Point souligné par le professeur"
+        }
+        nemo_domain::digest::DigestItemKind::Uncertainty => "Point à clarifier",
+        nemo_domain::digest::DigestItemKind::GlossaryEntry => "Entrée de glossaire",
+        nemo_domain::digest::DigestItemKind::FlashcardDraft => "Carte mémoire proposée",
+        nemo_domain::digest::DigestItemKind::QuestionDraft => "Question proposée",
+        nemo_domain::digest::DigestItemKind::EssentialPoint => "Point essentiel",
+        nemo_domain::digest::DigestItemKind::ComprehensionQuestion => "Question de compréhension",
+        nemo_domain::digest::DigestItemKind::Application => "Application pratique",
+        nemo_domain::digest::DigestItemKind::KeyCommand => "Commande clé",
+        nemo_domain::digest::DigestItemKind::Comparison => "Comparaison",
+        nemo_domain::digest::DigestItemKind::ExamGuidance => "Préparation à l'évaluation",
+        nemo_domain::digest::DigestItemKind::RevisionChecklist => "Liste de révision",
+        nemo_domain::digest::DigestItemKind::Principle => "Principe",
+        nemo_domain::digest::DigestItemKind::Prerequisite => "Prérequis",
+        nemo_domain::digest::DigestItemKind::TheoremOrLaw => "Théorème ou loi",
+        nemo_domain::digest::DigestItemKind::Assumption => "Hypothèse",
+        nemo_domain::digest::DigestItemKind::ProofOutline => "Ébauche de démonstration",
+        nemo_domain::digest::DigestItemKind::Algorithm => "Algorithme",
+        nemo_domain::digest::DigestItemKind::Procedure => "Procédure",
+        nemo_domain::digest::DigestItemKind::WorkflowStep => "Étape de workflow",
+        nemo_domain::digest::DigestItemKind::CaseStudy => "Étude de cas",
+        nemo_domain::digest::DigestItemKind::Counterexample => "Contre-exemple",
+        nemo_domain::digest::DigestItemKind::Analogy => "Analogie",
+        nemo_domain::digest::DigestItemKind::Limitation => "Limite",
+        nemo_domain::digest::DigestItemKind::TradeOff => "Compromis",
+        nemo_domain::digest::DigestItemKind::CommonPitfall => "Piège courant",
     }
 }
 
-pub(super) fn digest_origin_label(origin: nemo_llm::DigestOriginType) -> &'static str {
+pub(super) fn digest_origin_label(origin: nemo_domain::digest::DigestOriginType) -> &'static str {
     match origin {
-        nemo_llm::DigestOriginType::SourceExtracted => "Extrait des sources",
-        nemo_llm::DigestOriginType::SourceSynthesized => "Synthèse des sources",
-        nemo_llm::DigestOriginType::AiEnriched => {
+        nemo_domain::digest::DigestOriginType::SourceExtracted => "Extrait des sources",
+        nemo_domain::digest::DigestOriginType::SourceSynthesized => "Synthèse des sources",
+        nemo_domain::digest::DigestOriginType::AiEnriched => {
             "Complément généré par Nemo — non présent dans les sources"
         }
-        nemo_llm::DigestOriginType::LegacyUnknown => "Provenance historique inconnue",
+        nemo_domain::digest::DigestOriginType::LegacyUnknown => "Provenance historique inconnue",
     }
 }
 
@@ -310,7 +312,7 @@ pub(super) fn render_approved_digest_markdown(
         if let Some(subtype) = item.subtype.as_deref() {
             let _ = writeln!(markdown, "**Sous-type :** {subtype}");
         }
-        if item.effective_origin_type() == nemo_llm::DigestOriginType::AiEnriched
+        if item.effective_origin_type() == nemo_domain::digest::DigestOriginType::AiEnriched
             && let Some(origin) = item.origin.as_ref()
             && !origin.derived_from_item_ids.is_empty()
         {
@@ -324,9 +326,9 @@ pub(super) fn render_approved_digest_markdown(
         let _ = writeln!(markdown, "{}", item.content.trim());
         if let Some(importance) = item.importance {
             let label = match importance {
-                nemo_llm::DigestImportance::Essential => "essentielle",
-                nemo_llm::DigestImportance::Important => "importante",
-                nemo_llm::DigestImportance::Supplementary => "complémentaire",
+                nemo_domain::digest::DigestImportance::Essential => "essentielle",
+                nemo_domain::digest::DigestImportance::Important => "importante",
+                nemo_domain::digest::DigestImportance::Supplementary => "complémentaire",
             };
             let _ = writeln!(markdown, "\n**Importance :** {label}");
         }
@@ -335,11 +337,11 @@ pub(super) fn render_approved_digest_markdown(
                 .purposes
                 .iter()
                 .map(|purpose| match purpose {
-                    nemo_llm::DigestPurpose::Memorize => "mémoriser",
-                    nemo_llm::DigestPurpose::Understand => "comprendre",
-                    nemo_llm::DigestPurpose::Apply => "appliquer",
-                    nemo_llm::DigestPurpose::Revise => "réviser",
-                    nemo_llm::DigestPurpose::PrepareExam => "préparer une évaluation",
+                    nemo_domain::digest::DigestPurpose::Memorize => "mémoriser",
+                    nemo_domain::digest::DigestPurpose::Understand => "comprendre",
+                    nemo_domain::digest::DigestPurpose::Apply => "appliquer",
+                    nemo_domain::digest::DigestPurpose::Revise => "réviser",
+                    nemo_domain::digest::DigestPurpose::PrepareExam => "préparer une évaluation",
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -396,9 +398,9 @@ pub(super) fn render_approved_digest_markdown(
     markdown
 }
 
-pub(super) fn validate_digest_topics(draft: &DigestDraft) -> Result<(), nemo_llm::LlmError> {
+pub(super) fn validate_digest_topics(draft: &DigestDraft) -> Result<(), nemo_ai::LlmError> {
     if draft.items.iter().any(|item| !item.topic_ids.is_empty()) {
-        return Err(nemo_llm::LlmError::InvalidDigest(
+        return Err(nemo_ai::LlmError::InvalidResult(
             "le paquet courant ne fournit aucun identifiant de topic approuvé ; topic_ids doit rester vide".to_owned(),
         ));
     }

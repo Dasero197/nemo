@@ -244,6 +244,7 @@ impl LlmProvider for FallbackProvider {
         );
         let _entered = span.enter();
         let mut failures = Vec::new();
+        let mut missing_credential_profiles = Vec::new();
         for (index, route) in self.routes.iter().enumerate() {
             tracing::info!(
                 route_index = u64::try_from(index + 1).unwrap_or(u64::MAX),
@@ -255,6 +256,7 @@ impl LlmProvider for FallbackProvider {
             let Some(provider) = route.provider.as_deref() else {
                 tracing::warn!(profile_id = %route.profile.id, "profil fournisseur indisponible localement");
                 failures.push(format!("{} (profil indisponible localement)", route.profile.id));
+                missing_credential_profiles.push(route.profile.id.clone());
                 if index + 1 < self.routes.len() {
                     self.failovers.fetch_add(1, Ordering::Relaxed);
                 }
@@ -312,6 +314,9 @@ impl LlmProvider for FallbackProvider {
                     return Ok(response);
                 }
                 Err(error) if error.is_fallback_eligible() && index + 1 < self.routes.len() => {
+                    if matches!(error, LlmError::MissingCredential { .. }) {
+                        missing_credential_profiles.push(route.profile.id.clone());
+                    }
                     self.runtime_manager.record_failure(
                         &route.profile.id,
                         &route.profile.runtime,
@@ -332,6 +337,9 @@ impl LlmProvider for FallbackProvider {
                     });
                 }
                 Err(error) if error.is_fallback_eligible() => {
+                    if matches!(error, LlmError::MissingCredential { .. }) {
+                        missing_credential_profiles.push(route.profile.id.clone());
+                    }
                     self.runtime_manager.record_failure(
                         &route.profile.id,
                         &route.profile.runtime,
@@ -345,6 +353,7 @@ impl LlmProvider for FallbackProvider {
                     );
                     return Err(LlmError::ProviderFallbackExhausted {
                         summary: failures.join(" → "),
+                        missing_credential_profiles,
                     });
                 }
                 Err(error) => {
@@ -364,6 +373,7 @@ impl LlmProvider for FallbackProvider {
             } else {
                 failures.join(" → ")
             },
+            missing_credential_profiles,
         })
     }
 
@@ -868,6 +878,27 @@ mod tests {
         ])?;
         let result = provider.generate_structured(&request())?;
         assert_eq!(result.provider_profile_id.as_deref(), Some("secondary"));
+        Ok(())
+    }
+
+    #[test]
+    fn exhausted_chain_lists_the_profiles_that_lack_credentials()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let provider = FallbackProvider::new(vec![
+            ProviderRoute::unavailable(profile("primary", ProviderKind::OpenAi, "primary-model"))?,
+            ProviderRoute::unavailable(profile(
+                "secondary",
+                ProviderKind::Gemini,
+                "secondary-model",
+            ))?,
+        ])?;
+        let Err(LlmError::ProviderFallbackExhausted { summary, missing_credential_profiles }) =
+            provider.generate_structured(&request())
+        else {
+            return Err("la chaîne sans identifiant doit être épuisée".into());
+        };
+        assert_eq!(missing_credential_profiles, ["primary", "secondary"]);
+        assert!(!summary.contains("sk-"));
         Ok(())
     }
 

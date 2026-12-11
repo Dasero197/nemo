@@ -32,6 +32,137 @@ fn resolve_digest_user_instructions(
     Ok(value)
 }
 
+/// Run Digest reprenable désigné par l'utilisateur.
+fn digest_resume_candidate(
+    app: &NemoApp,
+    run_reference: &str,
+) -> Result<nemo_app::DigestResumableRunSummary> {
+    let candidates =
+        app.list_resumable_digest_runs_use_case(&ListResumableDigestRunsInput { limit: 100 })?.data;
+    let mut matching = candidates.into_iter().filter(|candidate| {
+        candidate.run_reference.eq_ignore_ascii_case(run_reference)
+            || candidate.run_id.eq_ignore_ascii_case(run_reference)
+    });
+    let candidate = match (matching.next(), matching.next()) {
+        (Some(candidate), None) => candidate,
+        (None, _) => bail!(
+            "run digest reprenable `{run_reference}` introuvable dans les 100 derniers jobs ; utilise `nemo digest runs list`"
+        ),
+        (Some(_), Some(_)) => {
+            bail!("référence de run ambiguë `{run_reference}` ; utilise une référence plus longue")
+        }
+    };
+    if !candidate.can_resume {
+        bail!(
+            "le run {} n'est pas reprenable : {}",
+            candidate.run_reference,
+            candidate.unavailable_reason.as_deref().unwrap_or("état incompatible")
+        );
+    }
+    Ok(candidate)
+}
+
+/// Route d'origine d'un run repris : `digest run` applique les defaults
+/// transversaux à chaque route ; la reprise reconstruit la même route effective
+/// depuis le profil d'origine. Capacités et ratios peuvent évoluer, l'identité
+/// du modèle reste vérifiée.
+fn digest_resume_route(
+    defaults: &DefaultsRegistry,
+    candidate: &nemo_app::DigestResumableRunSummary,
+    no_fallback: bool,
+) -> Result<AiStructuredRoute> {
+    resolve_digest_ai_route(
+        defaults,
+        Some(candidate.provider_profile_id.as_str()),
+        Some(candidate.model.as_str()),
+        no_fallback,
+    )
+    .context("restauration des paramètres digest du run source")
+}
+
+/// Questions posées dans un terminal quand des runs existent déjà pour la
+/// séance. `None` : l'utilisateur renonce à la génération.
+fn ask_digest_run_mode(
+    preflight: &nemo_app::DigestRunPreflight,
+) -> Result<Option<nemo_app::DigestRunMode>> {
+    let cancel = "Annuler : ne rien générer".to_owned();
+    if let Some(run) = preflight.incomplete.iter().find(|run| run.same_inputs && run.can_resume) {
+        let options = [
+            format!(
+                "Reprendre le run incomplet {} ({} étapes déjà validées, non rejouées)",
+                run.run_reference, run.validated_steps
+            ),
+            "Abandonner ce run et tout recalculer".to_owned(),
+            cancel,
+        ];
+        return Ok(
+            match prompt_function_key_choice(
+                "Un run Digest incomplet existe aux mêmes entrées",
+                &options,
+            )? {
+                0 => Some(nemo_app::DigestRunMode::Resume {
+                    run_reference: run.run_reference.clone(),
+                }),
+                1 => Some(nemo_app::DigestRunMode::Abandon),
+                _ => None,
+            },
+        );
+    }
+    if let Some(run) =
+        preflight.incomplete.iter().find(|run| !run.legacy_pipeline && !run.same_inputs)
+    {
+        let mut options = vec![format!(
+            "Abandonner le run {} et générer sur les entrées actuelles",
+            run.run_reference
+        )];
+        if run.can_resume {
+            options.push(format!(
+                "Reprendre le run {} avec ses entrées d'origine ({} / {})",
+                run.run_reference, run.provider_profile_id, run.model
+            ));
+        }
+        options.push(cancel);
+        let title = "Un run Digest incomplet existe sur d'autres entrées (sources, consigne, niveau, profil ou modèle)";
+        return Ok(match prompt_function_key_choice(title, &options)? {
+            0 => Some(nemo_app::DigestRunMode::Abandon),
+            1 if run.can_resume => {
+                Some(nemo_app::DigestRunMode::Resume { run_reference: run.run_reference.clone() })
+            }
+            _ => None,
+        });
+    }
+    if let Some(run) = preflight.completed.as_ref() {
+        let options = [
+            format!("Réutiliser le run {} (aucun appel au fournisseur)", run.run_reference),
+            "Recalculer un nouveau digest".to_owned(),
+            cancel,
+        ];
+        return Ok(
+            match prompt_function_key_choice("Un digest existe déjà pour ces entrées", &options)?
+            {
+                0 => Some(nemo_app::DigestRunMode::Reuse),
+                1 => Some(nemo_app::DigestRunMode::Recompute),
+                _ => None,
+            },
+        );
+    }
+    Ok(Some(nemo_app::DigestRunMode::Auto))
+}
+
+const fn digest_run_outcome_title(disposition: nemo_app::DigestRunDisposition) -> &'static str {
+    match disposition {
+        nemo_app::DigestRunDisposition::Generated => {
+            "Digest généré et validé — revue humaine requise"
+        }
+        nemo_app::DigestRunDisposition::Resumed => {
+            "Digest repris et validé — revue humaine requise"
+        }
+        nemo_app::DigestRunDisposition::ReusedExisting => {
+            "Digest existant réutilisé : entrées inchangées, aucun appel IA — revue humaine requise"
+        }
+    }
+}
+
 fn read_digest_instruction_file(path: &std::path::Path) -> Result<String> {
     let metadata_before = fs::symlink_metadata(path)
         .with_context(|| format!("inspection du fichier d'instructions {}", path.display()))?;
@@ -120,7 +251,7 @@ pub(super) fn dispatch(
                     ocr_languages: languages.to_owned(),
                     excluded_material_references: args.excluded_materials.clone(),
                 };
-                let packet =
+                let preparation =
                     run_with_cli_operation_events("digest.prepare", cli.json, |progress| {
                         app.prepare_digest_context_use_case(&input, progress)
                             .map(|result| result.data)
@@ -130,13 +261,12 @@ pub(super) fn dispatch(
                         reference: session_reference.to_owned(),
                     })?;
                 }
+                let packet = &preparation.packet;
                 let path = format!(
                     ".nemo/digests/prepared/{}/{}.json",
                     packet.session_id, packet.packet_id
                 );
-                let plan_path =
-                    format!(".nemo/digests/plans/{}/{}.json", packet.session_id, packet.packet_id);
-                emit_digest_prepared(cli.json, &packet, &path, &plan_path)?;
+                emit_digest_prepared(cli.json, &preparation, &path)?;
             };
             Ok(None)
         }
@@ -146,77 +276,75 @@ pub(super) fn dispatch(
                     args.instructions.as_deref(),
                     args.instructions_file.as_deref(),
                 )?;
-                let registry = load_provider_registry(&provider_config_path()?)?;
                 let defaults = load_defaults(&defaults_config_path()?)?;
                 let detail_level =
                     resolve_digest_detail_level(args.detail_level.as_deref(), &defaults)?;
-                let available =
-                    registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
-                let resolved_provider = defaults
-                    .resolve(
-                        "digest.provider",
-                        args.provider.as_deref(),
-                        registry.default_provider.as_deref(),
-                        &available,
-                    )
-                    .context("impossible de choisir le fournisseur LLM")?;
-                let stored_profile =
-                    registry.get(&resolved_provider.value).cloned().with_context(|| {
-                        format!("profil fournisseur `{}` introuvable", resolved_provider.value)
-                    })?;
-                let mut profile = stored_profile.clone();
-                apply_digest_profile_defaults(&mut profile, args.model.as_deref(), &defaults)?;
-                if !args.no_fallback
-                    && !stored_profile.fallback_profiles.is_empty()
-                    && profile.model != stored_profile.model
-                {
-                    bail!(
-                        "le modèle a été remplacé pour ce run, mais la chaîne fallback est liée aux limites de contexte du modèle enregistré ; modifie le profil avec `nemo config providers add` avant d'utiliser un autre modèle"
-                    );
-                }
+                let enrich = resolve_digest_enrichment(
+                    match (args.enrich, args.no_enrich) {
+                        (true, _) => Some(true),
+                        (false, true) => Some(false),
+                        (false, false) => None,
+                    },
+                    &defaults,
+                )?;
                 let session = app
                     .resolve_session_for_context_use_case(&ResolveSessionForContextInput {
                         session_reference: args.session.clone(),
                     })?
                     .data;
                 let session_reference = session.id.to_string();
-                let route_profiles = resolve_provider_route_profiles(
-                    &registry,
-                    &profile,
-                    args.no_fallback,
-                    "impossible de résoudre la chaîne fallback du fournisseur digest",
-                )?;
-                let provider_owner: Box<dyn LlmProvider> = if route_profiles.len() == 1 {
-                    Box::new(ProviderAdapter::from_profile(
-                        profile.clone(),
-                        &KeyringCredentialResolver,
-                    )?)
-                } else {
-                    let mut routes = Vec::with_capacity(route_profiles.len());
-                    for route_profile in route_profiles {
-                        let mut route_profile = if route_profile.id == profile.id {
-                            profile.clone()
-                        } else {
-                            route_profile
-                        };
-                        if route_profile.id != profile.id {
-                            apply_digest_non_model_defaults(&mut route_profile, &defaults)
-                                .context("application des paramètres digest au profil fallback")?;
-                        }
-                        match ProviderAdapter::from_profile(
-                            route_profile.clone(),
-                            &KeyringCredentialResolver,
-                        ) {
-                            Ok(adapter) => routes
-                                .push(ProviderRoute::available(route_profile, Box::new(adapter))?),
-                            Err(_) => routes.push(ProviderRoute::unavailable(route_profile)?),
-                        }
-                    }
-                    Box::new(FallbackProvider::new_with_runtime_manager(
-                        routes,
-                        ProviderRuntimeManager::global(),
-                    )?)
+                let mut input = RunDigestInput {
+                    session_reference: session_reference.clone(),
+                    packet_reference: args.packet_reference.clone(),
+                    detail_level,
+                    user_instructions,
+                    mode: match (args.recompute, args.abandon, args.resume.as_deref()) {
+                        (_, _, Some(run_reference)) => nemo_app::DigestRunMode::Resume {
+                            run_reference: run_reference.to_owned(),
+                        },
+                        (_, true, None) => nemo_app::DigestRunMode::Abandon,
+                        (true, false, None) => nemo_app::DigestRunMode::Recompute,
+                        (false, false, None) => nemo_app::DigestRunMode::Auto,
+                    },
+                    enrich,
                 };
+                let mut route = match &input.mode {
+                    nemo_app::DigestRunMode::Resume { run_reference } => {
+                        let candidate = digest_resume_candidate(app, run_reference)?;
+                        digest_resume_route(&defaults, &candidate, args.no_fallback)?
+                    }
+                    _ => resolve_digest_ai_route(
+                        &defaults,
+                        args.provider.as_deref(),
+                        args.model.as_deref(),
+                        args.no_fallback,
+                    )?,
+                };
+                // Dans un terminal, les runs existants donnent lieu à une question ;
+                // sinon le cas d'usage applique les règles automatiques.
+                if input.mode == nemo_app::DigestRunMode::Auto
+                    && !cli.json
+                    && !cli.no_interactive
+                    && super::output::is_interactive_terminal()
+                {
+                    let preflight = app.preflight_digest_run_use_case(&input, &route.profile)?.data;
+                    let Some(mode) = ask_digest_run_mode(&preflight)? else {
+                        super::output::emit_notice_to_stderr(
+                            false,
+                            super::output::PresentationEventClass::Notification,
+                            "Aucune génération lancée ; les runs existants sont conservés.",
+                            "Digest annulé",
+                            nemo_core::BadgeTone::Info,
+                        )?;
+                        return Ok(None);
+                    };
+                    if let nemo_app::DigestRunMode::Resume { run_reference } = &mode {
+                        let candidate = digest_resume_candidate(app, run_reference)?;
+                        route = digest_resume_route(&defaults, &candidate, args.no_fallback)?;
+                    }
+                    input.mode = mode;
+                }
+                let profile = &route.profile;
                 let mut progress = DigestProgressReporter::new(cli.json)?;
                 progress.report(ExecutionProgress::activity(format!(
                     "Digest — {} · profil {} · modèle {}",
@@ -227,18 +355,8 @@ pub(super) fn dispatch(
                     None,
                     &mut |event| progress.report_operation_event(event),
                     |operation_progress| {
-                        app.run_digest_use_case(
-                            &RunDigestInput {
-                                session_reference: session_reference.clone(),
-                                packet_reference: args.packet_reference.clone(),
-                                detail_level,
-                                user_instructions,
-                            },
-                            &profile,
-                            provider_owner.as_ref(),
-                            operation_progress,
-                        )
-                        .map(|result| result.data)
+                        app.run_digest_use_case(&input, route.as_route(), operation_progress)
+                            .map(|result| result.data)
                     },
                 );
                 progress.finish()?;
@@ -277,44 +395,9 @@ pub(super) fn dispatch(
                 }
                 emit_digest_run_outcome(
                     cli.json,
-                    "Digest généré et validé — revue humaine requise",
+                    digest_run_outcome_title(outcome.disposition),
                     &outcome,
                 )?;
-            };
-            Ok(None)
-        }
-        Command::Digest { command: DigestCommand::Inspect { operation_id } } => {
-            {
-                emit(
-                    cli.json,
-                    &app.show_ai_operation_use_case(&ShowAiOperationInput { operation_id })?.data,
-                )?;
-            };
-            Ok(None)
-        }
-        Command::Digest { command: DigestCommand::Retry { operation_id } } => {
-            {
-                let inspection =
-                    app.retry_ai_operation_use_case(&RetryAiOperationInput { operation_id })?.data;
-                emit(cli.json, &inspection)?;
-            };
-            Ok(None)
-        }
-        Command::Digest {
-            command: DigestCommand::Repair(DigestRepairArgs { operation_id, file }),
-        } => {
-            {
-                let bytes = fs::read(&file)
-                    .with_context(|| format!("lecture de la correction {}", file.display()))?;
-                let correction: serde_json::Value =
-                    serde_json::from_slice(&bytes).context("JSON de correction invalide")?;
-                app.correct_ai_operation_use_case(&CorrectAiOperationInput {
-                    operation_id: operation_id.clone(),
-                    correction,
-                })?;
-                let inspection =
-                    app.retry_ai_operation_use_case(&RetryAiOperationInput { operation_id })?.data;
-                emit(cli.json, &inspection)?;
             };
             Ok(None)
         }
@@ -335,32 +418,35 @@ pub(super) fn dispatch(
                     args.instructions.as_deref(),
                     args.instructions_file.as_deref(),
                 )?;
-                let registry = load_provider_registry(&provider_config_path()?)?;
                 let defaults = load_defaults(&defaults_config_path()?)?;
-                let available =
-                    registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
-                let selected = defaults
-                    .resolve(
-                        "digest.provider",
-                        args.provider.as_deref(),
-                        registry.default_provider.as_deref(),
-                        &available,
-                    )
-                    .context("impossible de choisir le fournisseur LLM")?;
-                let profile = registry.get(&selected.value).ok_or_else(|| {
-                    anyhow::anyhow!("profil fournisseur `{}` introuvable", selected.value)
-                })?;
+                let detail_level =
+                    resolve_digest_detail_level(args.detail_level.as_deref(), &defaults)?;
+                // Même route que `digest run` : profil, defaults et calibration du moteur.
+                let route = resolve_digest_ai_route(
+                    &defaults,
+                    args.provider.as_deref(),
+                    args.model.as_deref(),
+                    false,
+                )?;
+                let session = app
+                    .resolve_session_for_context_use_case(&ResolveSessionForContextInput {
+                        session_reference: args.session.clone(),
+                    })?
+                    .data;
                 let report = app
                     .inspect_digest_plan_use_case(
                         &InspectDigestPlanInput {
-                            session_reference: args.reference.clone(),
+                            session_reference: session.id.to_string(),
                             packet_reference: args.packet.clone(),
                             user_instructions,
+                            detail_level,
+                            // Empreinte alignée sur `digest run` sans option explicite.
+                            enrich: resolve_digest_enrichment(None, &defaults)?,
                         },
-                        profile,
+                        route.as_route(),
                     )?
                     .data;
-                emit(cli.json, &report)?;
+                emit_digest_plan(cli.json, &report, args.explain)?;
             };
             Ok(None)
         }
@@ -370,43 +456,35 @@ pub(super) fn dispatch(
                     args.instructions.as_deref(),
                     args.instructions_file.as_deref(),
                 )?;
-                let registry = load_provider_registry(&provider_config_path()?)?;
                 let defaults = load_defaults(&defaults_config_path()?)?;
-                let available =
-                    registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
-                let selected = defaults
-                    .resolve(
-                        "digest.provider",
-                        args.provider.as_deref(),
-                        registry.default_provider.as_deref(),
-                        &available,
-                    )
-                    .context("impossible de choisir le fournisseur LLM")?;
-                let profile = registry.get(&selected.value).ok_or_else(|| {
-                    anyhow::anyhow!("profil fournisseur `{}` introuvable", selected.value)
-                })?;
+                let detail_level =
+                    resolve_digest_detail_level(args.detail_level.as_deref(), &defaults)?;
+                // Même route que `digest run` : profil, defaults et calibration du moteur.
+                let route = resolve_digest_ai_route(
+                    &defaults,
+                    args.provider.as_deref(),
+                    args.model.as_deref(),
+                    false,
+                )?;
+                let session = app
+                    .resolve_session_for_context_use_case(&ResolveSessionForContextInput {
+                        session_reference: args.session.clone(),
+                    })?
+                    .data;
                 let report = app
                     .inspect_digest_plan_use_case(
                         &InspectDigestPlanInput {
-                            session_reference: args.reference.clone(),
+                            session_reference: session.id.to_string(),
                             packet_reference: args.packet.clone(),
                             user_instructions,
+                            detail_level,
+                            // Empreinte alignée sur `digest run` sans option explicite.
+                            enrich: resolve_digest_enrichment(None, &defaults)?,
                         },
-                        profile,
+                        route.as_route(),
                     )?
                     .data;
-                emit(cli.json, &report)?;
-            };
-            Ok(None)
-        }
-        Command::Digest { command: DigestCommand::Usage(args) } => {
-            {
-                let report = app
-                    .digest_run_diagnostics_use_case(&DigestRunDiagnosticsInput {
-                        run_reference: args.run_ref.clone(),
-                    })?
-                    .data;
-                emit(cli.json, &report)?;
+                emit_digest_plan(cli.json, &report, false)?;
             };
             Ok(None)
         }
@@ -424,8 +502,9 @@ pub(super) fn dispatch(
                         "run_reference": diagnostics["run_reference"],
                         "provider_profile_id": diagnostics["provider_profile_id"],
                         "model": diagnostics["model"],
-                        "budgets": diagnostics["budgets"],
-                        "request_index": diagnostics["request_index"],
+                        "generation_mode": diagnostics["generation_mode"],
+                        "calibrated_output_percent": diagnostics["calibrated_output_percent"],
+                        "ai_report": diagnostics["ai_run"]["report"],
                     })
                 } else {
                     diagnostics
@@ -455,97 +534,11 @@ pub(super) fn dispatch(
         }
         Command::Digest { command: DigestCommand::Resume(args) } => {
             {
-                let candidates = app
-                    .list_resumable_digest_runs_use_case(&ListResumableDigestRunsInput {
-                        limit: 100,
-                    })?
-                    .data;
-                let matching = candidates
-                    .iter()
-                    .filter(|candidate| {
-                        candidate.run_reference.eq_ignore_ascii_case(&args.run_reference)
-                            || candidate.run_id.eq_ignore_ascii_case(&args.run_reference)
-                    })
-                    .collect::<Vec<_>>();
-                let candidate = match matching.as_slice() {
-                    [candidate] => *candidate,
-                    [] => bail!(
-                        "run digest reprenable `{}` introuvable dans les 100 derniers jobs ; utilise `nemo digest runs list`",
-                        args.run_reference
-                    ),
-                    _ => bail!(
-                        "référence de run ambiguë `{}` ; utilise une référence plus longue",
-                        args.run_reference
-                    ),
-                };
-                let exhausted_attempts =
-                    candidate.unavailable_reason.as_deref().is_some_and(|reason| {
-                        reason.starts_with("nombre maximal de tentatives atteint")
-                    });
-                if !candidate.can_resume && !(args.force && exhausted_attempts) {
-                    bail!(
-                        "le run {} n'est pas reprenable : {}",
-                        candidate.run_reference,
-                        candidate.unavailable_reason.as_deref().unwrap_or("état incompatible")
-                    );
-                }
-                let registry = load_provider_registry(&provider_config_path()?)?;
-                let mut profile =
-                    registry.get(&candidate.provider_profile_id).cloned().with_context(|| {
-                        format!(
-                            "le profil fournisseur d'origine `{}` n'existe plus",
-                            candidate.provider_profile_id
-                        )
-                    })?;
-                // `digest run` applique les defaults transversaux au profil avant
-                // d'enregistrer les options du run. La reprise doit reconstruire
-                // le même profil effectif ; capacités et ratios peuvent évoluer,
-                // mais l'identité du modèle et de son endpoint reste vérifiée.
+                let candidate = digest_resume_candidate(app, &args.run_reference)?;
                 let defaults = load_defaults(&defaults_config_path()?)?;
                 let detail_level = resolve_digest_detail_level(None, &defaults)?;
-                apply_digest_profile_defaults(
-                    &mut profile,
-                    Some(candidate.model.as_str()),
-                    &defaults,
-                )
-                .context("restauration des paramètres digest du run source")?;
-                let route_profiles = resolve_provider_route_profiles(
-                    &registry,
-                    &profile,
-                    args.no_fallback,
-                    "impossible de résoudre la chaîne fallback du fournisseur d'origine",
-                )?;
-                let provider_owner: Box<dyn LlmProvider> = if route_profiles.len() == 1 {
-                    Box::new(ProviderAdapter::from_profile(
-                        profile.clone(),
-                        &KeyringCredentialResolver,
-                    )?)
-                } else {
-                    let mut routes = Vec::with_capacity(route_profiles.len());
-                    for route_profile in route_profiles {
-                        let mut route_profile = if route_profile.id == profile.id {
-                            profile.clone()
-                        } else {
-                            route_profile
-                        };
-                        if route_profile.id != profile.id {
-                            apply_digest_non_model_defaults(&mut route_profile, &defaults)
-                                .context("application des paramètres digest au profil fallback")?;
-                        }
-                        match ProviderAdapter::from_profile(
-                            route_profile.clone(),
-                            &KeyringCredentialResolver,
-                        ) {
-                            Ok(adapter) => routes
-                                .push(ProviderRoute::available(route_profile, Box::new(adapter))?),
-                            Err(_) => routes.push(ProviderRoute::unavailable(route_profile)?),
-                        }
-                    }
-                    Box::new(FallbackProvider::new_with_runtime_manager(
-                        routes,
-                        ProviderRuntimeManager::global(),
-                    )?)
-                };
+                let route = digest_resume_route(&defaults, &candidate, args.no_fallback)?;
+                let profile = &route.profile;
                 let mut progress = DigestProgressReporter::new(cli.json)?;
                 progress.report(ExecutionProgress::activity(format!(
                     "Reprise de {} avec {} / {}",
@@ -559,11 +552,9 @@ pub(super) fn dispatch(
                         app.resume_digest_run_use_case(
                             &ResumeDigestRunInput {
                                 run_reference: candidate.run_reference.clone(),
-                                force: args.force,
                                 detail_level,
                             },
-                            &profile,
-                            provider_owner.as_ref(),
+                            route.as_route(),
                             operation_progress,
                         )
                         .map(|result| result.data)
@@ -571,20 +562,6 @@ pub(super) fn dispatch(
                 );
                 progress.finish()?;
                 let outcome = resumed?;
-                if args.force && candidate.attempt_count >= candidate.max_attempts && !cli.json {
-                    super::output::emit_notice_to_stderr(
-                        false,
-                        super::output::PresentationEventClass::Notification,
-                        &format!(
-                            "Option --force appliquée : plafond porté de {} à {} tentatives (maximum absolu : {}).",
-                            candidate.max_attempts,
-                            candidate.max_attempts.saturating_add(1),
-                            MAX_FORCED_DIGEST_JOB_ATTEMPTS,
-                        ),
-                        "Information",
-                        nemo_core::BadgeTone::Info,
-                    )?;
-                }
                 emit_digest_run_outcome(
                     cli.json,
                     "Digest repris et validé — revue humaine requise",

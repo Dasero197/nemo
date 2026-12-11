@@ -20,6 +20,7 @@
   },
   "user_defaults": {
     "digest.detail_level": "detailed",
+    "digest.enrichment": "false",
     "question_generation.max_questions": "50",
     "quiz.count": "5",
     "quiz.repeat_after_days": "0",
@@ -91,15 +92,13 @@
     "request_accounting": {
       "fixed_overhead_tokens": 0,
       "per_message_overhead_tokens": 0,
-      "per_tool_overhead_tokens": 0,
-      "multimodal_accounting": "provider_reported"
+      "per_tool_overhead_tokens": 0
     },
     "output_estimation": {
       "single_shot_output_percent": 50,
       "map_output_percent": 20,
       "reduce_output_percent": 35,
       "expected_output_percent_of_input": 25,
-      "map_overlap_percent": 3,
       "output_escalation_multiplier": 2,
       "reduce_group_shrink_percent": 25
     },
@@ -129,13 +128,11 @@
       "single_shot_output_capacity_divisor": 2,
       "single_shot_output_compression_divisor": 4,
       "map_input_context_divisor": 32,
-      "map_overlap_divisor": 16,
       "map_output_capacity_divisor": 16,
       "reduce_input_context_divisor": 4,
       "reduce_output_capacity_divisor": 4,
-      "reduce_output_group_balance_divisor": 2,
+      "reduce_fan_in_multiplier": 2,
       "reduce_fan_in_divisor": 2,
-      "output_escalation_multiplier": 2,
       "tokens_per_byte_numerator": 1,
       "tokens_per_byte_denominator": 3
     }
@@ -169,15 +166,13 @@
     "request_accounting": {
       "fixed_overhead_tokens": 0,
       "per_message_overhead_tokens": 0,
-      "per_tool_overhead_tokens": 0,
-      "multimodal_accounting": "provider_reported"
+      "per_tool_overhead_tokens": 0
     },
     "output_estimation": {
       "single_shot_output_percent": 50,
       "map_output_percent": 20,
       "reduce_output_percent": 35,
       "expected_output_percent_of_input": 25,
-      "map_overlap_percent": 3,
       "output_escalation_multiplier": 2,
       "reduce_group_shrink_percent": 25
     },
@@ -196,13 +191,11 @@
       "single_shot_output_capacity_divisor": 2,
       "single_shot_output_compression_divisor": 4,
       "map_input_context_divisor": 32,
-      "map_overlap_divisor": 16,
       "map_output_capacity_divisor": 16,
       "reduce_input_context_divisor": 4,
       "reduce_output_capacity_divisor": 4,
-      "reduce_output_group_balance_divisor": 2,
+      "reduce_fan_in_multiplier": 2,
       "reduce_fan_in_divisor": 2,
-      "output_escalation_multiplier": 2,
       "tokens_per_byte_numerator": 1,
       "tokens_per_byte_denominator": 3
     },

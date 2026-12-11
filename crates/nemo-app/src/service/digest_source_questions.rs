@@ -1,8 +1,15 @@
+//! Questions déjà présentes dans les sources : extraction par le moteur
+//! `nemo-ai`, puis persistance dédupliquée en brouillons.
+
 use super::*;
 
+use super::source_questions_strategy::{
+    AuthorizedTopic, SOURCE_QUESTIONS_OPERATION_TYPE, SourceQuestionsInput, SourceQuestionsStrategy,
+};
+use serde::Deserialize;
+
+/// Taille de page de lecture de la banque de questions (pagination SQLite).
 const SOURCE_QUESTION_SCAN_PAGE_SIZE: usize = 500;
-const SOURCE_QUESTION_MAX_REQUESTS: usize = 10_000;
-const SOURCE_QUESTION_OUTPUT_BUDGET_CAP: u32 = 1_024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct SourceQuestionPersistenceSummary {
@@ -17,13 +24,17 @@ struct ValidatedSourceQuestion {
 }
 
 impl NemoApp {
+    /// Extrait les questions déjà présentes dans les sources via le moteur
+    /// `nemo-ai`, puis les persiste en brouillons dédupliqués. `policy` suit
+    /// celle du run Digest : un `--recompute` recalcule aussi cette étape.
     pub(super) fn extract_and_persist_source_questions(
         &self,
         packet: &DigestPreparedPacket,
         run_directory: &Path,
         run_id: &str,
-        provider_profile: &ProviderProfile,
-        provider: &dyn LlmProvider,
+        route: nemo_ai::AiRoute<'_>,
+        policy: nemo_ai::AiRunPolicy,
+        progress: &mut ProgressCallback<'_>,
     ) -> Result<SourceQuestionPersistenceSummary, AppError> {
         let artifact_directory = run_directory.join("source-questions");
         self.vault.ensure_directory(&artifact_directory)?;
@@ -32,169 +43,55 @@ impl NemoApp {
         let authorized_topics = topics
             .iter()
             .filter(|topic| topic.review_state == nemo_domain::TopicReviewState::Approved)
-            .map(|topic| {
-                serde_json::json!({
-                    "id": topic.id.to_string(),
-                    "name": topic.name,
-                })
+            .map(|topic| AuthorizedTopic { id: topic.id.to_string(), name: topic.name.clone() })
+            .collect::<Vec<_>>();
+        let input = SourceQuestionsInput {
+            session_id: packet.session_id.clone(),
+            session_title: packet.session_title.clone(),
+            authorized_topics,
+            chunks: packet.chunks.clone(),
+        };
+        let input_value = input.to_value()?;
+        let strategy = SourceQuestionsStrategy::new(input, route.profile.temperature);
+        let (outcome, _) = super::digest_run::execute_on_engine(
+            super::digest_run::EngineCall {
+                vault: &self.vault,
+                route,
+                strategy: &strategy,
+                input: &input_value,
+                operation_id: None,
+                policy,
+                label: "Extraction IA des questions présentes dans les sources",
+            },
+            run_id,
+            progress,
+        );
+        let (value, report) = outcome?;
+        let batch = SourceQuestionBatch::deserialize(&value).map_err(|error| {
+            CoreError::Persistence(format!("questions sources renvoyées illisibles : {error}"))
+        })?;
+        // Révision de chaque ressource citée, pour rattacher les preuves.
+        let revisions = packet
+            .chunks
+            .iter()
+            .filter_map(|chunk| {
+                chunk
+                    .source_revision_id
+                    .as_ref()
+                    .map(|revision| (chunk.source_id.clone(), revision.clone()))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let validated_questions = batch
+            .questions
+            .into_iter()
+            .map(|proposal| ValidatedSourceQuestion {
+                source_revision_id: proposal
+                    .evidence
+                    .iter()
+                    .find_map(|evidence| revisions.get(&evidence.resource_id).cloned()),
+                proposal,
             })
             .collect::<Vec<_>>();
-        let allowed_topic_ids = authorized_topics
-            .iter()
-            .filter_map(|topic| topic["id"].as_str().map(str::to_owned))
-            .collect::<Vec<_>>();
-        let schema = source_questions_schema()?;
-        let budgets = provider_profile.digest_token_budgets().map_err(|error| {
-            CoreError::Conflict(format!("budgets d'extraction des questions invalides : {error}"))
-        })?;
-        let mut validated_questions = Vec::new();
-        let mut request_paths = Vec::with_capacity(packet.chunks.len());
-        let mut response_paths = Vec::with_capacity(packet.chunks.len());
-        let mut estimated_input_tokens = 0_u64;
-        let mut reported_input_tokens = 0_u64;
-        let mut reported_output_tokens = 0_u64;
-        let mut request_number = 0_usize;
-        for chunk in &packet.chunks {
-            let mut pending_slices = source_question_text_slices(&chunk.content);
-            while let Some(content_slice) = pending_slices.pop_front() {
-                if request_number >= SOURCE_QUESTION_MAX_REQUESTS {
-                    return Err(CoreError::Conflict(format!(
-                    "l'extraction des questions dépasserait {SOURCE_QUESTION_MAX_REQUESTS} requêtes"
-                ))
-                .into());
-                }
-                let evidence_source =
-                    source_question_evidence_source(packet, chunk, &content_slice)?;
-                let prompt_context = serde_json::json!({
-                    "session_id": packet.session_id,
-                    "session_title": packet.session_title,
-                    "authorized_topics": authorized_topics,
-                    "chunk": {
-                        "chunk_id": chunk.chunk_id,
-                        "resource_id": chunk.source_id,
-                        "session_id": packet.session_id,
-                        "source_title": chunk.source_title,
-                        "source_format": chunk.source_format,
-                        "source_revision_id": chunk.source_revision_id,
-                        "page_number": chunk.page_number,
-                        "start_ms": chunk.start_ms,
-                        "end_ms": chunk.end_ms,
-                        "content": content_slice,
-                    },
-                });
-                let user_prompt =
-                    serde_json::to_string_pretty(&prompt_context).map_err(|error| {
-                        CoreError::Persistence(format!(
-                            "sérialisation du contexte d'extraction des questions : {error}"
-                        ))
-                    })?;
-                let request = StructuredRequest {
-                    model: provider_profile.model.clone(),
-                    prompt_version: SOURCE_QUESTIONS_PROMPT_VERSION.to_owned(),
-                    system_prompt: source_questions_system_prompt().to_owned(),
-                    user_prompt,
-                    response_schema: schema.clone(),
-                    temperature: provider_profile.temperature,
-                    max_output_tokens: budgets
-                        .map_output_tokens
-                        .clamp(1, SOURCE_QUESTION_OUTPUT_BUDGET_CAP),
-                };
-                request.validate()?;
-                let canonical_prompt = CanonicalPrompt {
-                    system_instructions: request.system_prompt.clone(),
-                    user_prompt: request.user_prompt.clone(),
-                    source_content: content_slice.clone(),
-                    json_schema: serde_json::to_string(&request.response_schema).map_err(
-                        |error| {
-                            CoreError::Persistence(format!(
-                                "sérialisation du schéma des questions sources : {error}"
-                            ))
-                        },
-                    )?,
-                    metadata: String::new(),
-                    tools: String::new(),
-                    conversation_overhead: "{\"role\":\"user\"}".to_owned(),
-                    multimodal_descriptors: String::new(),
-                };
-                let (safe, accounting, _) = BudgetEngine::safe_request(
-                    provider_profile,
-                    &canonical_prompt,
-                    u64::from(request.max_output_tokens),
-                )
-                .map_err(|error| {
-                    CoreError::Conflict(format!(
-                        "comptabilisation du prompt d'extraction des questions : {error}"
-                    ))
-                })?;
-                if !safe {
-                    let Some((left, right)) = split_source_question_text(&content_slice) else {
-                        return Err(CoreError::Conflict(format!(
-                        "le prompt de l'extrait `{}` dépasse le budget d'extraction des questions sources même après découpage",
-                        chunk.chunk_id
-                    ))
-                    .into());
-                    };
-                    pending_slices.push_front(right);
-                    pending_slices.push_front(left);
-                    continue;
-                }
-                estimated_input_tokens =
-                    estimated_input_tokens.saturating_add(accounting.upper_bound_total_tokens);
-
-                let attempt_directory = artifact_directory
-                    .join(format!("chunk-{:06}", request_number.saturating_add(1)));
-                self.vault.ensure_directory(&attempt_directory)?;
-                let request_path = attempt_directory.join("request.json");
-                self.write_new_digest_artifact(
-                    &request_path,
-                    &serde_json::to_vec_pretty(&request).map_err(|error| {
-                        CoreError::Persistence(format!(
-                            "sérialisation de la requête questions sources : {error}"
-                        ))
-                    })?,
-                )?;
-                let response = provider.generate_structured(&request)?;
-                let raw_response_path = attempt_directory.join("raw-response.json");
-                self.write_new_digest_artifact(
-                    &raw_response_path,
-                    &serde_json::to_vec_pretty(&response).map_err(|error| {
-                        CoreError::Persistence(format!(
-                            "sérialisation de la réponse brute questions sources : {error}"
-                        ))
-                    })?,
-                )?;
-                provider.validate_response(&response, &request.model)?;
-                if let Some(usage) = response.usage {
-                    reported_input_tokens = reported_input_tokens
-                        .saturating_add(usage.input_tokens.unwrap_or_default());
-                    reported_output_tokens = reported_output_tokens
-                        .saturating_add(usage.output_tokens.unwrap_or_default());
-                }
-                let batch = SourceQuestionBatch::parse_and_validate(
-                    &response.output_text,
-                    &[evidence_source],
-                    &allowed_topic_ids,
-                )?;
-                let validated_path = attempt_directory.join("validated.json");
-                self.write_new_digest_artifact(
-                    &validated_path,
-                    &serde_json::to_vec_pretty(&batch).map_err(|error| {
-                        CoreError::Persistence(format!(
-                            "sérialisation des questions sources validées : {error}"
-                        ))
-                    })?,
-                )?;
-                request_paths.push(request_path.to_string_lossy().replace('\\', "/"));
-                response_paths.push(raw_response_path.to_string_lossy().replace('\\', "/"));
-                validated_questions.extend(batch.questions.into_iter().map(|proposal| {
-                    ValidatedSourceQuestion {
-                        proposal,
-                        source_revision_id: chunk.source_revision_id.clone(),
-                    }
-                }));
-                request_number = request_number.saturating_add(1);
-            }
-        }
 
         let mut existing_by_fingerprint = BTreeMap::new();
         let course_id = self.resolve_session(&packet.session_id)?.course_id;
@@ -279,23 +176,27 @@ impl NemoApp {
         }
 
         let artifact = serde_json::json!({
-            "schema_version": 1,
+            "schema_version": 2,
             "artifact_kind": "digest_source_questions",
             "run_id": run_id,
             "packet_id": packet.packet_id,
             "prompt_version": SOURCE_QUESTIONS_PROMPT_VERSION,
-            "schema_version_contract": nemo_llm::SOURCE_QUESTIONS_SCHEMA_VERSION,
+            "schema_version_contract": crate::ai_contracts::SOURCE_QUESTIONS_SCHEMA_VERSION,
+            "ai_operation_id": report.operation_id,
+            "ai_operation_type": SOURCE_QUESTIONS_OPERATION_TYPE,
+            "generation_mode": match report.mode {
+                nemo_ai::AiExecutionMode::OneShot => "single_shot",
+                nemo_ai::AiExecutionMode::MapReduce => "map_reduce",
+            },
+            "map_unit_count": report.map_units,
+            "reused_checkpoints": report.reused_checkpoints,
+            "reused_result": report.reused_result,
+            "token_usage": report.usage,
             "chunk_count": packet.chunks.len(),
-            "request_count": request_number,
             "candidate_count": question_references.len(),
             "created_count": summary.created_count,
             "revised_count": summary.revised_count,
             "duplicate_count": summary.duplicate_count,
-            "estimated_input_tokens": estimated_input_tokens,
-            "reported_input_tokens": reported_input_tokens,
-            "reported_output_tokens": reported_output_tokens,
-            "request_paths": request_paths,
-            "response_paths": response_paths,
             "questions": question_references,
         });
         self.write_new_digest_artifact(
@@ -308,85 +209,6 @@ impl NemoApp {
         )?;
         Ok(summary)
     }
-}
-
-fn source_question_evidence_source(
-    packet: &DigestPreparedPacket,
-    chunk: &DigestContextChunk,
-    content: &str,
-) -> Result<DigestEvidenceSource, AppError> {
-    let mut source = DigestEvidenceSource {
-        resource_id: chunk.source_id.clone(),
-        session_id: Some(packet.session_id.clone()),
-        page_numbers: Vec::new(),
-        time_ranges: Vec::new(),
-        text_chunks: Vec::new(),
-        allow_resource_only: false,
-    };
-    match chunk.source_format.as_str() {
-        "pdf_page" => {
-            let page = chunk.page_number.ok_or_else(|| {
-                CoreError::Conflict("page absente d'un extrait PDF du paquet".to_owned())
-            })?;
-            source.page_numbers.push(page);
-        }
-        "approved_transcript" => {
-            let (Some(start_ms), Some(end_ms)) = (chunk.start_ms, chunk.end_ms) else {
-                return Err(CoreError::Conflict(
-                    "intervalle absent d'un extrait de transcription du paquet".to_owned(),
-                )
-                .into());
-            };
-            source.time_ranges.push(DigestTimeRange { start_ms, end_ms });
-        }
-        "text_file" => {
-            source.text_chunks.push(content.to_owned());
-            source.allow_resource_only = true;
-        }
-        other => {
-            return Err(CoreError::Conflict(format!(
-                "format de source Digest non pris en charge pour les questions : {other}"
-            ))
-            .into());
-        }
-    }
-    Ok(source)
-}
-
-fn source_question_text_slices(text: &str) -> std::collections::VecDeque<String> {
-    let mut slices = std::collections::VecDeque::new();
-    if text.is_empty() {
-        return slices;
-    }
-    let mut start = 0;
-    while start < text.len() {
-        let mut end = text.len().min(start.saturating_add(4_000));
-        while !text.is_char_boundary(end) {
-            end = end.saturating_sub(1);
-        }
-        slices.push_back(text[start..end].to_owned());
-        if end == text.len() {
-            break;
-        }
-        let overlap_start =
-            text[..end].char_indices().rev().nth(256).map_or(end, |(position, _)| position);
-        start = overlap_start.max(start.saturating_add(1));
-    }
-    slices
-}
-
-fn split_source_question_text(text: &str) -> Option<(String, String)> {
-    let char_count = text.chars().count();
-    if char_count < 512 {
-        return None;
-    }
-    let midpoint = char_count / 2;
-    let split_at = text.char_indices().nth(midpoint)?.0;
-    let right_start = text
-        .char_indices()
-        .nth(midpoint.saturating_sub(128))
-        .map_or(split_at, |(position, _)| position);
-    Some((text[..split_at].to_owned(), text[right_start..].to_owned()))
 }
 
 fn source_question_fingerprint(proposal: &SourceQuestionProposal) -> String {

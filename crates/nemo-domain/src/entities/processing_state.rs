@@ -33,7 +33,10 @@ impl JobState {
             Self::Running => {
                 matches!(next, Self::Succeeded | Self::Failed | Self::Cancelled | Self::Interrupted)
             }
-            Self::Failed | Self::Interrupted => matches!(next, Self::Queued | Self::Running),
+            // Un job échoué ou interrompu peut être relancé, ou abandonné explicitement.
+            Self::Failed | Self::Interrupted => {
+                matches!(next, Self::Queued | Self::Running | Self::Cancelled)
+            }
             Self::Succeeded | Self::Cancelled => false,
         }
     }

@@ -10,7 +10,17 @@ use std::{
 
 use fs2::FileExt;
 
+use crate::ai_contracts::{
+    DIGEST_PROMPT_VERSION, ExtractedAnswerStatus, QUESTION_DRAFT_GENERATION_PROMPT_VERSION,
+    QUESTION_DRAFT_GENERATION_SCHEMA_VERSION, QuestionDraftBatch, SOURCE_QUESTIONS_PROMPT_VERSION,
+    SourceQuestionBatch, SourceQuestionProposal, TOPIC_SUGGESTION_PROMPT_VERSION,
+    TOPIC_SUGGESTION_SCHEMA_VERSION, digest_generation_schema, digest_system_prompt,
+    question_draft_generation_schema,
+};
 use chrono::{DateTime, NaiveDate, Utc};
+use nemo_ai::LlmProvider;
+#[cfg(test)]
+use nemo_ai::ProviderProfile;
 #[cfg(test)]
 use nemo_asr::WhisperCliEngine;
 use nemo_asr::{AsrEngineFactory, AsrModelLock, TranscribeSet, TranscribeSetStore, artifact_for};
@@ -23,6 +33,10 @@ use nemo_core::{
     TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
 };
 use nemo_core::{SearchHit, SearchRepository};
+use nemo_domain::digest::{
+    DIGEST_SCHEMA_VERSION, DigestDraft, DigestEvidenceSource, DigestItem, DigestTimeRange,
+    supports_digest_schema_version,
+};
 use nemo_domain::{
     AcademicYear, Course, CourseId, CourseStatus, JobId, JobState, Material, MaterialId, MediaKind,
     ProcessingFailure, ProcessingJob, ProcessingJobType, ProcessingRun, ProcessingRunState,
@@ -36,18 +50,6 @@ use nemo_domain::{
     TopicSuggestionReviewActionKind, TopicSuggestionState,
 };
 use nemo_export::{ElementCatalog, ReviewState as ExportReviewState, ReviewedDigestItem};
-use nemo_llm::{
-    AdaptiveUsageRecord, BudgetEngine, CanonicalPrompt, DIGEST_PROMPT_VERSION,
-    DIGEST_SCHEMA_VERSION, DigestDraft, DigestEvidenceSource, DigestItem, DigestTimeRange,
-    ExtractedAnswerStatus, LlmProvider, LocalTokenizer, ManagedProvider, ProviderProfile,
-    ProviderRuntimeManager, QUESTION_DRAFT_GENERATION_PROMPT_VERSION,
-    QUESTION_DRAFT_GENERATION_SCHEMA_VERSION, QuestionDraftBatch, SOURCE_QUESTIONS_PROMPT_VERSION,
-    SourceQuestionBatch, SourceQuestionProposal, StructuredRequest,
-    TOPIC_SUGGESTION_PROMPT_VERSION, TOPIC_SUGGESTION_SCHEMA_VERSION, TopicSuggestionDraft,
-    account_structured_request, digest_generation_schema, digest_system_prompt, percentile_stats,
-    question_draft_generation_prompt, question_draft_generation_schema, source_questions_schema,
-    source_questions_system_prompt, supports_digest_schema_version,
-};
 use nemo_media::{CpalAudioCaptureEngine, FfmpegAudioEngine};
 use nemo_quiz::{
     GradedAnswer, MAX_MATERIAL_FILTER_SIZE, QuizAnswer, QuizCandidate, QuizHistorySnapshot,
@@ -62,25 +64,11 @@ use uuid::Uuid;
 
 #[cfg(test)]
 use crate::digest::split_semantic_text_by_chars;
-use crate::{
-    AppError, ResourceSimilarity,
-    ai_operations::{
-        AiOperationError, AiOperationInspection, AiOperationRecord, AiOperationState,
-        AiOperationStore,
-    },
-    digest::{
-        DIGEST_MAP_REDUCE_ORCHESTRATOR_VERSION, DigestDetailLevel, DigestGenerationMode,
-        DigestMapReduceInput, DigestPipelineStore, DigestPlanConfiguration,
-        DigestReduceConfiguration, build_digest_generation_plan_for_safe_requests,
-        build_digest_generation_plan_for_safe_requests_with_instructions,
-        estimate_work_unit_tokens_for_profile, execute_digest_map_reduce,
-        is_output_budget_retry_candidate, select_digest_generation_mode,
-        validate_existing_digest_reduce_checkpoints,
-    },
-};
+use crate::{AppError, ResourceSimilarity, digest::DigestDetailLevel};
 
 mod academic;
 mod ai;
+pub use ai::{AiRunCheckpointSummary, AiRunInspection};
 mod audio;
 mod audio_capture;
 mod diagnostics;
@@ -88,23 +76,29 @@ mod digest_artifacts;
 mod digest_context;
 mod digest_enrichment;
 mod digest_generation;
+mod digest_preflight;
 mod digest_resume;
 mod digest_review;
+mod digest_run;
 mod digest_source_questions;
+mod digest_strategy;
+mod enrichment_strategy;
 mod ingest;
 mod lifecycle;
 mod materials;
 mod processing;
+mod question_drafts_strategy;
 mod questions;
 mod quiz;
 mod resolvers;
 mod sessions;
+mod source_questions_strategy;
+mod topic_suggestions_strategy;
 mod topics;
 
 // Helpers transversaux extraits de la façade historique du service.
 mod audio_recovery;
 mod diagnostic_helpers;
-mod digest_calibration;
 mod digest_prompt;
 mod digest_review_support;
 mod digest_storage;
@@ -119,17 +113,10 @@ use audio_recovery::{
 };
 use diagnostic_helpers::{error_check, ok_check};
 #[cfg(test)]
-use digest_calibration::digest_calibration_path;
-use digest_calibration::{
-    apply_digest_calibration, collect_digest_usage_records, persist_digest_calibration_records,
-    read_digest_calibration,
-};
-#[cfg(test)]
 use digest_prompt::split_transcription_context;
 use digest_prompt::{
-    build_digest_user_prompt_with_instructions, build_topic_suggestion_user_prompt,
-    digest_run_options_match, json_string_option, normalize_question_prompt, parts_is_empty_text,
-    resolve_digest_chunk_evidence, validate_digest_user_instructions,
+    build_digest_user_prompt_with_instructions, json_string_option, normalize_question_prompt,
+    parts_is_empty_text, resolve_digest_chunk_evidence, validate_digest_user_instructions,
 };
 use digest_review_support::{
     diff_digest_items, diff_digest_source_coverage, digest_evidence_sources, digest_origin_label,
@@ -137,7 +124,7 @@ use digest_review_support::{
     validate_digest_correction_fields, validate_digest_review_reason, validate_digest_topics,
     validate_review_item_ids, validate_stored_review_items,
 };
-use digest_storage::{acquire_digest_run_lock, copy_digest_pipeline_directory};
+use digest_storage::acquire_digest_run_lock;
 #[cfg(test)]
 use resource_helpers::split_context_text;
 use resource_helpers::{
@@ -156,9 +143,6 @@ use transcription_revision::{
 pub fn default_timezone() -> &'static str {
     &nemo_config::defaults().app.timezone
 }
-
-/// Plafond absolu des tentatives d'un job digest, même avec `--force`.
-pub const MAX_FORCED_DIGEST_JOB_ATTEMPTS: u32 = 15;
 
 /// Niveau d'un contrôle doctor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -194,9 +178,6 @@ impl DoctorReport {
         self.checks.iter().any(|item| item.status == CheckStatus::Error)
     }
 }
-
-/// Résultat normalisé d'une génération de digest, quel que soit son mode.
-type DigestGenerationResult = (DigestDraft, Option<nemo_llm::TokenUsage>, usize, u32, Vec<String>);
 
 /// Résumé local, sans IA, de la journée.
 #[derive(Debug, Clone, Serialize)]
@@ -380,9 +361,11 @@ pub struct QuestionDraftGenerationOutcome {
     pub duplicate_count: usize,
     pub questions: Vec<GeneratedQuestionDraftSummary>,
     pub manifest_path: String,
+    /// Vrai lorsque des entrées identiques ont renvoyé la génération précédente, sans appel IA.
+    pub reused_existing: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct GeneratedQuestionDraftSummary {
     pub question_reference: String,
     pub version_reference: String,
@@ -644,6 +627,19 @@ pub struct DigestPreparedPacket {
     pub lexicon_terms: Vec<String>,
     pub omitted_materials: Vec<DigestOmittedMaterial>,
     pub status: String,
+    /// Empreinte sémantique des entrées du paquet (sources, paramètres
+    /// d'extraction, extraits, lexique, exclusions). Deux préparations aux
+    /// entrées identiques partagent le même paquet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_fingerprint: Option<String>,
+}
+
+/// Résultat de `digest prepare` : le paquet actif et le fait qu'il ait été
+/// réutilisé parce que rien n'a changé depuis sa préparation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DigestPreparation {
+    pub packet: DigestPreparedPacket,
+    pub reused_existing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -688,26 +684,87 @@ pub struct DigestRunOutcome {
     pub raw_response_path: String,
     pub request_path: String,
     pub manifest_path: String,
+    /// Origine du résultat : génération, reprise ou réutilisation d'un run terminé.
+    pub disposition: DigestRunDisposition,
+    /// Runs incomplets abandonnés avant cette génération (`--abandon`).
+    pub abandoned_run_references: Vec<String>,
 }
 
+/// Origine du résultat d'un `digest run`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DigestRunDisposition {
+    /// Nouveau run métier exécuté par le moteur nemo-ai.
+    Generated,
+    /// Run incomplet repris : seules ses étapes non validées ont été rejouées.
+    Resumed,
+    /// Run terminé aux mêmes entrées renvoyé tel quel, sans nouveau run ni appel IA.
+    ReusedExisting,
+}
+
+/// Choix explicite de `digest run` face aux runs existants de la séance.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum DigestRunMode {
+    /// Règles par défaut : reprise d'un run incomplet aux mêmes entrées,
+    /// réutilisation d'un run terminé aux mêmes entrées, refus si un run
+    /// incomplet porte sur d'autres entrées.
+    #[default]
+    Auto,
+    /// Réutilise le run terminé aux mêmes entrées ; refusé s'il n'y en a pas.
+    Reuse,
+    /// Recalcul complet ; refusé tant qu'un run incomplet attend une décision.
+    Recompute,
+    /// Abandonne les runs incomplets de la séance puis recalcule.
+    Abandon,
+    /// Reprend explicitement ce run incomplet, avec ses entrées d'origine.
+    Resume { run_reference: String },
+}
+
+/// Run Digest existant d'une séance, vu par le préflight.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct DigestPlanningReport {
-    pub packet_id: String,
-    pub packet_sha256: String,
+pub struct DigestExistingRun {
+    pub session_id: String,
+    pub job_reference: String,
+    pub run_id: String,
+    pub run_reference: String,
     pub provider_profile_id: String,
     pub model: String,
-    pub tokenizer_id: String,
-    pub tokenizer_uncertainty_percent: u8,
-    pub generation_mode: String,
-    pub decision_reason: String,
-    pub prompt_accounting: nemo_llm::PromptComponentAccounting,
-    pub user_instructions_tokens: u64,
-    pub budgets: nemo_llm::ProviderDigestTokenBudgets,
-    pub map_plan: crate::DigestGenerationPlan,
-    pub reduce_policy: String,
+    pub packet_id: String,
+    /// Mêmes sources, niveau, consigne, profil, modèle et version sémantique.
+    pub same_inputs: bool,
+    /// Run créé par l'ancien pipeline : ni reprenable ni bloquant.
+    pub legacy_pipeline: bool,
+    pub validated_steps: usize,
+    pub can_resume: bool,
+    pub unavailable_reason: Option<String>,
 }
 
-/// Résumé d'un run Map-Reduce dont les checkpoints peuvent être repris.
+/// État des runs Digest d'une séance avant génération ; aucun appel IA.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DigestRunPreflight {
+    pub session_id: String,
+    pub digest_input_fingerprint: String,
+    /// Dernier run terminé aux mêmes entrées, encore en attente de revue ou relu.
+    pub completed: Option<DigestExistingRun>,
+    /// Runs non aboutis de la séance, du plus récent au plus ancien.
+    pub incomplete: Vec<DigestExistingRun>,
+}
+
+/// Plan Digest calculé par le moteur nemo-ai, sans appel fournisseur.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DigestPlanningReport {
+    pub session_id: String,
+    pub packet_id: String,
+    pub packet_sha256: String,
+    pub detail_level: String,
+    /// Empreinte métier comparée par le préflight de `digest run`.
+    pub digest_input_fingerprint: String,
+    /// Mode, budgets, unités Map et estimation Reduce, tels que l'exécution les appliquerait.
+    pub plan: nemo_ai::AiExecutionPlan,
+}
+
+/// Résumé d'un run Digest non abouti et de son opération nemo-ai.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DigestResumableRunSummary {
     pub job_reference: String,
@@ -716,32 +773,36 @@ pub struct DigestResumableRunSummary {
     pub session_id: String,
     pub job_state: String,
     pub run_state: String,
-    pub map_checkpoint_state: String,
+    /// Opération nemo-ai du run, si elle a été enregistrée dans son manifeste.
+    pub ai_operation_id: Option<String>,
+    /// État de l'opération nemo-ai (`running`, `failed`, `interrupted`, `absent`).
+    pub ai_operation_state: String,
+    /// Nombre d'exécutions de l'opération (première exécution et reprises).
+    pub ai_executions: u32,
+    /// Étapes déjà validées, qu'une reprise ne rejouera pas.
+    pub validated_steps: usize,
     pub provider_profile_id: String,
     pub model: String,
     pub packet_id: String,
-    pub map_unit_count: usize,
-    pub map_succeeded_count: usize,
     pub attempt_count: u32,
-    pub max_attempts: u32,
+    /// Run créé par l'ancien pipeline Digest, sans opération nemo-ai.
+    pub legacy_pipeline: bool,
+    /// Empreinte métier des entrées du run (absente pour l'ancien pipeline).
+    pub digest_input_fingerprint: Option<String>,
     pub can_resume: bool,
     pub unavailable_reason: Option<String>,
     /// Diagnostic de l'échec de la dernière tentative, exposé sans corps brut fournisseur.
     pub failure_code: Option<String>,
     pub failure_message: Option<String>,
-    /// Première unité Map en échec, si le manifeste reste lisible.
-    pub failed_map_unit: Option<String>,
-    pub map_unit_error: Option<String>,
 }
 
 struct DigestResumeContext {
     job_reference: String,
     expected_options: serde_json::Value,
-    expected_prompt_version: Option<String>,
-    expected_schema_version: Option<String>,
     source_run_directory: PathBuf,
     source_job_was_running: bool,
-    extend_attempt_limit: bool,
+    /// Opération nemo-ai du run source, si elle a été observée.
+    ai_operation_id: Option<String>,
     // La possession du verrou empêche deux reprises concurrentes du même run.
     _source_lock: File,
 }
@@ -760,8 +821,11 @@ pub struct TopicSuggestionRunOutcome {
     pub suggestions: Vec<TopicSuggestion>,
     pub input_manifest_path: String,
     pub output_path: String,
-    pub raw_response_path: String,
+    /// Opération nemo-ai : requêtes, réponses et usage vivent dans ses checkpoints.
+    pub ai_operation_id: String,
     pub manifest_path: String,
+    /// Vrai lorsque des entrées identiques ont renvoyé le run précédent, sans appel IA.
+    pub reused_existing: bool,
 }
 
 /// Décision humaine appliquée à un élément de digest.
@@ -944,7 +1008,7 @@ struct DigestRunLocation {
     run_directory: PathBuf,
     digest_path: String,
     digest_sha256: String,
-    digest: nemo_llm::DigestDraft,
+    digest: nemo_domain::digest::DigestDraft,
     created_at: DateTime<chrono::FixedOffset>,
     provider_profile_id: String,
     provider_kind: String,
@@ -1022,8 +1086,6 @@ const MAX_DIGEST_TRANSCRIPT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TRANSCRIPTION_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TRANSCRIPTION_REVISION_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DIGEST_LEXICON_TERMS: usize = 128;
-const MAX_DIGEST_PIPELINE_COPY_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_DIGEST_PIPELINE_COPY_ENTRIES: usize = 100_000;
 const MAX_DIGEST_RESUME_JOB_SCAN: usize = 100;
 
 /// Composition des adaptateurs et des cas d'usage.
@@ -1045,26 +1107,27 @@ pub struct NemoApp {
     asr_preflight_token: Uuid,
 }
 
-const DIGEST_CALIBRATION_SCHEMA_VERSION: u32 = 1;
-const MAX_DIGEST_CALIBRATION_RECORDS: usize = 4096;
-const MAX_DIGEST_CALIBRATION_BYTES: u64 = 4 * 1024 * 1024;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DigestCalibrationArtifact {
-    schema_version: u32,
-    provider: String,
-    model: String,
-    tokenizer_version: String,
-    records: Vec<AdaptiveUsageRecord>,
-}
-
 #[derive(Debug, Clone, Copy)]
 struct RecoveryWavInfo {
     sample_rate_hz: u32,
     channels: u16,
     frames: u64,
     checkpoint_size: u64,
+}
+
+/// Toute génération IA de l'application passe par une route nemo-ai
+/// (`AiEngine::structured_route` ou moteur d'exécution) : quotas, retries,
+/// cooldown et fallbacks y sont appliqués. Un adaptateur brut les contournerait,
+/// il est donc refusé au lieu d'être réenveloppé ici.
+fn ensure_nemo_ai_route(provider: &dyn LlmProvider) -> Result<(), AppError> {
+    if provider.manages_retry_policy() {
+        return Ok(());
+    }
+    Err(nemo_ai::LlmError::InvalidRequest(
+        "le fournisseur doit être une route nemo-ai (quotas, retries et fallbacks gérés)"
+            .to_owned(),
+    )
+    .into())
 }
 
 fn take_one<T>(mut values: Vec<T>, reference: &str, entity: &'static str) -> Result<T, CoreError> {

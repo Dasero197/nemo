@@ -1,5 +1,90 @@
 # Changelog
 
+## [Unreleased]
+### Ajouté
+
+- Ajoute le moteur IA autonome `nemo-ai` (profils fournisseurs, routage,
+  quotas, retries, fallbacks, planification One-Shot/Map-Reduce, exécution,
+  checkpoints, registre des opérations et usage), qui remplace la crate
+  `nemo-llm`. Il ne dépend que de `nemo-config` et `nemo-vault`.
+- Ajoute `nemo ai list`, `nemo ai show <operation-id>` (état, rapport et
+  checkpoints validés) et `nemo ai usage` (consommation enregistrée, tous
+  vaults, avec filtres `--days`, `--operation`, `--type`, `--provider`,
+  `--model` et regroupement `--by`).
+- Ajoute `digest run --enrich/--no-enrich` et le default `digest.enrichment`
+  (défaut livré : `false`) : l'enrichissement pédagogique hors sources n'est
+  plus jamais implicite et ses éléments restent marqués et soumis à revue.
+- Ajoute `--recompute` à `digest run`, `questions generate` et
+  `topics suggest`, ainsi que `digest run --abandon` et `--resume <run>`.
+- Ajoute le moteur ASR faster-whisper (défaut) à côté de whisper.cpp, et le
+  téléchargement vérifié des modèles depuis des révisions Hugging Face
+  épinglées (`nemo config asr model download`).
+
+### Modifié
+
+- Toutes les opérations IA (`digest`, `digest_source_questions`,
+  `digest_enrichment`, `question_drafts`, `topic_suggestions`) s'exécutent par
+  `nemo-ai` au moyen de stratégies métier (`crates/nemo-app/src/service/*_strategy.rs`).
+  `scripts/check-nemo-ai-architecture.sh` (tâche `verify.sh ai-architecture`)
+  interdit hors de `nemo-ai` tout appel `.generate_structured(` et tout usage
+  de `AiOperationStore` dans le code de production.
+- Règle de relance unique : une opération relancée sur des entrées identiques
+  renvoie le résultat existant sans rien recalculer ni repersister ; une
+  opération incomplète reprend depuis ses checkpoints ; seul `--recompute`
+  force un recalcul. Pour les topics, une proposition recalculée de même cible
+  remplace la suggestion encore en attente.
+- Réorganise `nemo --help` par flux de travail : démarrage et configuration,
+  organisation, sources, étude IA et revue, recherche, PDF, puis traitements,
+  sauvegardes et historique, et enfin `discover`.
+- Les sous-commandes de `nemo digest` sont désormais `prepare`, `plan`,
+  `estimate`, `run`, `resume` et `runs` ; `digest plan` et
+  `digest estimate` affichent le plan à blanc du moteur sans appel fournisseur.
+- Les defaults applicatifs du moteur IA vivent dans la section `ai` de
+  `config/defaults.json` ; un fichier installé qui ne déclare que l'ancienne
+  section `llm` est migré à la lecture.
+- `nemo config providers set-digest-ratios` devient `set-budget-ratios` : ces
+  ratios servent à toutes les opérations IA. `--reduce-output-group-balance-divisor`,
+  qui multipliait en réalité le fan-in Reduce, devient `--reduce-fan-in-multiplier`
+  (clé `reduce_fan_in_multiplier`) ; `--output-escalation-multiplier` règle
+  désormais le multiplicateur réellement utilisé par le moteur.
+- `nemo config providers set-context-limit` exige `--tokens <n>` ou `--clear` :
+  effacer la limite déclarée n'est plus l'effet d'un oubli d'option.
+- `nemo config providers inspect` exige l'identifiant exact du profil, comme les
+  autres sous-commandes `providers`.
+- `nemo audio list|show` appliquent ensemble `--session`, `--course` et `--year`
+  et refusent une combinaison incohérente au lieu d'en ignorer une partie.
+- `nemo quiz resume|show|abandon` retrouvent une session quelle que soit son
+  ancienneté (la recherche ne se limite plus aux 500 plus récentes).
+
+### Corrigé
+
+- `nemo config defaults set digest.enrichment` est accepté, et la clé apparaît
+  dans `config defaults list` et `show`.
+- `nemo year new` affiche l'année dans son état actif après sa création.
+
+### Supprimé
+
+- Supprime `nemo digest usage`, redondant avec `nemo digest runs show`.
+- Retire les réglages fournisseur qu'aucun calcul ne lisait : `map_overlap_divisor`,
+  `token_budget_ratios.output_escalation_multiplier`, `map_overlap_percent` et
+  `multimodal_accounting` (option `set-request-accounting --multimodal-accounting`).
+- Supprime `nemo ai retry`, `nemo ai repair`, `nemo ai inspect`,
+  `nemo digest inspect`, `nemo digest retry` et `nemo digest repair` : une
+  opération se reprend en relançant sa commande métier (`digest run`,
+  `digest resume`, `questions generate`, `topics suggest`) et s'inspecte avec
+  `nemo ai show` ou `nemo digest runs show`.
+- Supprime le pipeline Digest historique de `nemo-app` (`ai_operations.rs`,
+  `digest/{map,orchestration,persistence,planner,reduce,reduce_persistence}.rs`
+  et `service/digest_calibration.rs`) ainsi que la crate `nemo-llm`.
+
+### Compatibilité et migration
+
+- Les runs Digest incomplets produits par l'ancien pipeline ne sont ni
+  reprenables ni bloquants pour un nouveau `digest run`.
+- Les réglages fournisseur retirés restent lisibles dans un `providers.toml` ou
+  un `defaults.json` existant : ils sont ignorés à la lecture, et le registre
+  des profils est réécrit sans eux à la première ouverture.
+
 ## [0.4.0] — 2026-12-01
 ### Ajouté
 

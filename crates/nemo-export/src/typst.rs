@@ -1,6 +1,6 @@
 use std::{collections::HashSet, fmt::Write as _};
 
-use nemo_llm::{DigestImportance, DigestOriginType, DigestPurpose};
+use nemo_domain::digest::{DigestImportance, DigestOriginType, DigestPurpose};
 
 use crate::{
     ApprovedDigestDocument, DocumentItem, ElementCategory, ElementLayout, ExportError, PdfTheme,
@@ -808,7 +808,7 @@ mod tests {
         DetailLevel, DocumentMetadata, ElementCategory, PdfProfile, ReviewState,
         ReviewedDigestItem, SelectionOptions,
     };
-    use nemo_llm::{
+    use nemo_domain::digest::{
         DigestEvidence, DigestImportance, DigestItem, DigestItemKind, DigestItemOrigin,
         DigestOriginType, DigestPurpose, DigestReviewState,
     };

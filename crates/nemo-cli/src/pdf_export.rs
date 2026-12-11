@@ -9,14 +9,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use nemo_domain::digest::{
+    DigestEvidence, DigestImportance, DigestItem, DigestItemKind, DigestItemPresentation,
+    DigestPurpose, DigestReviewState,
+};
 use nemo_export::{
     ApprovedDigestDocument, DetailLevel, DocumentMetadata, PdfProfile, PdfTheme, ReviewState,
     ReviewedDigestItem, SelectionOptions, TypstTemplateModules, render_typst_source,
     render_typst_template_modules, typst_template_entry_point,
-};
-use nemo_llm::{
-    DigestEvidence, DigestImportance, DigestItem, DigestItemKind, DigestItemPresentation,
-    DigestPurpose, DigestReviewState,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};

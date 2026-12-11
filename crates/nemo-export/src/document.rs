@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use nemo_llm::{DigestImportance, DigestItemKind, DigestOriginType, DigestPurpose};
+use nemo_domain::digest::{DigestImportance, DigestItemKind, DigestOriginType, DigestPurpose};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -26,7 +26,7 @@ pub(crate) fn validate_metadata(metadata: &DocumentMetadata) -> Result<(), Expor
         || metadata.title.chars().count() > 512
         || metadata.digest_run_ref.trim().is_empty()
         || metadata.digest_run_ref.chars().count() > 128
-        || !nemo_llm::supports_digest_schema_version(metadata.digest_schema_version)
+        || !nemo_domain::digest::supports_digest_schema_version(metadata.digest_schema_version)
     {
         return Err(ExportError::InvalidMetadata);
     }

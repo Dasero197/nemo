@@ -12,7 +12,6 @@ members = [
   "crates/nemo-media",
   "crates/nemo-asr",
   "crates/nemo-docs",
-  "crates/nemo-llm",
   "crates/nemo-ai",
   "crates/nemo-export",
   "crates/nemo-app",

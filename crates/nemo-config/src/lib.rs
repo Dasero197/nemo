@@ -18,6 +18,13 @@ use directories::ProjectDirs;
 use serde::Deserialize;
 use thiserror::Error;
 
+mod user_defaults;
+
+pub use user_defaults::{
+    DefaultSource, DefaultsRegistry, MAX_QUESTION_GENERATION_COUNT, ResolvedDefault,
+    UserDefaultsError,
+};
+
 const EMBEDDED_DEFAULTS: &str = include_str!("../../../config/defaults.json");
 const MAX_DEFAULTS_BYTES: u64 = 1024 * 1024;
 const CURRENT_SCHEMA_VERSION: u32 = 1;
@@ -187,14 +194,12 @@ impl Default for AiDefaults {
                 fixed_overhead_tokens: 0,
                 per_message_overhead_tokens: 0,
                 per_tool_overhead_tokens: 0,
-                multimodal_accounting: "provider_reported".to_owned(),
             },
             output_estimation: ProviderOutputEstimationDefaults {
                 single_shot_output_percent: 50,
                 map_output_percent: 20,
                 reduce_output_percent: 35,
                 expected_output_percent_of_input: 25,
-                map_overlap_percent: 3,
                 output_escalation_multiplier: 2,
                 reduce_group_shrink_percent: 25,
             },
@@ -213,13 +218,11 @@ impl Default for AiDefaults {
                 single_shot_output_capacity_divisor: 2,
                 single_shot_output_compression_divisor: 4,
                 map_input_context_divisor: 32,
-                map_overlap_divisor: 16,
                 map_output_capacity_divisor: 16,
                 reduce_input_context_divisor: 4,
                 reduce_output_capacity_divisor: 4,
-                reduce_output_group_balance_divisor: 2,
+                reduce_fan_in_multiplier: 2,
                 reduce_fan_in_divisor: 2,
-                output_escalation_multiplier: 2,
                 tokens_per_byte_numerator: 1,
                 tokens_per_byte_denominator: 3,
             },
@@ -305,7 +308,6 @@ pub struct ProviderRequestAccountingDefaults {
     pub fixed_overhead_tokens: u32,
     pub per_message_overhead_tokens: u32,
     pub per_tool_overhead_tokens: u32,
-    pub multimodal_accounting: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -315,7 +317,6 @@ pub struct ProviderOutputEstimationDefaults {
     pub map_output_percent: u8,
     pub reduce_output_percent: u8,
     pub expected_output_percent_of_input: u8,
-    pub map_overlap_percent: u8,
     pub output_escalation_multiplier: u32,
     pub reduce_group_shrink_percent: u8,
 }
@@ -340,13 +341,14 @@ pub struct ProviderTokenBudgetDefaults {
     pub single_shot_output_capacity_divisor: u32,
     pub single_shot_output_compression_divisor: u32,
     pub map_input_context_divisor: u32,
-    pub map_overlap_divisor: u32,
     pub map_output_capacity_divisor: u32,
     pub reduce_input_context_divisor: u32,
     pub reduce_output_capacity_divisor: u32,
-    pub reduce_output_group_balance_divisor: u32,
+    /// Multiplie le fan-in Reduce théorique ; ancien nom :
+    /// `reduce_output_group_balance_divisor`.
+    #[serde(alias = "reduce_output_group_balance_divisor")]
+    pub reduce_fan_in_multiplier: u32,
     pub reduce_fan_in_divisor: u32,
-    pub output_escalation_multiplier: u32,
     pub tokens_per_byte_numerator: u32,
     pub tokens_per_byte_denominator: u32,
 }
@@ -430,6 +432,30 @@ fn valid_program_name(value: &str) -> bool {
 /// du nom du budget (`digest_budget` devient `token_budget`). Il faut copier
 /// toutes les valeurs personnalisées plutôt que désérialiser `ai` avec ses
 /// valeurs par défaut, ce qui masquerait les réglages installés par l'utilisateur.
+/// Réglages fournisseur retirés car aucun calcul ne les lisait. Un `defaults.json`
+/// installé par une version antérieure les contient encore : ils sont ignorés à la
+/// lecture au lieu d'empêcher le démarrage.
+const RETIRED_PROVIDER_DEFAULTS: [(&str, &str); 4] = [
+    ("request_accounting", "multimodal_accounting"),
+    ("output_estimation", "map_overlap_percent"),
+    ("token_budget", "map_overlap_divisor"),
+    ("token_budget", "output_escalation_multiplier"),
+];
+
+fn strip_retired_provider_defaults(value: &mut serde_json::Value) {
+    for (section, budget_name) in [("ai", "token_budget"), ("llm", "digest_budget")] {
+        let Some(block) = value.get_mut(section).and_then(serde_json::Value::as_object_mut) else {
+            continue;
+        };
+        for (group, key) in RETIRED_PROVIDER_DEFAULTS {
+            let group = if group == "token_budget" { budget_name } else { group };
+            if let Some(fields) = block.get_mut(group).and_then(serde_json::Value::as_object_mut) {
+                fields.remove(key);
+            }
+        }
+    }
+}
+
 fn migrate_legacy_llm_defaults(value: &mut serde_json::Value) -> Result<(), DefaultsError> {
     let Some(root) = value.as_object_mut() else {
         return Err(DefaultsError::Invalid(
@@ -463,6 +489,7 @@ impl DefaultsFile {
     pub fn parse(source: &str) -> Result<Self, DefaultsError> {
         let mut value: serde_json::Value = serde_json::from_str(source)
             .map_err(|error| DefaultsError::Invalid(error.to_string()))?;
+        strip_retired_provider_defaults(&mut value);
         migrate_legacy_llm_defaults(&mut value)?;
         let defaults: Self = serde_json::from_value(value)
             .map_err(|error| DefaultsError::Invalid(error.to_string()))?;
@@ -567,6 +594,13 @@ impl DefaultsFile {
         if !matches!(detail, "concise" | "standard" | "detailed") {
             return Err(invalid("user_defaults.digest.detail_level est invalide"));
         }
+        // Clé facultative : un fichier installé antérieur ne la contient pas (désactivé).
+        if !matches!(
+            self.user_defaults.get("digest.enrichment").map(String::as_str),
+            None | Some("true" | "false")
+        ) {
+            return Err(invalid("user_defaults.digest.enrichment doit valoir true ou false"));
+        }
         let max_questions = self
             .user_defaults
             .get("question_generation.max_questions")
@@ -601,7 +635,9 @@ impl DefaultsFile {
 
         let runtime = &ai.runtime;
         if runtime.max_requests_per_minute.is_some_and(|value| !(1..=10_000).contains(&value))
-            || runtime.max_tokens_per_minute.is_some_and(|value| !(1..=1_000_000_000).contains(&value))
+            || runtime
+                .max_tokens_per_minute
+                .is_some_and(|value| !(1..=1_000_000_000).contains(&value))
             || runtime.max_requests_per_day.is_some_and(|value| !(1..=100_000_000).contains(&value))
             || runtime
                 .max_tokens_per_day
@@ -620,13 +656,24 @@ impl DefaultsFile {
         let tokenizer = &ai.tokenizer;
         if !matches!(
             tokenizer.backend.as_str(),
-            "provider_estimate" | "provider-estimate" | "tiktoken" | "hugging_face"
-                | "hugging-face" | "sentence_piece" | "sentencepiece" | "provider_reported"
+            "provider_estimate"
+                | "provider-estimate"
+                | "tiktoken"
+                | "hugging_face"
+                | "hugging-face"
+                | "sentence_piece"
+                | "sentencepiece"
+                | "provider_reported"
                 | "provider-reported"
         ) || !matches!(
             tokenizer.counting_scope.as_str(),
-            "text_only" | "text-only" | "chat_messages" | "chat-messages"
-                | "chat_messages_and_tools" | "chat-messages-and-tools" | "provider_specific"
+            "text_only"
+                | "text-only"
+                | "chat_messages"
+                | "chat-messages"
+                | "chat_messages_and_tools"
+                | "chat-messages-and-tools"
+                | "provider_specific"
                 | "provider-specific"
         ) || tokenizer.uncertainty_percent > 100
         {
@@ -640,7 +687,9 @@ impl DefaultsFile {
             ("revision", tokenizer.revision.as_deref()),
         ] {
             if value.is_some_and(|value| {
-                value.trim().is_empty() || value.len() > 4_096 || value.chars().any(char::is_control)
+                value.trim().is_empty()
+                    || value.len() > 4_096
+                    || value.chars().any(char::is_control)
             }) {
                 return Err(DefaultsError::Invalid(format!("ai.tokenizer.{name} est invalide")));
             }
@@ -659,29 +708,21 @@ impl DefaultsFile {
             )
         {
             return Err(DefaultsError::Invalid(
-                "ai.tokenizer.encoding doit désigner un encodage tiktoken pris en charge".to_owned(),
+                "ai.tokenizer.encoding doit désigner un encodage tiktoken pris en charge"
+                    .to_owned(),
             ));
         }
         if matches!(
             tokenizer.backend.as_str(),
             "hugging_face" | "hugging-face" | "sentence_piece" | "sentencepiece"
         ) && (tokenizer.tokenizer_file.as_deref().is_none_or(str::is_empty)
-                || tokenizer.sha256.as_deref().is_none_or(|hash| {
-                    hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                }))
+            || tokenizer.sha256.as_deref().is_none_or(|hash| {
+                hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }))
         {
             return Err(DefaultsError::Invalid(
-                "ai.tokenizer exige tokenizer_file et une empreinte SHA-256 valide pour ce backend".to_owned(),
-            ));
-        }
-
-        if !matches!(
-            ai.request_accounting.multimodal_accounting.as_str(),
-            "unsupported" | "provider_reported" | "provider-reported" | "configured_estimate"
-                | "configured-estimate"
-        ) {
-            return Err(DefaultsError::Invalid(
-                "ai.request_accounting.multimodal_accounting est invalide".to_owned(),
+                "ai.tokenizer exige tokenizer_file et une empreinte SHA-256 valide pour ce backend"
+                    .to_owned(),
             ));
         }
 
@@ -691,7 +732,6 @@ impl DefaultsFile {
             estimation.map_output_percent,
             estimation.reduce_output_percent,
             estimation.expected_output_percent_of_input,
-            estimation.map_overlap_percent,
             estimation.reduce_group_shrink_percent,
         ]
         .into_iter()
@@ -706,7 +746,10 @@ impl DefaultsFile {
         if ai.model_contract.schema_version != 1
             || !matches!(
                 ai.model_contract.context_accounting.as_str(),
-                "shared_window" | "shared-window" | "separate_input_output" | "separate-input-output"
+                "shared_window"
+                    | "shared-window"
+                    | "separate_input_output"
+                    | "separate-input-output"
             )
             || !(1..=100).contains(&ai.model_contract.context_utilization_percent)
             || !(1..=100).contains(&ai.model_contract.output_utilization_percent)
@@ -727,18 +770,17 @@ impl DefaultsFile {
             budget.single_shot_output_capacity_divisor,
             budget.single_shot_output_compression_divisor,
             budget.map_input_context_divisor,
-            budget.map_overlap_divisor,
             budget.map_output_capacity_divisor,
             budget.reduce_input_context_divisor,
             budget.reduce_output_capacity_divisor,
-            budget.reduce_output_group_balance_divisor,
+            budget.reduce_fan_in_multiplier,
             budget.reduce_fan_in_divisor,
             budget.tokens_per_byte_numerator,
             budget.tokens_per_byte_denominator,
         ];
-        if divisors.contains(&0) || budget.output_escalation_multiplier <= 1 {
+        if divisors.contains(&0) {
             return Err(DefaultsError::Invalid(
-                "ai.token_budget exige des diviseurs positifs et un multiplicateur supérieur à 1".to_owned(),
+                "ai.token_budget exige des ratios strictement positifs".to_owned(),
             ));
         }
 
@@ -805,8 +847,13 @@ impl DefaultsFile {
                 | "provider_reported"
         ) || !matches!(
             tokenizer.counting_scope.as_str(),
-            "text_only" | "text-only" | "chat_messages" | "chat-messages"
-                | "chat_messages_and_tools" | "chat-messages-and-tools" | "provider_specific"
+            "text_only"
+                | "text-only"
+                | "chat_messages"
+                | "chat-messages"
+                | "chat_messages_and_tools"
+                | "chat-messages-and-tools"
+                | "provider_specific"
                 | "provider-specific"
         ) || tokenizer.uncertainty_percent > 100
         {
@@ -817,7 +864,10 @@ impl DefaultsFile {
         if llm.model_contract.schema_version != 1
             || !matches!(
                 llm.model_contract.context_accounting.as_str(),
-                "shared_window" | "shared-window" | "separate_input_output" | "separate-input-output"
+                "shared_window"
+                    | "shared-window"
+                    | "separate_input_output"
+                    | "separate-input-output"
             )
             || !(1..=100).contains(&llm.model_contract.context_utilization_percent)
             || !(1..=100).contains(&llm.model_contract.output_utilization_percent)
@@ -833,7 +883,6 @@ impl DefaultsFile {
             estimation.map_output_percent,
             estimation.reduce_output_percent,
             estimation.expected_output_percent_of_input,
-            estimation.map_overlap_percent,
             estimation.reduce_group_shrink_percent,
         ]
         .into_iter()
@@ -854,17 +903,18 @@ impl DefaultsFile {
             digest.single_shot_output_capacity_divisor,
             digest.single_shot_output_compression_divisor,
             digest.map_input_context_divisor,
-            digest.map_overlap_divisor,
             digest.map_output_capacity_divisor,
             digest.reduce_input_context_divisor,
             digest.reduce_output_capacity_divisor,
-            digest.reduce_output_group_balance_divisor,
+            digest.reduce_fan_in_multiplier,
             digest.reduce_fan_in_divisor,
             digest.tokens_per_byte_numerator,
             digest.tokens_per_byte_denominator,
         ];
-        if digest_divisors.contains(&0) || digest.output_escalation_multiplier <= 1 {
-            return Err(DefaultsError::Invalid("llm.digest_budget doit utiliser des diviseurs positifs et un multiplicateur supérieur à 1".to_owned()));
+        if digest_divisors.contains(&0) {
+            return Err(DefaultsError::Invalid(
+                "llm.digest_budget exige des ratios strictement positifs".to_owned(),
+            ));
         }
         let retry = &llm.retry;
         if !(1..=10).contains(&retry.max_attempts)
@@ -1166,6 +1216,39 @@ mod tests {
     }
 
     #[test]
+    fn retired_provider_settings_from_an_installed_file_are_ignored()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+        let ai = value.get_mut("ai").and_then(serde_json::Value::as_object_mut).ok_or("ai")?;
+        let insert = |block: &mut serde_json::Map<String, serde_json::Value>,
+                      group: &str,
+                      key: &str,
+                      retired: serde_json::Value|
+         -> Result<(), Box<dyn std::error::Error>> {
+            block
+                .get_mut(group)
+                .and_then(serde_json::Value::as_object_mut)
+                .ok_or("groupe absent")?
+                .insert(key.to_owned(), retired);
+            Ok(())
+        };
+        insert(ai, "request_accounting", "multimodal_accounting", "unsupported".into())?;
+        insert(ai, "output_estimation", "map_overlap_percent", 3.into())?;
+        insert(ai, "token_budget", "map_overlap_divisor", 16.into())?;
+        insert(ai, "token_budget", "output_escalation_multiplier", 2.into())?;
+        let budget = ai
+            .get_mut("token_budget")
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or("token_budget")?;
+        let multiplier = budget.remove("reduce_fan_in_multiplier").ok_or("multiplicateur")?;
+        budget.insert("reduce_output_group_balance_divisor".to_owned(), multiplier);
+
+        let defaults = DefaultsFile::parse(&serde_json::to_string(&value)?)?;
+        assert_eq!(defaults.ai.token_budget.reduce_fan_in_multiplier, 2);
+        Ok(())
+    }
+
+    #[test]
     fn ai_defaults_are_available_and_legacy_defaults_remain_readable() {
         let defaults = DefaultsFile::parse(EMBEDDED_DEFAULTS)
             .unwrap_or_else(|error| panic!("defaults IA invalides : {error}"));
@@ -1178,22 +1261,16 @@ mod tests {
         root.remove("ai");
         legacy["llm"]["generation"]["timeout_seconds"] = serde_json::json!(245);
         legacy["llm"]["generation"]["temperature"] = serde_json::json!(0.75);
-        legacy["llm"]["base_urls"]["ollama"] =
-            serde_json::json!("http://127.0.0.1:11435");
+        legacy["llm"]["base_urls"]["ollama"] = serde_json::json!("http://127.0.0.1:11435");
         legacy["llm"]["runtime"]["max_requests_per_minute"] = serde_json::json!(73);
         legacy["llm"]["runtime"]["max_concurrent_requests"] = serde_json::json!(4);
         legacy["llm"]["tokenizer"]["backend"] = serde_json::json!("tiktoken");
         legacy["llm"]["tokenizer"]["encoding"] = serde_json::json!("cl100k_base");
-        legacy["llm"]["request_accounting"]["fixed_overhead_tokens"] =
-            serde_json::json!(12);
-        legacy["llm"]["output_estimation"]["map_output_percent"] =
-            serde_json::json!(31);
-        legacy["llm"]["model_contract"]["context_utilization_percent"] =
-            serde_json::json!(72);
-        legacy["llm"]["model_contract"]["max_estimation_error_percent"] =
-            serde_json::json!(25);
-        legacy["llm"]["digest_budget"]["map_input_context_divisor"] =
-            serde_json::json!(19);
+        legacy["llm"]["request_accounting"]["fixed_overhead_tokens"] = serde_json::json!(12);
+        legacy["llm"]["output_estimation"]["map_output_percent"] = serde_json::json!(31);
+        legacy["llm"]["model_contract"]["context_utilization_percent"] = serde_json::json!(72);
+        legacy["llm"]["model_contract"]["max_estimation_error_percent"] = serde_json::json!(25);
+        legacy["llm"]["digest_budget"]["map_input_context_divisor"] = serde_json::json!(19);
         legacy["llm"]["retry"]["max_attempts"] = serde_json::json!(8);
         legacy["llm"]["retry"]["base_delay_ms"] = serde_json::json!(700);
 
@@ -1236,7 +1313,8 @@ mod tests {
     }
 
     #[test]
-    fn ai_retry_defaults_do_not_have_the_legacy_ten_attempt_ceiling() -> Result<(), Box<dyn std::error::Error>> {
+    fn ai_retry_defaults_do_not_have_the_legacy_ten_attempt_ceiling()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
         value["ai"]["retry"]["max_attempts"] = serde_json::json!(11);
         assert!(DefaultsFile::parse(&value.to_string()).is_ok());

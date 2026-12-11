@@ -35,13 +35,15 @@ pub use checkpoints::{AiCheckpoint, AiCheckpointStore, fingerprint};
 pub use config::{AiConfig, AiConfigStore};
 pub use engine::{
     AiEngine, AiEngineParts, AiOperationRequest, AiProfileAdjustment, AiProfileSelection,
+    AiRouteOverrides, AiRouteRequest, AiStructuredRoute,
 };
 pub use errors::AiStorageError;
 pub use events::{AI_EVENT_SCHEMA_VERSION, AiEvent, AiEventKind, AiEventSink, NoopAiEventSink};
 pub use execution::{
-    AiError, AiExecutionEngine, AiExecutionMode, AiExecutionReport, AiExecutionRequest,
-    AiOperationStrategy, AiPromptTemplate, AiReduction, AiRunOptions, AiStageContext, AiStageInput,
-    AiStageKind, AiStageResult, AiWorkItem,
+    AiError, AiExecutionEngine, AiExecutionMode, AiExecutionPlan, AiExecutionReport,
+    AiExecutionRequest, AiOperationStrategy, AiPlanDecision, AiPlannedMapUnit, AiPlannedReduce,
+    AiPlannedRequest, AiPromptTemplate, AiReduction, AiRoute, AiRouteOperation, AiRunOptions,
+    AiStageContext, AiStageInput, AiStageKind, AiStageResult, AiWorkItem,
 };
 pub use operations::{
     AiOperationAttempt, AiOperationCorrectionArtifact, AiOperationError, AiOperationEvaluation,
@@ -75,12 +77,11 @@ pub use providers::{
     CredentialKeyringStatus, CredentialResolver, CredentialSource, DefaultSource,
     EnvironmentCredentialResolver, KeyringCredentialResolver, MAX_PROVIDER_TIMEOUT_SECONDS,
     ProviderConfigError, ProviderContextAccounting, ProviderKind, ProviderModelContract,
-    ProviderMultimodalAccounting, ProviderOutputEstimation, ProviderPricing, ProviderProfile,
-    ProviderProtocol, ProviderRegistry, ProviderRequestAccounting, ProviderRuntimeConfig,
-    ProviderStructuredOutputMode, ProviderTokenBudgetRatios, ProviderTokenBudgets,
-    ProviderTokenCountingScope, ProviderTokenizerBackend, ProviderTokenizerConfig, ResolvedDefault,
-    ResolvedProvider, delete_provider_credential, inspect_provider_credential,
-    store_provider_credential,
+    ProviderOutputEstimation, ProviderPricing, ProviderProfile, ProviderProtocol, ProviderRegistry,
+    ProviderRequestAccounting, ProviderRuntimeConfig, ProviderStructuredOutputMode,
+    ProviderTokenBudgetRatios, ProviderTokenBudgets, ProviderTokenCountingScope,
+    ProviderTokenizerBackend, ProviderTokenizerConfig, ResolvedDefault, ResolvedProvider,
+    delete_provider_credential, inspect_provider_credential, store_provider_credential,
 };
 pub use retry::{RetryPolicy, RetrySleeper, RetryStats, RetryingProvider};
 pub use runtime::{CooldownMode, ManagedProvider, ProviderRuntimeManager, QuotaManagedProvider};

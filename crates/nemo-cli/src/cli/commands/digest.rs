@@ -5,68 +5,92 @@ use std::path::PathBuf;
 pub(crate) enum DigestCommand {
     /// Prépare les documents et transcriptions approuvées ; aucun LLM n'est appelé.
     Prepare(DigestPrepareArgs),
-    /// Génère un digest avec le fournisseur configuré et conserve un run à relire.
+    /// Plan à blanc du moteur nemo-ai : mode, budgets et unités Map, sans appel fournisseur.
+    Plan(DigestPlanArgs),
+    /// Estime les jetons d'entrée et de sortie du run, sans appel fournisseur.
+    Estimate(DigestEstimateArgs),
+    /// Génère un digest à relire ; reprend un run incomplet ou réutilise un run terminé
+    /// aux mêmes entrées (`--recompute`, `--resume`, `--abandon` pour décider autrement).
     Run(DigestRunArgs),
-    /// Liste les runs Map-Reduce disposant de checkpoints de reprise.
+    /// Reprend un run Digest échoué ou interrompu : seules les étapes non validées sont rejouées.
+    Resume(DigestResumeArgs),
+    /// Liste, inspecte et sélectionne les runs Digest (reprenables, à vérifier ou valides).
     Runs {
         #[command(subcommand)]
         command: DigestRunsCommand,
     },
-    /// Reprend un run Map-Reduce interrompu dans une nouvelle tentative immuable.
-    Resume(DigestResumeArgs),
-    /// Explique le plan adaptatif avant génération.
-    Plan(DigestPlanArgs),
-    /// Estime les composants du prompt avant génération.
-    Estimate(DigestEstimateArgs),
-    /// Affiche l'usage enregistré d'un run.
-    Usage(DigestUsageArgs),
-    /// Inspecte une opération IA persistante et ses fichiers conservés.
-    Inspect { operation_id: String },
-    /// Rejoue les étapes locales de parsing/validation sans nouvel appel IA.
-    Retry { operation_id: String },
-    /// Applique une correction JSON puis rejoue la validation locale.
-    Repair(DigestRepairArgs),
-}
-
-#[derive(Debug, Args)]
-pub(crate) struct DigestRepairArgs {
-    pub(crate) operation_id: String,
-    /// Fichier JSON contenant les champs corrigés.
-    #[arg(long)]
-    pub(crate) file: PathBuf,
-}
-
-#[derive(Debug, Args)]
-pub(crate) struct DigestUsageArgs {
-    pub(crate) run_ref: String,
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum AiCommand {
-    /// Liste les opérations IA persistantes.
-    List,
-    /// Inspecte une opération, ses tentatives et ses fichiers conservés.
-    Show { operation_id: String },
-    /// Rejoue localement parsing et validation sans nouvel appel fournisseur.
-    Retry { operation_id: String },
-    /// Applique une correction JSON puis rejoue la validation locale.
-    Repair {
-        operation_id: String,
-        #[arg(long)]
-        file: PathBuf,
+    /// Liste les opérations du moteur nemo-ai du vault, les plus récentes d'abord.
+    List {
+        /// Type d'opération : digest, digest_source_questions, digest_enrichment,
+        /// question_drafts, topic_suggestions…
+        #[arg(long = "type")]
+        operation_type: Option<String>,
+        /// Nombre maximal d'opérations affichées
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
     },
+    /// Inspecte une opération : état, rapport et unités validées (checkpoints).
+    Show {
+        /// Identifiant exact de l'opération (voir `nemo ai list`)
+        operation_id: String,
+    },
+    /// Consommation enregistrée par nemo-ai (tous vaults), avec filtres et regroupement.
+    Usage(AiUsageArgs),
+}
+
+/// Regroupement des agrégats d'usage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum AiUsageBy {
+    Profile,
+    Kind,
+    Model,
+    Capability,
+    Operation,
+    Day,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AiUsageArgs {
+    /// Fenêtre en jours, jusqu'à maintenant ; défaut : tout l'historique.
+    #[arg(long, value_name = "DAYS")]
+    pub(crate) days: Option<u32>,
+    /// Une opération précise (toutes ses exécutions et reprises).
+    #[arg(long)]
+    pub(crate) operation: Option<String>,
+    /// Type d'opération (digest, question_drafts…).
+    #[arg(long = "type")]
+    pub(crate) operation_type: Option<String>,
+    /// Profil fournisseur.
+    #[arg(long)]
+    pub(crate) provider: Option<String>,
+    /// Modèle.
+    #[arg(long)]
+    pub(crate) model: Option<String>,
+    /// Regroupe les totaux par profil, type de fournisseur, modèle, capacité, opération ou jour.
+    #[arg(long, value_enum)]
+    pub(crate) by: Option<AiUsageBy>,
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct DigestPlanArgs {
-    /// Référence de séance ou du paquet préparé.
-    pub(crate) reference: String,
-    /// Affiche les marges, compteurs et raisons de décision.
+    /// Référence de séance ; sinon contexte courant ou séance unique du contexte.
+    pub(crate) session: Option<String>,
+    /// Détaille chaque unité Map (éléments regroupés, jetons estimés).
     #[arg(long)]
     pub(crate) explain: bool,
     /// Profil fournisseur à inspecter ; défaut : fournisseur digest sélectionné.
     #[arg(long)]
     pub(crate) provider: Option<String>,
+    /// Modèle attendu ; doit correspondre à celui du profil (un autre modèle exige son propre profil).
+    #[arg(long)]
+    pub(crate) model: Option<String>,
+    /// Niveau de détail planifié : concise, standard ou detailed ; défaut global Nemo.
+    #[arg(long, value_parser = ["concise", "standard", "detailed"])]
+    pub(crate) detail_level: Option<String>,
     /// Paquet préparé facultatif ; défaut : dernier paquet de la séance.
     #[arg(long)]
     pub(crate) packet: Option<String>,
@@ -80,10 +104,18 @@ pub(crate) struct DigestPlanArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct DigestEstimateArgs {
-    /// Référence de séance ou du paquet préparé.
-    pub(crate) reference: String,
+    /// Référence de séance ; sinon contexte courant ou séance unique du contexte.
+    pub(crate) session: Option<String>,
+    /// Profil fournisseur à estimer ; défaut : fournisseur digest sélectionné.
     #[arg(long)]
     pub(crate) provider: Option<String>,
+    /// Modèle attendu ; doit correspondre à celui du profil (un autre modèle exige son propre profil).
+    #[arg(long)]
+    pub(crate) model: Option<String>,
+    /// Niveau de détail planifié : concise, standard ou detailed ; défaut global Nemo.
+    #[arg(long, value_parser = ["concise", "standard", "detailed"])]
+    pub(crate) detail_level: Option<String>,
+    /// Paquet préparé facultatif ; défaut : dernier paquet de la séance.
     #[arg(long)]
     pub(crate) packet: Option<String>,
     /// Consigne ponctuelle qui complète le prompt Nemo.
@@ -96,21 +128,26 @@ pub(crate) struct DigestEstimateArgs {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum DigestRunsCommand {
-    /// Liste les derniers runs Map-Reduce reprenables ou nécessitant une vérification.
+    /// Liste les derniers runs Digest reprenables ou nécessitant une vérification.
     List {
+        /// Nombre maximal de runs affichés
         #[arg(long, default_value_t = nemo_config::defaults().cli.digest_runs_limit)]
         limit: usize,
     },
-    /// Affiche les budgets d'un run existant.
+    /// Affiche le diagnostic d'un run : étapes, budgets, usage IA enregistré et opération nemo-ai.
     Show {
+        /// Référence du run Digest (identifiant complet ou court)
         run_ref: String,
+        /// Limite l'affichage au profil, au modèle, au mode et au rapport de budget
         #[arg(long)]
         budget: bool,
     },
     /// Sélectionne un run digest précis ou le dernier run valide d'une séance.
     Select {
+        /// Référence de séance ; sinon contexte courant ou séance unique du contexte
         #[arg(long)]
         session: Option<String>,
+        /// Run Digest à sélectionner ; absent, le dernier run valide de la séance
         #[arg(long)]
         run: Option<String>,
     },
@@ -118,11 +155,8 @@ pub(crate) enum DigestRunsCommand {
 
 #[derive(Debug, Args)]
 pub(crate) struct DigestResumeArgs {
-    /// Référence courte ou complète du run Map-Reduce interrompu.
+    /// Référence courte ou complète du run Digest échoué ou interrompu.
     pub(crate) run_reference: String,
-    /// Autorise une tentative supplémentaire si le plafond du job est atteint (dans la limite absolue de Nemo).
-    #[arg(long)]
-    pub(crate) force: bool,
     /// Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives.
     #[arg(long = "no-fallback", visible_alias = "primary-only")]
     pub(crate) no_fallback: bool,
@@ -153,7 +187,7 @@ pub(crate) struct DigestRunArgs {
     /// Identifiant du profil dans `nemo config providers`; défaut : profil sélectionné.
     #[arg(long)]
     pub(crate) provider: Option<String>,
-    /// Remplace le modèle du profil pour ce run uniquement.
+    /// Modèle attendu ; doit correspondre à celui du profil (un autre modèle exige son propre profil).
     #[arg(long)]
     pub(crate) model: Option<String>,
     /// Niveau de détail : concise, standard ou detailed ; défaut global Nemo.
@@ -171,6 +205,26 @@ pub(crate) struct DigestRunArgs {
     /// Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives.
     #[arg(long = "no-fallback", visible_alias = "primary-only")]
     pub(crate) no_fallback: bool,
+    /// Recalcule entièrement, même si un run terminé existe aux mêmes entrées.
+    #[arg(long, conflicts_with_all = ["abandon", "resume"])]
+    pub(crate) recompute: bool,
+    /// Abandonne les runs incomplets de la séance, puis recalcule sur les entrées actuelles.
+    #[arg(long, conflicts_with = "resume")]
+    pub(crate) abandon: bool,
+    /// Reprend ce run incomplet avec ses entrées, son profil et son modèle d'origine.
+    #[arg(
+        long,
+        value_name = "RUN",
+        conflicts_with_all = ["provider", "model", "detail_level", "packet_reference", "instructions", "instructions_file", "enrich", "no_enrich"]
+    )]
+    pub(crate) resume: Option<String>,
+    /// Ajoute des compléments pédagogiques hors sources, marqués et à revoir
+    /// (default `digest.enrichment`).
+    #[arg(long, conflicts_with = "no_enrich")]
+    pub(crate) enrich: bool,
+    /// Désactive l'enrichissement même si le default `digest.enrichment` l'active.
+    #[arg(long = "no-enrich")]
+    pub(crate) no_enrich: bool,
 }
 
 #[derive(Debug, Args)]
@@ -184,20 +238,29 @@ pub(crate) struct ReviewArgs {
 #[derive(Debug, Subcommand)]
 pub(crate) enum ReviewAction {
     /// Approuve un élément après vérification humaine.
-    Approve { item_id: String },
+    Approve {
+        /// Identifiant exact de l'élément dans le digest du run
+        item_id: String,
+    },
     /// Rejette un élément avec un motif conservé dans l'historique.
     Reject {
+        /// Identifiant exact de l'élément dans le digest du run
         item_id: String,
+        /// Motif du rejet (2 000 caractères max) ; défaut : « rejeté lors de la revue humaine »
         #[arg(long)]
         reason: Option<String>,
     },
     /// Corrige le contenu, le LaTeX et/ou l'explication ; l'élément repasse en attente.
     Edit {
+        /// Identifiant exact de l'élément dans le digest du run
         item_id: String,
+        /// Contenu corrigé (20 000 caractères max)
         #[arg(long)]
         content: Option<String>,
+        /// LaTeX corrigé (20 000 caractères max)
         #[arg(long)]
         latex: Option<String>,
+        /// Explication corrigée (20 000 caractères max)
         #[arg(long)]
         explanation: Option<String>,
     },

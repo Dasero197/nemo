@@ -10,7 +10,7 @@ nemo-cli ───────▶ nemo-app ───────▶ nemo-core �
            ▼          ├──▶ nemo-vault ────────────────────────┤
       nemo-config ◀───┼──▶ nemo-media ─────┘                  │
            ▲          ├──▶ nemo-asr ───────┘                  │
-           ├──────────┼──▶ nemo-llm / nemo-export / nemo-web  │
+           ├──────────┼──▶ nemo-ai / nemo-export / nemo-web   │
            └──────────┴──▶ nemo-docs / nemo-quiz              │
 ```
 
@@ -21,14 +21,15 @@ nemo-cli ───────▶ nemo-app ───────▶ nemo-core �
 - `nemo-store` : adaptateur SQLite qui implémente les ports de `nemo-core`.
 - `nemo-vault` : création et accès sûr au stockage de fichiers, configuration non secrète et empreintes.
 - `nemo-media` : adaptateur d'inspection et de normalisation audio via FFmpeg/FFprobe ; dépend du port `nemo-core`, jamais du domaine.
-- `nemo-asr` : adaptateur de transcription local qui exécute `whisper-cli` et traduit son JSON vers les types de `nemo-core` ; aucun binding FFI ni type Whisper ne franchit le port.
+- `nemo-asr` : adaptateurs de transcription locale (worker `nemo-faster-whisper-worker` par défaut, `whisper-cli` en alternative) et catalogue des modèles ASR ; ils traduisent la sortie du moteur vers les types de `nemo-core`, sans binding FFI ni type Whisper au-delà du port.
 - `nemo-quiz` : moteur métier pur de sélection, diversité et correction QCM ; il reçoit des candidats versionnés et des agrégats d’historique, sans dépendre du stockage ou de l’IA.
 - `nemo-export` : sélection pédagogique, thèmes et rendu Typst/PDF.
 - `nemo-web` : serveur local de quiz et réception temporaire de fichiers depuis un appareil.
-- `nemo-app` : orchestration des cas d'usage ; composition des adaptateurs.
+- `nemo-ai` : moteur IA autonome — profils fournisseurs, adaptateurs, routage, quotas, retries, fallbacks, planification One-Shot/Map-Reduce, exécution, checkpoints, registre des opérations et usage. Il ne dépend, côté Nemo, que de `nemo-config` et `nemo-vault` (vérifié par `scripts/check-nemo-ai-architecture.sh`).
+- `nemo-app` : orchestration des cas d'usage ; composition des adaptateurs ; stratégies métier exécutées par `nemo-ai`.
 - `nemo-cli` : parsing, affichage et codes de sortie.
 
-Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, mais les opérations métier s'appuient sur les ports de `nemo-core`. Les crates `nemo-media`, `nemo-asr`, `nemo-docs`, `nemo-llm`, `nemo-export` et `nemo-web` portent les intégrations spécialisées livrées : capture/traitement audio, transcription locale, extraction/OCR, fournisseurs IA, export Typst/PDF et quiz web. Le débruitage dédié et les autres intégrations non présentes restent hors du périmètre livré.
+Le crate `nemo-app` connaît les adaptateurs à la frontière de composition, mais les opérations métier s'appuient sur les ports de `nemo-core`. Les crates `nemo-media`, `nemo-asr`, `nemo-docs`, `nemo-ai`, `nemo-export` et `nemo-web` portent les intégrations spécialisées livrées : capture/traitement audio, transcription locale, extraction/OCR, fournisseurs IA, export Typst/PDF et quiz web. Le débruitage dédié et les autres intégrations non présentes restent hors du périmètre livré.
 
 ## Contrat unique de sortie CLI
 
@@ -63,7 +64,7 @@ Les interfaces CLI utilisent `nemo-app` pour les opérations académiques, les l
 
 `nemo-app::doctor` reste responsable des contrôles du vault et de la persistance (SQLite, intégrité, espace et permissions). À la frontière CLI, `nemo doctor` compose ces contrôles avec ceux construits depuis `DEPENDENCY_CATALOG`. Les contrôles de dépendances système sont exécutés même lorsqu'aucun vault n'est initialisé ; les contrôles `nemo-app` ne sont ajoutés que lorsqu'un vault existe et peut être ouvert. Un vault absent produit un statut informatif, tandis qu'un vault existant mais invalide produit une erreur sans interrompre les contrôles système. Les entrées `Required` et `Optional` forment les racines ; les entrées `Conditional` sont dérivées des prérequis du candidat retenu par la résolution courante. Cette composition maintient `nemo-app` indépendant des gestionnaires de paquets et évite un second catalogue dans le code de Doctor.
 
-`nemo deps list` expose les informations du même catalogue. `nemo deps install` utilise les candidats résolus, affiche le plan avant confirmation et n'exécute pas une source `Guided`/`UserOnly` comme s'il s'agissait d'une installation automatique. Les détections spécifiques (compilateur, outils natifs, plusieurs exécutables Poppler et exécutable whisper.cpp) sont implémentées exhaustivement à la frontière CLI selon les variantes de `VerificationProbe`. Le worker faster-whisper est validé par son manifeste de capacités ; les modèles restent gérés par `nemo-asr`, avec validation structurelle locale tant que les checksums exhaustifs ne sont pas publiés.
+`nemo deps list` expose les informations du même catalogue. `nemo deps install` utilise les candidats résolus, affiche le plan avant confirmation et n'exécute pas une source `Guided`/`UserOnly` comme s'il s'agissait d'une installation automatique. Les détections spécifiques (compilateur, outils natifs, plusieurs exécutables Poppler et exécutable whisper.cpp) sont implémentées exhaustivement à la frontière CLI selon les variantes de `VerificationProbe`. Le worker faster-whisper est validé par son manifeste de capacités ; les modèles restent gérés par `nemo-asr` (`nemo config asr model`), téléchargés depuis des révisions épinglées et vérifiés par empreintes, hors du catalogue `nemo-deps`.
 
 ## Pipeline audio et transcription résiliente
 
@@ -129,39 +130,48 @@ et `InteractionRequest::accepts_action` vérifie l'identifiant, le type et les c
 ## Opérations applicatives
 
 - `nemo-core::application` porte les résultats applicatifs structurés, suggestions de commandes, événements d'opération et actions utilisateur typées.
-- `nemo-app::ai_operations` conserve les opérations IA, réponses brutes, tentatives, résultats intermédiaires, corrections et erreurs sous `operations/<operation-id>/`.
-- `nemo ai list|show|retry|repair` utilise l'API commune de reprise locale ; ces commandes ne rappellent pas automatiquement le fournisseur si une réponse locale peut être reparsée ou revalidée.
+- Toute opération IA s'exécute par `nemo_ai::AiRoute::execute` avec une stratégie métier (`DigestStrategy`, `SourceQuestionsStrategy`, `EnrichmentStrategy`, `QuestionDraftsStrategy`, `TopicSuggestionsStrategy`). Le moteur conserve le registre des opérations (`ai/runs`), les checkpoints validés (`ai/checkpoints`) et les appels fournisseur (`operations/<call-id>/`) ; `nemo-app` ne garde plus de registre d'opérations parallèle.
+- `nemo ai list|show` lisent ce registre et ces checkpoints ; `nemo ai usage` lit la base d'usage de `nemo-ai`. Il n'existe pas de commande de relance générique : une opération se reprend en relançant sa commande métier (`digest run`, `digest resume`, `questions generate`, `topics suggest`). `scripts/check-nemo-ai-architecture.sh` refuse, hors de `nemo-ai`, tout appel `.generate_structured(` direct et tout usage de `AiOperationStore` dans le code de production.
 - `nemo-app::resource_lifecycle` fournit une détection déterministe des doublons exacts normalisés et des similarités par jetons. Elle signale les ressemblances sans supprimer les formulations existantes.
 - La suite de tests CLI est isolée dans `crates/nemo-cli/src/tests.rs` et la découverte dans `crates/nemo-cli/src/discovery.rs`. Les suites volumineuses de `nemo-app` sont isolées des implémentations dans `src/service/tests.rs` et `src/service/digest_context_tests.rs`.
 
 
 ## Cycle de vie des opérations IA
 
-Le manifeste d'opération IA utilise le schéma v3. La migration à la lecture préserve les
-manifestes v1/v2 et transforme leur dernier résultat parsé/validé en première évaluation
-historique. Les anciens pointeurs racine `parsed_result_path` et `validated_result_path`
-restent maintenus pour les consommateurs existants.
+Chaque opération métier (types `digest`, `digest_source_questions`,
+`digest_enrichment`, `question_drafts`, `topic_suggestions`) est décrite par une
+stratégie de `nemo-app` (`crates/nemo-app/src/service/*_strategy.rs`) : prompts,
+unités de travail, validation des preuves et assemblage. Le moteur
+`AiExecutionEngine` de `nemo-ai` décide du reste — One-Shot ou Map/Reduce,
+regroupement ou subdivision des unités selon le budget réel, quotas, retries et
+fallbacks. Les prompts, schémas JSON et validateurs de réponse vivent dans
+`nemo-app/src/ai_contracts/`.
 
-Une `AiOperationAttempt` représente exclusivement un appel fournisseur. Chaque tentative
-conserve sa réponse brute JSON et ses artefacts intermédiaires immuables dans
-`operations/<operation-id>/attempt-<n>/`. Digest One-Shot, Digest Map/Reduce, Topics/Suggestions
-et Questions enregistrent la requête structurée exacte dans cet espace, sans y inclure les
-secrets de transport.
+La persistance du moteur comporte trois niveaux dans le vault :
 
-Une `AiOperationEvaluation` représente une passe locale de parsing et de validation. Plusieurs
-évaluations peuvent donc réutiliser la même tentative fournisseur sans écraser les anciens
-résultats. Chaque passe possède ses propres fichiers `parsed-result.json` et
-`validated-result.json`, ainsi que son état de fin et son éventuel rapport d'échec. Les
-corrections utilisateur sont conservées sous forme de fichiers versionnés et exposées dans
-l'inspection de l'opération.
+- `ai/runs/<operation-id>/` : manifeste de l'opération complète (`run.json` :
+  type, version sémantique, empreinte des entrées et de la route, état, rapport)
+  et `result.json` final. Un verrou exclusif empêche deux processus d'exécuter
+  et de facturer la même opération ;
+- `ai/checkpoints/<operation-id>/` : unités validées, réutilisées lors d'une
+  reprise ;
+- `operations/<call-id>/attempt-<n>/` : chaque appel fournisseur, avec requête
+  structurée (sans secret de transport), réponse brute et artefacts
+  intermédiaires immuables.
 
-`prepare_local_retry` normalise les états interrompus et refuse une reprise sans réponse brute,
-résultat parsé ou correction exploitable. Il ne crée jamais de tentative fournisseur. Il
-récupère également une réponse brute durable écrite avant la mise à jour du manifeste, en
-privilégiant la réponse de la dernière tentative. Les reprises de Digest, Topics et Questions
-vérifient le modèle, la version de prompt, le prompt système et le schéma persistés avant toute
-revalidation locale ; une incompatibilité bloque la reprise plutôt que de réinterpréter un
-résultat avec un contrat différent.
+L'usage est enregistré hors vault, dans `ai/usage.sqlite3` du répertoire de
+données utilisateur (`nemo ai usage` agrège donc tous les vaults), et l'état
+des quotas/cooldowns dans `ai/runtime.sqlite3`.
+
+Règle de relance : une opération relancée sur des entrées identiques renvoie
+le résultat existant — rien n'est recalculé ni repersisté ; une opération
+incomplète (échec, interruption) reprend depuis ses checkpoints et ne rejoue
+que les unités non validées ; `--recompute` (`digest run`,
+`questions generate`, `topics suggest`) force une nouvelle opération sans
+réutiliser checkpoints ni résultat. Pour les topics, une proposition recalculée
+de même cible remplace la suggestion encore en attente. `digest run` applique
+en plus un préflight sur les runs Digest de la séance (`--resume`, `--abandon`).
+Le détail des contrats est dans [Moteur IA `nemo-ai`](./nemo-ai-engine.md).
 
 ## Organisation interne de `nemo-app`
 
@@ -169,10 +179,14 @@ Les opérations de `NemoApp` sont réparties par responsabilité dans `crates/ne
 - `lifecycle` : ouverture/initialisation du vault et cycle de vie du stockage ;
 - `academic`, `sessions`, `topics`, `questions`, `quiz` : cas d'utilisation académiques ;
 - `ingest`, `materials`, `audio_capture`, `audio`, `audio_recovery`, `processing` : ingestion et traitements locaux ;
-- `digest_context`, `digest_generation`, `digest_resume`, `digest_review`, `digest_artifacts` : étapes du cycle de vie Digest ;
-- `digest_calibration`, `digest_prompt`, `digest_review_support`, `digest_storage` : helpers spécialisés du pipeline Digest ;
-- `ai` : façade applicative des opérations IA persistantes ;
+- `digest_context`, `digest_preflight`, `digest_run`, `digest_generation`, `digest_resume`, `digest_review`, `digest_artifacts` : étapes du cycle de vie Digest (préparation du paquet, décision de reprise/réutilisation, génération, reprise, revue, artefacts) ;
+- `digest_source_questions`, `digest_enrichment` : persistance des questions sources et intégration de l'enrichissement explicite ;
+- `digest_prompt`, `digest_review_support`, `digest_storage` : helpers spécialisés du pipeline Digest ;
+- `digest_strategy`, `source_questions_strategy`, `enrichment_strategy`, `question_drafts_strategy`, `topic_suggestions_strategy` : stratégies métier exécutées par `nemo-ai` ;
+- `ai` : consultation des opérations du moteur `nemo-ai` (registre et checkpoints) ;
 - `diagnostics`, `diagnostic_helpers`, `resolvers`, `resource_helpers`, `transcription_revision` : diagnostics, résolution des références, chemins de ressources et révisions de transcription.
+
+Hors de `service/`, `digest/` ne contient plus que les fondations déterministes du Digest (niveau de détail et segmentation sémantique des extraits) ; la planification et l'exécution appartiennent à `nemo-ai`.
 
 `service/mod.rs` conserve la composition de `NemoApp`, les types de résultats partagés et les fonctions transversales. Les sous-modules étendent le même type `NemoApp` ; cette séparation est organisationnelle et ne doit pas créer de chemins métier concurrents. Les méthodes publiques restent accessibles par l'API `nemo_app` existante.
 
@@ -187,14 +201,20 @@ les dépendances réelles et être accompagnée de tests.
 `crates/nemo-cli/src/cli/` sépare les définitions Clap, le routage et les traitements de présentation :
 - `commands.rs` conserve `Cli`, la commande racine et la façade de réexportation ; `commands/` répartit les sous-commandes et arguments par domaine (`academic`, `resources`, `audio`, `digest`, `topics`, `questions`, `quiz`, `iteration`, `transcript`, `pdf`, `configuration` et `system`) ;
 - `dispatch.rs` conserve l'initialisation, les commandes transversales et le routage ; `dispatch/` contient les dispatchers par domaine ;
-- `configuration.rs` est la façade des opérations de configuration ; `configuration/` isole defaults, chemins, thèmes PDF, profils/providers, commandes provider et setup ;
+- `configuration.rs` est la façade des opérations de configuration ; `configuration/` isole defaults, chemins, ASR, thèmes PDF, profils/providers, commandes provider et setup ;
 - `handlers/` contient les traitements de présentation ou d'interaction spécialisés ; `output.rs` est l'unique façade de rendu ; `interactions.rs`, `support.rs` et `logging.rs` portent les mécanismes transversaux correspondants.
 
 Les définitions Clap restent la source de vérité de `nemo discover`. La référence CLI documente ces définitions mais ne remplace pas le parsing réel du binaire. Une commande nouvelle doit préserver les réexportations attendues par les dispatchers et les tests.
 
-## Organisation interne de `nemo-llm`
+## Contrats IA et types Digest
 
-`nemo-llm/src/lib.rs` expose la façade publique. Les contrats communs sont répartis entre `contracts.rs`, `digest.rs`, `provenance.rs`, `topic_suggestions.rs` et `schema.rs`. Le module `providers.rs` réexporte les modèles, profils, registres et résolveurs d'identifiants de `providers/` (`model.rs`, `profile.rs`, `registry.rs`, `credentials.rs`). Le module `adapters.rs` orchestre les adaptateurs HTTP et réexporte les responsabilités de `adapters/` (`payload.rs`, `http.rs`, `response.rs`, `schema.rs`). Les mécanismes de runtime, retry, fallback, adaptation des budgets et génération restent dans leurs modules dédiés. Les chemins de façade existants doivent être préservés lors d'une extraction interne.
+Toute communication avec un modèle passe par `nemo-ai` (fournisseurs, routage, quotas, retries, usage, checkpoints). Les éléments propres aux fonctionnalités vivent hors de `nemo-ai` :
+
+- les types de contenu Digest (`DigestItem`, `DigestDraft`, preuves de provenance, versions de schéma) et leur validation métier vivent dans `nemo_domain::digest`, partagés par `nemo-app`, `nemo-export` et `nemo-cli` ; ils ne connaissent ni fournisseur ni enveloppe de résultat modèle ;
+- les prompts, schémas JSON et validateurs de réponse de Digest, Questions, Topics, enrichissement et questions sources vivent dans `nemo-app/src/ai_contracts/` ;
+- les préférences utilisateur `nemo config defaults` (`DefaultsRegistry`) vivent dans `nemo-config`.
+
+L'ancienne crate `nemo-llm` a été supprimée. Hors de `nemo-ai`, aucune crate ne construit d'adaptateur, de route ni de runtime fournisseur : l'application reçoit une route `nemo-ai` et refuse tout fournisseur qui n'en est pas une (quotas, retries et fallbacks seraient contournés). `scripts/check-nemo-ai-architecture.sh` le vérifie.
 
 ## Organisation interne de `nemo-export` et `nemo-web`
 
@@ -224,7 +244,7 @@ Les paramètres propres au vault sont stockés dans ses fichiers TOML versionné
 
 ## Defaults applicatifs centralisés
 
-`config/defaults.json` est le fichier de référence versionné des valeurs par défaut de l'application. Il regroupe les choix par domaine (`app`, `cli`, `user_defaults`, `quiz`, `audio`, `transcription`, `document_extraction`, `web_quiz`, `processing`, `llm`, `pdf`) et utilise des sous-objets pour conserver une structure lisible. `schemas/defaults.schema.json` décrit son format ; `nemo-config` applique en plus les validations métier et les bornes avant toute exposition.
+`config/defaults.json` est le fichier de référence versionné des valeurs par défaut de l'application. Il regroupe les choix par domaine (`app`, `cli`, `user_defaults`, `quiz`, `audio`, `transcription`, `document_extraction`, `web_quiz`, `processing`, `ai`, `llm`, `pdf`) et utilise des sous-objets pour conserver une structure lisible. `schemas/defaults.schema.json` décrit son format ; `nemo-config` applique en plus les validations métier et les bornes avant toute exposition.
 
 Au lancement de la CLI, `nemo-config::initialize()` sélectionne et parse le fichier une seule fois, puis conserve une structure immuable dans un `OnceLock`. Tous les crates consommateurs obtiennent une référence à cette même instance avec `nemo_config::defaults()` ; aucun module n'ouvre ou ne reparcourt le JSON lors de chaque lecture. La résolution est : `NEMO_DEFAULTS_PATH` si défini, sinon `defaults.json` dans le répertoire de données propre à Nemo (résolu selon la plateforme), puis copie embarquée au build si le fichier externe est absent. Un fichier explicite invalide provoque un échec clair au démarrage plutôt qu'un fallback silencieux.
 
@@ -234,9 +254,9 @@ Le crate `nemo-config` ne dépend pas du domaine et peut être utilisé à la fr
 
 ## Contrat multi-provider et capacités Digest
 
-Le registre `providers.toml` est la source de vérité des capacités et du comptage propres à chaque modèle. Chaque profil peut déclarer une fenêtre de contexte, une limite d'entrée distincte, une capacité de sortie, le mode de partage de la fenêtre, des pourcentages d'utilisation, un backend tokenizer et les coûts du format de requête. Les valeurs génériques des profils (runtime, tokenizer, comptage, budgets et retry) sont regroupées dans `config/defaults.json` et lues par `nemo-config` ; les profils historiques restent lisibles et reçoivent ces valeurs lors de leur désérialisation.
+Le registre `ai/providers.toml` de `nemo-ai` (configuration utilisateur, hors vault) est la source de vérité des capacités et du comptage propres à chaque modèle. Chaque profil peut déclarer une fenêtre de contexte, une limite d'entrée distincte, une capacité de sortie, le mode de partage de la fenêtre, des pourcentages d'utilisation, un backend tokenizer et les coûts du format de requête. Les valeurs génériques des profils (endpoints, runtime, tokenizer, comptage, contrat de modèle, budgets et retry) sont regroupées dans la section `ai` de `config/defaults.json` et lues par `nemo-config` (un fichier installé qui ne déclare que l'ancienne section `llm` est migré à la lecture) ; les profils historiques restent lisibles et reçoivent ces valeurs lors de leur désérialisation.
 
-`nemo-llm` expose le contrat provider, ses backends locaux de tokenisation, la comptabilisation canonique des requêtes structurées et le calcul des budgets sûrs. Les tokenizers fichier sont vérifiés par SHA-256 ; les estimateurs approximatifs conservent leur incertitude déclarée. Les planificateurs Map et Reduce ajustent les unités sur la requête complète et refusent les demandes qui dépassent les limites sûres. Les commandes `digest plan`, `digest estimate`, `digest runs show --budget` et `digest usage` rendent les décisions et usages persistés inspectables. Voir [Fournisseurs IA](./llm-providers.md).
+`nemo-ai` expose le contrat provider, ses backends locaux de tokenisation, la comptabilisation canonique des requêtes structurées et le calcul des budgets sûrs. Les tokenizers fichier sont vérifiés par SHA-256 ; les estimateurs approximatifs conservent leur incertitude déclarée. L'exécution One-Shot/Map-Reduce (subdivision, regroupement Reduce, checkpoints et reprise) appartient au moteur `AiExecutionEngine` ; Digest n'y apporte que sa stratégie métier. Les commandes `digest plan` et `digest estimate` affichent le plan à blanc du moteur (`AiExecutionEngine::plan`), calculé par le même code que l'exécution et sans appel fournisseur ; `digest runs show` (avec `--budget` pour le seul rapport de budget) expose l'opération nemo-ai et les étapes validées d'un run. Voir [Fournisseurs IA](./llm-providers.md).
 
 ## Décisions non figées
 
@@ -303,7 +323,7 @@ Le parseur ASR met en quarantaine les segments individuellement incohérents et
 signale les répétitions suspectes sans les supprimer. Le JSON brut est conservé
 et les segments exploitables sont écrits dans le transcript. `nemo transcript
 edit` permet de corriger, supprimer, fusionner et diviser des blocs, puis crée
-une révision approuvée, immuable et chaînée. Les options effectives, profils et empreintes restent conservés avec les artefacts. Le catalogue de modèles refuse tout téléchargement tant que les révisions immuables, les tailles et les checksums exhaustifs ne sont pas qualifiés. Le worker faster-whisper reste pour le moment une dépendance fournie par l'utilisateur ; son bundle et sa CI multiplateforme ne sont pas publiés dans ce dépôt.
+une révision approuvée, immuable et chaînée. Les options effectives, profils et empreintes restent conservés avec les artefacts. Le catalogue de modèles ne télécharge que des révisions immuables épinglées et vérifie tailles et empreintes avant de publier un modèle dans le cache. Le worker faster-whisper reste pour le moment une dépendance fournie par l'utilisateur ; son bundle et sa CI multiplateforme ne sont pas publiés dans ce dépôt.
 
 
 ## Présentation commune et événements d'opération
@@ -398,9 +418,9 @@ fournisseur/profil/modèle, les compteurs de jetons disponibles, la durée et le
 stables. Les prompts, corps bruts, corrections, valeurs de secrets et messages de transport ne
 sont pas journalisés. Les tailles de réponses peuvent être enregistrées, jamais leur contenu.
 
-Les générations Topics et Questions utilisent leur callback de progression lorsqu'elles sont
-appelées via leur cas d'utilisation typé ; elles publient l'identifiant d'opération IA et leur
-identifiant de run avant l'appel fournisseur. Les API historiques restent compatibles et
+Les générations Digest, Topics et Questions relaient les événements du moteur `nemo-ai`
+vers leur callback de progression ; elles publient l'identifiant d'opération IA et leur
+identifiant de run dès qu'ils sont connus. Les API historiques restent compatibles et
 utilisent un callback silencieux lorsqu'aucun adaptateur de progression n'est fourni.
 
 La journalisation fichier rotative reste indépendante des sorties métier : WARN/ERROR sont

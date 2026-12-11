@@ -1,17 +1,16 @@
 use super::*;
 
 pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()> {
-    let path = provider_config_path()?;
+    let store = provider_config_store()?;
     let defaults_path = defaults_config_path()?;
-    let mut registry = load_provider_registry(&path)?;
+    let mut registry = load_provider_registry(&store)?;
     let mut defaults = load_defaults(&defaults_path)?;
     match command {
         ProviderConfigCommand::Inspect { provider } => {
-            let profile = registry
-                .providers
-                .iter()
-                .find(|profile| profile.id.eq_ignore_ascii_case(&provider))
-                .ok_or_else(|| anyhow::anyhow!("profil fournisseur `{provider}` introuvable"))?;
+            let profile =
+                registry.providers.iter().find(|profile| profile.id == provider).ok_or_else(
+                    || anyhow::anyhow!("profil fournisseur `{provider}` introuvable"),
+                )?;
             profile.validate().context("contrat fournisseur invalide")?;
             let budgets = BudgetEngine::usable(profile).map_err(|error| anyhow::anyhow!(error))?;
             let report = serde_json::json!({
@@ -94,7 +93,7 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                     profile.max_supported_output_tokens = existing.max_supported_output_tokens;
                     profile.model_contract = existing.model_contract;
                 }
-                profile.digest_budget_ratios = existing.digest_budget_ratios;
+                profile.token_budget_ratios = existing.token_budget_ratios;
                 profile.runtime = existing.runtime;
             }
             profile.base_url = base_url;
@@ -114,7 +113,7 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                 registry.set_default(&profile_id)?;
                 defaults.set("digest.provider", &profile_id)?;
             }
-            save_provider_registry(&path, &registry)?;
+            save_provider_registry(&store, &registry)?;
             if default {
                 save_defaults(&defaults_path, &defaults)?;
             }
@@ -122,7 +121,7 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                 json,
                 &serde_json::json!({
                     "status": "saved",
-                    "config": path.display().to_string(),
+                    "config": store.path().display().to_string(),
                     "registry": registry,
                     "defaults": defaults.values,
                 }),
@@ -131,7 +130,7 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
         ProviderConfigCommand::Remove { id } => {
             registry.remove(&id)?;
             defaults.remove_value("digest.provider", &id);
-            save_provider_registry(&path, &registry)?;
+            save_provider_registry(&store, &registry)?;
             save_defaults(&defaults_path, &defaults)?;
             emit(
                 json,
@@ -141,7 +140,7 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
         ProviderConfigCommand::Use { id } => {
             registry.set_default(&id)?;
             defaults.set("digest.provider", &id)?;
-            save_provider_registry(&path, &registry)?;
+            save_provider_registry(&store, &registry)?;
             save_defaults(&defaults_path, &defaults)?;
             emit(
                 json,
@@ -156,7 +155,7 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                 .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
             profile.fallback_profiles = fallback_profiles;
             registry.validate().context("validation de la chaîne fallback")?;
-            save_provider_registry(&path, &registry)?;
+            save_provider_registry(&store, &registry)?;
             emit(
                 json,
                 &serde_json::json!({
@@ -167,7 +166,8 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                 }),
             )?;
         }
-        ProviderConfigCommand::SetContextLimit { id, tokens } => {
+        ProviderConfigCommand::SetContextLimit { id, tokens, clear } => {
+            let tokens = if clear { None } else { tokens };
             let profile = registry
                 .providers
                 .iter_mut()
@@ -177,7 +177,7 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             registry
                 .validate()
                 .context("validation de la limite de contexte et des chaînes fallback")?;
-            save_provider_registry(&path, &registry)?;
+            save_provider_registry(&store, &registry)?;
             emit(
                 json,
                 &serde_json::json!({
@@ -250,7 +250,7 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             profile.legacy_max_output_tokens = None;
             profile.validate().context("validation des capacités et du contrat du modèle")?;
             registry.validate().context("validation du registre fournisseurs")?;
-            save_provider_registry(&path, &registry)?;
+            save_provider_registry(&store, &registry)?;
             let updated = registry.get(&id).context("profil mis à jour introuvable")?;
             emit(
                 json,
@@ -261,7 +261,7 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                     "max_input_tokens": updated.max_input_tokens,
                     "max_supported_output_tokens": updated.max_supported_output_tokens,
                     "model_contract": updated.model_contract,
-                    "digest_token_budgets": updated.digest_token_budgets().ok(),
+                    "token_budgets": updated.token_budgets().ok(),
                     "registry": registry,
                 }),
             )?;
@@ -322,7 +322,7 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             }
             profile.validate().context("validation de la configuration tokenizer")?;
             registry.validate().context("validation du registre fournisseurs")?;
-            save_provider_registry(&path, &registry)?;
+            save_provider_registry(&store, &registry)?;
             let updated = registry.get(&id).context("profil mis à jour introuvable")?;
             emit(
                 json,
@@ -339,12 +339,10 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             fixed_overhead_tokens,
             per_message_overhead_tokens,
             per_tool_overhead_tokens,
-            multimodal_accounting,
         } => {
             if fixed_overhead_tokens.is_none()
                 && per_message_overhead_tokens.is_none()
                 && per_tool_overhead_tokens.is_none()
-                && multimodal_accounting.is_none()
             {
                 bail!("indique au moins un paramètre de comptabilisation à modifier");
             }
@@ -363,14 +361,9 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             if let Some(value) = per_tool_overhead_tokens {
                 accounting.per_tool_overhead_tokens = value;
             }
-            if let Some(value) = multimodal_accounting {
-                accounting.multimodal_accounting =
-                    ProviderMultimodalAccounting::from_str(&value)
-                        .context("politique de comptabilisation multimodale invalide")?;
-            }
             profile.validate().context("validation de la comptabilisation des requêtes")?;
             registry.validate().context("validation du registre fournisseurs")?;
-            save_provider_registry(&path, &registry)?;
+            save_provider_registry(&store, &registry)?;
             let updated = registry.get(&id).context("profil mis à jour introuvable")?;
             emit(
                 json,
@@ -382,18 +375,17 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                 }),
             )?;
         }
-        ProviderConfigCommand::SetDigestRatios {
+        ProviderConfigCommand::SetBudgetRatios {
             id,
             context_overhead_divisor,
             single_shot_input_context_divisor,
             single_shot_output_capacity_divisor,
             single_shot_output_compression_divisor,
             map_input_context_divisor,
-            map_overlap_divisor,
             map_output_capacity_divisor,
             reduce_input_context_divisor,
             reduce_output_capacity_divisor,
-            reduce_output_group_balance_divisor,
+            reduce_fan_in_multiplier,
             reduce_fan_in_divisor,
             output_escalation_multiplier,
             tokens_per_byte_numerator,
@@ -405,25 +397,24 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                 single_shot_output_capacity_divisor,
                 single_shot_output_compression_divisor,
                 map_input_context_divisor,
-                map_overlap_divisor,
                 map_output_capacity_divisor,
                 reduce_input_context_divisor,
                 reduce_output_capacity_divisor,
-                reduce_output_group_balance_divisor,
+                reduce_fan_in_multiplier,
                 reduce_fan_in_divisor,
                 output_escalation_multiplier,
                 tokens_per_byte_numerator,
                 tokens_per_byte_denominator,
             ];
             if changes.into_iter().all(|value| value.is_none()) {
-                bail!("indique au moins un ratio Digest à modifier");
+                bail!("indique au moins un ratio de budget à modifier");
             }
             let profile = registry
                 .providers
                 .iter_mut()
                 .find(|profile| profile.id == id)
                 .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-            let ratios = &mut profile.digest_budget_ratios;
+            let ratios = &mut profile.token_budget_ratios;
             if let Some(value) = context_overhead_divisor {
                 ratios.context_overhead_divisor = value;
             }
@@ -439,9 +430,6 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             if let Some(value) = map_input_context_divisor {
                 ratios.map_input_context_divisor = value;
             }
-            if let Some(value) = map_overlap_divisor {
-                ratios.map_overlap_divisor = value;
-            }
             if let Some(value) = map_output_capacity_divisor {
                 ratios.map_output_capacity_divisor = value;
             }
@@ -451,14 +439,11 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             if let Some(value) = reduce_output_capacity_divisor {
                 ratios.reduce_output_capacity_divisor = value;
             }
-            if let Some(value) = reduce_output_group_balance_divisor {
-                ratios.reduce_output_group_balance_divisor = value;
+            if let Some(value) = reduce_fan_in_multiplier {
+                ratios.reduce_fan_in_multiplier = value;
             }
             if let Some(value) = reduce_fan_in_divisor {
                 ratios.reduce_fan_in_divisor = value;
-            }
-            if let Some(value) = output_escalation_multiplier {
-                ratios.output_escalation_multiplier = value;
             }
             if let Some(value) = tokens_per_byte_numerator {
                 ratios.tokens_per_byte_numerator = value;
@@ -466,17 +451,21 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             if let Some(value) = tokens_per_byte_denominator {
                 ratios.tokens_per_byte_denominator = value;
             }
-            ratios.validate().context("validation des ratios Digest")?;
+            ratios.validate().context("validation des ratios de budget")?;
+            if let Some(value) = output_escalation_multiplier {
+                profile.model_contract.output_estimation.output_escalation_multiplier = value;
+            }
+            profile.validate().context("validation du contrat du modèle")?;
             registry.validate().context("validation du registre fournisseurs")?;
-            save_provider_registry(&path, &registry)?;
+            save_provider_registry(&store, &registry)?;
             let updated = registry.get(&id).context("profil mis à jour introuvable")?;
             emit(
                 json,
                 &serde_json::json!({
-                    "status": "digest_ratios_saved",
+                    "status": "budget_ratios_saved",
                     "profile": id,
-                    "digest_budget_ratios": updated.digest_budget_ratios,
-                    "digest_token_budgets": updated.digest_token_budgets().ok(),
+                    "token_budget_ratios": updated.token_budget_ratios,
+                    "token_budgets": updated.token_budgets().ok(),
                     "registry": registry,
                 }),
             )?;
@@ -534,7 +523,7 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             runtime.validate().context("validation des limites runtime")?;
             profile.runtime = runtime.clone();
             registry.validate().context("validation du registre fournisseurs")?;
-            save_provider_registry(&path, &registry)?;
+            save_provider_registry(&store, &registry)?;
             emit(
                 json,
                 &serde_json::json!({
@@ -567,27 +556,27 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             } else {
                 crate::nemo_println!("Profil : {id}");
                 match inspection.keyring {
-                    nemo_llm::CredentialKeyringStatus::Present => {
+                    nemo_ai::CredentialKeyringStatus::Present => {
                         crate::nemo_println!("Trousseau : entrée trouvée et relue")
                     }
-                    nemo_llm::CredentialKeyringStatus::Missing => {
+                    nemo_ai::CredentialKeyringStatus::Missing => {
                         crate::nemo_println!(
                             "Trousseau : backend accessible, aucune entrée pour ce profil"
                         )
                     }
-                    nemo_llm::CredentialKeyringStatus::Unavailable => {
+                    nemo_ai::CredentialKeyringStatus::Unavailable => {
                         crate::nemo_println!("Trousseau : indisponible")
                     }
                 }
                 match inspection.source {
-                    nemo_llm::CredentialSource::SystemKeyring => {
+                    nemo_ai::CredentialSource::SystemKeyring => {
                         crate::nemo_println!("Source effective : trousseau système")
                     }
-                    nemo_llm::CredentialSource::Environment => crate::nemo_println!(
+                    nemo_ai::CredentialSource::Environment => crate::nemo_println!(
                         "Source effective : variable d'environnement {}",
                         inspection.environment_variable.as_deref().unwrap_or("(non précisée)")
                     ),
-                    nemo_llm::CredentialSource::None => {
+                    nemo_ai::CredentialSource::None => {
                         crate::nemo_println!("Source effective : aucun identifiant disponible")
                     }
                 }

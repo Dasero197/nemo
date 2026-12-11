@@ -39,18 +39,20 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
         metadata.add(
             "Origine",
             match origin_type {
-                nemo_llm::DigestOriginType::SourceExtracted => "Extrait des sources",
-                nemo_llm::DigestOriginType::SourceSynthesized => "Synthèse des sources",
-                nemo_llm::DigestOriginType::AiEnriched => {
+                nemo_domain::digest::DigestOriginType::SourceExtracted => "Extrait des sources",
+                nemo_domain::digest::DigestOriginType::SourceSynthesized => "Synthèse des sources",
+                nemo_domain::digest::DigestOriginType::AiEnriched => {
                     "Complément généré par Nemo — non présent dans les sources"
                 }
-                nemo_llm::DigestOriginType::LegacyUnknown => "Provenance historique inconnue",
+                nemo_domain::digest::DigestOriginType::LegacyUnknown => {
+                    "Provenance historique inconnue"
+                }
             },
         );
         if let Some(subtype) = entry.item.subtype.as_deref() {
             metadata.add("Sous-type", subtype);
         }
-        if origin_type == nemo_llm::DigestOriginType::AiEnriched
+        if origin_type == nemo_domain::digest::DigestOriginType::AiEnriched
             && let Some(origin) = entry.item.origin.as_ref()
             && !origin.derived_from_item_ids.is_empty()
         {
@@ -60,9 +62,9 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
             metadata.add(
                 "Importance",
                 match importance {
-                    nemo_llm::DigestImportance::Essential => "essentielle",
-                    nemo_llm::DigestImportance::Important => "importante",
-                    nemo_llm::DigestImportance::Supplementary => "complémentaire",
+                    nemo_domain::digest::DigestImportance::Essential => "essentielle",
+                    nemo_domain::digest::DigestImportance::Important => "importante",
+                    nemo_domain::digest::DigestImportance::Supplementary => "complémentaire",
                 },
             );
         }
@@ -72,11 +74,11 @@ pub(crate) fn emit_digest_review(json: bool, review: &nemo_app::DigestReviewDraf
                 .purposes
                 .iter()
                 .map(|purpose| match purpose {
-                    nemo_llm::DigestPurpose::Memorize => "mémoriser",
-                    nemo_llm::DigestPurpose::Understand => "comprendre",
-                    nemo_llm::DigestPurpose::Apply => "appliquer",
-                    nemo_llm::DigestPurpose::Revise => "réviser",
-                    nemo_llm::DigestPurpose::PrepareExam => "préparer une évaluation",
+                    nemo_domain::digest::DigestPurpose::Memorize => "mémoriser",
+                    nemo_domain::digest::DigestPurpose::Understand => "comprendre",
+                    nemo_domain::digest::DigestPurpose::Apply => "appliquer",
+                    nemo_domain::digest::DigestPurpose::Revise => "réviser",
+                    nemo_domain::digest::DigestPurpose::PrepareExam => "préparer une évaluation",
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -313,7 +315,7 @@ fn digest_item_field_label(field: &str) -> &str {
     }
 }
 
-fn digest_item_field_value(item: &nemo_llm::DigestItem, field: &str) -> String {
+fn digest_item_field_value(item: &nemo_domain::digest::DigestItem, field: &str) -> String {
     match field {
         "kind" => format!("{:?}", item.kind),
         "content" => item.content.clone(),
@@ -324,11 +326,11 @@ fn digest_item_field_value(item: &nemo_llm::DigestItem, field: &str) -> String {
                 .purposes
                 .iter()
                 .map(|purpose| match purpose {
-                    nemo_llm::DigestPurpose::Memorize => "mémoriser",
-                    nemo_llm::DigestPurpose::Understand => "comprendre",
-                    nemo_llm::DigestPurpose::Apply => "appliquer",
-                    nemo_llm::DigestPurpose::Revise => "réviser",
-                    nemo_llm::DigestPurpose::PrepareExam => "préparer une évaluation",
+                    nemo_domain::digest::DigestPurpose::Memorize => "mémoriser",
+                    nemo_domain::digest::DigestPurpose::Understand => "comprendre",
+                    nemo_domain::digest::DigestPurpose::Apply => "appliquer",
+                    nemo_domain::digest::DigestPurpose::Revise => "réviser",
+                    nemo_domain::digest::DigestPurpose::PrepareExam => "préparer une évaluation",
                 })
                 .collect::<Vec<_>>();
             if values.is_empty() { "—".to_owned() } else { values.join(", ") }
@@ -336,9 +338,9 @@ fn digest_item_field_value(item: &nemo_llm::DigestItem, field: &str) -> String {
         "importance" => item.importance.map_or_else(
             || "—".to_owned(),
             |importance| match importance {
-                nemo_llm::DigestImportance::Essential => "essentielle".to_owned(),
-                nemo_llm::DigestImportance::Important => "importante".to_owned(),
-                nemo_llm::DigestImportance::Supplementary => "complémentaire".to_owned(),
+                nemo_domain::digest::DigestImportance::Essential => "essentielle".to_owned(),
+                nemo_domain::digest::DigestImportance::Important => "importante".to_owned(),
+                nemo_domain::digest::DigestImportance::Supplementary => "complémentaire".to_owned(),
             },
         ),
         "presentation" => {
@@ -384,8 +386,8 @@ fn digest_item_field_value(item: &nemo_llm::DigestItem, field: &str) -> String {
                 .join("\n")
         }
         "review_state" => match item.review_state {
-            nemo_llm::DigestReviewState::NeedsReview => "à relire".to_owned(),
-            nemo_llm::DigestReviewState::Unsupported => "sans support".to_owned(),
+            nemo_domain::digest::DigestReviewState::NeedsReview => "à relire".to_owned(),
+            nemo_domain::digest::DigestReviewState::Unsupported => "sans support".to_owned(),
         },
         _ => "—".to_owned(),
     }
@@ -401,7 +403,7 @@ mod tests {
         content: &str,
         state: &str,
         evidence_quote: &str,
-    ) -> Result<nemo_llm::DigestItem, serde_json::Error> {
+    ) -> Result<nemo_domain::digest::DigestItem, serde_json::Error> {
         serde_json::from_value(serde_json::json!({
             "id": "stable-item",
             "kind": "definition",

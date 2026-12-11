@@ -578,12 +578,24 @@ fn run_worker_process(
         external_error("timeout", "le délai du worker dépasse la plage de temps représentable")
     })?;
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|error| {
-        external_error(
-            "spawn",
-            format!("impossible de démarrer le worker faster-whisper : {error}"),
-        )
-    })?;
+    // Même garde que les autres lancements de nemo-asr : `ETXTBSY` est transitoire
+    // quand l'exécutable vient d'être écrit ; toute autre erreur reste immédiate.
+    let mut retries_remaining = 10;
+    let mut child = loop {
+        match command.spawn() {
+            Ok(child) => break child,
+            Err(error) if crate::is_text_file_busy(&error) && retries_remaining > 0 => {
+                retries_remaining -= 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => {
+                return Err(external_error(
+                    "spawn",
+                    format!("impossible de démarrer le worker faster-whisper : {error}"),
+                ));
+            }
+        }
+    };
 
     let Some(stdin) = child.stdin.take() else {
         terminate_worker_tree(&mut child);
@@ -1118,10 +1130,14 @@ mod tests {
 
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("worker-fixture.sh");
-        fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n"))?;
-        let mut permissions = fs::metadata(&path)?.permissions();
+        // Publier le script seulement une fois écrit et exécutable, comme les
+        // autres fixtures du crate, pour limiter les `ETXTBSY` transitoires.
+        let staging = directory.path().join("worker-fixture.sh.tmp");
+        fs::write(&staging, format!("#!/bin/sh\nset -eu\n{body}\n"))?;
+        let mut permissions = fs::metadata(&staging)?.permissions();
         permissions.set_mode(0o700);
-        fs::set_permissions(&path, permissions)?;
+        fs::set_permissions(&staging, permissions)?;
+        fs::rename(&staging, &path)?;
         Ok((directory, path))
     }
 

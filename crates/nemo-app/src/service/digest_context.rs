@@ -2,6 +2,56 @@
 
 use super::*;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+/// Version de la recette d'empreinte des paquets : la changer invalide la
+/// réutilisation des paquets existants sans les supprimer.
+const DIGEST_PACKET_FINGERPRINT_VERSION: u32 = 1;
+/// Sous-dossier (ignoré par l'inventaire des paquets) des index de préparation.
+pub(super) const PREPARED_PACKET_INDEX_DIRECTORY: &str = "index";
+/// Paquet actif de la séance : le dernier préparé ou réutilisé.
+pub(super) const PREPARED_PACKET_ACTIVE_FILE: &str = "active.json";
+const MAX_PREPARED_PACKET_POINTER_BYTES: u64 = 4 * 1024;
+
+#[derive(Serialize)]
+struct DigestPacketFingerprintInput<'a> {
+    version: u32,
+    session_id: &'a str,
+    session_title: &'a str,
+    sources: &'a [DigestPacketSourceFingerprint],
+    ocr: bool,
+    ocr_languages: &'a str,
+    chunks: &'a [DigestContextChunk],
+    lexicon_terms: &'a [String],
+    omitted_materials: &'a [DigestOmittedMaterial],
+}
+
+#[derive(Serialize)]
+struct DigestPacketSourceFingerprint {
+    material_id: String,
+    sha256: String,
+    size_bytes: u64,
+}
+
+/// Pointeur persistant vers un paquet (index par empreinte ou paquet actif).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PreparedPacketPointer {
+    pub(super) packet_id: String,
+    pub(super) input_fingerprint: String,
+}
+
+fn digest_packet_input_fingerprint(
+    input: &DigestPacketFingerprintInput<'_>,
+) -> Result<String, AppError> {
+    let bytes = serde_json::to_vec(input)
+        .map_err(|error| CoreError::Persistence(format!("empreinte du paquet digest : {error}")))?;
+    Ok(hex::encode(Sha256::digest(&bytes)))
+}
+
+fn is_hex_fingerprint(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
 
 const MAX_PDF_EXTRACTION_ARTIFACT_BYTES: u64 = 128 * 1024 * 1024;
 const PDF_EXTRACTION_SCHEMA_VERSION: u32 = 2;
@@ -182,22 +232,33 @@ impl NemoApp {
         &self,
         input: &crate::PrepareDigestContextInput,
         progress: &mut ProgressCallback<'_>,
-    ) -> Result<ApplicationResult<DigestPreparedPacket>, AppError> {
+    ) -> Result<ApplicationResult<DigestPreparation>, AppError> {
         progress(ExecutionProgress::activity("Sélection des ressources de la séance"));
-        let packet = self.prepare_digest_context(
+        let preparation = self.prepare_digest_context_tracked(
             &input.session_reference,
             input.ocr,
             &input.ocr_languages,
             &input.excluded_material_references,
         )?;
-        progress(ExecutionProgress::activity(format!(
-            "Contexte préparé : {} extrait(s), {} terme(s) de lexique",
-            packet.chunks.len(),
-            packet.lexicon_terms.len(),
-        )));
-        Ok(ApplicationResult::ok(packet))
+        let packet = &preparation.packet;
+        progress(ExecutionProgress::activity(if preparation.reused_existing {
+            format!(
+                "Sources inchangées : paquet {} réutilisé ({} extrait(s))",
+                packet.packet_id,
+                packet.chunks.len()
+            )
+        } else {
+            format!(
+                "Contexte préparé : {} extrait(s), {} terme(s) de lexique",
+                packet.chunks.len(),
+                packet.lexicon_terms.len(),
+            )
+        }));
+        Ok(ApplicationResult::ok(preparation))
     }
 
+    /// Prépare le paquet de la séance ; renvoie le paquet existant si ses
+    /// entrées sont identiques (voir [`Self::prepare_digest_context_tracked`]).
     pub fn prepare_digest_context(
         &self,
         session_reference: &str,
@@ -205,6 +266,28 @@ impl NemoApp {
         ocr_languages: &str,
         excluded_material_references: &[String],
     ) -> Result<DigestPreparedPacket, AppError> {
+        self.prepare_digest_context_tracked(
+            session_reference,
+            ocr,
+            ocr_languages,
+            excluded_material_references,
+        )
+        .map(|preparation| preparation.packet)
+    }
+
+    /// Prépare le paquet de façon idempotente. Une empreinte sémantique couvre
+    /// les ressources (identité et empreinte du contenu), les exclusions, les
+    /// paramètres d'extraction, les extraits réellement préparés (donc les
+    /// révisions de transcription approuvées) et le lexique. Si un paquet de la
+    /// séance porte déjà cette empreinte, il est réutilisé tel quel (ses
+    /// fichiers ne sont pas réécrits) et redevient le paquet actif.
+    pub fn prepare_digest_context_tracked(
+        &self,
+        session_reference: &str,
+        ocr: bool,
+        ocr_languages: &str,
+        excluded_material_references: &[String],
+    ) -> Result<DigestPreparation, AppError> {
         let session = self.resolve_session(session_reference)?;
         let materials = self.repository.list_session_materials(session.id)?;
         let session_material_ids =
@@ -223,7 +306,14 @@ impl NemoApp {
             excluded_ids.insert(material_id);
         }
 
-        let packet_id = Uuid::now_v7().to_string();
+        let sources = materials
+            .iter()
+            .map(|material| DigestPacketSourceFingerprint {
+                material_id: material.id.to_string(),
+                sha256: material.sha256.clone(),
+                size_bytes: material.size_bytes,
+            })
+            .collect::<Vec<_>>();
         let mut chunks = Vec::new();
         let mut lexicon_terms = Vec::new();
         let mut seen_lexicon_terms = HashSet::new();
@@ -432,24 +522,146 @@ impl NemoApp {
             }
         }
 
+        let session_id = session.id.to_string();
+        let input_fingerprint = digest_packet_input_fingerprint(&DigestPacketFingerprintInput {
+            version: DIGEST_PACKET_FINGERPRINT_VERSION,
+            session_id: &session_id,
+            session_title: &session.title,
+            sources: &sources,
+            ocr,
+            ocr_languages: if ocr { ocr_languages } else { "" },
+            chunks: &chunks,
+            lexicon_terms: &lexicon_terms,
+            omitted_materials: &omitted_materials,
+        })?;
+        if let Some(existing) =
+            self.find_prepared_packet_by_fingerprint(&session_id, &input_fingerprint)?
+        {
+            self.write_prepared_packet_pointer(
+                &session_id,
+                PREPARED_PACKET_ACTIVE_FILE,
+                &existing.packet_id,
+                &input_fingerprint,
+            )?;
+            tracing::info!(
+                packet_id = %existing.packet_id,
+                "sources inchangées : paquet digest existant réutilisé"
+            );
+            return Ok(DigestPreparation { packet: existing, reused_existing: true });
+        }
+
+        let packet_id = Uuid::now_v7().to_string();
         let packet = DigestPreparedPacket {
             schema_version: 2,
             packet_id: packet_id.clone(),
-            session_id: session.id.to_string(),
+            session_id: session_id.clone(),
             session_title: session.title,
             created_at: Utc::now().to_rfc3339(),
             chunks,
             lexicon_terms,
             omitted_materials,
             status: "prepared_for_ai_generation".to_owned(),
+            input_fingerprint: Some(input_fingerprint.clone()),
         };
-        let relative = format!(".nemo/digests/prepared/{}/{}.json", session.id, packet_id);
+        let relative = format!(".nemo/digests/prepared/{session_id}/{packet_id}.json");
         let bytes = serde_json::to_vec_pretty(&packet).map_err(|error| {
             CoreError::Persistence(format!("sérialisation du paquet digest : {error}"))
         })?;
         // Le paquet est provider-agnostique. Le plan et les budgets sont
         // calculés uniquement au démarrage du digest, après résolution du profil.
         self.vault.write_atomic(&relative, &bytes)?;
-        Ok(packet)
+        self.write_prepared_packet_pointer(
+            &session_id,
+            &format!("{input_fingerprint}.json"),
+            &packet_id,
+            &input_fingerprint,
+        )?;
+        self.write_prepared_packet_pointer(
+            &session_id,
+            PREPARED_PACKET_ACTIVE_FILE,
+            &packet_id,
+            &input_fingerprint,
+        )?;
+        Ok(DigestPreparation { packet, reused_existing: false })
+    }
+
+    /// Paquet de la séance portant cette empreinte, s'il existe encore intact.
+    /// Un index périmé (paquet absent, modifié ou d'une autre empreinte) est
+    /// ignoré : le paquet est alors simplement reconstruit.
+    fn find_prepared_packet_by_fingerprint(
+        &self,
+        session_id: &str,
+        input_fingerprint: &str,
+    ) -> Result<Option<DigestPreparedPacket>, AppError> {
+        let Some(pointer) =
+            self.read_prepared_packet_pointer(session_id, &format!("{input_fingerprint}.json"))?
+        else {
+            return Ok(None);
+        };
+        if pointer.input_fingerprint != input_fingerprint {
+            return Ok(None);
+        }
+        let relative = PathBuf::from(".nemo/digests/prepared")
+            .join(session_id)
+            .join(format!("{}.json", pointer.packet_id));
+        let absolute = self.vault.resolve_relative(&relative)?;
+        if !absolute.is_file() {
+            return Ok(None);
+        }
+        let bytes = read_regular_file_limited(&absolute, MAX_PREPARED_PACKET_BYTES)?;
+        let Ok(packet) = serde_json::from_slice::<DigestPreparedPacket>(&bytes) else {
+            return Ok(None);
+        };
+        let intact = packet.packet_id == pointer.packet_id
+            && packet.session_id == session_id
+            && packet.schema_version == 2
+            && packet.status == "prepared_for_ai_generation"
+            && packet.input_fingerprint.as_deref() == Some(input_fingerprint);
+        Ok(intact.then_some(packet))
+    }
+
+    /// Lit un pointeur de l'index des paquets ; absent ou illisible vaut `None`.
+    pub(super) fn read_prepared_packet_pointer(
+        &self,
+        session_id: &str,
+        file_name: &str,
+    ) -> Result<Option<PreparedPacketPointer>, AppError> {
+        let relative = PathBuf::from(".nemo/digests/prepared")
+            .join(session_id)
+            .join(PREPARED_PACKET_INDEX_DIRECTORY)
+            .join(file_name);
+        let absolute = self.vault.resolve_relative(&relative)?;
+        if !absolute.is_file() {
+            return Ok(None);
+        }
+        let bytes = read_regular_file_limited(&absolute, MAX_PREPARED_PACKET_POINTER_BYTES)?;
+        let pointer =
+            serde_json::from_slice::<PreparedPacketPointer>(&bytes).ok().filter(|pointer| {
+                is_hex_fingerprint(&pointer.input_fingerprint)
+                    && Uuid::parse_str(&pointer.packet_id).is_ok()
+            });
+        Ok(pointer)
+    }
+
+    fn write_prepared_packet_pointer(
+        &self,
+        session_id: &str,
+        file_name: &str,
+        packet_id: &str,
+        input_fingerprint: &str,
+    ) -> Result<(), AppError> {
+        let relative = PathBuf::from(".nemo/digests/prepared")
+            .join(session_id)
+            .join(PREPARED_PACKET_INDEX_DIRECTORY)
+            .join(file_name);
+        let pointer = PreparedPacketPointer {
+            packet_id: packet_id.to_owned(),
+            input_fingerprint: input_fingerprint.to_owned(),
+        };
+        let bytes = serde_json::to_vec_pretty(&pointer).map_err(|error| {
+            CoreError::Persistence(format!("sérialisation de l'index des paquets : {error}"))
+        })?;
+        self.vault.write_atomic(&relative, &bytes)?;
+        Ok(())
     }
 }

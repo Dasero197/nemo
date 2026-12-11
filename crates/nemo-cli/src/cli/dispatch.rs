@@ -2,7 +2,7 @@ use super::commands::*;
 use super::*;
 
 mod academic;
-mod ai_operations;
+mod ai;
 mod audio;
 mod digest;
 mod doctor;
@@ -219,7 +219,7 @@ fn dispatch_vault_command(app: NemoApp, cli: &DispatchOptions, command: Command)
         Some(command) => command,
         None => return Ok(()),
     };
-    let command = match ai_operations::dispatch(&app, cli, command)? {
+    let command = match ai::dispatch(&app, cli, command)? {
         Some(command) => command,
         None => return Ok(()),
     };

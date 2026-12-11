@@ -2,6 +2,19 @@
 
 Le moteur d'itération est le mécanisme transversal de revue des propositions nécessitant une décision humaine. Il est indépendant du type d'élément ; un adaptateur métier construit les éléments/options et applique les décisions au moment de la confirmation.
 
+Tout ce que produit l'IA reste une proposition jusqu'à cette revue : éléments d'un digest (`nemo digest run`), suggestions de topics (`nemo topics suggest`) et brouillons de questions (`nemo questions generate`, questions extraites des sources). Un parcours type sur une séance :
+
+```bash
+nemo digest run <session-ref>
+nemo iter start digest --run <run-ref>          # approuver/corriger les éléments
+nemo topics suggest <session-ref>
+nemo iter start topics --session <session-ref>  # accepter les notions
+nemo questions generate --run <run-ref>
+nemo iter start questions --course <course-ref> # approuver les questions
+```
+
+Relancer une commande IA sur des entrées identiques ne recrée pas les propositions déjà relues : elle renvoie le résultat existant sans appel IA (voir [Moteur IA `nemo-ai`](./nemo-ai-engine.md#règle-de-relance--réutiliser-reprendre-ou-recalculer)).
+
 ## Principes
 
 - **Un seul parcours ouvert par vault.** Une itération `in_progress`, `suspended` ou `awaiting_confirmation` bloque le démarrage d'une autre. Cette règle est garantie par un index SQLite unique, pas seulement par le CLI.
@@ -30,8 +43,9 @@ nemo iter history --limit 10
 nemo iter resume
 nemo iter
 
-# Choix ou réponse libre
-nemo iter choose <item-ref> accept|reject|defer
+# Choix ou réponse libre (options selon le type de revue, voir ci-dessous)
+nemo iter choose <item-ref> accept|reject|defer      # topics
+nemo iter choose <item-ref> approve|reject|defer     # digest ou questions
 nemo iter respond <item-ref> "Avis ou justification à conserver"
 nemo iter correct <item-ref> --content "Texte corrigé" --latex "..." --explanation "..."
 

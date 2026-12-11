@@ -270,12 +270,16 @@ pub(crate) fn emit_build_output(
 
 pub(crate) fn emit_digest_prepared(
     json: bool,
-    packet: &nemo_app::DigestPreparedPacket,
+    preparation: &nemo_app::DigestPreparation,
     path: &str,
-    plan_path: &str,
 ) -> Result<()> {
+    let packet = &preparation.packet;
+    // Le plan dépend du profil fournisseur : il est calculé à la demande.
+    let plan_command = format!("nemo digest plan {}", packet.session_id);
     let data = serde_json::json!({
         "status": packet.status,
+        "reused_existing": preparation.reused_existing,
+        "input_fingerprint": packet.input_fingerprint,
         "packet_id": packet.packet_id,
         "session_id": packet.session_id,
         "session_title": packet.session_title,
@@ -284,10 +288,14 @@ pub(crate) fn emit_digest_prepared(
         "omitted_material_count": packet.omitted_materials.len(),
         "omitted_materials": packet.omitted_materials,
         "path": path,
-        "generation_plan_path": plan_path,
+        "plan_command": plan_command,
     });
-    let mut model =
-        presentation_from_data("Paquet de contexte préparé — aucun digest IA généré", &data)?;
+    let title = if preparation.reused_existing {
+        "Sources inchangées — paquet de contexte existant réutilisé, aucun digest IA généré"
+    } else {
+        "Paquet de contexte préparé — aucun digest IA généré"
+    };
+    let mut model = presentation_from_data(title, &data)?;
     let mut kv = KeyValueGroup::new();
     kv.add("Séance", format!("{} · {}", packet.session_title, packet.session_id))
         .add(
@@ -300,7 +308,7 @@ pub(crate) fn emit_digest_prepared(
             ),
         )
         .add("Fichier", path.to_owned())
-        .add("Plan de génération", plan_path.to_owned());
+        .add("Plan de génération", plan_command.clone());
     model.add_key_values(kv);
 
     if !packet.omitted_materials.is_empty() {
@@ -315,6 +323,115 @@ pub(crate) fn emit_digest_prepared(
         model.add_table(table);
     }
     emit_presentation(json, &model)
+}
+
+pub(crate) fn emit_digest_plan(
+    json: bool,
+    report: &nemo_app::DigestPlanningReport,
+    explain: bool,
+) -> Result<()> {
+    let model = digest_plan_presentation_model(report, explain)?;
+    emit_presentation(json, &model)
+}
+
+fn planned_request_summary(request: &nemo_ai::AiPlannedRequest) -> String {
+    format!(
+        "entrée ≤ {} / budget {} · sortie estimée {} / budget {}{}",
+        request.input_tokens_upper_bound,
+        request.input_budget,
+        request.expected_output_tokens,
+        request.output_budget,
+        if request.within_context { "" } else { " · hors fenêtre sûre" }
+    )
+}
+
+fn digest_plan_presentation_model(
+    report: &nemo_app::DigestPlanningReport,
+    explain: bool,
+) -> Result<PresentationModel> {
+    let plan = &report.plan;
+    let (mode, decision) = match (plan.mode, plan.decision) {
+        (nemo_ai::AiExecutionMode::OneShot, _) => (
+            "One-Shot",
+            "le prompt complet et la sortie estimée tiennent dans les budgets One-Shot",
+        ),
+        (nemo_ai::AiExecutionMode::MapReduce, nemo_ai::AiPlanDecision::OutputExceedsOneShot) => {
+            ("Map-Reduce", "la sortie estimée dépasse le budget de sortie One-Shot")
+        }
+        (nemo_ai::AiExecutionMode::MapReduce, _) => (
+            "Map-Reduce",
+            "le prompt complet dépasse le budget d'entrée One-Shot ou la fenêtre sûre",
+        ),
+    };
+    let mut model = presentation_from_data(format!("Plan Digest — {mode}"), report)?
+        .with_badge(PresentationBadge::info("SANS APPEL IA"));
+    let mut kv = KeyValueGroup::new();
+    kv.add("Séance", report.session_id.clone())
+        .add("Paquet", report.packet_id.clone())
+        .add("Niveau de détail", report.detail_level.clone())
+        .add("Profil / modèle", format!("{} / {}", plan.provider_profile_id, plan.model))
+        .add(
+            "Tokenizer",
+            format!("{} (incertitude {} %)", plan.tokenizer_id, plan.tokenizer_uncertainty_percent),
+        )
+        .add("Décision", decision.to_owned())
+        .add("One-Shot", planned_request_summary(&plan.one_shot))
+        .add(
+            "Sortie calibrée",
+            plan.calibrated_output_percent.map_or_else(
+                || "aucune calibration (usage insuffisant)".to_owned(),
+                |percent| format!("{percent} % de l'entrée"),
+            ),
+        );
+    if !plan.map_units.is_empty() {
+        let input_total = plan
+            .map_units
+            .iter()
+            .map(|unit| unit.request.input_tokens_upper_bound)
+            .fold(0_u64, u64::saturating_add);
+        kv.add(
+            "Unités Map",
+            format!(
+                "{} · entrée totale ≤ {} jetons · budget par unité {}",
+                plan.map_units.len(),
+                input_total,
+                plan.budgets.map_input_tokens
+            ),
+        );
+    }
+    if let Some(reduce) = plan.reduce.as_ref() {
+        kv.add(
+            "Reduce",
+            match reduce.reduction {
+                nemo_ai::AiReduction::Local => "consolidation locale, sans appel IA".to_owned(),
+                nemo_ai::AiReduction::Model => format!(
+                    "≥ {} niveau(x) · entrée estimée {} / budget {} · fan-in ≤ {}",
+                    reduce.minimum_levels,
+                    reduce.estimated_input_tokens,
+                    reduce.input_budget,
+                    reduce.max_children
+                ),
+            },
+        );
+    }
+    model.add_key_values(kv);
+    if explain && !plan.map_units.is_empty() {
+        let mut table = PresentationTable::new(["Unité", "Éléments", "Entrée ≤", "Sortie estimée"]);
+        for unit in &plan.map_units {
+            table.add_row([
+                unit.unit_id.clone(),
+                unit.item_ids.len().to_string(),
+                unit.request.input_tokens_upper_bound.to_string(),
+                unit.request.expected_output_tokens.to_string(),
+            ]);
+        }
+        model.add_table(table);
+    }
+    model.add_paragraph(
+        "Les groupes Reduce réels sont formés à l'exécution à partir des sorties Map produites."
+            .to_owned(),
+    );
+    Ok(model)
 }
 
 pub(crate) fn emit_digest_run_outcome(
@@ -363,7 +480,20 @@ fn digest_run_outcome_presentation_model(
         .add("Digest", outcome.digest_path.clone())
         .add("Requête envoyée", outcome.request_path.clone())
         .add("Réponse brute", outcome.raw_response_path.clone())
-        .add("Manifeste du run", outcome.manifest_path.clone());
+        .add("Manifeste du run", outcome.manifest_path.clone())
+        .add(
+            "Origine",
+            match outcome.disposition {
+                nemo_app::DigestRunDisposition::Generated => "nouvelle génération",
+                nemo_app::DigestRunDisposition::Resumed => "reprise : étapes validées non rejouées",
+                nemo_app::DigestRunDisposition::ReusedExisting => {
+                    "run existant réutilisé, aucun appel IA"
+                }
+            },
+        );
+    if !outcome.abandoned_run_references.is_empty() {
+        kv.add("Runs abandonnés", outcome.abandoned_run_references.join(", "));
+    }
     model.add_key_values(kv);
     model.add_paragraph(format!(
         "Revue humaine : nemo review {} approve <item-id> · reject <item-id> [--reason TEXT] · edit <item-id>",
@@ -378,38 +508,36 @@ pub(crate) fn emit_resumable_digest_runs(
 ) -> Result<()> {
     let mut model = presentation_from_data("Runs Digest reprenables", runs)?;
     if runs.is_empty() {
-        model.add_paragraph(
-            "Aucun run Map-Reduce avec checkpoints de reprise n'a été trouvé parmi les 100 derniers jobs.",
-        );
+        model.add_paragraph("Aucun run Digest non abouti parmi les 100 derniers jobs.");
         return emit_presentation(json, &model);
     }
 
     let mut table = PresentationTable::new([
         "Run",
         "Job / tentative",
-        "Essais",
-        "Map validé",
-        "Checkpoint Map",
+        "Tentatives",
+        "Opération IA",
+        "Exécutions IA",
+        "Étapes validées",
         "Profil",
         "Reprise",
     ])
-    .with_status_columns([1, 2, 3, 6]);
+    .with_status_columns([1, 3, 7]);
     for run in runs {
         table.add_row([
             run.run_reference.clone(),
             format!("{} / {}", run.job_state, run.run_state),
-            format!("{} / {}", run.attempt_count, run.max_attempts),
-            format!("{} / {}", run.map_succeeded_count, run.map_unit_count),
-            run.map_checkpoint_state.clone(),
+            run.attempt_count.to_string(),
+            run.ai_operation_state.clone(),
+            run.ai_executions.to_string(),
+            run.validated_steps.to_string(),
             run.provider_profile_id.clone(),
             if run.can_resume { "oui" } else { "non" }.to_owned(),
         ]);
     }
     model.add_table(table);
 
-    for run in
-        runs.iter().filter(|run| run.failure_message.is_some() || run.map_unit_error.is_some())
-    {
+    for run in runs.iter().filter(|run| run.failure_message.is_some()) {
         model.add_heading(format!("Diagnostic du run {}", run.run_reference));
         let mut diag = KeyValueGroup::new();
         if let Some(code) = run.failure_code.as_deref() {
@@ -418,34 +546,28 @@ pub(crate) fn emit_resumable_digest_runs(
         if let Some(message) = run.failure_message.as_deref() {
             diag.add("Échec du traitement", message.to_owned());
         }
-        if let Some(unit_id) = run.failed_map_unit.as_deref() {
-            diag.add("Unité Map", unit_id.to_owned());
-        }
-        if let Some(message) = run.map_unit_error.as_deref() {
-            diag.add("Détail Map", message.to_owned());
+        if let Some(operation_id) = run.ai_operation_id.as_deref() {
+            diag.add("Opération IA", operation_id.to_owned());
         }
         diag.add("Détails complets", format!("nemo jobs show {}", run.job_reference));
         model.add_key_values(diag);
     }
 
-    let mut notes = Vec::new();
-    for run in runs.iter().filter(|run| !run.can_resume) {
-        if let Some(reason) = run.unavailable_reason.as_deref() {
-            notes.push(format!("{} : {}", run.run_reference, reason));
-            if reason.starts_with("nombre maximal de tentatives atteint")
-                && run.max_attempts < MAX_FORCED_DIGEST_JOB_ATTEMPTS
-            {
-                notes.push(format!(
-                    "Tentative supplémentaire explicite : nemo digest resume {} --force",
-                    run.run_reference
-                ));
-            }
-        }
-    }
+    let notes = runs
+        .iter()
+        .filter(|run| !run.can_resume)
+        .filter_map(|run| {
+            run.unavailable_reason
+                .as_deref()
+                .map(|reason| format!("{} : {}", run.run_reference, reason))
+        })
+        .collect::<Vec<_>>();
     if !notes.is_empty() {
         model.add_list(PresentationList::bullet(notes));
     }
-    model.add_paragraph("Reprendre : nemo digest resume <run-ref> [--force]");
+    model.add_paragraph(
+        "Reprendre : nemo digest resume <run-ref> — seules les étapes non validées sont rejouées.",
+    );
     emit_presentation(json, &model)
 }
 
@@ -469,9 +591,13 @@ pub(crate) fn emit_topic_suggestions_outcome(
     json: bool,
     outcome: &nemo_app::TopicSuggestionRunOutcome,
 ) -> Result<()> {
+    let title = if outcome.reused_existing {
+        "Suggestions de notions existantes — entrées identiques, aucun appel IA"
+    } else {
+        "Suggestions de notions générées — revue humaine requise"
+    };
     let mut model =
-        presentation_from_data("Suggestions de notions générées — revue humaine requise", outcome)?
-            .with_badge(PresentationBadge::info("REVUE"));
+        presentation_from_data(title, outcome)?.with_badge(PresentationBadge::info("REVUE"));
     let mut kv = KeyValueGroup::new();
     kv.add("Séance", format!("{} · {}", outcome.session_title, outcome.session_id))
         .add(
@@ -559,8 +685,13 @@ pub(crate) fn emit_questions_generated_outcome(
     json: bool,
     outcome: &nemo_app::QuestionDraftGenerationOutcome,
 ) -> Result<()> {
-    let mut model = presentation_from_data("Questions générées — brouillons à relire", outcome)?
-        .with_badge(PresentationBadge::info("BROUILLONS"));
+    let title = if outcome.reused_existing {
+        "Questions existantes — entrées identiques, aucun appel IA"
+    } else {
+        "Questions générées — brouillons à relire"
+    };
+    let mut model =
+        presentation_from_data(title, outcome)?.with_badge(PresentationBadge::info("BROUILLONS"));
     let mut kv = KeyValueGroup::new();
     kv.add("Digest", format!("{} · {}", outcome.session_title, outcome.digest_run_reference))
         .add(
@@ -884,9 +1015,79 @@ pub(crate) fn emit_accumulated_questions(
 mod specialized_output_tests {
     use std::io::Cursor;
 
-    use super::{add_topic_suggestion_details, digest_run_outcome_presentation_model};
+    use super::{
+        add_topic_suggestion_details, digest_plan_presentation_model,
+        digest_run_outcome_presentation_model,
+    };
     use nemo_core::PresentationModel;
     use nemo_domain::{MaterialId, SessionId, TopicSuggestion, TopicSuggestionEvidence};
+
+    #[test]
+    fn digest_plan_view_explains_the_engine_decision_and_map_units()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut profile = nemo_ai::ProviderProfile::new(
+            "plan-profile".to_owned(),
+            nemo_ai::ProviderKind::Ollama,
+            "plan-model".to_owned(),
+        );
+        profile.max_context_tokens = Some(16_384);
+        profile.max_supported_output_tokens = Some(4_096);
+        let budgets = profile.token_budgets()?;
+        let request = nemo_ai::AiPlannedRequest {
+            input_tokens_upper_bound: 900,
+            input_budget: 1_000,
+            expected_output_tokens: 200,
+            output_budget: 400,
+            within_context: true,
+        };
+        let report = nemo_app::DigestPlanningReport {
+            session_id: "session-id".to_owned(),
+            packet_id: "packet-id".to_owned(),
+            packet_sha256: "sha".to_owned(),
+            detail_level: "detailed".to_owned(),
+            digest_input_fingerprint: "fingerprint".to_owned(),
+            plan: nemo_ai::AiExecutionPlan {
+                operation_type: "digest".to_owned(),
+                semantic_version: "v1".to_owned(),
+                provider_profile_id: "plan-profile".to_owned(),
+                model: "plan-model".to_owned(),
+                tokenizer_id: "tokenizer".to_owned(),
+                tokenizer_uncertainty_percent: 10,
+                mode: nemo_ai::AiExecutionMode::MapReduce,
+                decision: nemo_ai::AiPlanDecision::OutputExceedsOneShot,
+                budgets,
+                calibrated_output_percent: Some(30),
+                one_shot: request,
+                map_units: vec![nemo_ai::AiPlannedMapUnit {
+                    unit_id: "map-0123".to_owned(),
+                    item_ids: vec!["a".to_owned(), "b".to_owned()],
+                    request,
+                }],
+                reduce: Some(nemo_ai::AiPlannedReduce {
+                    reduction: nemo_ai::AiReduction::Model,
+                    estimated_input_tokens: 200,
+                    input_budget: 1_000,
+                    max_children: 4,
+                    minimum_levels: 0,
+                }),
+            },
+        };
+        let model = digest_plan_presentation_model(&report, true)?;
+        let mut pretty = Cursor::new(Vec::new());
+        crate::cli::output::render_model_to(&mut pretty, false, &model, false)?;
+        let pretty = String::from_utf8(pretty.into_inner())?;
+        for expected in [
+            "Plan Digest — Map-Reduce",
+            "SANS APPEL IA",
+            "la sortie estimée dépasse le budget de sortie One-Shot",
+            "30 % de l'entrée",
+            "map-0123",
+            "plan-profile / plan-model",
+        ] {
+            assert!(pretty.contains(expected), "information de plan absente : {expected}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn digest_run_summary_exposes_replay_artifacts_and_review_command()
@@ -912,6 +1113,8 @@ mod specialized_output_tests {
             raw_response_path: "runs/raw-response.json".to_owned(),
             request_path: "runs/request.json".to_owned(),
             manifest_path: "runs/manifest.json".to_owned(),
+            disposition: nemo_app::DigestRunDisposition::ReusedExisting,
+            abandoned_run_references: vec!["old-run".to_owned()],
         };
         let model = digest_run_outcome_presentation_model("Digest généré", &outcome)?;
 
@@ -924,6 +1127,8 @@ mod specialized_output_tests {
             "runs/manifest.json",
             "Questions sources",
             "Compléments IA",
+            "run existant réutilisé, aucun appel IA",
+            "old-run",
             "nemo review run-ref approve <item-id>",
         ] {
             assert!(pretty.contains(expected), "information Digest absente : {expected}");

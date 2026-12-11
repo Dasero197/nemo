@@ -52,6 +52,27 @@ pub(crate) fn resolve_digest_detail_level(
         .with_context(|| format!("niveau de détail digest invalide : `{value}`"))
 }
 
+/// Activation de l'enrichissement pédagogique : option explicite, sinon
+/// default `digest.enrichment`, sinon désactivé (defaults installés antérieurs).
+pub(crate) fn resolve_digest_enrichment(
+    explicit: Option<bool>,
+    defaults: &DefaultsRegistry,
+) -> Result<bool> {
+    if let Some(enabled) = explicit {
+        return Ok(enabled);
+    }
+    let value = defaults
+        .values
+        .get("digest.enrichment")
+        .or_else(|| nemo_config::defaults().user_defaults.get("digest.enrichment"))
+        .map_or("false", String::as_str);
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => bail!("digest.enrichment invalide : `{other}` (attendu true ou false)"),
+    }
+}
+
 pub(crate) fn resolve_quiz_settings(
     args: &QuizArgs,
     defaults: &DefaultsRegistry,
@@ -123,50 +144,52 @@ pub(crate) fn save_defaults(path: &Path, defaults: &DefaultsRegistry) -> Result<
     result
 }
 
-pub(crate) fn apply_digest_profile_defaults(
-    profile: &mut ProviderProfile,
-    explicit_model: Option<&str>,
+/// Route `text_generation` du Digest : `--provider`, puis `digest.provider`,
+/// puis le provider par défaut de la capacité. `digest.temperature` et
+/// `digest.timeout_seconds` s'appliquent à toutes les routes, sans jamais
+/// remplacer le modèle propre d'un fallback.
+pub(crate) fn resolve_digest_ai_route(
     defaults: &DefaultsRegistry,
-) -> Result<()> {
-    // Le modèle et ses capacités forment une seule identité de profil. Un
-    // override de modèle sans capacités déclarées dans ce même profil ferait
-    // calculer les budgets sur le mauvais modèle : on le refuse donc explicitement.
-    if let Some(model) = explicit_model {
-        if model != profile.model {
-            bail!(
-                "le modèle `{model}` diffère du modèle `{}` enregistré dans le profil `{}` ; crée ou mets à jour un profil provider dédié avec ses propres capacités et ratios, puis sélectionne-le avec `--provider`",
-                profile.model,
-                profile.id,
-            );
-        }
+    explicit_provider: Option<&str>,
+    explicit_model: Option<&str>,
+    no_fallback: bool,
+) -> Result<AiStructuredRoute> {
+    let route = resolve_ai_route(
+        &provider_config_store()?,
+        &AiRouteChoice {
+            explicit_provider,
+            explicit_model,
+            preference: defaults.values.get("digest.provider").map(String::as_str),
+            every_route: digest_route_overrides(defaults)?,
+            no_fallback,
+        },
+    )?;
+    if let Some(model) = defaults.values.get("digest.model")
+        && model != &route.profile.model
+    {
+        bail!(
+            "digest.model est obsolète : le modèle doit être défini dans le profil provider `{}` avec ses propres capacités ; supprime ce default avec `nemo config defaults reset digest.model`",
+            route.profile.id,
+        );
     }
-    if let Some(model) = defaults.values.get("digest.model") {
-        if model != &profile.model {
-            bail!(
-                "digest.model est obsolète : le modèle doit être défini dans le profil provider `{}` avec ses propres capacités ; supprime ce default avec `nemo config defaults reset digest.model`",
-                profile.id,
-            );
-        }
-    }
-    apply_digest_non_model_defaults(profile, defaults)
+    Ok(route)
 }
 
-/// Applique les defaults transversaux à chaque route de fallback, sans jamais
-/// remplacer le modèle propre à cette route par le modèle du profil principal.
-pub(crate) fn apply_digest_non_model_defaults(
-    profile: &mut ProviderProfile,
-    defaults: &DefaultsRegistry,
-) -> Result<()> {
-    if let Some(value) = defaults.values.get("digest.temperature") {
-        profile.temperature =
-            value.parse::<f32>().context("digest.temperature invalide dans les defaults")?;
-    }
-    if let Some(value) = defaults.values.get("digest.timeout_seconds") {
-        profile.timeout_seconds =
-            value.parse::<u64>().context("digest.timeout_seconds invalide dans les defaults")?;
-    }
-    profile.validate().context("profil fournisseur invalide après application des defaults")?;
-    Ok(())
+pub(crate) fn digest_route_overrides(defaults: &DefaultsRegistry) -> Result<AiRouteOverrides> {
+    Ok(AiRouteOverrides {
+        temperature: defaults
+            .values
+            .get("digest.temperature")
+            .map(|value| value.parse::<f32>())
+            .transpose()
+            .context("digest.temperature invalide dans les defaults")?,
+        timeout_seconds: defaults
+            .values
+            .get("digest.timeout_seconds")
+            .map(|value| value.parse::<u64>())
+            .transpose()
+            .context("digest.timeout_seconds invalide dans les defaults")?,
+    })
 }
 
 pub(crate) fn validate_default_value(
@@ -246,6 +269,11 @@ pub(crate) fn validate_default_value(
             bail!(
                 "`{key}` appartient à l’ancienne configuration de transcription ; elle est migrée automatiquement vers `nemo config asr`. Les nouveaux réglages sont gérés par `nemo config asr engine`, `model` et `transcribe-set`."
             );
+        }
+        "digest.enrichment" => {
+            if !matches!(value, "true" | "false") {
+                bail!("digest.enrichment doit valoir true ou false");
+            }
         }
         "extract.ocr" => {
             if !matches!(value, "true" | "false") {
@@ -350,7 +378,7 @@ pub(crate) fn resolve_boolean_option(
 
 pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
     if matches!(command, DefaultsCommand::List) {
-        let registry = load_provider_registry(&provider_config_path()?)?;
+        let registry = load_provider_registry(&provider_config_store()?)?;
         let provider_ids =
             registry.providers.iter().map(|profile| profile.id.as_str()).collect::<Vec<_>>();
         let fields = serde_json::json!([
@@ -359,6 +387,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
             {"key":"digest.detail_level","type":"enum","accepted":["concise","standard","detailed"]},
             {"key":"digest.temperature","type":"nombre","accepted":"nombre fini entre 0 et 2"},
             {"key":"digest.timeout_seconds","type":"entier","accepted":"1 à 600"},
+            {"key":"digest.enrichment","type":"booléen","accepted":["true","false"]},
             {"key":"question_generation.max_questions","type":"entier","accepted":"1 à 500"},
             {"key":"quiz.count","type":"entier","accepted":"1 à 100"},
             {"key":"quiz.repeat_after_days","type":"entier","accepted":"0 à 365"},
@@ -425,8 +454,8 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
         return Ok(());
     }
     let defaults_path = defaults_config_path()?;
-    let providers_path = provider_config_path()?;
-    let registry = load_provider_registry(&providers_path)?;
+    let providers_store = provider_config_store()?;
+    let registry = load_provider_registry(&providers_store)?;
     let mut defaults = load_defaults(&defaults_path)?;
     match command {
         DefaultsCommand::List => bail!("la liste des defaults n'a pas été traitée"),
@@ -485,6 +514,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     "digest.temperature": defaults.values.get("digest.temperature").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.temperature.to_string()).unwrap_or_else(|| format!("{} (profil)", nemo_config::defaults().llm.generation.temperature))),
                     "digest.max_output_tokens": "obsolète (ignoré) — budgets calculés depuis le profil fournisseur",
                     "digest.timeout_seconds": defaults.values.get("digest.timeout_seconds").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.timeout_seconds.to_string()).unwrap_or_else(|| format!("{} (profil)", nemo_config::defaults().llm.generation.timeout_seconds))),
+                    "digest.enrichment": resolve_digest_enrichment(None, &defaults)?.to_string(),
                     "question_generation.max_questions": question_generation_max_questions,
                     "quiz.count": quiz_count,
                     "quiz.repeat_after_days": quiz_repeat_after_days,
@@ -543,7 +573,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     )
                 );
                 crate::nemo_println!(
-                    "Enrichissement : au plus {} questions candidates par génération",
+                    "Génération de questions : au plus {} questions candidates par génération",
                     result["effective"]["question_generation.max_questions"].as_str().unwrap_or(
                         nemo_config::defaults()
                             .user_defaults
@@ -592,6 +622,10 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     )
                 );
                 crate::nemo_println!(
+                    "Enrichissement pédagogique du digest : {}",
+                    result["effective"]["digest.enrichment"].as_str().unwrap_or("false")
+                );
+                crate::nemo_println!(
                     "Vérification des mises à jour : {}",
                     result["effective"]["update.check"].as_str().unwrap_or("true")
                 );
@@ -612,7 +646,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
             if reset_provider {
                 let mut registry = registry;
                 registry.clear_default();
-                save_provider_registry(&providers_path, &registry)?;
+                save_provider_registry(&providers_store, &registry)?;
             }
             save_defaults(&defaults_path, &defaults)?;
             emit(

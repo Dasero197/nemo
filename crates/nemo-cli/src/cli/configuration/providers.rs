@@ -1,109 +1,25 @@
 use super::*;
 
-pub(crate) fn load_provider_registry(path: &Path) -> Result<ProviderRegistry> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(ProviderRegistry::default());
-        }
-        Err(error) => return Err(error).with_context(|| format!("lecture de {}", path.display())),
-    };
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        bail!(
-            "le registre fournisseur doit être un fichier régulier, pas un lien symbolique : {}",
-            path.display()
-        );
-    }
-    if metadata.len() > MAX_PROVIDER_CONFIG_BYTES {
-        bail!("le registre fournisseur dépasse {MAX_PROVIDER_CONFIG_BYTES} octets");
-    }
-    let raw = fs::read_to_string(path)
-        .with_context(|| format!("lecture UTF-8 du registre fournisseur {}", path.display()))?;
-    let mut registry: ProviderRegistry = toml::from_str(&raw)
-        .with_context(|| format!("analyse du registre fournisseur {}", path.display()))?;
-    let config_directory =
-        fs::canonicalize(path.parent().context("répertoire du registre fournisseur absent")?)
-            .with_context(|| format!("résolution du répertoire de {}", path.display()))?;
-    for profile in &mut registry.providers {
-        if let Some(tokenizer_file) = profile.model_contract.tokenizer.tokenizer_file.as_mut() {
-            let tokenizer_path = Path::new(tokenizer_file);
-            if tokenizer_path.is_relative() {
-                *tokenizer_file =
-                    config_directory.join(tokenizer_path).to_string_lossy().into_owned();
-            }
-        }
-    }
-    registry.validate().context("validation du registre fournisseur")?;
-    Ok(registry)
+/// Store de la configuration IA d'un répertoire de configuration Nemo.
+///
+/// La configuration vit dans `ai/providers.toml` et appartient à `nemo-ai` ;
+/// l'ancien `providers.toml` n'est lu qu'une fois pour la migration, sans être modifié.
+pub(crate) fn provider_config_store_in(config_directory: &Path) -> AiConfigStore {
+    AiConfigStore::new(config_directory.join("ai").join("providers.toml"))
+        .with_legacy_path(config_directory.join("providers.toml"))
 }
 
-pub(crate) fn save_provider_registry(path: &Path, registry: &ProviderRegistry) -> Result<()> {
-    registry.validate().context("validation du registre fournisseur")?;
-    let parent = path.parent().context("répertoire parent du registre absent")?;
-    fs::create_dir_all(parent)
-        .with_context(|| format!("création du répertoire de configuration {}", parent.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).with_context(|| {
-            format!("protection du répertoire de configuration {}", parent.display())
-        })?;
-    }
-    if let Ok(metadata) = fs::symlink_metadata(path) {
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            bail!(
-                "refus d'écraser un registre non régulier ou un lien symbolique : {}",
-                path.display()
-            );
-        }
-    }
-    let config_directory = fs::canonicalize(parent)
-        .with_context(|| format!("résolution du répertoire {}", parent.display()))?;
-    let mut serializable_registry = registry.clone();
-    for profile in &mut serializable_registry.providers {
-        if let Some(tokenizer_file) = profile.model_contract.tokenizer.tokenizer_file.as_mut() {
-            let tokenizer_path = Path::new(tokenizer_file);
-            if tokenizer_path.is_absolute() {
-                if let Ok(relative_path) = tokenizer_path.strip_prefix(&config_directory) {
-                    // Persist relative paths with portable separators. Windows paths use
-                    // backslashes natively, but TOML configuration should remain stable
-                    // and readable when moved between supported platforms.
-                    *tokenizer_file = relative_path.to_string_lossy().replace('\\', "/");
-                }
-            }
-        }
-    }
-    let serialized = toml::to_string_pretty(&serializable_registry)
-        .context("sérialisation du registre fournisseur")?;
-    if serialized.len() as u64 > MAX_PROVIDER_CONFIG_BYTES {
-        bail!("le registre fournisseur dépasse {MAX_PROVIDER_CONFIG_BYTES} octets");
-    }
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let temporary = parent.join(format!(".providers-{}-{nonce}.partial", std::process::id()));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = (|| -> Result<()> {
-        let mut file = options
-            .open(&temporary)
-            .with_context(|| format!("création du registre temporaire {}", temporary.display()))?;
-        file.write_all(serialized.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&temporary, path)
-            .with_context(|| format!("publication du registre {}", path.display()))?;
-        if let Ok(directory) = fs::File::open(parent) {
-            let _ = directory.sync_all();
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+pub(crate) fn load_provider_registry(store: &AiConfigStore) -> Result<ProviderRegistry> {
+    Ok(store.load().context("lecture de la configuration des fournisseurs IA")?.providers)
+}
+
+pub(crate) fn save_provider_registry(
+    store: &AiConfigStore,
+    registry: &ProviderRegistry,
+) -> Result<()> {
+    let config =
+        AiConfig { schema_version: AiConfig::CURRENT_SCHEMA_VERSION, providers: registry.clone() };
+    store.save(&config).context("enregistrement de la configuration des fournisseurs IA")
 }
 
 pub(crate) fn format_provider_tokens(tokens: Option<u64>, fallback: &str) -> String {
@@ -198,7 +114,7 @@ pub(crate) fn provider_summary_presentation(
     let digest_rows = profiles
         .iter()
         .map(|profile| {
-            let budgets = profile.digest_token_budgets();
+            let budgets = profile.token_budgets();
             vec![
                 profile.id.clone(),
                 match &budgets {

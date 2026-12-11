@@ -121,19 +121,25 @@ impl AiEngine {
         &self,
         capability: AiCapability,
         primary: &ProviderProfile,
+        overrides: &AiRouteOverrides,
+        use_fallbacks: bool,
     ) -> Result<Box<dyn LlmProvider>, AiError> {
         if !matches!(capability, AiCapability::TextGeneration | AiCapability::Decision) {
             return Err(AiError::Configuration(format!(
                 "la capacité `{capability}` ne possède pas encore d'adaptateur de génération JSON"
             )));
         }
-        let chain = self
-            .registry
-            .fallback_chain_for(&primary.id, capability)
-            .map_err(|error| AiError::Configuration(error.to_string()))?;
+        let chain = if use_fallbacks {
+            self.registry
+                .fallback_chain_for(&primary.id, capability)
+                .map_err(|error| AiError::Configuration(error.to_string()))?
+        } else {
+            vec![primary.clone()]
+        };
         let mut routes = Vec::with_capacity(chain.len());
         for profile in chain {
-            let profile = if profile.id == primary.id { primary.clone() } else { profile };
+            let mut profile = if profile.id == primary.id { primary.clone() } else { profile };
+            overrides.apply(&mut profile)?;
             let credential = match self.credentials.resolve(&profile) {
                 Ok(secret) => secret,
                 Err(
@@ -153,6 +159,23 @@ impl AiEngine {
         Ok(Box::new(fallback))
     }
 
+    /// Construit la route structurée d'une capacité (profil primaire, fallbacks
+    /// configurés, quotas, retries et cooldown partagés) pour un consommateur qui
+    /// pilote encore lui-même ses appels. Le profil renvoyé est celui de la route
+    /// primaire, ajustements et réglages communs appliqués.
+    pub fn structured_route(&self, request: AiRouteRequest) -> Result<AiStructuredRoute, AiError> {
+        let mut profile =
+            self.select_profile(request.capability, &request.selection, &request.adjustment)?;
+        request.every_route.apply(&mut profile)?;
+        let provider = self.build_structured_provider(
+            request.capability,
+            &profile,
+            &request.every_route,
+            request.use_fallbacks,
+        )?;
+        Ok(AiStructuredRoute { profile, provider, execution: self.execution.clone() })
+    }
+
     /// Exécute une opération métier de bout en bout : sélection du profil,
     /// construction des routes, budgets, runtime, checkpoints, usage et événements.
     pub fn execute(
@@ -161,7 +184,12 @@ impl AiEngine {
     ) -> Result<(Value, AiExecutionReport), AiError> {
         let capability = request.strategy.capability();
         let profile = self.select_profile(capability, &request.profile, &request.adjustment)?;
-        let provider = self.build_structured_provider(capability, &profile)?;
+        let provider = self.build_structured_provider(
+            capability,
+            &profile,
+            &AiRouteOverrides::default(),
+            true,
+        )?;
         self.execution.execute(AiExecutionRequest {
             vault: request.vault,
             operation_id: request.operation_id,
@@ -239,6 +267,59 @@ impl AiProfileAdjustment {
     }
 }
 
+/// Réglages opérationnels appliqués à chaque route (primaire et fallbacks),
+/// sans jamais changer le modèle propre d'une route.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AiRouteOverrides {
+    pub temperature: Option<f32>,
+    pub timeout_seconds: Option<u64>,
+}
+
+impl AiRouteOverrides {
+    fn apply(&self, profile: &mut ProviderProfile) -> Result<(), AiError> {
+        if let Some(temperature) = self.temperature {
+            profile.temperature = temperature;
+        }
+        if let Some(timeout_seconds) = self.timeout_seconds {
+            profile.timeout_seconds = timeout_seconds;
+        }
+        profile.validate().map_err(|error| AiError::Configuration(error.to_string()))
+    }
+}
+
+/// Demande de construction d'une route structurée par [`AiEngine::structured_route`].
+#[derive(Debug, Clone)]
+pub struct AiRouteRequest {
+    pub capability: AiCapability,
+    pub selection: AiProfileSelection,
+    /// Ajustements de modèle/calibration du seul profil primaire.
+    pub adjustment: AiProfileAdjustment,
+    /// Réglages communs à toutes les routes.
+    pub every_route: AiRouteOverrides,
+    /// `false` limite la route au profil primaire.
+    pub use_fallbacks: bool,
+}
+
+/// Route prête à l'emploi : profil primaire effectif, fournisseur composé et
+/// moteur d'exécution partageant le runtime et l'usage de l'[`AiEngine`].
+pub struct AiStructuredRoute {
+    pub profile: ProviderProfile,
+    pub provider: Box<dyn LlmProvider>,
+    pub execution: AiExecutionEngine,
+}
+
+impl AiStructuredRoute {
+    /// Vue empruntée de la route, pour exécuter des opérations métier.
+    #[must_use]
+    pub fn as_route(&self) -> crate::AiRoute<'_> {
+        crate::AiRoute {
+            profile: &self.profile,
+            provider: self.provider.as_ref(),
+            execution: &self.execution,
+        }
+    }
+}
+
 /// Demande d'exécution d'une opération métier par [`AiEngine`].
 pub struct AiOperationRequest<'a> {
     pub vault: &'a Vault,
@@ -269,11 +350,13 @@ mod tests {
 
     use super::{
         AiEngine, AiEngineParts, AiOperationRequest, AiProfileAdjustment, AiProfileSelection,
+        AiRouteOverrides, AiRouteRequest,
     };
     use crate::{
         AiCapability, AiConfig, AiError, AiOperationStrategy, AiPromptTemplate, AiStageResult,
         AiUsageQuery, AiUsageStore, AiWorkItem, CredentialResolver, NoopAiEventSink,
         ProviderConfigError, ProviderKind, ProviderProfile, ProviderRuntimeManager,
+        StructuredRequest,
     };
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -558,6 +641,53 @@ mod tests {
         );
         assert!(matches!(invalid, Err(AiError::Configuration(_))));
         assert!(usage.list(&AiUsageQuery::default(), 10)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn structured_route_applies_common_settings_to_every_route_and_can_skip_fallbacks() -> TestResult
+    {
+        let server = spawn_ollama(1)?;
+        let mut cloud = local_profile("cloud", "https://cloud.example.invalid")?;
+        cloud.credential_env = Some("NEMO_TEST_ABSENT_KEY".to_owned());
+        cloud.fallback_profiles = vec!["local".to_owned()];
+        let (engine, _) = engine(vec![local_profile("local", &server.base_url)?, cloud], "cloud")?;
+        let request = AiRouteRequest {
+            capability: AiCapability::TextGeneration,
+            selection: AiProfileSelection::Default,
+            adjustment: AiProfileAdjustment::default(),
+            every_route: AiRouteOverrides { temperature: Some(0.4), timeout_seconds: Some(42) },
+            use_fallbacks: true,
+        };
+        let route = engine.structured_route(request.clone())?;
+        assert_eq!(route.profile.id, "cloud");
+        assert_eq!(route.profile.timeout_seconds, 42);
+        let call = StructuredRequest {
+            model: route.profile.model.clone(),
+            prompt_version: "route-test-v1".to_owned(),
+            system_prompt: "system".to_owned(),
+            user_prompt: "{}".to_owned(),
+            response_schema: serde_json::json!({"type": "object"}),
+            temperature: route.profile.temperature,
+            max_output_tokens: 64,
+        };
+        // La route primaire n'a pas d'identifiant : le fallback local répond.
+        let response = route.provider.generate_structured(&call)?;
+        assert_eq!(response.provider_profile_id.as_deref(), Some("local"));
+        assert_eq!(server.finish()?.len(), 1);
+
+        let primary_only =
+            engine.structured_route(AiRouteRequest { use_fallbacks: false, ..request })?;
+        assert!(primary_only.provider.generate_structured(&call).is_err());
+
+        let invalid = engine.structured_route(AiRouteRequest {
+            capability: AiCapability::TextGeneration,
+            selection: AiProfileSelection::Default,
+            adjustment: AiProfileAdjustment::default(),
+            every_route: AiRouteOverrides { temperature: None, timeout_seconds: Some(0) },
+            use_fallbacks: true,
+        });
+        assert!(matches!(invalid, Err(AiError::Configuration(_))));
         Ok(())
     }
 }

@@ -162,6 +162,8 @@ pub trait TopicRepository: Send + Sync {
         material_id: MaterialId,
     ) -> CoreResult<()>;
     /// Persiste un run d'assistance et ses propositions validées dans une transaction.
+    /// Une proposition qui vise la même cible qu'une suggestion en attente de la
+    /// séance la remplace sur place ; renvoie les suggestions telles que persistées.
     #[allow(clippy::too_many_arguments)]
     fn create_topic_suggestion_run(
         &self,
@@ -173,7 +175,7 @@ pub trait TopicRepository: Send + Sync {
         validation_state: &str,
         created_at: &str,
         suggestions: &[TopicSuggestion],
-    ) -> CoreResult<()>;
+    ) -> CoreResult<Vec<TopicSuggestion>>;
     /// Liste les propositions du cours, éventuellement filtrées par état.
     fn list_topic_suggestions(
         &self,
@@ -264,6 +266,9 @@ pub trait QuizRepository: Send + Sync {
         course_id: Option<CourseId>,
         limit: usize,
     ) -> CoreResult<Vec<QuizSession>>;
+    /// Identifiants de toutes les sessions de quiz, sans limite, pour résoudre une
+    /// référence courte quelle que soit l'ancienneté de la session.
+    fn list_quiz_session_ids(&self) -> CoreResult<Vec<QuizSessionId>>;
     /// Reconstruit les agrégats uniquement depuis les réponses des sessions terminées.
     fn quiz_history(&self, course_id: CourseId) -> CoreResult<QuizHistorySnapshot>;
 }

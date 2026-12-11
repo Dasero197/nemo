@@ -434,7 +434,7 @@ impl ProviderProfile {
         // Map, puis applique les facteurs d'équilibrage configurés. Les ratios
         // sont évalués en u64 pour éviter tout débordement avant conversion.
         let reduce_fan_in = u64::from(ratios.map_input_context_divisor)
-            .saturating_mul(u64::from(ratios.reduce_output_group_balance_divisor))
+            .saturating_mul(u64::from(ratios.reduce_fan_in_multiplier))
             / u64::from(ratios.reduce_input_context_divisor)
             / u64::from(ratios.reduce_fan_in_divisor);
         let reduce_max_children = u32::try_from(reduce_fan_in).unwrap_or(u32::MAX).max(2);

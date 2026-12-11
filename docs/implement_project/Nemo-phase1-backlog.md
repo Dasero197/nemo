@@ -132,6 +132,141 @@ Validation : `cargo test -p nemo-ai` 198/198 (stable sur trois exécutions), Cli
 
 ---
 
+## Patch 016 — Phase 2, étape A : l’application et la CLI passent sur nemo-ai
+
+Aucune caisse ne dépend plus de `nemo-llm` (supprimée en phase 3).
+
+1. **Types Digest** déplacés dans `nemo-domain::digest` (items, provenance, versions de schéma, `DigestValidationError`, `DigestSourceMap`). Cela concerne `nemo-export`, `nemo-cli` et `nemo-app`. Le déballage de l’enveloppe de sortie du modèle reste côté application.
+2. **`DefaultsRegistry`** déplacé dans `nemo-config` (`user_defaults.rs`).
+3. **Contrats métier** (prompts, schémas, validateurs Digest, fragments, enrichissement, questions, questions sources, sujets) : ils vivent dans `nemo-app/src/ai_contracts`, sur les types de `nemo-ai`. Le domaine Digest garde ses contrats ; nemo-ai reste générique.
+4. **Budgets.** `nemo-app` applique la sémantique validée au patch 011 (pourcentages et diviseurs plafonnent tous deux, le plus prudent l’emporte). Le chevauchement Map est calculé par Digest (`digest_map_overlap_tokens`, depuis `map_overlap_percent`). **Changement de comportement :** avec les diviseurs par défaut, Digest découpe davantage (entrée One-Shot ≈ 1/8 du contexte utile, regroupement Reduce ≤ 8). Les tests de contexte Digest utilisent des diviseurs neutres pour rester pilotés par le contrat du modèle.
+5. **Configuration.** La CLI lit `ai/providers.toml` via `AiConfigStore`, avec migration unique et non destructive de l’ancien `providers.toml`. Les chemins de tokenizer relatifs sont résolus par rapport au fichier qui les déclare.
+6. **Routage.** La CLI ne construit plus aucun adaptateur. `AiEngine::structured_route` (`AiRouteRequest`, `AiRouteOverrides`) applique l’ordre `--provider` > préférence de la fonctionnalité > défaut de la capacité, avec runtime, quotas et fallbacks. Seul Digest suit `digest.provider` / `digest.temperature` / `digest.timeout_seconds`. Questions et sujets ne les héritent plus ; les sujets passent désormais par quotas et fallbacks.
+7. **Identifiants manquants.** `ProviderFallbackExhausted` liste les profils sans identifiant, et la CLI affiche la commande `set-credential` correspondante (nemo-ai ne cite aucune commande).
+8. **nemo-asr.** Le lancement du worker réessaie sur `ETXTBSY` (course réelle entre écriture et exécution), et la fixture de test publie le script par renommage atomique.
+
+9. **Audit de contournement (fin d'étape A).**
+   - Aucun appel HTTP vers un fournisseur IA hors de `nemo-ai`. Les seuls clients HTTP restants servent au téléchargement des modèles ASR et à la mise à jour de la CLI.
+   - `nemo-app` réenveloppait lui-même un fournisseur non géré avec `ManagedProvider`. Ce chemin était mort en production, puisque toute route `structured_route` est un `FallbackProvider`. Dans les tests, il réservait des quotas dans le vrai `~/.local/share/nemo/ai/runtime.sqlite3`. Il est supprimé : Digest, Questions et Topics refusent maintenant tout fournisseur qui n'est pas une route `nemo-ai` (`ensure_nemo_ai_route`, testé).
+   - La crate `nemo-llm` est supprimée du workspace (anticipation de la phase 3). Ses tests de défauts ASR sont déplacés dans `nemo-config/tests/asr_defaults.rs`.
+   - `check-nemo-ai-architecture.sh` vérifie désormais aussi les consommateurs : pas de crate `nemo-llm`, pas de dépendance à `nemo-llm`, et aucun `ProviderAdapter`, `FallbackProvider`, `RetryingProvider`, `QuotaManagedProvider`, `ManagedProvider`, `ProviderRuntimeManager` ou `ProviderRoute` hors de `nemo-ai`. Le contrôle a été validé par injection d'une violation.
+
+10. **5.3.2 — `digest prepare` idempotent.**
+    - Empreinte sémantique (`input_fingerprint`, version de recette 1) sur :
+      - la séance ;
+      - les ressources (identifiant, SHA-256, taille) ;
+      - les exclusions ;
+      - les paramètres d'extraction (les langues OCR ne comptent que si l'OCR est actif) ;
+      - les extraits réellement préparés, donc les révisions de transcription approuvées ;
+      - le lexique.
+    - Index `prepared/<séance>/index/<empreinte>.json` et pointeur `index/active.json`.
+    - Aux mêmes entrées, le paquet existant est renvoyé sans être réécrit (son SHA reste celui référencé par les plans) et redevient le paquet actif, même s'il est plus ancien qu'un autre.
+    - Un index périmé (paquet absent, modifié, autre empreinte) déclenche une reconstruction.
+    - La CLI affiche « Sources inchangées — paquet de contexte existant réutilisé » ; la sortie JSON expose `reused_existing` et `input_fingerprint`. `schemas/digest-context.schema.json` accepte `input_fingerprint`.
+    - Tests : réutilisation, langues OCR sans OCR, exclusion, retour à un ancien paquet, index périmé, ajout de ressource.
+
+11. **5.3.3/5.3.4 — Digest sur `AiExecutionEngine` (génération et reprise faites ; préflight et plan à blanc restants).**
+
+    Décisions de l'utilisateur (2026-12-10) :
+    - Pas de pont pour les anciens checkpoints.
+    - Hors terminal :
+      - un run terminé aux mêmes entrées est réutilisé (recalcul seulement avec `--recompute`) ;
+      - un run incomplet aux mêmes entrées est repris automatiquement ;
+      - un run incomplet sur des sources modifiées produit une erreur qui demande `--resume <run>` ou `--abandon`.
+    - En terminal, la CLI pose la question.
+    - Plus de limite de tentatives métier (`max_attempts`, `digest resume --force`) : une reprise ne rejoue que les étapes non validées.
+
+    Fait :
+    - **B1 — `service/digest_strategy.rs` (`DigestStrategy`).**
+      - Entrée sémantique `DigestOperationInput` : séance, titre, lexique, extraits, niveau de détail, consignes. L'identifiant et la date du paquet en sont exclus.
+      - Une unité par extrait. Une unité trop grande est subdivisée à la frontière sémantique la plus proche du milieu ; la seconde moitié reprend au plus un quart de la première comme contexte `overlap`. Le chevauchement est désormais sémantique, plus fixé par `map_overlap_percent`.
+      - Les identités Map/Reduce sont dérivées des entrées, et l'enveloppe Outcome est déballée dans `accept_stage_result`.
+      - Validations reprises : citation exacte des segments transmis, citation obligatoire pour un fichier texte, retrait d'une citation optionnelle invalide quand la page ou l'intervalle suffit, Reduce limité aux preuves et topics de ses enfants.
+      - Finalisation en `DigestDraft` dans les deux modes.
+      - Tests : Map/Reduce complet sur le moteur puis réutilisation sans appel, One-Shot, citations, Reduce, subdivision.
+    - **Calibration de l'estimation de sortie déplacée dans `nemo-ai`.**
+      - L'engine applique le 95e centile du rapport sortie/entrée des 200 dernières tentatives du même type d'opération et modèle, majoré de `reduce_group_shrink_percent` si un Reduce a été tronqué.
+      - La valeur est figée dans `AiRunRecord.calibrated_output_percent` et exposée dans `AiExecutionReport` : une reprise garde ses budgets et ses checkpoints.
+      - Testé. Remplace `digest_calibration.rs`, qui sera supprimé avec l'ancien pipeline.
+
+    - **B2 — Génération Digest sur l'engine (`service/digest_run.rs`).**
+      - `run_digest*`, `run_digest_use_case`, `resume_digest_run*` prennent une `nemo_ai::AiRoute` (profil, provider, `AiExecutionEngine`). La CLI passe `AiStructuredRoute::as_route()`.
+      - L'engine tourne sur un thread dédié ; ses `AiEvent` sont relayés en `ExecutionProgress` (étapes, quotas, retries, fallbacks, checkpoints) avec `ai_operation_id` et `run_id`.
+      - Persistance métier conservée : job et tentative, `digest.json`, manifeste `digest_run_manifest`/`needs_review`, questions sources, enrichissement. Le manifeste ajoute `ai_operation_id`, `digest_input_fingerprint`, mode, unités Map, niveaux Reduce, étapes réutilisées, `reused_result`, `calibrated_output_percent`, usage et profils servis.
+      - Mêmes entrées : le résultat terminé est réutilisé sans appel ; `RunDigestInput.recompute` force un recalcul complet (pré-requis de `--recompute`).
+      - Reprise : même opération nemo-ai (identifiant lu dans le manifeste d'échec, ou retrouvé par empreinte après un arrêt brutal), même profil et même modèle exigés. Un run de l'ancien pipeline est refusé avec un message qui demande `nemo digest run`.
+      - Limite de tentatives supprimée : plus de `--force` ni de `MAX_FORCED_DIGEST_JOB_ATTEMPTS` ; un job au plafond reçoit une tentative de plus à la reprise.
+      - `digest runs list` affiche l'état de l'opération nemo-ai, son nombre d'exécutions et les étapes validées. `digest usage`/`runs show` exposent l'opération et l'usage par étape.
+      - `AiError` est converti en `AppError` (issue modèle, résultat invalide, annulation, conflits).
+      - Correctif de subdivision : le contexte hérité de la première moitié est lui aussi borné au quart du morceau ; sinon la subdivision ne convergeait pas sous le budget Map.
+      - `AiExecutionEngine::in_memory()` évite aux tests consommateurs de toucher `ProviderRuntimeManager`. `verify.sh contracts` exécute désormais `check-nemo-ai-architecture.sh`.
+    - **B4 (partiel) — Ancien pipeline supprimé.**
+      - Supprimés : `digest/{orchestration,persistence,reduce,reduce_persistence}.rs`, `service/digest_calibration.rs`, les exécuteurs Map/Reduce exportés par `nemo-app` (ils appelaient le provider hors engine), la revalidation locale des opérations `digest_single_shot`/`digest_map:`/`digest_reduce:` (refusée avec un message explicite), la copie de checkpoints, les schémas `digest-fragment-artifact`, `digest-pipeline-manifest`, `digest-reduce-level-manifest` et `digest-reduce-plan`.
+      - Tests portés sur l'engine : reprise après échec Map et après échec Reduce, preuve invalide jamais checkpointée et seule rejouée (Map et Reduce), charge Map-Reduce, sources mixtes, run validé immuable.
+
+    Reste :
+    - **B3 (fait)** : préflight 5.3.3.
+      - `NemoApp::preflight_digest_run` calcule l'empreinte métier sans appel IA ; elle couvre la version sémantique, les sources, le niveau et la consigne, et le profil et le modèle sont comparés à part.
+      - `run_digest_use_case` applique `DigestRunMode` (`auto`, `reuse`, `recompute`, `abandon`, `resume`). Un run terminé aux mêmes entrées est renvoyé tel quel (`disposition: reused_existing`) ; un run incomplet aux mêmes entrées est repris ; un run incomplet sur d'autres entrées est refusé avec `--resume <run>`/`--abandon`.
+      - Le CLI ajoute `--recompute`, `--abandon` et `--resume <RUN>`, et pose les questions dans un terminal.
+      - Le domaine autorise l'abandon (`cancelled`) d'un job `failed`/`interrupted`.
+      - Les runs de l'ancien pipeline ne bloquent pas la génération.
+    - **B4 (suite, fait)** : plan à blanc du moteur.
+      - `AiExecutionEngine::plan` / `AiRoute::plan` (`nemo-ai/src/execution/planning.rs`) appliquent les décisions d'`execute` sans appel, verrou ni écriture : calibration, choix One-Shot/Map-Reduce avec sa raison (`AiPlanDecision`), unités Map identifiées comme à l'exécution, estimation Reduce. `safe_request_with_stage_budgets` s'appuie sur la même estimation.
+      - Un test vérifie que les unités Map planifiées sont exactement celles qui sont exécutées et checkpointées.
+      - `digest plan`/`digest estimate` utilisent ce plan avec la même route que `digest run` (`--model`, `--detail-level`, séance facultative). `DigestPlanningReport` porte l'empreinte métier et le plan moteur.
+      - Supprimés : `digest/planner.rs`, `digest/map.rs` et leurs exports publics (`DigestGenerationPlan`, `DigestPlanConfiguration`, `DigestWorkUnit*`, `DIGEST_TOKEN_ESTIMATOR`, `build_digest_map_request`), ainsi que le découpage par jetons de `segmentation.rs`, devenu mort.
+      - Corrigé : `digest prepare` affichait un chemin de plan qui n'existait jamais ; il indique désormais la commande `nemo digest plan <séance>`.
+    - **5.3.5 (fait)** : questions sources sur l'engine.
+      - L'audit a révélé que `extract_and_persist_source_questions` appelait directement `provider.generate_structured`, extrait par extrait (tranches fixes de 4 000 caractères, sortie plafonnée à 1 024 jetons, plafond de 10 000 requêtes). Ce contournement est supprimé.
+      - `SourceQuestionsStrategy` (`service/source_questions_strategy.rs`, opération `digest_source_questions`) envoie une requête multi-sources en One-Shot, sinon des lots Map formés par le moteur selon le prompt réel.
+      - Un extrait trop grand est subdivisé avec un recouvrement borné au quart. Chaque lot est validé contre ses propres preuves (bornes fusionnées par ressource) avant checkpoint, puis les lots sont consolidés localement (`AiReduction::Local`). La reprise et la réutilisation passent par le moteur.
+      - Seule la constante de pagination SQLite (500) reste, comme garde-fou technique.
+      - Le relais d'événements du moteur est générique (`execute_on_engine`).
+      - Le manifeste des questions sources passe en version 2 : opération nemo-ai, mode, lots, usage.
+    - **5.3.8 (fait)** : enrichissement explicite sur l'engine.
+      - `requests_explicit_enrichment` (détection par formulations françaises), le plafond de sortie de 2 048 jetons et l'appel direct à `provider.generate_structured` sont supprimés, ainsi que l'`#[allow(clippy::too_many_arguments)]`.
+      - Activation explicite : `digest run --enrich`/`--no-enrich`, sinon le default `digest.enrichment` (`false`, clé facultative pour les defaults installés antérieurs). L'activation entre dans l'empreinte métier (inchangée sans enrichissement) et dans les options du run ; une reprise conserve celle du run source.
+      - `EnrichmentStrategy` (`service/enrichment_strategy.rs`, opération `digest_enrichment`) : One-Shot sinon lots d'éléments sources, validation par lot (rattachement aux éléments du lot, topics autorisés) avant checkpoint, consolidation locale.
+      - `enrichment/validated.json` passe en version 2 (opération, mode, lots, usage) ; le manifeste du run expose `digest_enrichment`, `enrichment_ai_operation_id`, `enrichment_token_usage`.
+    - **5.3.6 (fait)** : génération de questions sur l'engine.
+      - `QuestionDraftsStrategy` (`service/question_drafts_strategy.rs`, opération `question_drafts`) : One-Shot sinon lots d'éléments approuvés ; chaque lot reçoit une part du plafond proportionnelle à sa taille, est validé contre ses propres éléments avant checkpoint, puis les lots sont concaténés et tronqués au plafond global.
+      - L'entrée du moteur exclut identifiant, horodatage de génération et questions existantes : une relance sur les mêmes entrées reprend l'opération incomplète ou, après succès, renvoie le résultat précédent (`reused_existing`) ; `--recompute` régénère en transmettant les questions existantes pour éviter les doublons.
+      - Le refus « prompt trop grand » (estimation par octets) est supprimé : le moteur forme des lots selon le prompt réel.
+    - **5.3.7 (fait)** : suggestions de topics sur l'engine.
+      - `TopicSuggestionsStrategy` (`service/topic_suggestions_strategy.rs`, opération `topic_suggestions`) : One-Shot sinon lots d'extraits (subdivision avec recouvrement partagée avec les questions sources), validation par lot contre ses preuves, fusion locale des propositions de même cible (topic ou label normalisé) : confiance maximale, preuves réunies et bornées.
+      - `TopicSuggestionRunOutcome.raw_response_path` est remplacé par `ai_operation_id` : requêtes et réponses vivent dans les checkpoints du moteur.
+    - **5.3.10 (fait)** : `nemo ai` sur les stores du moteur ; ancien registre supprimé.
+      - Supprimés : `nemo-app/src/ai_operations.rs`, les reprises locales `retry_question_draft_operation`/`retry_topic_suggestion_operation`, `nemo ai retry|repair`, `nemo digest inspect|retry|repair` et leurs entrées (`ListAiOperationsInput`, `ShowAiOperationInput`, `RetryAiOperationInput`, `CorrectAiOperationInput`). Aucun pont pour les anciennes opérations.
+      - `nemo ai list [--type] [--limit]` et `nemo ai show <op>` lisent `AiRunStore` et `AiCheckpointStore` ; `nemo ai usage [--days] [--operation] [--type] [--provider] [--model] [--by …]` lit la base d'usage de `nemo-ai`.
+      - `check-nemo-ai-architecture.sh` refuse désormais tout appel `generate_structured` et tout `AiOperationStore` hors de `nemo-ai` dans le code de production.
+      - Audit : plus aucun appel fournisseur direct dans `nemo-app` ni `nemo-cli` ; toutes les fonctionnalités IA passent par `AiRoute::execute`.
+
+    - **Règle de relance (faite)** : commune à toutes les opérations IA (digest, questions sources, enrichissement, questions, topics).
+      - Entrées identiques (sources, options métier, profil/modèle) et opération terminée : résultat existant renvoyé, aucun appel ni repersistance ; opération incomplète : reprise depuis les checkpoints.
+      - `--recompute` (`digest run`, `questions generate`, `topics suggest`) force le recalcul puis fusionne : nouveaux éléments ajoutés ; pour les topics, une proposition de même cible qu'une suggestion en attente la remplace en place (`create_topic_suggestion_run` renvoie les suggestions réellement persistées).
+    - **Audit CLI et documentation (fait)** : commandes de premier niveau et sous-commandes `digest` dans l'ordre du parcours d'étude, descriptions harmonisées, tous les arguments documentés ; `docs/cli-reference.md` régénérée depuis le binaire (options globales non répétées) ; docs fonctionnelles revues.
+
+Reste en phase 2, dans l'ordre décidé le 2026-12-11 :
+1. **Recherche : `nemo find` et `nemo search`.** Les deux commandes sont proches ; une fusion en une seule fonctionnalité complète reste à discuter avant conception.
+   - Besoin : retrouver vite une année, un cours, une séance ou un document, puis réutiliser directement la référence obtenue dans une autre commande. Exemple : « audit 2026 » doit trouver le cours d'audit de 2026-2027, ses séances et ses documents.
+   - Périmètre initial : métadonnées seulement, pas le contenu des documents. Pour un document : titre, extension, cours et séances associés, année.
+   - Résultats : type, identifiant court, slug, nom ou titre et contexte (année › cours › séance), pour pouvoir affiner ou enchaîner.
+   - Filtre par type (`--type course|session|document|…`). Sans filtre, classement par pertinence et proximité du contexte courant.
+   - Index local des entités, tenu à jour à chaque création, renommage ou association. `nemo find` interroge aujourd'hui l'index FTS5 du contenu textuel.
+2. **Arrêt propre de l'application et notifications** (`NEMO_ARRET_SUR_ET_NOTIFICATIONS_A_FAIRE.md`).
+   - Garde d'arrêt : tout traitement en cours (écriture sensible, persistance d'un résultat, checkpoint) peut se déclarer protégé ; un Ctrl+C ou la fermeture de la fenêtre lui laisse le temps de terminer avant l'arrêt.
+   - Capture de Ctrl+C avec confirmation : Nemo demande si l'utilisateur veut vraiment quitter, puis s'arrête proprement ; un second Ctrl+C reste un arrêt forcé explicite.
+   - Autres mécanismes utiles à prévoir : délai maximal d'attente, état de reprise affiché à la relance, journalisation de l'arrêt.
+   - Notifications système quand le terminal ou la page n'a pas le focus et que Nemo attend une action de l'utilisateur (autorisation, confirmation, fin d'un long traitement).
+3. **Compaction des sources** (IA, multi-niveaux, dans la préparation du digest).
+4. **ASR distant** (5.3.11), comme moteur ASR à côté du local, qui reste le défaut.
+5. **Correction des questions ouvertes** (5.3.9), en dernier. Décision : sans modèle compatible capable de corriger les réponses ouvertes, les questions ouvertes ne sont pas proposées dans les quiz.
+
+Validation (après 5.3.5 à 5.3.10) : Clippy workspace strict, `NEMO_SKIP_FORMAT=1 ./scripts/verify.sh` vert. Historique — validation (après B2 et B4 partiel) : Clippy workspace strict, `cargo test` nemo-ai 205, nemo-app 212 (les tests de l'ancien pipeline sont supprimés ou portés sur l'engine), nemo-cli 162, `check-nemo-ai-architecture.sh` (désormais dans `verify.sh contracts`), `NEMO_SKIP_FORMAT=1 ./scripts/verify.sh` verts.
+
+---
+
 ## Journal des patchs
 
 ### Patch 001 — Configuration et intégrité initiales

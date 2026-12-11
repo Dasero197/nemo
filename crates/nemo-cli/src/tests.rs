@@ -1,9 +1,9 @@
 use super::*;
 
 use clap::Parser;
+use nemo_ai::{ProviderRegistry, ProviderTokenizerBackend};
 use nemo_app::{QuestionEvidence, QuestionOption, QuestionType};
 use nemo_domain::{MaterialId, TopicId};
-use nemo_llm::{ProviderRegistry, ProviderTokenizerBackend};
 use std::ffi::OsString;
 
 use super::{
@@ -60,8 +60,63 @@ fn context_and_new_resource_commands_parse() -> Result<(), Box<dyn std::error::E
 
     let ai_show = Cli::try_parse_from(["nemo", "ai", "show", "operation-1"])?;
     assert!(matches!(ai_show.command, super::Command::Ai { .. }));
-    let ai_retry = Cli::try_parse_from(["nemo", "ai", "retry", "operation-1"])?;
-    assert!(matches!(ai_retry.command, super::Command::Ai { .. }));
+    let ai_list = Cli::try_parse_from(["nemo", "ai", "list", "--type", "digest", "--limit", "5"])?;
+    assert!(matches!(
+        ai_list.command,
+        super::Command::Ai {
+            command: super::AiCommand::List { operation_type: Some(_), limit: 5 }
+        }
+    ));
+    let ai_usage = Cli::try_parse_from(["nemo", "ai", "usage", "--days", "7", "--by", "model"])?;
+    assert!(matches!(
+        ai_usage.command,
+        super::Command::Ai {
+            command: super::AiCommand::Usage(super::AiUsageArgs {
+                days: Some(7),
+                by: Some(super::AiUsageBy::Model),
+                ..
+            })
+        }
+    ));
+    // Les reprises locales héritées n'existent plus : les commandes métier reprennent
+    // leurs opérations par l'empreinte des entrées.
+    for removed in [
+        &["nemo", "ai", "retry", "operation-1"][..],
+        &["nemo", "ai", "repair", "operation-1", "--file", "x.json"],
+        &["nemo", "digest", "inspect", "operation-1"],
+        &["nemo", "digest", "retry", "operation-1"],
+        &["nemo", "digest", "usage", "run-1"],
+        &[
+            "nemo",
+            "config",
+            "providers",
+            "set-digest-ratios",
+            "p",
+            "--map-input-context-divisor",
+            "8",
+        ],
+        &[
+            "nemo",
+            "config",
+            "providers",
+            "set-request-accounting",
+            "p",
+            "--multimodal-accounting",
+            "unsupported",
+        ],
+    ] {
+        assert!(Cli::try_parse_from(removed).is_err(), "commande retirée acceptée : {removed:?}");
+    }
+    // Effacer la limite de contexte est un choix explicite, jamais un oubli de --tokens.
+    let limit = |args: &[&str]| {
+        Cli::try_parse_from(
+            ["nemo", "config", "providers", "set-context-limit", "p"].iter().chain(args),
+        )
+    };
+    assert!(limit(&[]).is_err());
+    assert!(limit(&["--tokens", "8000", "--clear"]).is_err());
+    assert!(limit(&["--tokens", "8000"]).is_ok());
+    assert!(limit(&["--clear"]).is_ok());
 
     // Le cours courant peut fournir la cible des opérations sur le profil ASR.
     let profile_set_from_context = Cli::try_parse_from([
@@ -256,7 +311,8 @@ fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let config_directory = directory.path().join("config");
-    let providers_path = config_directory.join("providers.toml");
+    let providers_store = super::provider_config_store_in(&config_directory);
+    let providers_path = providers_store.path().to_path_buf();
     let mut profile = ProviderProfile::new(
         "local-tokenizer".to_owned(),
         ProviderKind::OpenAiCompatible,
@@ -269,23 +325,26 @@ fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
         schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
         default_provider: Some(profile.id.clone()),
         providers: vec![profile],
+        ..ProviderRegistry::default()
     };
-    super::save_provider_registry(&providers_path, &registry)?;
-    let loaded = super::load_provider_registry(&providers_path)?;
+    super::save_provider_registry(&providers_store, &registry)?;
+    let loaded = super::load_provider_registry(&providers_store)?;
     let resolved_tokenizer = loaded.providers[0]
         .model_contract
         .tokenizer
         .tokenizer_file
         .as_deref()
         .ok_or("chemin de tokenizer absent")?;
-    let expected_tokenizer = std::fs::canonicalize(&config_directory)?
+    // La configuration IA vit dans `ai/` : ses chemins relatifs partent de là.
+    let expected_tokenizer = std::fs::canonicalize(config_directory.join("ai"))?
         .join("models/tokenizer.json")
         .to_string_lossy()
         .into_owned();
     assert_eq!(resolved_tokenizer, expected_tokenizer.as_str());
-    super::save_provider_registry(&providers_path, &loaded)?;
+    super::save_provider_registry(&providers_store, &loaded)?;
     let persisted = std::fs::read_to_string(&providers_path)?;
     assert!(persisted.contains("tokenizer_file = \"models/tokenizer.json\""));
+    assert!(!config_directory.join("providers.toml").exists());
     Ok(())
 }
 
@@ -293,7 +352,7 @@ fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
 fn provider_http_opt_in_is_persisted_in_the_profile_registry()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
-    let providers_path = directory.path().join("providers.toml");
+    let providers_store = super::provider_config_store_in(directory.path());
     let mut profile = ProviderProfile::new(
         "reverse-proxy".to_owned(),
         ProviderKind::OpenAiCompatible,
@@ -305,12 +364,13 @@ fn provider_http_opt_in_is_persisted_in_the_profile_registry()
         schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
         default_provider: Some(profile.id.clone()),
         providers: vec![profile],
+        ..ProviderRegistry::default()
     };
 
-    super::save_provider_registry(&providers_path, &registry)?;
-    let persisted = std::fs::read_to_string(&providers_path)?;
+    super::save_provider_registry(&providers_store, &registry)?;
+    let persisted = std::fs::read_to_string(providers_store.path())?;
     assert!(persisted.contains("allow_insecure_http = true"));
-    let loaded = super::load_provider_registry(&providers_path)?;
+    let loaded = super::load_provider_registry(&providers_store)?;
     assert!(loaded.providers[0].allow_insecure_http);
     assert!(loaded.providers[0].validate().is_ok());
     Ok(())
@@ -587,7 +647,8 @@ fn non_interactive_setup_configures_local_provider_and_is_safe_to_rerun()
     )?;
 
     let vault_id = nemo_app::NemoApp::open(&vault_path)?.config().vault_id.clone();
-    let registry = super::load_provider_registry(&config_directory.join("providers.toml"))?;
+    let registry =
+        super::load_provider_registry(&super::provider_config_store_in(&config_directory))?;
     let defaults = super::load_defaults(&config_directory.join("defaults.toml"))?;
     assert_eq!(registry.providers.len(), 1);
     assert_eq!(registry.default_provider.as_deref(), Some("ollama-local"));
@@ -603,7 +664,7 @@ fn non_interactive_setup_configures_local_provider_and_is_safe_to_rerun()
         &config_directory,
     )?;
     assert_eq!(nemo_app::NemoApp::open(&vault_path)?.config().vault_id, vault_id);
-    let after = super::load_provider_registry(&config_directory.join("providers.toml"))?;
+    let after = super::load_provider_registry(&super::provider_config_store_in(&config_directory))?;
     assert_eq!(after, registry);
     Ok(())
 }
@@ -643,7 +704,7 @@ fn setup_refuses_non_empty_non_vault_directories_without_confirmation()
 fn setup_provider_configuration_preserves_existing_profiles_and_never_stores_secret_values()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = ProviderRegistry::default();
-    let mut defaults = nemo_llm::DefaultsRegistry::default();
+    let mut defaults = nemo_config::DefaultsRegistry::default();
     let existing = ProviderProfile::new(
         "ollama-local".to_owned(),
         ProviderKind::Ollama,
@@ -679,7 +740,7 @@ fn setup_provider_configuration_preserves_existing_profiles_and_never_stores_sec
 fn setup_can_select_a_new_provider_as_default_for_the_digest()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = ProviderRegistry::default();
-    let mut defaults = nemo_llm::DefaultsRegistry::default();
+    let mut defaults = nemo_config::DefaultsRegistry::default();
     super::configure_setup_provider(
         &mut registry,
         &mut defaults,
@@ -701,7 +762,7 @@ fn setup_can_select_a_new_provider_as_default_for_the_digest()
 fn setup_provider_configuration_rejects_invalid_profile_without_mutating_registries()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = ProviderRegistry::default();
-    let mut defaults = nemo_llm::DefaultsRegistry::default();
+    let mut defaults = nemo_config::DefaultsRegistry::default();
     let before_registry = registry.clone();
     let before_defaults = defaults.clone();
     assert!(
@@ -971,7 +1032,7 @@ fn quiz_and_stats_commands_parse_the_phase_five_contract() -> Result<(), Box<dyn
     assert_eq!(args.repeat_after_days, Some(7));
     assert_eq!(args.answers, vec!["a", "b,c"]);
 
-    let defaults = nemo_llm::DefaultsRegistry::default();
+    let defaults = nemo_config::DefaultsRegistry::default();
     let omitted = Cli::try_parse_from(["nemo", "quiz"])?;
     let super::Command::Quiz(omitted_args) = omitted.command else {
         return Err("commande quiz attendue".into());
@@ -1169,35 +1230,24 @@ fn defaults_validate_known_option_values() -> Result<(), Box<dyn std::error::Err
     assert!(super::validate_default_value("update.check", "true", &registry).is_ok());
     assert!(super::validate_default_value("update.check", "false", &registry).is_ok());
     assert!(super::validate_default_value("update.check", "yes", &registry).is_err());
-    let mut defaults = nemo_llm::DefaultsRegistry::default();
+    let mut defaults = nemo_config::DefaultsRegistry::default();
     defaults.set("update.check", "false")?;
     assert_eq!(defaults.values.get("update.check").map(String::as_str), Some("false"));
     Ok(())
 }
 
 #[test]
-fn digest_profile_keeps_model_bound_to_its_provider_capabilities()
+fn digest_defaults_apply_to_every_route_without_choosing_the_model()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut profile = ProviderProfile::new(
-        "claude-main".to_owned(),
-        ProviderKind::Anthropic,
-        "profile-model".to_owned(),
-    );
-    let mut defaults = nemo_llm::DefaultsRegistry::default();
+    let mut defaults = nemo_config::DefaultsRegistry::default();
+    assert_eq!(super::digest_route_overrides(&defaults)?, nemo_ai::AiRouteOverrides::default());
     defaults.set("digest.temperature", "0.6")?;
     defaults.set("digest.max_output_tokens", "8192")?;
     defaults.set("digest.timeout_seconds", "240")?;
 
-    super::apply_digest_profile_defaults(&mut profile, None, &defaults)?;
-    assert_eq!(profile.model, "profile-model");
-    assert!((profile.temperature - 0.6).abs() < f32::EPSILON);
-    assert_eq!(profile.legacy_max_output_tokens, None);
-    assert_eq!(profile.timeout_seconds, 240);
-
-    assert!(
-        super::apply_digest_profile_defaults(&mut profile, Some("explicit-model"), &defaults)
-            .is_err()
-    );
+    let overrides = super::digest_route_overrides(&defaults)?;
+    assert!(overrides.temperature.is_some_and(|value| (value - 0.6).abs() < f32::EPSILON));
+    assert_eq!(overrides.timeout_seconds, Some(240));
     assert!(
         super::validate_default_value(
             "digest.model",
@@ -1206,22 +1256,6 @@ fn digest_profile_keeps_model_bound_to_its_provider_capabilities()
         )
         .is_err()
     );
-
-    let mut fallback = ProviderProfile::new(
-        "fallback-profile".to_owned(),
-        ProviderKind::Gemini,
-        "fallback-model".to_owned(),
-    );
-    super::apply_digest_non_model_defaults(&mut fallback, &defaults)?;
-    assert_eq!(
-        fallback.model, "fallback-model",
-        "les defaults ne doivent pas remplacer le modèle de fallback"
-    );
-    assert_eq!(
-        fallback.legacy_max_output_tokens, None,
-        "le legacy max_output_tokens ne doit plus piloter le budget Digest"
-    );
-    assert_eq!(fallback.timeout_seconds, 240);
     Ok(())
 }
 
@@ -1376,8 +1410,6 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
         "12",
         "--per-message-overhead-tokens",
         "4",
-        "--multimodal-accounting",
-        "provider-reported",
     ])?;
     assert!(matches!(
         accounting.command,
@@ -1388,11 +1420,11 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
         }
     ));
 
-    let digest_ratios = Cli::try_parse_from([
+    let budget_ratios = Cli::try_parse_from([
         "nemo",
         "config",
         "providers",
-        "set-digest-ratios",
+        "set-budget-ratios",
         "gemini-main",
         "--map-input-context-divisor",
         "32",
@@ -1406,10 +1438,10 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
         "2",
     ])?;
     assert!(matches!(
-        digest_ratios.command,
+        budget_ratios.command,
         super::Command::Config {
             command: super::ConfigCommand::Providers {
-                command: super::ProviderConfigCommand::SetDigestRatios { .. }
+                command: super::ProviderConfigCommand::SetBudgetRatios { .. }
             }
         }
     ));
@@ -1897,7 +1929,7 @@ fn digest_run_parses_provider_and_packet_selection() -> Result<(), Box<dyn std::
     assert_eq!(args.packet_reference.as_deref(), Some("packet-ref"));
     assert!(args.no_fallback);
     assert_eq!(args.instructions.as_deref(), Some("Approfondis la comparaison."));
-    let mut defaults = nemo_llm::DefaultsRegistry::default();
+    let mut defaults = nemo_config::DefaultsRegistry::default();
     defaults.set("digest.detail_level", "concise")?;
     assert_eq!(
         super::resolve_digest_detail_level(None, &defaults)?,
@@ -1923,12 +1955,58 @@ fn digest_runs_list_and_resume_parse() -> Result<(), Box<dyn std::error::Error>>
     ));
     let resume = Cli::try_parse_from(["nemo", "digest", "resume", "01a1b163fd385b86"])?;
     assert!(matches!(resume.command, super::Command::Digest {
-            command: super::DigestCommand::Resume(super::DigestResumeArgs { run_reference, force: false, no_fallback: false })
+            command: super::DigestCommand::Resume(super::DigestResumeArgs { run_reference, no_fallback: false })
         } if run_reference == "01a1b163fd385b86"));
-    let forced = Cli::try_parse_from(["nemo", "digest", "resume", "01a1b163fd385b86", "--force"])?;
-    assert!(matches!(forced.command, super::Command::Digest {
-            command: super::DigestCommand::Resume(super::DigestResumeArgs { run_reference, force: true, no_fallback: false })
-        } if run_reference == "01a1b163fd385b86"));
+    assert!(
+        Cli::try_parse_from(["nemo", "digest", "resume", "01a1b163fd385b86", "--force"]).is_err()
+    );
+    // Décisions explicites de `digest run` face aux runs existants.
+    let recompute = Cli::try_parse_from(["nemo", "digest", "run", "--recompute"])?;
+    assert!(matches!(
+        recompute.command,
+        super::Command::Digest {
+            command: super::DigestCommand::Run(super::DigestRunArgs {
+                recompute: true,
+                abandon: false,
+                resume: None,
+                ..
+            })
+        }
+    ));
+    let abandon = Cli::try_parse_from(["nemo", "digest", "run", "--abandon", "--provider", "p"])?;
+    assert!(matches!(
+        abandon.command,
+        super::Command::Digest {
+            command: super::DigestCommand::Run(super::DigestRunArgs { abandon: true, .. })
+        }
+    ));
+    // L'enrichissement hors sources s'active explicitement.
+    let enrich = Cli::try_parse_from(["nemo", "digest", "run", "--enrich"])?;
+    assert!(matches!(
+        enrich.command,
+        super::Command::Digest {
+            command: super::DigestCommand::Run(super::DigestRunArgs {
+                enrich: true,
+                no_enrich: false,
+                ..
+            })
+        }
+    ));
+    let resume_run = Cli::try_parse_from(["nemo", "digest", "run", "--resume", "01a1b163"])?;
+    assert!(matches!(resume_run.command, super::Command::Digest {
+            command: super::DigestCommand::Run(super::DigestRunArgs { resume: Some(run), .. })
+        } if run == "01a1b163"));
+    for rejected in [
+        &["nemo", "digest", "run", "--recompute", "--abandon"][..],
+        &["nemo", "digest", "run", "--recompute", "--resume", "r"],
+        &["nemo", "digest", "run", "--abandon", "--resume", "r"],
+        &["nemo", "digest", "run", "--resume", "r", "--provider", "p"],
+        &["nemo", "digest", "run", "--resume", "r", "--instructions", "x"],
+        &["nemo", "digest", "run", "--enrich", "--no-enrich"],
+        &["nemo", "digest", "run", "--resume", "r", "--enrich"],
+    ] {
+        assert!(Cli::try_parse_from(rejected).is_err(), "combinaison acceptée : {rejected:?}");
+    }
     let primary_only =
         Cli::try_parse_from(["nemo", "digest", "resume", "01a1b163fd385b86", "--primary-only"])?;
     assert!(matches!(primary_only.command, super::Command::Digest {
@@ -2484,7 +2562,7 @@ fn question_commands_parse_crud_and_version_workflow() -> Result<(), Box<dyn std
     ));
     assert_eq!(
         super::effective_default_value(
-            &nemo_llm::DefaultsRegistry::default(),
+            &nemo_config::DefaultsRegistry::default(),
             "question_generation.max_questions"
         )?,
         "50"

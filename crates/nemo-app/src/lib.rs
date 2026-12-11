@@ -1,7 +1,7 @@
 //! Cas d'usage de Nemo : cette couche orchestre les ports et les adaptateurs.
 #![forbid(unsafe_code)]
 
-mod ai_operations;
+mod ai_contracts;
 mod backup;
 mod digest;
 mod error;
@@ -9,28 +9,13 @@ mod operations;
 mod resource_lifecycle;
 mod service;
 mod use_cases;
-pub use ai_operations::{
-    AiOperationAttempt, AiOperationCorrectionArtifact, AiOperationError, AiOperationEvaluation,
-    AiOperationEvaluationInspection, AiOperationInspection, AiOperationIntermediateArtifact,
-    AiOperationRecord, AiOperationState,
-};
 pub use resource_lifecycle::{ResourceSimilarity, compare_resource_text};
 
 pub use backup::{
     BackupError, BackupListEntry, BackupManifestStatus, BackupOptions, BackupRestoreReport,
     BackupSummary, BackupVerification,
 };
-pub use digest::{
-    DIGEST_PIPELINE_MANIFEST_SCHEMA_VERSION, DIGEST_REDUCE_PLAN_SCHEMA_VERSION,
-    DIGEST_REDUCE_PROMPT_VERSION, DIGEST_REDUCE_TOKEN_ESTIMATOR, DIGEST_TOKEN_ESTIMATOR,
-    DigestDetailLevel, DigestGenerationPlan, DigestMapExecution, DigestMapUnitStatus,
-    DigestPipelineManifest, DigestPipelineStatus, DigestPipelineStore,
-    DigestPipelineUnitCheckpoint, DigestPlanConfiguration, DigestReduceChild,
-    DigestReduceConfiguration, DigestReduceExecution, DigestReducePlan, DigestReduceWorkUnit,
-    DigestWorkUnit, DigestWorkUnitInput, build_digest_map_request, build_digest_reduce_plan,
-    build_digest_reduce_request, digest_reduce_plan_schema, execute_digest_map_unit,
-    execute_digest_reduce_unit, finalize_digest_fragments,
-};
+pub use digest::{DIGEST_REDUCE_PROMPT_VERSION, DigestDetailLevel};
 pub use error::AppError;
 pub use nemo_core::{AudioInputConfiguration, AudioInputDevice};
 pub use nemo_domain::{
@@ -49,19 +34,20 @@ pub use operations::{
 };
 pub use service::{
     AccumulatedQuestionEntry, AccumulatedQuestionsOutcome, AccumulatedTopicEntry,
-    AccumulatedTopicsOutcome, ActiveAudioCapture, AnkiExportCard, AsrPreflight,
-    AudioCaptureOutcome, AudioCaptureRecoveryCandidate, AudioCaptureRecoveryIssue,
-    AudioCaptureRecoveryOutcome, AudioCaptureRecoveryReport, AudioCaptureStarted,
-    AudioInspectOutcome, AudioNormalizationOutcome, AudioResourceSummary, CheckStatus,
-    CourseDetails, DigestContextChunk, DigestEvidenceCountDelta, DigestExportCatalog,
-    DigestItemChange, DigestNotesAdoptionOutcome, DigestOmittedMaterial, DigestPlanningReport,
-    DigestPreparedPacket, DigestResumableRunSummary, DigestReviewDecision, DigestReviewDraft,
-    DigestReviewItem, DigestReviewOutcome, DigestRunDiffOutcome, DigestRunOutcome,
-    DigestRunSummary, DigestSourceCoverageDiff, DigestSourceCoverageSnapshot, DoctorCheck,
-    DoctorReport, IngestOutcome, MAX_FORCED_DIGEST_JOB_ATTEMPTS, NemoApp, PdfExtractionOutcome,
-    ProcessingJobDetails, QuestionDetails, QuestionDraftGenerationOutcome, QuestionListEntry,
-    QuizStatistics, TodaySummary, TopicSuggestionRunOutcome, TranscriptionAutomaticRepair,
-    TranscriptionEditDraft, TranscriptionOutcome, TranscriptionQuarantineReconciliationOutcome,
+    AccumulatedTopicsOutcome, ActiveAudioCapture, AiRunCheckpointSummary, AiRunInspection,
+    AnkiExportCard, AsrPreflight, AudioCaptureOutcome, AudioCaptureRecoveryCandidate,
+    AudioCaptureRecoveryIssue, AudioCaptureRecoveryOutcome, AudioCaptureRecoveryReport,
+    AudioCaptureStarted, AudioInspectOutcome, AudioNormalizationOutcome, AudioResourceSummary,
+    CheckStatus, CourseDetails, DigestContextChunk, DigestEvidenceCountDelta, DigestExistingRun,
+    DigestExportCatalog, DigestItemChange, DigestNotesAdoptionOutcome, DigestOmittedMaterial,
+    DigestPlanningReport, DigestPreparation, DigestPreparedPacket, DigestResumableRunSummary,
+    DigestReviewDecision, DigestReviewDraft, DigestReviewItem, DigestReviewOutcome,
+    DigestRunDiffOutcome, DigestRunDisposition, DigestRunMode, DigestRunOutcome,
+    DigestRunPreflight, DigestRunSummary, DigestSourceCoverageDiff, DigestSourceCoverageSnapshot,
+    DoctorCheck, DoctorReport, IngestOutcome, NemoApp, PdfExtractionOutcome, ProcessingJobDetails,
+    QuestionDetails, QuestionDraftGenerationOutcome, QuestionListEntry, QuizStatistics,
+    TodaySummary, TopicSuggestionRunOutcome, TranscriptionAutomaticRepair, TranscriptionEditDraft,
+    TranscriptionOutcome, TranscriptionQuarantineReconciliationOutcome,
     TranscriptionRecoveryReport, TranscriptionRevisionOutcome, TranscriptionSegmentEdit,
     default_timezone,
 };
@@ -90,7 +76,6 @@ pub use use_cases::{
     ClearCurrentContextInput,
     CompareQuestionFormulationsInput,
     CompareTopicFormulationsInput,
-    CorrectAiOperationInput,
     CorrectReviewItemInput,
     CreateBackupInput,
     CreateCourseInput,
@@ -121,7 +106,7 @@ pub use use_cases::{
     InspectDigestPlanInput,
     // Ressources — mutations
     LinkMaterialInput,
-    ListAiOperationsInput,
+    ListAiRunsInput,
     ListArchivedMaterialsInput,
     ListAudioCaptureRecoveriesInput,
     ListAudioInputDevicesInput,
@@ -166,7 +151,6 @@ pub use use_cases::{
     RespondReviewItemInput,
     RestoreBackupInput,
     ResumeDigestRunInput,
-    RetryAiOperationInput,
     RetryProcessingJobInput,
     ReviewDigestItemInput,
     ReviseQuestionInput,
@@ -174,7 +158,7 @@ pub use use_cases::{
     SaveTranscriptionRevisionInput,
     SelectDigestRunInput,
     SetCourseTranscriptionProfileInput,
-    ShowAiOperationInput,
+    ShowAiRunInput,
     ShowCourseDetailsInput,
     ShowCourseInput,
     ShowMaterialInput,

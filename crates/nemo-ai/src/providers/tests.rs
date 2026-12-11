@@ -172,7 +172,7 @@ fn token_budgets_apply_context_and_output_capacity_ratios() -> Result<(), Box<dy
     selected.token_budget_ratios.map_output_capacity_divisor = 4;
     selected.token_budget_ratios.reduce_input_context_divisor = 5;
     selected.token_budget_ratios.reduce_output_capacity_divisor = 5;
-    selected.token_budget_ratios.reduce_output_group_balance_divisor = 2;
+    selected.token_budget_ratios.reduce_fan_in_multiplier = 2;
     selected.token_budget_ratios.reduce_fan_in_divisor = 2;
 
     let budgets = selected.token_budgets()?;
@@ -421,7 +421,6 @@ fn every_built_in_default_enum_value_parses_without_fallback() -> Result<(), Pro
     let defaults = &nemo_config::defaults().ai;
     ProviderTokenizerBackend::from_str(&defaults.tokenizer.backend)?;
     ProviderTokenCountingScope::from_str(&defaults.tokenizer.counting_scope)?;
-    ProviderMultimodalAccounting::from_str(&defaults.request_accounting.multimodal_accounting)?;
     ProviderContextAccounting::from_str(&defaults.model_contract.context_accounting)?;
     Ok(())
 }

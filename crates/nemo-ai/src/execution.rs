@@ -22,6 +22,11 @@ use crate::{
     runs::{AiRunIdentity, AiRunPolicy, AiRunState, AiRunStore},
 };
 
+mod planning;
+pub use planning::{
+    AiExecutionPlan, AiPlanDecision, AiPlannedMapUnit, AiPlannedReduce, AiPlannedRequest,
+};
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiPromptTemplate {
@@ -161,6 +166,9 @@ pub struct AiExecutionReport {
     /// aucune nouvelle étape.
     #[serde(default)]
     pub reused_result: bool,
+    /// Estimation de sortie calibrée sur l'usage observé, si elle a été appliquée.
+    #[serde(default)]
+    pub calibrated_output_percent: Option<u8>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -300,6 +308,50 @@ pub struct AiExecutionRequest<'a> {
     pub run: AiRunOptions<'a>,
 }
 
+/// Route empruntée par un consommateur qui exécute ses opérations : profil
+/// effectif, fournisseur composé (fallbacks, retries, quotas) et moteur dont le
+/// runtime et l'usage sont ceux de ce fournisseur.
+#[derive(Clone, Copy)]
+pub struct AiRoute<'a> {
+    pub profile: &'a ProviderProfile,
+    pub provider: &'a dyn LlmProvider,
+    pub execution: &'a AiExecutionEngine,
+}
+
+/// Opération à exécuter sur une [`AiRoute`].
+#[derive(Clone, Copy)]
+pub struct AiRouteOperation<'a> {
+    pub vault: &'a Vault,
+    pub operation_id: Option<&'a str>,
+    pub strategy: &'a dyn AiOperationStrategy,
+    pub input: &'a Value,
+    pub events: &'a dyn AiEventSink,
+    pub cancellation: Option<&'a AiCancellation>,
+    pub run: AiRunOptions<'a>,
+}
+
+impl AiRoute<'_> {
+    /// Exécute une opération métier sur cette route.
+    pub fn execute(
+        &self,
+        operation: AiRouteOperation<'_>,
+    ) -> Result<(Value, AiExecutionReport), AiError> {
+        let AiRouteOperation { vault, operation_id, strategy, input, events, cancellation, run } =
+            operation;
+        self.execution.execute(AiExecutionRequest {
+            vault,
+            operation_id,
+            profile: self.profile,
+            provider: self.provider,
+            strategy,
+            input,
+            events,
+            cancellation,
+            run,
+        })
+    }
+}
+
 /// Options de réutilisation d'une opération complète.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AiRunOptions<'a> {
@@ -371,6 +423,12 @@ fn work_item_content_size(item: &AiWorkItem) -> Result<usize, AiError> {
         })
 }
 
+/// Tentatives récentes au plus utilisées pour calibrer l'estimation de sortie.
+const OUTPUT_CALIBRATION_SAMPLES: u32 = 200;
+
+/// Moteur d'exécution ; une copie partage le même runtime (quotas, cooldown)
+/// et le même catalogue d'usage.
+#[derive(Clone)]
 pub struct AiExecutionEngine {
     runtime_manager: ProviderRuntimeManager,
     usage_store: Option<Arc<AiUsageStore>>,
@@ -382,6 +440,13 @@ impl AiExecutionEngine {
     #[must_use]
     pub fn new(runtime_manager: ProviderRuntimeManager) -> Self {
         Self { runtime_manager, usage_store: None, pricing: std::collections::HashMap::new() }
+    }
+
+    /// Moteur aux compteurs de quotas propres à l'instance, gardés en mémoire
+    /// (tests, exécutions éphémères) : aucun état runtime partagé ni persisté.
+    #[must_use]
+    pub fn in_memory() -> Self {
+        Self::new(ProviderRuntimeManager::new())
     }
 
     /// Déclare les tarifs connus des profils, pour chiffrer aussi les réponses
@@ -525,6 +590,20 @@ impl AiExecutionEngine {
             ));
             return Ok((result, AiExecutionReport { reused_result: true, ..report }));
         }
+        // Calibration figée à la création de l'opération ; une reprise garde
+        // celle de l'opération existante.
+        let calibrated_output_percent = match runs.get(&operation_id)? {
+            Some(existing) => existing.calibrated_output_percent,
+            None => self.calibrated_output_percent(profile, strategy)?,
+        };
+        let calibrated_profile = calibrated_output_percent.map(|percent| {
+            let mut calibrated = profile.clone();
+            let estimation = &mut calibrated.model_contract.output_estimation;
+            estimation.expected_output_percent_of_input =
+                estimation.expected_output_percent_of_input.max(percent);
+            calibrated
+        });
+        let profile = calibrated_profile.as_ref().unwrap_or(profile);
         let record = runs.begin(
             &lock,
             &operation_id,
@@ -533,6 +612,7 @@ impl AiExecutionEngine {
                 semantic_version: strategy.semantic_version(),
                 business_key: run_options.business_key,
                 input_fingerprint: &input_fingerprint,
+                calibrated_output_percent,
             },
         )?;
         let sequenced = crate::events::SequencedEventSink::new(
@@ -572,6 +652,7 @@ impl AiExecutionEngine {
         })();
         if let Ok((value, report)) = &mut result {
             report.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            report.calibrated_output_percent = calibrated_output_percent;
             if let Some(usage) = &self.usage_store {
                 report.usage = Some(usage.summary(&crate::AiUsageQuery {
                     operation_id: Some(operation_id.clone()),
@@ -611,6 +692,47 @@ impl AiExecutionEngine {
             ));
         }
         result
+    }
+
+    /// Calibre l'estimation de sortie sur les dernières tentatives de ce type
+    /// d'opération pour ce modèle : 95e centile du rapport sortie/entrée observé,
+    /// majoré de la marge de regroupement Reduce si une consolidation a déjà été
+    /// tronquée. Sans catalogue d'usage ou sans mesure, aucune calibration.
+    fn calibrated_output_percent(
+        &self,
+        profile: &ProviderProfile,
+        strategy: &dyn AiOperationStrategy,
+    ) -> Result<Option<u8>, AiError> {
+        let Some(store) = &self.usage_store else { return Ok(None) };
+        let samples = store.list(
+            &crate::AiUsageQuery {
+                operation_type: Some(strategy.operation_type().to_owned()),
+                provider_kind: Some(profile.kind.as_str().to_owned()),
+                model: Some(profile.model.clone()),
+                ..crate::AiUsageQuery::default()
+            },
+            OUTPUT_CALIBRATION_SAMPLES,
+        )?;
+        let ratios = samples
+            .iter()
+            .filter_map(|sample| {
+                let input = sample.estimated_input_tokens;
+                let output = sample.reported_output_tokens?;
+                (input > 0).then(|| output.saturating_mul(100).saturating_add(input - 1) / input)
+            })
+            .collect::<Vec<_>>();
+        let reduce_truncated = samples.iter().any(|sample| {
+            sample.stage.as_deref().is_some_and(|stage| stage.starts_with("reduce"))
+                && sample.finish_reason.as_deref().is_some_and(is_output_finish_reason)
+        });
+        Ok(crate::percentile_stats(&ratios).map(|stats| {
+            let margin = if reduce_truncated {
+                u64::from(profile.model_contract.output_estimation.reduce_group_shrink_percent)
+            } else {
+                0
+            };
+            u8::try_from(stats.p95.saturating_add(margin).min(100)).unwrap_or(100)
+        }))
     }
 
     fn execute_inner(
@@ -826,6 +948,7 @@ impl AiExecutionEngine {
             elapsed_ms: 0,
             usage: None,
             reused_result: false,
+            calibrated_output_percent: None,
         };
         tracing::info!(
             operation_id,
@@ -1974,12 +2097,14 @@ fn safe_request_with_stage_budgets(
     input_budget: u32,
     expected_output_tokens: u64,
 ) -> Result<bool, AiError> {
-    let (safe, accounting, _) =
-        BudgetEngine::safe_structured_request_with_tokenizer(profile, request, tokenizer)
-            .map_err(AiError::Configuration)?;
-    Ok(safe
-        && accounting.upper_bound_total_tokens <= u64::from(input_budget)
-        && expected_output_tokens <= u64::from(request.max_output_tokens))
+    Ok(planning::plan_stage_request(
+        profile,
+        request,
+        tokenizer,
+        input_budget,
+        expected_output_tokens,
+    )?
+    .fits())
 }
 
 /// Sélectionne le texte utilisé pour prévoir la taille de sortie. Une valeur
@@ -3168,6 +3293,21 @@ mod output_escalation_tests {
         let input = serde_json::json!({"source": "large"});
         let operation_id = Uuid::now_v7().to_string();
         let engine = AiExecutionEngine::new(ProviderRuntimeManager::new());
+        // Le plan à blanc annonce les mêmes décisions que l'exécution, sans appel.
+        let plan = engine.plan(&profile, &strategy, &input)?;
+        assert_eq!(plan.mode, AiExecutionMode::MapReduce);
+        assert_eq!(plan.map_units.len(), 6);
+        assert!(plan.map_units.iter().all(|unit| unit.request.fits()));
+        assert!(!plan.one_shot.fits());
+        let planned_reduce = plan.reduce.ok_or("plan Reduce attendu")?;
+        assert_eq!(planned_reduce.minimum_levels, 1);
+        assert!(
+            provider
+                .observed_reduce_group_sizes
+                .lock()
+                .map_err(|_| std::io::Error::other("test mutex poisoned"))?
+                .is_empty()
+        );
         let events = CollectingEventSink::default();
         let (result, report) = engine.execute(AiExecutionRequest {
             vault: &vault,
@@ -3183,6 +3323,18 @@ mod output_escalation_tests {
 
         assert_eq!(report.mode, AiExecutionMode::MapReduce);
         assert_eq!(report.map_units, 6);
+        let executed_units = AiCheckpointStore::open(&vault)
+            .list(&operation_id)?
+            .into_iter()
+            .filter(|checkpoint| checkpoint.stage == "map")
+            .map(|checkpoint| checkpoint.checkpoint_key)
+            .collect::<std::collections::BTreeSet<_>>();
+        let planned_units = plan
+            .map_units
+            .iter()
+            .map(|unit| unit.unit_id.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(executed_units, planned_units, "le plan doit annoncer les unités exécutées");
         assert_eq!(result["reduced"].as_bool(), Some(true));
         assert_eq!(result["children"].as_u64(), Some(2));
 
@@ -4306,7 +4458,7 @@ mod output_escalation_tests {
         profile.token_budget_ratios.map_input_context_divisor = 1;
         profile.token_budget_ratios.map_output_capacity_divisor = 4;
         profile.token_budget_ratios.reduce_input_context_divisor = 4;
-        profile.token_budget_ratios.reduce_output_group_balance_divisor = 32;
+        profile.token_budget_ratios.reduce_fan_in_multiplier = 32;
         profile.token_budget_ratios.reduce_fan_in_divisor = 1;
         profile.model_contract.output_estimation.expected_output_percent_of_input = 15;
         profile.validate()?;
@@ -4446,7 +4598,7 @@ mod output_escalation_tests {
         profile.token_budget_ratios.map_input_context_divisor = 1;
         profile.token_budget_ratios.map_output_capacity_divisor = 4;
         profile.token_budget_ratios.reduce_input_context_divisor = 4;
-        profile.token_budget_ratios.reduce_output_group_balance_divisor = 32;
+        profile.token_budget_ratios.reduce_fan_in_multiplier = 32;
         profile.token_budget_ratios.reduce_fan_in_divisor = 1;
         profile.model_contract.output_estimation.expected_output_percent_of_input = 15;
         profile.validate()?;
@@ -5431,6 +5583,81 @@ mod engine_extension_tests {
         assert!(first.is_ok());
         assert!(matches!(second, Err(AiError::OperationInProgress(ref id)) if *id == operation_id));
         assert_eq!(provider.calls()?, 1);
+        Ok(())
+    }
+
+    fn usage_sample(
+        harness: &RunHarness,
+        stage: &str,
+        output_tokens: u64,
+        finish_reason: &str,
+    ) -> crate::AiUsageEvent {
+        crate::AiUsageEvent {
+            occurred_at: chrono::Utc::now(),
+            operation_id: None,
+            operation_type: SmallOneShot.operation_type().to_owned(),
+            capability: "text_generation".to_owned(),
+            provider_profile_id: harness.profile.id.clone(),
+            provider_kind: harness.profile.kind.as_str().to_owned(),
+            model: harness.profile.model.clone(),
+            status: "succeeded".to_owned(),
+            estimated_input_tokens: 100,
+            reported_input_tokens: Some(100),
+            reported_output_tokens: Some(output_tokens),
+            reported_total_tokens: None,
+            duration_ms: 1,
+            retry_count: 0,
+            record_kind: crate::AiUsageRecordKind::HttpAttempt,
+            stage: Some(stage.to_owned()),
+            unit_id: None,
+            attempt_number: Some(1),
+            failure_code: None,
+            quota_wait_ms: 0,
+            finish_reason: Some(finish_reason.to_owned()),
+            cost: None,
+            currency: None,
+            pricing_version: None,
+            reserved_output_tokens: None,
+        }
+    }
+
+    #[test]
+    fn output_estimation_is_calibrated_on_observed_usage_and_frozen_for_resumes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let harness = RunHarness::new()?;
+        for _ in 0..4 {
+            harness.usage.record(&usage_sample(&harness, "map", 40, "stop"))?;
+        }
+        // Une consolidation tronquée ajoute la marge de regroupement Reduce.
+        harness.usage.record(&usage_sample(&harness, "reduce-0001", 40, "length"))?;
+        let margin = harness.profile.model_contract.output_estimation.reduce_group_shrink_percent;
+        let expected = u8::try_from((40 + u64::from(margin)).min(100))?;
+
+        let provider = CountingProvider::new(0, true);
+        let input = serde_json::json!({"source": "calibration"});
+        assert!(harness.execute(&provider, &input, None, AiRunOptions::default()).is_err());
+        let runs = crate::AiRunStore::open(&harness.vault);
+        let record = runs.list()?.pop().ok_or("opération absente")?;
+        assert_eq!(record.calibrated_output_percent, Some(expected));
+
+        // De nouvelles mesures ne modifient pas les budgets d'une reprise.
+        for _ in 0..20 {
+            harness.usage.record(&usage_sample(&harness, "map", 95, "stop"))?;
+        }
+        let (_, report) = harness.execute(&provider, &input, None, AiRunOptions::default())?;
+        assert_eq!(report.operation_id, record.operation_id);
+        assert_eq!(report.calibrated_output_percent, Some(expected));
+        let record = runs.get(&record.operation_id)?.ok_or("manifeste absent")?;
+        assert_eq!(record.calibrated_output_percent, Some(expected));
+
+        // Une nouvelle opération recalibre sur l'usage observé.
+        let (_, fresh) = harness.execute(
+            &provider,
+            &serde_json::json!({"source": "autre"}),
+            None,
+            AiRunOptions::default(),
+        )?;
+        assert!(fresh.calibrated_output_percent.is_some_and(|percent| percent > expected));
         Ok(())
     }
 

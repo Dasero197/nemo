@@ -31,26 +31,35 @@ pub(crate) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
+    // ─── Démarrage et configuration ───
     /// Configure Nemo pas à pas (vault, fuseau horaire et fournisseur IA facultatif).
     Setup(SetupArgs),
-    /// Découvre récursivement toutes les commandes, options et contraintes.
-    Discover(DiscoverArgs),
     /// Initialise un nouveau vault.
     Init(InitArgs),
+    /// Diagnostique l'environnement et, s'il existe, le vault.
+    Doctor(DoctorArgs),
+    /// Vérifie et installe explicitement les dépendances externes.
+    Deps(DepsArgs),
+    /// Gère la configuration utilisateur (fournisseurs IA, defaults) et celle du vault.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
     /// Vérifie et installe explicitement la dernière version de Nemo.
     #[command(alias = "update")]
     Upgrade,
-    /// Gestion des années académiques.
+    // ─── Organisation académique ───
+    /// Gère les années académiques.
     Year {
         #[command(subcommand)]
         command: YearCommand,
     },
-    /// Gestion des cours/matières.
+    /// Gère les cours (matières) d'une année.
     Course {
         #[command(subcommand)]
         command: CourseCommand,
     },
-    /// Gestion des séances (occurrences de cours).
+    /// Gère les séances, occurrences datées d'un cours.
     Session {
         #[command(subcommand)]
         command: SessionCommand,
@@ -60,12 +69,15 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: ContextCommand,
     },
-    /// Import de fichiers sources dans la bibliothèque d'un cours.
+    /// Affiche la vue locale de la journée.
+    Today,
+    // ─── Sources : import, audio, transcription, extraction ───
+    /// Importe des fichiers sources (PDF, texte, audio) dans la bibliothèque d'un cours.
     Ingest {
         #[command(subcommand)]
         command: IngestCommand,
     },
-    /// Gestion des ressources et de leurs associations aux séances.
+    /// Gère les ressources importées et leurs associations aux séances.
     Doc {
         #[command(subcommand)]
         command: DocCommand,
@@ -77,28 +89,22 @@ pub(crate) enum Command {
     },
     /// Transcrit une ressource audio importée avec Whisper local.
     Transcribe(TranscribeArgs),
+    /// Consulte, récupère et corrige les transcriptions.
+    Transcript {
+        #[command(subcommand)]
+        command: TranscriptCommand,
+    },
     /// Extrait le texte natif d'un PDF, avec OCR facultatif.
     Extract(ExtractArgs),
-    /// Recherche dans les notes et contenus textuels indexés.
-    Find(FindArgs),
-    /// Maintenance de l'index de recherche local.
-    Index {
-        #[command(subcommand)]
-        command: IndexCommand,
-    },
-    /// Prépare et génère les digests de cours.
+    // ─── Étude assistée par IA et revue humaine ───
+    /// Prépare, planifie et génère les digests de séance avec le moteur nemo-ai.
     Digest {
         #[command(subcommand)]
         command: DigestCommand,
     },
-    /// Inspecte et reprend les opérations IA persistantes communes.
-    Ai {
-        #[command(subcommand)]
-        command: AiCommand,
-    },
     /// Consulte, corrige, approuve ou adopte les éléments d'un digest.
     Review(ReviewArgs),
-    /// Compare les runs digest immuables d'une même séance.
+    /// Compare les runs Digest immuables d'une même séance.
     Runs {
         #[command(subcommand)]
         command: RunsCommand,
@@ -113,21 +119,35 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: QuestionsCommand,
     },
-    /// Démarre, reprend, consulte et exporte les quiz.
-    Quiz(QuizArgs),
-    /// Affiche les statistiques locales.
-    Stats(StatsArgs),
-    /// Revue humaine itérative.
+    /// Revue humaine itérative, élément par élément, des propositions de digest, topics ou questions.
     #[command(alias = "iterate")]
     Iter {
         #[command(subcommand)]
         command: Option<IterCommand>,
     },
-    /// Consulte, récupère et corrige les transcriptions.
-    Transcript {
+    /// Démarre, reprend, consulte et exporte les quiz.
+    Quiz(QuizArgs),
+    /// Affiche les statistiques locales.
+    Stats(StatsArgs),
+    /// Consulte les opérations du moteur nemo-ai et la consommation IA enregistrée.
+    Ai {
         #[command(subcommand)]
-        command: TranscriptCommand,
+        command: AiCommand,
     },
+    // ─── Recherche ───
+    /// Recherche dans les notes et contenus textuels indexés.
+    Find(FindArgs),
+    /// Reconstruit l'index de recherche local.
+    Index {
+        #[command(subcommand)]
+        command: IndexCommand,
+    },
+    /// Ouvre une ressource Nemo par identifiant, ou un chemin existant.
+    Open {
+        /// Identifiant court/complet d'une ressource Nemo ou chemin existant.
+        target: String,
+    },
+    // ─── Documents PDF ───
     /// Compile un document PDF ou consulte le catalogue de construction.
     #[command(subcommand_precedence_over_arg = true)]
     Build {
@@ -141,33 +161,21 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: PdfCommand,
     },
+    // ─── Traitements, sauvegardes et historique ───
     /// Consulte et pilote les traitements enregistrés.
     Jobs {
         #[command(subcommand)]
         command: JobsCommand,
     },
-    /// Crée, liste et vérifie les sauvegardes.
+    /// Crée, liste et vérifie les sauvegardes du vault.
     Backup(BackupArgs),
-    /// Prévalide ou restaure un snapshot.
+    /// Prévalide ou restaure une sauvegarde du vault.
     Restore(RestoreArgs),
     /// Consulte et gère l'historique Git du vault.
     History(crate::history::HistoryArgs),
-    /// Configuration utilisateur et configuration du vault.
-    Config {
-        #[command(subcommand)]
-        command: ConfigCommand,
-    },
-    /// Ouvre une ressource Nemo par identifiant ou un chemin (syntaxe historique).
-    Open {
-        /// Identifiant court/complet d'une ressource Nemo ou chemin existant.
-        target: String,
-    },
-    /// Diagnostique l'environnement et, s'il existe, le vault.
-    Doctor(DoctorArgs),
-    /// Vérifie et installe explicitement les dépendances externes.
-    Deps(DepsArgs),
-    /// Vue locale de la journée.
-    Today,
+    // ─── Découverte de la CLI ───
+    /// Découvre récursivement toutes les commandes, options et contraintes.
+    Discover(DiscoverArgs),
 }
 
 // Domain-specific argument and command definitions.

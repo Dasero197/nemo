@@ -10,83 +10,24 @@ pub(super) fn dispatch(
         Command::Questions { command } => {
             match command {
                 QuestionsCommand::Generate(args) => {
-                    let registry = load_provider_registry(&provider_config_path()?)?;
                     let defaults = load_defaults(&defaults_config_path()?)?;
                     let max_questions = args.max_questions.unwrap_or(
                         effective_default_value(&defaults, "question_generation.max_questions")?
                             .parse::<usize>()
                             .context("question_generation.max_questions invalide")?,
                     );
-                    let available = registry
-                        .providers
-                        .iter()
-                        .map(|profile| profile.id.clone())
-                        .collect::<Vec<_>>();
-                    let selected = defaults
-                        .resolve(
-                            "digest.provider",
-                            args.provider.as_deref(),
-                            registry.default_provider.as_deref(),
-                            &available,
-                        )
-                        .context("impossible de choisir le fournisseur pour les questions")?;
-                    let stored_profile =
-                        registry.get(&selected.value).cloned().with_context(|| {
-                            format!("profil fournisseur `{}` introuvable", selected.value)
-                        })?;
-                    let mut profile = stored_profile.clone();
-                    apply_digest_profile_defaults(&mut profile, args.model.as_deref(), &defaults)?;
-                    if !args.no_fallback
-                        && !stored_profile.fallback_profiles.is_empty()
-                        && profile.model != stored_profile.model
-                    {
-                        bail!(
-                            "le modèle a été remplacé pour cette génération, mais la chaîne fallback est liée aux limites de contexte du modèle enregistré ; modifie le profil avec `nemo config providers add` avant d'utiliser un autre modèle"
-                        );
-                    }
-                    let route_profiles = resolve_provider_route_profiles(
-                        &registry,
-                        &profile,
-                        args.no_fallback,
-                        "impossible de résoudre la chaîne fallback pour les questions",
+                    // Les questions demandent `text_generation` ; elles ne partagent
+                    // plus implicitement la préférence ni les réglages du Digest.
+                    let route = resolve_ai_route(
+                        &provider_config_store()?,
+                        &AiRouteChoice {
+                            explicit_provider: args.provider.as_deref(),
+                            explicit_model: args.model.as_deref(),
+                            preference: None,
+                            every_route: AiRouteOverrides::default(),
+                            no_fallback: args.no_fallback,
+                        },
                     )?;
-                    let provider_owner: Box<dyn LlmProvider> = if route_profiles.len() == 1 {
-                        Box::new(ProviderAdapter::from_profile(
-                            profile.clone(),
-                            &KeyringCredentialResolver,
-                        )?)
-                    } else {
-                        let mut routes = Vec::with_capacity(route_profiles.len());
-                        for route_profile in route_profiles {
-                            let mut route_profile = if route_profile.id == profile.id {
-                                profile.clone()
-                            } else {
-                                route_profile
-                            };
-                            if route_profile.id != profile.id {
-                                apply_digest_non_model_defaults(&mut route_profile, &defaults)
-                                    .context(
-                                        "application des paramètres digest au profil fallback",
-                                    )?;
-                            }
-                            match ProviderAdapter::from_profile(
-                                route_profile.clone(),
-                                &KeyringCredentialResolver,
-                            ) {
-                                Ok(adapter) => routes.push(ProviderRoute::available(
-                                    route_profile,
-                                    Box::new(adapter),
-                                )?),
-                                Err(_) => {
-                                    routes.push(ProviderRoute::unavailable(route_profile)?);
-                                }
-                            }
-                        }
-                        Box::new(FallbackProvider::new_with_runtime_manager(
-                            routes,
-                            ProviderRuntimeManager::global(),
-                        )?)
-                    };
                     let outcome = run_with_cli_operation_events(
                         "questions.generate",
                         cli.json,
@@ -96,9 +37,9 @@ pub(super) fn dispatch(
                                     run_reference: args.run.clone(),
                                     topic_references: args.topics.clone(),
                                     max_questions,
+                                    recompute: args.recompute,
                                 },
-                                &profile,
-                                provider_owner.as_ref(),
+                                route.as_route(),
                                 progress,
                             )
                             .map(|result| result.data)

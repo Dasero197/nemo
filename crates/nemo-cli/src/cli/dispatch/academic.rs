@@ -18,8 +18,11 @@ pub(super) fn dispatch(
                             timezone,
                         })?
                         .data;
-                    app.use_year_use_case(&UseYearInput { year_reference: year.id.to_string() })?;
-                    emit(cli.json, &year)?;
+                    // L'année créée devient l'année active : on affiche son état après activation.
+                    let active = app
+                        .use_year_use_case(&UseYearInput { year_reference: year.id.to_string() })?
+                        .data;
+                    emit(cli.json, &active)?;
                 }
                 YearCommand::List => {
                     let result = app.list_years_use_case(&ListYearsInput {})?;

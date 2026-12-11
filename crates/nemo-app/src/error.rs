@@ -19,9 +19,11 @@ pub enum AppError {
     #[error(transparent)]
     Document(#[from] nemo_docs::DocumentError),
     #[error(transparent)]
-    Llm(#[from] nemo_llm::LlmError),
+    Llm(#[from] nemo_ai::LlmError),
     #[error(transparent)]
     Export(#[from] nemo_export::ExportError),
+    #[error("digest invalide : {0}")]
+    Digest(#[from] nemo_domain::digest::DigestValidationError),
 }
 
 impl From<nemo_ai::AiStorageError> for AppError {
@@ -30,14 +32,34 @@ impl From<nemo_ai::AiStorageError> for AppError {
             nemo_ai::AiStorageError::NotFound { entity, reference } => {
                 nemo_core::CoreError::NotFound { entity, reference }
             }
-            nemo_ai::AiStorageError::Conflict(message) => {
-                nemo_core::CoreError::Conflict(message)
-            }
+            nemo_ai::AiStorageError::Conflict(message) => nemo_core::CoreError::Conflict(message),
             nemo_ai::AiStorageError::Persistence(message) => {
                 nemo_core::CoreError::Persistence(message)
             }
         };
         Self::Core(core_error)
+    }
+}
+
+impl From<nemo_ai::AiError> for AppError {
+    fn from(error: nemo_ai::AiError) -> Self {
+        match error {
+            nemo_ai::AiError::Storage(error) => error.into(),
+            nemo_ai::AiError::Provider(error) => Self::Llm(error),
+            nemo_ai::AiError::ModelOutcome(issue) => {
+                Self::Llm(nemo_ai::LlmError::ModelOutcomeIssue(issue))
+            }
+            nemo_ai::AiError::InvalidResult(message) => {
+                Self::Llm(nemo_ai::LlmError::InvalidResult(message))
+            }
+            nemo_ai::AiError::Cancelled => Self::Llm(nemo_ai::LlmError::Cancelled),
+            error @ (nemo_ai::AiError::Configuration(_)
+            | nemo_ai::AiError::Strategy(_)
+            | nemo_ai::AiError::CannotReduce(_)
+            | nemo_ai::AiError::OperationInProgress(_)) => {
+                Self::Core(nemo_core::CoreError::Conflict(error.to_string()))
+            }
+        }
     }
 }
 
@@ -49,7 +71,7 @@ impl AppError {
     /// Une issue métier structurée est toutefois déjà bornée et validée avant exposition.
     #[must_use]
     pub fn application_failure(&self) -> ApplicationFailure {
-        if let Self::Llm(nemo_llm::LlmError::ModelOutcomeIssue(issue)) = self {
+        if let Self::Llm(nemo_ai::LlmError::ModelOutcomeIssue(issue)) = self {
             return ApplicationFailure::new(
                 "model_outcome_blocked",
                 nemo_core::redact_secrets(&format!("Le modèle a bloqué la génération : {issue}")),
@@ -75,7 +97,7 @@ impl AppError {
             Self::Document(_) => {
                 ("document_error", "Le traitement du document n'a pas pu aboutir.")
             }
-            Self::Llm(nemo_llm::LlmError::InvalidDigest(_)) => (
+            Self::Llm(nemo_ai::LlmError::InvalidResult(_)) | Self::Digest(_) => (
                 "digest_validation_error",
                 "Le résultat du digest ne respecte pas le contrat ou les références aux sources.",
             ),
@@ -92,7 +114,7 @@ impl AppError {
 #[cfg(test)]
 mod tests {
     use super::AppError;
-    use nemo_llm::{LlmError, ModelOutcomeIssue, ModelOutcomeIssueKind};
+    use nemo_ai::{LlmError, ModelOutcomeIssue, ModelOutcomeIssueKind};
 
     #[test]
     fn model_blocking_issue_is_exposed_as_actionable_non_retryable_failure() {
@@ -113,25 +135,40 @@ mod tests {
     #[test]
     fn ai_storage_errors_keep_the_historical_app_error_boundary() {
         let conflict = AppError::from(nemo_ai::AiStorageError::Conflict("collision".to_owned()));
-        assert!(matches!(conflict, AppError::Core(nemo_core::CoreError::Conflict(message)) if message == "collision"));
+        assert!(
+            matches!(conflict, AppError::Core(nemo_core::CoreError::Conflict(message)) if message == "collision")
+        );
 
         let persistence = AppError::from(nemo_ai::AiStorageError::Persistence("disk".to_owned()));
-        assert!(matches!(persistence, AppError::Core(nemo_core::CoreError::Persistence(message)) if message == "disk"));
+        assert!(
+            matches!(persistence, AppError::Core(nemo_core::CoreError::Persistence(message)) if message == "disk")
+        );
 
         let not_found = AppError::from(nemo_ai::AiStorageError::NotFound {
             entity: "opération IA",
             reference: "operation-1".to_owned(),
         });
-        assert!(matches!(not_found, AppError::Core(nemo_core::CoreError::NotFound { entity: "opération IA", reference }) if reference == "operation-1"));
+        assert!(
+            matches!(not_found, AppError::Core(nemo_core::CoreError::NotFound { entity: "opération IA", reference }) if reference == "operation-1")
+        );
     }
 
     #[test]
     fn invalid_digest_is_not_reported_as_a_provider_failure() {
         let error =
-            AppError::Llm(LlmError::InvalidDigest("intervalle temporel hors source".to_owned()));
+            AppError::Llm(LlmError::InvalidResult("intervalle temporel hors source".to_owned()));
 
         let failure = error.application_failure();
         assert_eq!(failure.code, "digest_validation_error");
         assert!(failure.message.contains("références aux sources"));
+    }
+
+    #[test]
+    fn domain_digest_violations_share_the_digest_validation_code() {
+        let error = AppError::from(nemo_domain::digest::DigestValidationError::new(
+            "page 9 absente de la ressource `r`",
+        ));
+
+        assert_eq!(error.application_failure().code, "digest_validation_error");
     }
 }

@@ -105,8 +105,10 @@ impl NemoApp {
             let state = states.iter().find(|state| state.item_id == item.id);
             let review_state = state.map(|value| value.review_state.clone()).unwrap_or_else(|| {
                 match item.review_state {
-                    nemo_llm::DigestReviewState::NeedsReview => "needs_review".to_owned(),
-                    nemo_llm::DigestReviewState::Unsupported => "unsupported".to_owned(),
+                    nemo_domain::digest::DigestReviewState::NeedsReview => {
+                        "needs_review".to_owned()
+                    }
+                    nemo_domain::digest::DigestReviewState::Unsupported => "unsupported".to_owned(),
                 }
             });
             let mut reviewed_item = item.clone();

@@ -1,8 +1,15 @@
 # nemo-ai
 
 `nemo-ai` est le socle transversal des opérations d'intelligence artificielle de Nemo.
-Cette première phase ajoute la crate en parallèle : `nemo-llm`, les services métier
-et leurs chemins d'exécution historiques restent inchangés.
+C'est le seul accès aux fournisseurs IA du workspace : l'ancienne crate `nemo-llm`
+est supprimée. La CLI obtient ses routes de `AiEngine::structured_route`
+(configuration `ai/providers.toml`, profils, quotas, retries, cooldowns,
+fallbacks), et toutes les opérations IA de `nemo-app` (Digest, questions
+sources, enrichissement, brouillons de questions, suggestions de topics) sont
+exécutées par `AiExecutionEngine` à travers une `AiOperationStrategy`.
+
+Le guide utilisateur du moteur (règle de relance, commandes `nemo ai`,
+emplacements persistés) est dans [`docs/nemo-ai-engine.md`](../../docs/nemo-ai-engine.md).
 
 ## Frontière architecturale
 
@@ -13,7 +20,16 @@ Les consommateurs déclarent la sémantique de leur opération via `AiOperationS
 - `map_items` expose les unités métier atomiques ;
 - `build_map` et `build_reduce` construisent les requêtes sémantiques ;
 - `split_oversized_item` permet au métier de subdiviser un élément indivisible ; chaque subdivision doit réduire strictement le contenu pour garantir une progression ;
-- `validate_stage_result` et `finalize` vérifient et assemblent le résultat métier.
+- `accept_stage_result` valide (et peut normaliser) la réponse d'une étape avant son checkpoint ;
+- `finalize` assemble le résultat métier final ;
+- `reduction` choisit la consolidation : `AiReduction::Model` (par défaut, Reduce par
+  le modèle via `build_reduce`) ou `AiReduction::Local` (fusion déterministe par
+  `reduce_locally`, sans appel IA) ;
+- `passthrough_single_reduce_child` permet de transmettre sans appel un groupe Reduce
+  d'un seul enfant.
+
+Dans Nemo, la stratégie `digest` consolide par le modèle ; `digest_source_questions`,
+`digest_enrichment`, `question_drafts` et `topic_suggestions` consolident localement.
 
 Le moteur choisit le mode One-Shot ou Map/Reduce, calcule les budgets, forme et
 re-mesure les lots, exécute les requêtes, persiste les opérations et checkpoints et
@@ -80,7 +96,8 @@ si l'implémentation distante le prend réellement en charge. Anthropic rejette
 `json_object`, qui n'est pas un mode exposé par son adaptateur. Par exemple :
 
 ```toml
-[[providers]]
+# ai/providers.toml : les profils sont dans la table `providers`
+[[providers.providers]]
 id = "local-openai-compatible"
 kind = "openai-compatible"
 model = "mon-modele"
@@ -95,7 +112,7 @@ profils antérieurs sans ce champ conservent leur mode `protocol_default`.
 JSON Schema impose une structure au niveau du modèle quand la version distante
 le prend en charge ; JSON mode demande un objet JSON et conserve le schéma dans
 le prompt. Dans les deux cas, la validation sémantique avant checkpoint reste
-déléguée au hook `validate_stage_result` de la stratégie métier. Les limites de
+déléguée au hook `accept_stage_result` de la stratégie métier. Les limites de
 contexte et de sortie restent déclarées sur le profil. Les six
 adaptateurs actuels n'exposent pas le streaming.
 
@@ -133,18 +150,23 @@ Quand une opération a besoin de contexte voisin, la stratégie l'inclut dans le
 `AiWorkItem` qu'elle produit (payload ou provenance) et dans le prompt `build_map`.
 Le moteur ne duplique pas arbitrairement les unités précédentes : il mesure le prompt
 Map effectivement rendu, overlap compris, puis applique les budgets d'entrée et de
-sortie. Les anciens réglages `map_overlap_percent` et `map_overlap_divisor` restent
-lus/sérialisés pour préserver les profils historiques pendant la coexistence avec
-`nemo-llm`, mais ils ne pilotent pas `AiExecutionEngine` et ne sont pas exposés comme
-un budget actif. De même, `token_budget_ratios.output_escalation_multiplier` est
-conservé pour le round-trip historique ; le multiplicateur actif est
-`model_contract.output_estimation.output_escalation_multiplier`. Ces champs
-historiques ne seront retirés qu'avec une migration de configuration dédiée.
+sortie. Aucun ratio d'overlap n'existe dans les profils : le Digest et les questions
+sources construisent leur propre contexte de continuité lors d'une subdivision.
 
-## Phase de coexistence
+Réglages retirés car aucun calcul ne les lisait : `map_overlap_percent`,
+`map_overlap_divisor`, `token_budget_ratios.output_escalation_multiplier` (le
+multiplicateur actif est `model_contract.output_estimation.output_escalation_multiplier`)
+et `request_accounting.multimodal_accounting`. Un `providers.toml` ou un
+`defaults.json` qui les contient encore reste lisible : ces clés sont ignorées à la
+lecture et le registre des profils est réécrit sans elles.
 
-Cette crate est construite sans rebrancher les consommateurs existants. Elle doit être
-compilée, testée et auditée pour la parité avant toute migration. La présence d'un
+## Consommateurs
+
+Hors de `nemo-ai`, aucune crate ne construit d'adaptateur, de route ni de runtime
+fournisseur ; l'application refuse un fournisseur qui n'est pas une route `nemo-ai`.
+Les consommateurs exécutent leurs opérations via `AiStructuredRoute::as_route`
+puis `AiRoute::execute`, et `AiExecutionEngine::plan` fournit un plan à blanc
+(mode, budgets, unités Map) sans appel fournisseur. La présence d'un
 contrat de capacité `transcription` ou `embeddings` ne signifie pas que les adaptateurs
 spécialisés correspondants sont déjà implémentés : les adaptateurs de génération
 structurée sont le premier chemin pris en charge.
@@ -155,7 +177,7 @@ Le moteur autonome applique les budgets d'entrée et de sortie propres à chaque
 étape. Le fan-in Reduce initial est calculé depuis les ratios du profil :
 
 ```text
-(map_input_context_divisor × reduce_output_group_balance_divisor)
+(map_input_context_divisor × reduce_fan_in_multiplier)
 / (reduce_input_context_divisor × reduce_fan_in_divisor)
 ```
 
@@ -167,31 +189,33 @@ l'empreinte des entrées du groupe est identique. Une paire encore tronquée
 produit un échec explicite : le moteur générique ne peut pas subdiviser un
 résultat métier sans demander à la stratégie de définir cette sémantique.
 
-Cette politique appartient à `AiExecutionEngine`. Elle n'est pas encore
-rebranchée aux consommateurs historiques : `nemo-app` et la CLI continuent
-pour l'instant à utiliser le pipeline `nemo-llm`. Il ne faut donc pas déduire
-de cette section que `nemo digest` utilise déjà le nouveau moteur.
+Cette politique appartient à `AiExecutionEngine` et s'applique aux stratégies
+dont la consolidation est `AiReduction::Model` (le Digest). Les stratégies à
+consolidation locale n'ont pas de Reduce IA.
+
+À la création d'une opération, l'estimation de sortie est calibrée sur l'usage
+observé (95e centile du rapport sortie/entrée des dernières tentatives du même
+type d'opération et du même modèle, majoré de `reduce_group_shrink_percent` si
+une consolidation a été tronquée). Le pourcentage est figé dans le manifeste
+(`calibrated_output_percent`) : une reprise conserve les mêmes budgets.
 
 ## Persistance commune des opérations
 
-`nemo-ai` possède l'implémentation canonique de `AiOperationStore` et le schéma
-JSON v3 des opérations. `nemo-app` utilise désormais cette même implémentation
-via une façade de compatibilité qui conserve les chemins de types historiques
-et traduit `AiStorageError` vers le `CoreError` historique à la frontière de
-`nemo-app`. `nemo-ai` ne dépend donc pas du noyau applicatif. Les deux couches
-ne maintiennent pas de copies indépendantes des transitions, contrôles de chemins,
-tentatives, évaluations et artefacts.
+`nemo-ai` possède seul les stores persistants des opérations :
 
-Cette consolidation ne change ni le schéma sur disque ni les répertoires des
-opérations existantes (`vault/operations/<operation-id>`). Les anciens
-répertoires qui ne contiennent qu'un sous-dossier de checkpoints restent ignorés
-par la liste des opérations ; ils ne sont ni supprimés ni migrés implicitement.
+| Store | Emplacement | Contenu |
+|---|---|---|
+| `AiRunStore` | `<vault>/ai/runs/<operation-id>/` | manifeste d'opération complète (empreinte, état, exécutions, rapport, résultat) |
+| `AiCheckpointStore` | `<vault>/ai/checkpoints/<operation-id>/` | unités validées, immuables |
+| `AiOperationStore` | `<vault>/operations/<call-id>/` | appels fournisseur, tentatives (`attempt-N/`) et réponses brutes, schéma JSON v3 |
+| `ProviderRuntimeManager` | `<données utilisateur>/ai/runtime.sqlite3` | quotas, concurrence, cooldowns |
+| `AiUsageStore` | `<données utilisateur>/ai/usage.sqlite3` | usage par tentative, tous vaults |
 
-Cette dépendance de `nemo-app` concerne uniquement le contrat de persistance.
-Les stratégies métier et les workflows CLI utilisent toujours leurs chemins
-historiques `nemo-llm` tant que leur rebranchement explicite vers `AiEngine`
-n'a pas été réalisé. Les opérations du moteur générique ne deviennent donc pas
-automatiquement revalidables par les dispatchers métier historiques.
+`nemo-app` ne maintient aucune copie de ces stores : il traduit seulement
+`AiStorageError` vers ses propres erreurs. `nemo-ai` ne dépend donc pas du noyau
+applicatif. Les anciens répertoires `vault/operations/<id>/checkpoints/` restent
+lisibles et ignorés par la liste des opérations ; ils ne sont ni supprimés ni
+migrés implicitement.
 
 ## Reprise, quotas, usage et événements
 
@@ -202,9 +226,10 @@ Garanties couvertes par les tests de `nemo-ai` :
   route, une clé métier facultative, son état, ses exécutions, son rapport et
   son résultat final. Sans identifiant, une opération terminée aux mêmes
   entrées est servie sans aucun appel (`reused_result`), une opération
-  incomplète est reprise, et une clé métier relie les révisions successives
-  d'une même source (seules les unités modifiées sont recalculées). Un
-  recalcul complet n'a lieu que sur `AiRunPolicy::Recompute`.
+  incomplète est reprise, et une clé métier facultative (`AiRunOptions::business_key`)
+  relie les révisions successives d'une même source (seules les unités
+  modifiées sont recalculées). Un recalcul complet n'a lieu que sur
+  `AiRunPolicy::Recompute`.
 - **Exclusivité.** Un verrou par opération (transaction SQLite exclusive,
   libérée si le processus meurt) empêche deux exécutions simultanées, dans le
   même processus ou entre processus (`AiError::OperationInProgress`).
@@ -223,7 +248,9 @@ Garanties couvertes par les tests de `nemo-ai` :
   route qui a réellement répondu.
 - **Profil.** `AiEngine` sélectionne le profil par défaut ou nommé ;
   `AiProfileAdjustment` ne permet d'ajuster que le modèle, la température et la
-  calibration.
+  calibration du profil primaire ; `AiRouteOverrides` applique température et
+  timeout à toutes les routes (fallbacks compris) sans changer leur modèle, et
+  `AiRouteRequest::use_fallbacks = false` limite la route au profil primaire.
 - **Annulation.** `AiCancellation` est vérifiée avant chaque tentative, pendant
   une attente de quota et avant chaque retry. L'opération émet
   `operation_interrupted` et reste reprenable. Un appel HTTP déjà en vol n'est
@@ -243,7 +270,10 @@ Garanties couvertes par les tests de `nemo-ai` :
   d'échec, attente, `finish_reason`). Le coût n'est calculé que depuis un
   `pricing` versionné ; sinon il reste inconnu. `AiUsageStore` filtre et agrège
   par période, profil, type de fournisseur, modèle, capacité, opération
-  (`operation_id`) et jour.
+  (`operation_id`) et jour ; c'est la source de `nemo ai usage`.
+- **Identifiants manquants.** `LlmError::ProviderFallbackExhausted` liste les
+  profils écartés faute d'identifiant (`missing_credential_profiles`), pour que
+  l'interface propose la commande de configuration adaptée.
 - **Événements versionnés.** `AiEvent` porte `schema_version`,
   `operation_type`, le numéro d'`execution` et une `sequence` qui repart à 1 à
   chaque exécution. Les noms sérialisés sont figés par test et les clients

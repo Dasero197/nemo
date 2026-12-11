@@ -76,6 +76,11 @@ pub struct AiRunRecord {
     pub failure_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<AiExecutionReport>,
+    /// Estimation de sortie calibrée (pourcentage de l'entrée) figée à la
+    /// création de l'opération : une reprise garde les mêmes budgets, donc les
+    /// mêmes requêtes et les mêmes checkpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibrated_output_percent: Option<u8>,
 }
 
 /// Identité d'une exécution demandée, utilisée pour retrouver un run.
@@ -85,6 +90,7 @@ pub(crate) struct AiRunIdentity<'a> {
     pub semantic_version: &'a str,
     pub business_key: Option<&'a str>,
     pub input_fingerprint: &'a str,
+    pub calibrated_output_percent: Option<u8>,
 }
 
 /// Verrou exclusif d'une opération, libéré à la destruction.
@@ -250,6 +256,7 @@ impl AiRunStore {
                 updated_at: now,
                 failure_code: None,
                 report: None,
+                calibrated_output_percent: identity.calibrated_output_percent,
             },
         };
         // Un résultat antérieur ne doit jamais être servi pour de nouvelles entrées.

@@ -1,6 +1,29 @@
 # Questions et quiz
 
-La banque de questions sépare l'identité durable d'une question (`QuizQuestion`) de ses contenus versionnés (`QuestionVersion`). Une correction crée toujours une nouvelle version : les anciennes versions ne sont jamais réécrites.
+La banque de questions sépare l'identité durable d'une question (`QuizQuestion`) de ses contenus versionnés (`QuestionVersion`). Une correction crée toujours une nouvelle version : les anciennes versions ne sont jamais réécrites. Une question n'entre dans un quiz qu'après approbation humaine.
+
+## Flux d'usage typique
+
+Les questions proviennent de trois sources : générées depuis un digest relu,
+extraites des sources par `nemo digest run`, ou saisies à la main.
+
+```bash
+# 1. Digest relu et topics acceptés pour la séance
+nemo digest run <session-ref>
+nemo iter start digest --run <digest-run-ref>
+nemo topics suggest <session-ref>
+nemo iter start topics --session <session-ref>
+
+# 2. Générer des questions brouillon depuis les éléments approuvés du digest
+nemo questions generate --run <digest-run-ref>
+
+# 3. Relire puis approuver les brouillons (générés, extraits ou manuels)
+nemo iter start questions --course <course-ref>
+
+# 4. S'entraîner
+nemo quiz --count 10
+nemo quiz web
+```
 
 ## Créer un fichier d'entrée
 
@@ -41,10 +64,8 @@ Remplace les UUID d'exemple par ceux de ton vault avant de soumettre le fichier.
 
 ```bash
 # Générer des brouillons depuis les éléments approuvés d'un digest
-nemo topics suggest <session-ref>
-nemo topics suggestions --state pending
-nemo topics accept <suggestion-ref>
-nemo questions generate --run <digest-run-ref>
+nemo questions generate --run <digest-run-ref> [--topic <topic-ref>]... [--max-questions <n>] \
+  [--provider <profile-id>] [--no-fallback] [--recompute]
 
 # Relire puis approuver les brouillons avant leur usage dans un quiz
 nemo iter start questions --course <course-ref>
@@ -67,30 +88,91 @@ nemo questions revise --example
 # Archiver une question et toutes ses versions (confirmation requise)
 nemo questions archive <question-ref>
 nemo questions archive <question-ref> --yes
+
+# Repérer les doublons exacts ou formulations proches, sans rien supprimer
+nemo questions compare --course <course-ref>
+
+# Lister, dédupliquées et avec leur provenance, les questions approuvées
+# issues de plusieurs générations d'une séance (lecture seule)
+nemo questions accumulate --session <session-ref> [--run <generation-ou-digest-run>]...
 ```
 
 Les commandes de lecture et d'écriture utilisent le cours explicite ou le cours courant. Elles ne changent pas le contexte de navigation. `--json` fournit des objets structurés pour les scripts. L'archivage exige une confirmation interactive ou `--yes` ; il conserve les versions et leurs dates d'approbation, mais retire la question du pool utilisable.
 
-La génération suit un parcours volontairement séparé : les topics doivent d'abord
-être acceptés, puis `nemo questions generate --run <digest-run-ref>` produit au
-plus une question par concept distinct et les enregistre en brouillon. Une
-question n'est utilisable dans un quiz qu'après son approbation via `nemo iter`.
-Le maximum livré est de 50 questions candidates par génération; il se règle avec
-`nemo config defaults set question_generation.max_questions <nombre>` ou se
-remplace ponctuellement avec `--max-questions`.
+## Génération depuis un digest
+
+`nemo questions generate --run <digest-run-ref>` est une opération
+`question_drafts` du moteur `nemo-ai` (voir [Moteur IA `nemo-ai`](./nemo-ai-engine.md)).
+
+**Prérequis** (vérifiés avant tout appel IA) :
+
+- le digest contient des éléments approuvés (`nemo iter start digest --run <run-ref>`),
+  dont au moins un avec une preuve paginée ou horodatée ; seuls ces éléments
+  sont transmis ;
+- au moins un topic a été accepté pour la séance du run via ses suggestions
+  (`nemo topics suggest`, puis `nemo topics accept` ou `nemo iter start topics`).
+  Par défaut, tous les topics acceptés pour la séance sont utilisés ;
+  `--topic` (répétable) restreint à certains d'entre eux, qui doivent aussi
+  être acceptés pour cette séance ;
+- le cours et la séance ne sont pas archivés.
+
+**Ce qui se passe.** Les éléments approuvés sont envoyés en une requête s'ils
+tiennent dans le budget One-Shot du profil, sinon en lots Map formés par le
+moteur ; les lots sont fusionnés localement, sans Reduce IA. Le modèle produit
+au plus une question par concept distinct, dans la limite de
+`--max-questions` (default `question_generation.max_questions`, 50 livré,
+réglable avec `nemo config defaults set question_generation.max_questions <nombre>`).
+Les énoncés déjà présents dans la banque du cours sont transmis au modèle pour
+éviter les doublons ; une proposition dont l'énoncé normalisé existe déjà n'est
+pas créée et est comptée comme doublon. Les questions valides sont créées en
+brouillon (`draft`).
+
+**Ce qui est persisté.** Chaque génération écrit
+`.nemo/assistance/question-drafts/<generation-id>/` : `input.json` (entrées),
+`drafts.json` (propositions validées) et `manifest.json` (profil, modèle,
+`ai_operation_id`, mode, nombre d'unités Map, usage, questions créées,
+doublons). Un échec laisse un manifeste `failed` ; une erreur de persistance
+après création partielle laisse un manifeste `partial_failure`.
+
+**Relancer.** Sur des entrées identiques (éléments approuvés, topics, plafond,
+profil et modèle), la commande renvoie la génération précédente sans appel IA
+ni nouvelle question. Une génération incomplète reprend depuis ses lots déjà
+validés. `--recompute` force un nouveau calcul : les brouillons existants sont
+transmis au modèle et un énoncé déjà présent n'est pas recréé. Approuver un
+élément de digest supplémentaire ou accepter un nouveau topic change les
+entrées : la commande suivante calcule une nouvelle génération.
+
+**Fournisseur.** Le profil est `--provider`, sinon le profil `text_generation`
+par défaut ; la préférence `digest.provider` ne s'applique pas. La génération
+suit les retries et la chaîne fallback du profil (`--no-fallback` pour s'en
+tenir au profil principal). Si tous les profils renvoient une erreur
+temporaire telle que HTTP 503, attends la fin de la surcharge ou sélectionne
+un autre profil avec `--provider`.
+
+## Questions extraites des sources
 
 En plus de cette génération depuis un digest, `nemo digest run` détecte les
-questions et exercices déjà écrits dans les sources. Ils sont enregistrés
-séparément comme questions `source_extracted` en brouillon, avec leurs preuves
-et leur référence de run. Une réponse ou une explication n'est renseignée que
-si elle figure dans la source ; une question sans corrigé reste non gradable.
-Les questions ouvertes et les questions à choix sans réponse peuvent donc
-exister en brouillon, mais ne sont pas proposées aux quiz avant d'être
-complétées et approuvées.
+questions et exercices déjà écrits dans les sources (opération
+`digest_source_questions`, voir
+[Budgets adaptatifs des digests](./digest-adaptive-budget.md#questions-sources)).
+Ils sont enregistrés séparément comme questions `source_extracted` en
+brouillon, avec leurs preuves et leur référence de run. Une réponse ou une
+explication n'est renseignée que si elle figure dans la source ; une question
+sans corrigé reste non gradable. Les questions ouvertes (`open_question`) et
+les questions à choix sans réponse peuvent donc exister en brouillon, mais ne
+sont pas proposées aux quiz.
 
-La génération suit les retries et la chaîne fallback du profil fournisseur.
-Si tous les profils renvoient une erreur temporaire telle que HTTP 503, attends
-la fin de la surcharge ou sélectionne un autre profil avec `--provider`.
+### Questions ouvertes : comportement actuel et prévu
+
+Aujourd'hui, une question ouverte peut être relue, mais elle n'est jamais
+corrigible automatiquement : même approuvée, elle ne devient pas la version
+active et n'est jamais sélectionnée dans un quiz. La correction de réponses
+libres par un modèle est prévue en phase 2, avec la règle suivante : si aucun
+modèle compatible n'est disponible pour corriger les réponses ouvertes, les
+questions ouvertes ne sont pas utilisées dans les quiz. Ce comportement n'est
+pas encore implémenté.
+
+## Quiz
 
 Les nouveaux quiz utilisent par défaut 5 questions et aucun délai minimal de
 répétition. Ces valeurs sont personnalisables globalement avec
@@ -130,7 +212,8 @@ Chaque élément présente l'énoncé, les choix avec les bonnes réponses, l'ex
   preuves. Les brouillons `source_extracted` non résolus peuvent être des
   questions ouvertes sans options ou des questions à choix sans réponse ; ils
   restent exclus de la sélection des quiz tant qu'ils ne satisfont pas les
-  règles de correction.
+  règles de correction (une version approuvée non gradable ne devient pas
+  active).
 - Les topics et ressources doivent appartenir au cours de la question.
 - Le type d'une question ne change pas entre versions.
 - Le contenu des versions et de leurs options est immuable en base.

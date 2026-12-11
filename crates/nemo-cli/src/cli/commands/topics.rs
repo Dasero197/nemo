@@ -4,18 +4,22 @@ use clap::{Args, Subcommand};
 pub(crate) enum TopicsCommand {
     /// Liste les notions du cours courant ou de --course.
     List {
+        /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,
     },
     /// Signale les doublons exacts ou formulations similaires sans les supprimer.
     Compare {
+        /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,
     },
     /// Accumule les notions validées sur plusieurs runs d'une séance en conservant la provenance.
     Accumulate {
+        /// Référence de séance ; sinon contexte courant ou séance unique du contexte
         #[arg(long)]
         session: Option<String>,
+        /// Run à inclure (préfixe d'identifiant) ; option répétable ; absent, tous les runs de la séance
         #[arg(long = "run")]
         runs: Vec<String>,
     },
@@ -23,31 +27,42 @@ pub(crate) enum TopicsCommand {
     New(TopicNewArgs),
     /// Renomme une notion et conserve l'ancien nom comme alias.
     Rename {
+        /// Notion : nom, slug, alias, identifiant complet ou court
         reference: String,
+        /// Nouveau nom ; l'ancien est conservé comme alias
         name: String,
+        /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,
     },
     /// Fusionne une notion source dans une notion cible du même cours.
     Merge {
+        /// Notion absorbée : nom, slug, alias, identifiant complet ou court
         source: String,
+        /// Notion conservée : nom, slug, alias, identifiant complet ou court
         target: String,
+        /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,
     },
     /// Ajoute une relation orientée entre deux notions du même cours.
     Relate {
+        /// Notion d'origine de la relation : nom, slug, alias, identifiant complet ou court
         source: String,
+        /// Notion de destination de la relation : nom, slug, alias, identifiant complet ou court
         target: String,
         /// related_to, prerequisite_of, part_of ou contrasts_with.
         #[arg(long)]
         kind: String,
+        /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,
     },
     /// Liste les relations entrantes et sortantes d'une notion.
     Relations {
+        /// Notion : nom, slug, alias, identifiant complet ou court
         reference: String,
+        /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,
     },
@@ -55,17 +70,25 @@ pub(crate) enum TopicsCommand {
     Attach(TopicTargetArgs),
     /// Retire une association sans supprimer la notion.
     Detach(TopicTargetArgs),
-    /// Propose des rattachements de topics pour une séance avec le fournisseur IA configuré.
+    /// Propose des rattachements de topics pour une séance ; sur des entrées identiques,
+    /// renvoie les suggestions précédentes sans appel IA (`--recompute` pour recalculer).
     Suggest {
         /// Séance cible ; sinon séance active ou séance unique du contexte.
         session: Option<String>,
+        /// Profil fournisseur ; défaut : fournisseur `text_generation` sélectionné.
         #[arg(long)]
         provider: Option<String>,
+        /// Modèle attendu ; doit correspondre à celui du profil.
         #[arg(long)]
         model: Option<String>,
+        /// Recalcule même si les entrées sont identiques ; une proposition de même cible
+        /// remplace la suggestion encore en attente.
+        #[arg(long)]
+        recompute: bool,
     },
     /// Liste les suggestions en attente ou déjà décidées.
     Suggestions {
+        /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,
         /// pending, accepted ou rejected.
@@ -73,13 +96,20 @@ pub(crate) enum TopicsCommand {
         state: Option<String>,
     },
     /// Accepte une suggestion et crée/associe le topic si nécessaire.
-    Accept { reference: String },
+    Accept {
+        /// Suggestion : identifiant complet ou court
+        reference: String,
+    },
     /// Rejette une suggestion sans modifier la taxonomie.
-    Reject { reference: String },
+    Reject {
+        /// Suggestion : identifiant complet ou court
+        reference: String,
+    },
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct TopicNewArgs {
+    /// Nom de la notion
     pub(crate) name: String,
     /// Cours propriétaire ; à défaut, cours courant ou cours unique de l'année active.
     #[arg(long)]
@@ -97,6 +127,7 @@ pub(crate) struct TopicNewArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct TopicTargetArgs {
+    /// Notion : nom, slug, alias, identifiant complet ou court
     pub(crate) topic: String,
     /// Séance cible ; défaut : séance active ; exclusif avec --material.
     #[arg(long, conflicts_with = "material")]

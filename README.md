@@ -242,7 +242,8 @@ Le désinstalleur retire le binaire, les préférences, les profils fournisseurs
 
 ## Démarrage en 5 minutes
 
-Consulte le guide complet : **[guide de démarrage](./docs/getting-started.md)**
+Consulte le guide complet, qui détaille chaque étape et ses mécanismes :
+**[guide de démarrage](./docs/getting-started.md)**.
 
 ```bash
 # 1. Vérifier l'installation et les dépendances (aucun vault nécessaire)
@@ -263,70 +264,98 @@ Le catalogue, les prérequis par plateforme et les limites des installateurs son
 expliqués dans [Gestion des dépendances](./docs/dependencies.md).
 
 ```bash
-
-# 2. Configurer Nemo pas à pas (vault, fuseau horaire, provider IA)
+# 2. Configurer Nemo pas à pas (vault, fuseau horaire, fournisseur IA facultatif)
 nemo setup
-# Ou initialiser manuellement un vault :
-# nemo init ~/mon-vault
+# Ou initialiser manuellement un vault à un emplacement choisi :
+# nemo --vault ~/mon-vault init
 
 # 3. Découvrir toutes les commandes et options disponibles
 nemo discover
-# Pour filtrer sur une commande :
-nemo discover --command digest
-# Pour les agents IA et scripts (arbre complet en JSON) :
-nemo discover --json
+nemo discover --command digest      # un sous-arbre
+nemo discover --json                # arbre complet pour scripts et agents IA
 
-# 4. Créer une année et un cours
+# 4. Organiser : année → cours → séance (chaque création devient le contexte courant)
 nemo year new "2025-2026"
 nemo course new "Algorithmes et structures de données"
+nemo session new --title "Intro aux graphes"
+nemo context show
 
-# 5. Créer une séance et importer un fichier
-nemo session new "Intro aux graphes"
-nemo doc add cours-graphes.pdf
+# 5. Importer les sources de la séance courante
+nemo doc add cours-graphes.pdf --source professor_material
+nemo doc add enregistrement.m4a --source professor_lecture
+# (ou enregistrer directement : nemo ingest record)
 
-# 6. Configurer et lancer la transcription
-nemo config asr show
-nemo doctor
-nemo transcribe enregistrement.m4a
+# 6. Transcrire l'audio puis valider la transcription
+nemo transcribe <ref-audio>
+nemo transcript edit <ref-audio>       # facultatif : corriger
+nemo transcript validate <ref-audio>   # crée la révision approuvée utilisée par le digest
 
-# 7. Générer un digest (résumé IA)
+# 7. Générer le digest de la séance (fournisseur IA requis)
 nemo digest prepare
 nemo digest run
 
-# 8. Lancer un quiz
-nemo quiz start
+# 8. Relire et approuver les éléments du digest
+nemo iter start digest --run <run-ref>
+
+# 9. Notions, questions, quiz
+nemo topics suggest
+nemo iter start topics
+nemo questions generate --run <run-ref>
+nemo iter start questions
+nemo quiz
+
+# 10. Exporter un support PDF et sauvegarder le vault
+nemo build --profile understanding --open
+nemo backup --verify
 ```
+
+Les références (`<ref-audio>`, `<run-ref>`) sont affichées par les commandes
+précédentes et dans leurs suggestions « Étape suivante ».
 
 ---
 
 ## Fonctionnalités
 
-### Installation et diagnostic des dépendances
+Les commandes de `nemo --help` sont regroupées dans l'ordre du parcours :
+démarrage et configuration, organisation, sources, étude IA et revue,
+recherche, PDF, puis traitements, sauvegardes et historique.
+
+### Installation, configuration et diagnostic
+
 - **Catalogue déclaratif** : dépendances requises, optionnelles et prérequis conditionnels décrits dans `nemo-deps`.
 - **Diagnostic cohérent** : `nemo doctor` utilise le catalogue pour choisir quoi vérifier selon la plateforme, les chemins et les outils réellement nécessaires.
 - **Installation guidée** : `nemo deps list` et `nemo deps install --needed|--all`, avec aperçu, confirmation et recommandations manuelles lorsque l'installation automatisée n'est pas déclarée.
+- **Configuration** : `nemo setup` (assistant), `nemo config` (fournisseurs IA, defaults utilisateur, ASR) et `nemo upgrade`.
 
-### Gestion du contenu pédagogique
-- **Années / Cours / Séances** : organisation hiérarchique, contexte persistant
-- **Import de documents** : PDF, images, audio, vidéo, texte — déduplication SHA-256
-- **Transcription ASR** : factory faster-whisper / whisper.cpp, préflight, correction humaine et révisions immuables
+### Organisation et sources
+
+- **Années / Cours / Séances** : organisation hiérarchique et contexte courant persistant (`nemo context`, `nemo today`)
+- **Import de documents** : PDF, images, audio, vidéo, texte — provenance explicite (`--source`) et déduplication SHA-256 ; enregistrement micro avec `nemo ingest record`
+- **Transcription ASR** : faster-whisper (défaut) ou whisper.cpp, préflight, correction humaine et révisions immuables
 - **Extraction PDF** : texte natif + OCR page par page, artefacts versionnés
 
-### Digest et IA
-- **Digest adaptatif** : One-Shot ou Map-Reduce selon la taille du corpus
+### Étude assistée par IA et revue
+
+- **Moteur IA unique `nemo-ai`** : toutes les opérations IA (digest, questions sources, enrichissement, brouillons de questions, suggestions de topics) passent par le même moteur — budgets, quotas, retries, fallbacks, checkpoints et usage enregistré
+- **Digest adaptatif** : One-Shot ou Map-Reduce selon la taille du corpus ; `digest plan` et `digest estimate` montrent le plan sans appel fournisseur
+- **Relance sans recalcul** : relancer une opération sur des entrées identiques renvoie le résultat existant ; une opération interrompue reprend depuis ses checkpoints ; `--recompute` force un recalcul
+- **Enrichissement explicite** : compléments pédagogiques hors sources uniquement avec `digest run --enrich` (ou le default `digest.enrichment`), marqués et soumis à revue
 - **Multi-fournisseurs** : Anthropic, Gemini, OpenAI, OpenAI-compatible, Ollama, llama.cpp
-- **Revue humaine** : approve/reject/edit chaque élément du digest
-- **Taxonomie des topics** : hiérarchie, relations, suggestions IA
+- **Revue humaine** : approve/reject/edit de chaque élément du digest, revue interactive `nemo iter` pour le digest, les topics et les questions
+- **Taxonomie des topics** : hiérarchie, relations, suggestions IA à accepter ou rejeter
+- **Suivi IA** : `nemo ai list|show` inspectent les opérations et leurs checkpoints, `nemo ai usage` la consommation
 
 ### Quiz et export
-- **Banque de questions** : QCM, questions ouvertes, déterministes
-- **Quiz web local** : serveur HTTP embarqué, sans installation supplémentaire
-- **Export PDF** : via Typst, thèmes personnalisables, manifeste de provenance
+
+- **Banque de questions** : QCM versionnés, générés depuis un digest approuvé ou créés à la main, utilisables après approbation
+- **Quiz** : quiz déterministe dans le terminal (`nemo quiz`) ou dans le navigateur (`nemo quiz web`), statistiques locales (`nemo stats`), export Anki
+- **Export PDF** : via Typst, profils pédagogiques, thèmes personnalisables, manifeste de provenance
 
 ### Sécurité et traçabilité
+
 - **Vault local** : données stockées en clair sur ta machine; Nemo ne chiffre ni la base ni les documents
 - **Runs immuables** : aucun écrasement des sources originales
-- **Historique Git** : checkpoint/restore du vault, sans médias binaires
+- **Sauvegardes et historique** : `nemo backup`/`nemo restore` vérifiés par empreintes, historique Git du vault (`nemo history`) sans médias binaires
 - **Identifiants fournisseurs** : trousseau système quand disponible, sinon variable d'environnement référencée dans le profil
 
 > **Confidentialité :** le stockage local n'est pas du chiffrement. Protège ton appareil et ton vault avec les mécanismes de chiffrement du système d'exploitation et des sauvegardes. Si tu configures un fournisseur LLM distant, les contenus envoyés pour génération quittent ta machine et sont soumis aux conditions de ce fournisseur. L'utilisation d'un fournisseur local évite cet envoi pour ces traitements.
@@ -379,10 +408,16 @@ nemo config providers list
 | [docs/releases/v0.2.2.md](./docs/releases/v0.2.2.md) | Notes de publication de la version 0.2.2 |
 | [docs/releases/v0.2.1.md](./docs/releases/v0.2.1.md) | Notes de publication de la version 0.2.1 |
 | [docs/releases/v0.2.0.md](./docs/releases/v0.2.0.md) | Notes de publication de la version 0.2.0 |
-| [docs/developer-guide.md](./docs/developer-guide.md) | Guide d'onboarding développeur |
 | [docs/cli-reference.md](./docs/cli-reference.md) | Référence exhaustive de toutes les commandes |
+| [docs/cli-defaults-and-context.md](./docs/cli-defaults-and-context.md) | Defaults utilisateur et contexte courant (année, cours, séance) |
 | [docs/llm-providers.md](./docs/llm-providers.md) | Configuration des fournisseurs LLM |
+| [docs/topics.md](./docs/topics.md) | Taxonomie des notions et suggestions assistées |
+| [docs/questions-and-quizzes.md](./docs/questions-and-quizzes.md) | Banque de questions et quiz |
+| [docs/review-iterations.md](./docs/review-iterations.md) | Revue humaine interactive (`nemo iter`) |
+| [docs/pdf-export.md](./docs/pdf-export.md) | Export PDF et thèmes Typst |
+| [docs/developer-guide.md](./docs/developer-guide.md) | Guide d'onboarding développeur |
 | [docs/architecture.md](./docs/architecture.md) | Architecture du projet (pour les développeurs) |
+| [docs/nemo-ai-engine.md](./docs/nemo-ai-engine.md) | Moteur IA `nemo-ai` : exécution, checkpoints, reprise et usage |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Guide de contribution |
 | [SECURITY.md](./SECURITY.md) | Politique de sécurité |
 | [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) | Code de conduite |

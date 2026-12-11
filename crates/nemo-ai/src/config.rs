@@ -63,6 +63,12 @@ impl AiConfigStore {
         self
     }
 
+    /// Fichier de configuration courant (jamais l'emplacement historique).
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Chemin standard dans le répertoire de configuration Nemo de l'utilisateur.
     pub fn user_default() -> Result<Self, ProviderConfigError> {
         let root = nemo_config::user_config_directory()
@@ -92,6 +98,7 @@ impl AiConfigStore {
                             "configuration fournisseur historique illisible : {error}"
                         ))
                     })?;
+                    strip_retired_profile_fields(&mut value);
                     let legacy_output_tokens = extract_legacy_output_tokens(&mut value)?;
                     let mut providers: ProviderRegistry = value.try_into().map_err(|error| {
                         ProviderConfigError::Invalid(format!(
@@ -99,6 +106,9 @@ impl AiConfigStore {
                         ))
                     })?;
                     restore_legacy_output_tokens(&mut providers, legacy_output_tokens)?;
+                    // Les chemins relatifs historiques partent du répertoire de
+                    // l'ancien fichier, pas du nouvel emplacement.
+                    resolve_tokenizer_paths(&mut providers, config_parent(legacy_path))?;
                     providers.migrate_legacy_schema()?;
                     let config =
                         AiConfig { schema_version: AiConfig::CURRENT_SCHEMA_VERSION, providers };
@@ -118,19 +128,23 @@ impl AiConfigStore {
         let mut value: toml::Value = toml::from_str(raw).map_err(|error| {
             ProviderConfigError::Invalid(format!("configuration IA illisible : {error}"))
         })?;
-        let legacy_output_tokens =
+        let (legacy_output_tokens, retired_fields_removed) =
             match value.as_table_mut().and_then(|table| table.get_mut("providers")) {
-                Some(registry) => extract_legacy_output_tokens(registry)?,
-                None => Vec::new(),
+                Some(registry) => {
+                    let removed = strip_retired_profile_fields(registry);
+                    (extract_legacy_output_tokens(registry)?, removed)
+                }
+                None => (Vec::new(), false),
             };
         let mut config: AiConfig = value.try_into().map_err(|error| {
             ProviderConfigError::Invalid(format!("configuration IA invalide : {error}"))
         })?;
         restore_legacy_output_tokens(&mut config.providers, legacy_output_tokens)?;
+        resolve_tokenizer_paths(&mut config.providers, config_parent(&self.path))?;
         let provider_schema_version = config.providers.schema_version;
         config.providers.migrate_legacy_schema()?;
         config.validate()?;
-        if config.providers.schema_version != provider_schema_version {
+        if config.providers.schema_version != provider_schema_version || retired_fields_removed {
             // La migration en mémoire doit devenir durable : sinon chaque ouverture
             // relit et remigre le même registre historique.
             self.save(&config)?;
@@ -158,7 +172,9 @@ impl AiConfigStore {
             }
         }
 
-        let serialized = toml::to_string_pretty(config).map_err(|error| {
+        let mut portable = config.clone();
+        relativize_tokenizer_paths(&mut portable.providers, parent)?;
+        let serialized = toml::to_string_pretty(&portable).map_err(|error| {
             ProviderConfigError::Invalid(format!("sérialisation de la configuration IA : {error}"))
         })?;
         if serialized.len() as u64 > MAX_AI_CONFIG_BYTES {
@@ -212,6 +228,59 @@ impl AiConfigStore {
         }
         write_result
     }
+}
+
+/// Les fichiers tokenizer relatifs sont relatifs au fichier de configuration
+/// qui les déclare, jamais au répertoire courant du processus.
+fn resolve_tokenizer_paths(
+    registry: &mut ProviderRegistry,
+    base: &Path,
+) -> Result<(), ProviderConfigError> {
+    let mut base_directory: Option<PathBuf> = None;
+    for profile in &mut registry.providers {
+        let Some(tokenizer_file) = profile.model_contract.tokenizer.tokenizer_file.as_mut() else {
+            continue;
+        };
+        if Path::new(tokenizer_file.as_str()).is_absolute() {
+            continue;
+        }
+        let directory = match &base_directory {
+            Some(directory) => directory.clone(),
+            None => {
+                let resolved = fs::canonicalize(base).map_err(|error| {
+                    ProviderConfigError::Invalid(format!(
+                        "résolution du répertoire de configuration IA : {error}"
+                    ))
+                })?;
+                base_directory = Some(resolved.clone());
+                resolved
+            }
+        };
+        *tokenizer_file = directory.join(tokenizer_file.as_str()).to_string_lossy().into_owned();
+    }
+    Ok(())
+}
+
+/// À l'écriture, un tokenizer situé sous le répertoire de configuration reste
+/// relatif (séparateurs `/`) pour que la configuration puisse être déplacée.
+fn relativize_tokenizer_paths(
+    registry: &mut ProviderRegistry,
+    base: &Path,
+) -> Result<(), ProviderConfigError> {
+    let base_directory = fs::canonicalize(base).map_err(|error| {
+        ProviderConfigError::Invalid(format!(
+            "résolution du répertoire de configuration IA : {error}"
+        ))
+    })?;
+    for profile in &mut registry.providers {
+        let Some(tokenizer_file) = profile.model_contract.tokenizer.tokenizer_file.as_mut() else {
+            continue;
+        };
+        if let Ok(relative) = Path::new(tokenizer_file.as_str()).strip_prefix(&base_directory) {
+            *tokenizer_file = relative.to_string_lossy().replace('\\', "/");
+        }
+    }
+    Ok(())
 }
 
 fn config_parent(path: &Path) -> &Path {
@@ -371,6 +440,51 @@ fn read_optional_regular_file(
 /// Retire les champs de compatibilité du TOML avant de désérialiser le profil.
 /// Ils sont réinjectés dans le modèle mémoire, mais ne sont pas réécrits dans
 /// la nouvelle configuration puisque le moteur ne les utilise plus.
+/// Réglages de profil retirés car aucun calcul ne les lisait, avec la table qui les
+/// contenait. Ils sont effacés avant l'analyse typée, qui refuse les champs inconnus.
+const RETIRED_PROFILE_FIELDS: [(&[&str], &str); 4] = [
+    (&["model_contract", "request_accounting"], "multimodal_accounting"),
+    (&["model_contract", "output_estimation"], "map_overlap_percent"),
+    (&["token_budget_ratios"], "map_overlap_divisor"),
+    (&["token_budget_ratios"], "output_escalation_multiplier"),
+];
+
+/// Efface des profils les réglages retirés ; renvoie `true` si le fichier en contenait.
+fn strip_retired_profile_fields(registry: &mut toml::Value) -> bool {
+    let Some(profiles) = registry
+        .as_table_mut()
+        .and_then(|table| table.get_mut("providers"))
+        .and_then(toml::Value::as_array_mut)
+    else {
+        return false;
+    };
+    let mut removed = false;
+    for profile in profiles.iter_mut().filter_map(toml::Value::as_table_mut) {
+        for (path, key) in RETIRED_PROFILE_FIELDS {
+            let mut table = Some(&mut *profile);
+            for (depth, segment) in path.iter().enumerate() {
+                let name = match (depth, *segment) {
+                    (0, "token_budget_ratios")
+                        if !table
+                            .as_ref()
+                            .is_some_and(|t| t.contains_key("token_budget_ratios")) =>
+                    {
+                        "digest_budget_ratios"
+                    }
+                    (_, other) => other,
+                };
+                table = table
+                    .and_then(|current| current.get_mut(name))
+                    .and_then(toml::Value::as_table_mut);
+            }
+            if let Some(table) = table {
+                removed |= table.remove(key).is_some();
+            }
+        }
+    }
+    removed
+}
+
 fn extract_legacy_output_tokens(
     registry: &mut toml::Value,
 ) -> Result<Vec<Option<u32>>, ProviderConfigError> {
@@ -508,6 +622,62 @@ mod tests {
     }
 
     #[test]
+    fn tokenizer_paths_are_relative_to_the_declaring_configuration_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let legacy_path = directory.path().join("providers.toml");
+        let target_path = directory.path().join("ai").join("providers.toml");
+        let sha = "a".repeat(64);
+        // Chemin historique relatif au répertoire de l'ancien registre.
+        fs::write(
+            &legacy_path,
+            format!(
+                r#"
+ schema_version = 2
+
+ [[providers]]
+ id = "local"
+ kind = "ollama"
+ model = "qwen-test"
+
+ [providers.model_contract.tokenizer]
+ backend = "hugging_face"
+ tokenizer_file = "models/tokenizer.json"
+ sha256 = "{sha}"
+ "#
+            ),
+        )?;
+        let store = AiConfigStore::new(&target_path).with_legacy_path(&legacy_path);
+        let migrated = store.load()?;
+        let expected_legacy = fs::canonicalize(directory.path())?.join("models/tokenizer.json");
+        let tokenizer_of = |config: &AiConfig| {
+            config
+                .providers
+                .get("local")
+                .and_then(|profile| profile.model_contract.tokenizer.tokenizer_file.clone())
+        };
+        assert_eq!(tokenizer_of(&migrated), Some(expected_legacy.to_string_lossy().into_owned()));
+        // Hors du nouveau répertoire : le chemin migré reste absolu et stable.
+        assert_eq!(tokenizer_of(&store.load()?), tokenizer_of(&migrated));
+
+        // Sous le répertoire de configuration : persisté en relatif, relu en absolu.
+        let mut config = migrated;
+        let inside = fs::canonicalize(directory.path().join("ai"))?.join("tok/tokenizer.json");
+        if let Some(profile) =
+            config.providers.providers.iter_mut().find(|profile| profile.id == "local")
+        {
+            profile.model_contract.tokenizer.tokenizer_file =
+                Some(inside.to_string_lossy().into_owned());
+        }
+        store.save(&config)?;
+        assert!(
+            fs::read_to_string(&target_path)?.contains("tokenizer_file = \"tok/tokenizer.json\"")
+        );
+        assert_eq!(tokenizer_of(&store.load()?), Some(inside.to_string_lossy().into_owned()));
+        Ok(())
+    }
+
+    #[test]
     fn migrates_an_existing_ai_config_schema_durably() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let target_path = directory.path().join("ai").join("providers.toml");
@@ -530,6 +700,56 @@ mod tests {
                 ProviderRegistry::CURRENT_SCHEMA_VERSION
             ))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn retired_profile_settings_are_dropped_and_the_file_rewritten()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let target_path = directory.path().join("ai").join("providers.toml");
+        fs::create_dir_all(directory.path().join("ai"))?;
+        fs::write(
+            &target_path,
+            format!(
+                r#"schema_version = 1
+
+[providers]
+schema_version = {}
+
+[[providers.providers]]
+id = "local"
+kind = "ollama"
+model = "qwen-test"
+
+[providers.providers.model_contract.request_accounting]
+multimodal_accounting = "provider_reported"
+
+[providers.providers.model_contract.output_estimation]
+map_overlap_percent = 3
+
+[providers.providers.token_budget_ratios]
+map_overlap_divisor = 16
+output_escalation_multiplier = 2
+reduce_output_group_balance_divisor = 3
+"#,
+                ProviderRegistry::CURRENT_SCHEMA_VERSION
+            ),
+        )?;
+
+        let loaded = AiConfigStore::new(&target_path).load()?;
+        let profile = loaded.providers.get("local").ok_or("profil absent")?;
+        assert_eq!(profile.token_budget_ratios.reduce_fan_in_multiplier, 3);
+        let persisted = fs::read_to_string(&target_path)?;
+        for retired in [
+            "multimodal_accounting",
+            "map_overlap_percent",
+            "map_overlap_divisor",
+            "reduce_output_group_balance_divisor",
+        ] {
+            assert!(!persisted.contains(retired), "{retired} doit disparaître du fichier");
+        }
+        assert!(persisted.contains("reduce_fan_in_multiplier = 3"));
         Ok(())
     }
 

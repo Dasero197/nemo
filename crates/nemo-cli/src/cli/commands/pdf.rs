@@ -132,9 +132,15 @@ pub(crate) enum PdfThemeCommand {
     /// Liste les thèmes installés.
     List,
     /// Crée un nouveau thème de départ sans écraser un thème existant.
-    Init { name: String },
+    Init {
+        /// Nom du thème à créer (ASCII alphanumérique, `-` et `_`)
+        name: String,
+    },
     /// Valide le thème et compile un document de fixture complet.
-    Validate { name: String },
+    Validate {
+        /// Nom du thème installé
+        name: String,
+    },
     /// Génère un PDF de démonstration avec toutes les catégories et données Typst.
     Demo {
         /// Thème installé à prévisualiser ; absent, le renderer intégré est utilisé.

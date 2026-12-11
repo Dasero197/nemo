@@ -407,6 +407,39 @@ fn year_rename_and_archive_preserve_courses_sessions_and_context_rules()
 }
 
 #[test]
+fn audio_filters_combine_and_reject_inconsistent_scopes() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.id.short_ref())?;
+    let audit = app.create_course("Audit", None)?;
+    let finance = app.create_course("Finance", None)?;
+    let session = app.create_session(&audit.id.short_ref(), None, Some("Cours 1".to_owned()))?;
+    let other_year = app.create_year("2027-2028", None, None, None)?;
+
+    let session_ref = session.id.short_ref();
+    let audit_ref = audit.id.short_ref();
+    // Filtres cohérents : tous appliqués, la séance délimite la liste.
+    assert!(
+        app.list_audio_resources(Some(&session_ref), Some(&audit_ref), Some(&year.id.short_ref()))
+            .is_ok()
+    );
+    // Séance hors du cours demandé, cours hors de l'année demandée : refus explicite.
+    assert!(
+        app.list_audio_resources(Some(&session_ref), Some(&finance.id.short_ref()), None).is_err()
+    );
+    assert!(
+        app.list_audio_resources(None, Some(&audit_ref), Some(&other_year.id.short_ref())).is_err()
+    );
+    assert!(
+        app.list_audio_resources(Some(&session_ref), None, Some(&other_year.id.short_ref()))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn phase_zero_flow_works_without_ai() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let app = NemoApp::initialize(dir.path().join("vault"), None)?;
@@ -1361,7 +1394,6 @@ fn pdf_extraction_failure_is_kept_in_job_and_run_history() -> Result<(), Box<dyn
 {
     let dir = tempfile::tempdir()?;
     let app = NemoApp::initialize(dir.path().join("vault"), None)?;
-    assert_eq!(MAX_FORCED_DIGEST_JOB_ATTEMPTS, 15);
     app.create_year("2026-2027", None, None, None)?;
     app.use_year("2026-2027")?;
     let course = app.create_course("Documents", None)?;
@@ -2250,6 +2282,10 @@ fn accumulate_topics_from_multiple_runs_deduplicates_and_keeps_provenance()
         &now,
         std::slice::from_ref(&s1),
     )?;
+    // Une suggestion décidée n'est jamais remplacée : chaque run garde sa
+    // provenance une fois accepté. Une suggestion encore en attente serait
+    // remplacée sur place par une proposition de même cible.
+    app.accept_topic_suggestion(&s1.id.to_string())?;
     app.store.create_topic_suggestion_run(
         "run-beta",
         "mock",
@@ -2260,6 +2296,8 @@ fn accumulate_topics_from_multiple_runs_deduplicates_and_keeps_provenance()
         &now,
         &[s2.clone(), s3.clone()],
     )?;
+    app.accept_topic_suggestion(&s2.id.to_string())?;
+    app.accept_topic_suggestion(&s3.id.to_string())?;
     app.store.create_topic_suggestion_run(
         "run-gamma",
         "mock",
@@ -2270,9 +2308,6 @@ fn accumulate_topics_from_multiple_runs_deduplicates_and_keeps_provenance()
         &now,
         std::slice::from_ref(&s4),
     )?;
-    app.accept_topic_suggestion(&s1.id.to_string())?;
-    app.accept_topic_suggestion(&s2.id.to_string())?;
-    app.accept_topic_suggestion(&s3.id.to_string())?;
     app.accept_topic_suggestion(&s4.id.to_string())?;
 
     let outcome = app

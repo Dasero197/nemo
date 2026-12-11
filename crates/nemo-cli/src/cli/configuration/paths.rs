@@ -11,8 +11,8 @@ pub(crate) fn user_config_directory() -> Result<PathBuf> {
         .context("impossible de déterminer le répertoire de configuration utilisateur")
 }
 
-pub(crate) fn provider_config_path() -> Result<PathBuf> {
-    Ok(user_config_directory()?.join("providers.toml"))
+pub(crate) fn provider_config_store() -> Result<AiConfigStore> {
+    Ok(provider_config_store_in(&user_config_directory()?))
 }
 
 pub(crate) fn defaults_config_path() -> Result<PathBuf> {

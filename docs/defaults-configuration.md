@@ -1,6 +1,6 @@
 # Valeurs par défaut de l'application
 
-`config/defaults.json` est le fichier de defaults livré avec Nemo. Il centralise les valeurs produit non secrètes qui déterminent le comportement initial : fuseau horaire, options et limites CLI, normalisation audio, transcription, extraction documentaire/OCR, quiz, paramètres de génération et runtime LLM, budgets de tokens, retry, traitement des jobs et thème PDF.
+`config/defaults.json` est le fichier de defaults livré avec Nemo. Il centralise les valeurs produit non secrètes qui déterminent le comportement initial : fuseau horaire, options et limites CLI, normalisation audio, transcription, extraction documentaire/OCR, quiz, paramètres du moteur IA (`ai`, et l'ancienne section `llm`), budgets de tokens, retry, traitement des jobs et thème PDF.
 
 ## Chargement et priorité des sources
 
@@ -14,13 +14,14 @@ Nemo résout le fichier externe selon cet ordre :
 
 Sous Linux, le répertoire de données suit `XDG_DATA_HOME` ou, à défaut,
 `~/.local/share`. macOS et Windows utilisent leurs répertoires de données
-utilisateur natifs. L'installateur Linux copie le fichier dans son répertoire
-de données ; les builds macOS et Windows conservent les valeurs embarquées si
-aucun fichier externe n'est installé.
+utilisateur natifs. Les installateurs officiels (`install.sh` sous Linux et
+macOS, `install.ps1` sous Windows) copient le fichier livré dans ce répertoire
+de données ; un binaire compilé ou copié manuellement utilise les valeurs
+embarquées tant qu'aucun fichier externe n'est présent.
 
 Un chemin explicitement fourni mais introuvable, non régulier, symbolique, trop grand, mal formé ou incompatible avec le schéma fait échouer l'initialisation. Nemo ne remplace pas silencieusement une configuration choisie par un autre fichier. Le fichier est borné à 1 Mio et sa version est indiquée par `schema_version`.
 
-L'installateur Linux copie `config/defaults.json` dans le répertoire de données Nemo à côté du binaire. Les builds non installés conservent une copie compilée dans l'exécutable, de sorte que le développement et les distributions autonomes disposent du même jeu de valeurs.
+Les builds non installés conservent une copie compilée dans l'exécutable, de sorte que le développement et les distributions autonomes disposent du même jeu de valeurs.
 
 ## Organisation
 
@@ -28,14 +29,15 @@ L'installateur Linux copie `config/defaults.json` dans le répertoire de donnée
 |---|---|
 | `app` | Fuseau horaire initial utilisé pour créer un nouveau vault. |
 | `cli` | Limites de listes et valeurs initiales de certaines options CLI. |
-| `user_defaults` | Valeurs livrées pour le mécanisme de préférences `nemo config defaults`. |
+| `user_defaults` | Valeurs livrées pour le mécanisme de préférences `nemo config defaults` (`digest.detail_level`, `digest.enrichment`, `question_generation.max_questions`, `quiz.*`, `asr.*`). |
 | `quiz` | Taille et intervalle de répétition des nouveaux quiz. |
 | `audio` | Délais d'inspection/normalisation et paramètres WAV normalisés. |
 | `transcription` | Anciennes valeurs conservées dans les defaults embarqués pour compatibilité interne ; les préférences utilisateur sont désormais gérées sous `asr.*`. |
 | `document_extraction` | Activation initiale de l'OCR et langues Tesseract. |
-| `web_quiz` | Durée de vie initiale du serveur de quiz. |
+| `web_quiz` | Durée de vie initiale du serveur de quiz et du lien de réception de fichiers depuis un appareil. |
 | `processing` | Nombre de tentatives par défaut d'un nouveau job. |
-| `llm` | Génération initiale, endpoints, quotas non présumés, tokenizer, comptage, budgets et retry. |
+| `ai` | Defaults du moteur `nemo-ai` appliqués aux profils fournisseurs : endpoints par type, runtime (quotas non présumés, concurrence, cooldown, attente de quota), tokenizer, comptage des requêtes, estimation de sortie, contrat de modèle, retry, génération et budget de jetons (`token_budget`). |
+| `llm` | Ancienne section conservée pendant la migration des consommateurs historiques (génération, endpoints, runtime, tokenizer, budgets). Un fichier installé qui ne déclare pas `ai` est migré à la lecture depuis `llm` (`digest_budget` devient `token_budget`). |
 | `pdf` | Thème de rendu PDF intégré (page, typographie, couleurs et éléments). |
 
 Le contrat de forme est publié dans [`schemas/defaults.schema.json`](../schemas/defaults.schema.json). Le parseur Rust applique aussi des validations sémantiques : enums reconnues, fuseau IANA, valeurs bornées, cohérence des valeurs quiz historiques et invariants de budget.
@@ -46,7 +48,7 @@ Le contrat de forme est publié dans [`schemas/defaults.schema.json`](../schemas
 - **Préférences utilisateur** (`defaults.toml`, gérées par `nemo config defaults set|reset`) : surcharges persistées localement pour les choix réellement personnalisables.
 - **Options explicites de commande** : valeurs ponctuelles qui priment sur les préférences utilisateur.
 
-Les profils de fournisseurs restent stockés dans `providers.toml` ; les secrets restent dans le trousseau ou dans l'environnement. Le fichier global des defaults ne doit jamais contenir de secret, chemin privé propre à une personne ou donnée de cours.
+Les profils de fournisseurs sont stockés par `nemo-ai` dans `ai/providers.toml` ; les secrets restent dans le trousseau ou dans l'environnement. Le fichier global des defaults ne doit jamais contenir de secret, chemin privé propre à une personne ou donnée de cours.
 
 ## Règles de conception
 

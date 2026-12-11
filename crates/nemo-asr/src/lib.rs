@@ -888,7 +888,7 @@ struct CommandOutput {
 // `ETXTBSY` peut être transitoire lorsqu'un exécutable est encore ouvert
 // en écriture au moment du lancement. Ne réessayer que cette erreur précise :
 // les erreurs de configuration et de permissions doivent rester immédiates.
-fn is_text_file_busy(error: &io::Error) -> bool {
+pub(crate) fn is_text_file_busy(error: &io::Error) -> bool {
     #[cfg(unix)]
     {
         error.raw_os_error() == Some(26) // ETXTBSY sur les systèmes Unix ciblés.

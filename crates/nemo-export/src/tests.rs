@@ -2,7 +2,7 @@
 
 use crate::*;
 use crate::{MAX_DOCUMENT_ITEMS, MAX_FILTER_CATEGORIES};
-use nemo_llm::{
+use nemo_domain::digest::{
     DigestEvidence, DigestImportance, DigestItem, DigestItemKind, DigestItemOrigin,
     DigestOriginType, DigestPurpose,
 };
@@ -13,7 +13,7 @@ fn item(id: &str, kind: DigestItemKind, content: &str) -> DigestItem {
         kind,
         subtype: None,
         content: content.to_owned(),
-        review_state: nemo_llm::DigestReviewState::NeedsReview,
+        review_state: nemo_domain::digest::DigestReviewState::NeedsReview,
         topic_ids: vec!["topic-1".to_owned()],
         evidence: vec![DigestEvidence {
             resource_id: "resource-1".to_owned(),
@@ -315,7 +315,7 @@ fn refuses_export_when_profile_or_exclusions_leave_no_approved_items() {
 #[test]
 fn compact_and_detailed_variants_fall_back_to_canonical_content() {
     let mut digest_item = item("a", DigestItemKind::Definition, "contenu canonique");
-    digest_item.presentation = Some(nemo_llm::DigestItemPresentation {
+    digest_item.presentation = Some(nemo_domain::digest::DigestItemPresentation {
         compact: Some("version courte".to_owned()),
         detailed: Some("version développée".to_owned()),
     });
@@ -343,7 +343,7 @@ fn compact_and_detailed_variants_fall_back_to_canonical_content() {
 #[test]
 fn detail_variants_never_rewrite_key_commands() {
     let mut command = item("a", DigestItemKind::KeyCommand, "nemo digest run");
-    command.presentation = Some(nemo_llm::DigestItemPresentation {
+    command.presentation = Some(nemo_domain::digest::DigestItemPresentation {
         compact: Some("digest run".to_owned()),
         detailed: Some("lance la génération du digest".to_owned()),
     });

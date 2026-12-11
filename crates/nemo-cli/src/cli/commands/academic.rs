@@ -5,43 +5,72 @@ use clap::Subcommand;
 pub(crate) enum YearCommand {
     /// Crée une année académique.
     New {
+        /// Libellé de l'année (par exemple 2025-2026)
         label: String,
+        /// Date de début (AAAA-MM-JJ)
         #[arg(long)]
         start: Option<NaiveDate>,
+        /// Date de fin (AAAA-MM-JJ), postérieure ou égale au début
         #[arg(long)]
         end: Option<NaiveDate>,
+        /// Fuseau horaire IANA (par exemple Europe/Paris) ; sinon fuseau du vault
         #[arg(long)]
         timezone: Option<String>,
     },
     /// Liste les années académiques.
     List,
     /// Active une année.
-    Use { reference: String },
+    Use {
+        /// Année : libellé, identifiant complet ou court
+        reference: String,
+    },
     /// Affiche une année.
-    Show { reference: String },
+    Show {
+        /// Année : libellé, identifiant complet ou court
+        reference: String,
+    },
     /// Renomme une année sans modifier ses dépendances.
-    Rename { reference: String, label: String },
+    Rename {
+        /// Année : libellé, identifiant complet ou court
+        reference: String,
+        /// Nouveau libellé
+        label: String,
+    },
     /// Retire une année de la sélection active sans supprimer ses ressources.
-    Archive { reference: String },
+    Archive {
+        /// Année : libellé, identifiant complet ou court
+        reference: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum CourseCommand {
     /// Crée un cours dans l'année active ou avec --year.
     New {
+        /// Nom du cours
         name: String,
+        /// Année : libellé, identifiant complet ou court ; sinon année active
         #[arg(long)]
         year: Option<String>,
     },
     /// Liste les cours.
     List {
+        /// Année : libellé, identifiant complet ou court ; sinon toutes les années
         #[arg(long)]
         year: Option<String>,
     },
     /// Affiche un cours.
-    Show { reference: String },
+    Show {
+        /// Cours : nom, identifiant complet ou court
+        reference: String,
+    },
     /// Renomme un cours sans changer son identifiant.
-    Rename { reference: String, name: String },
+    Rename {
+        /// Cours : nom, identifiant complet ou court
+        reference: String,
+        /// Nouveau nom
+        name: String,
+    },
     /// Modifie les champs fournis du profil ASR persistant d'un cours.
     TranscriptionProfileSet {
         /// Cours cible ; à défaut, cours courant ou cours unique de l'année active.
@@ -71,7 +100,10 @@ pub(crate) enum CourseCommand {
         reference: Option<String>,
     },
     /// Archive un cours sans supprimer son historique.
-    Archive { reference: String },
+    Archive {
+        /// Cours : nom, identifiant complet ou court
+        reference: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -81,20 +113,34 @@ pub(crate) enum SessionCommand {
         /// Cours propriétaire ; à défaut, cours courant ou cours unique de l'année active.
         #[arg(long)]
         course: Option<String>,
+        /// Date de la séance (AAAA-MM-JJ) ; sinon date du jour du vault
         #[arg(long)]
         date: Option<NaiveDate>,
+        /// Titre ; sinon « Séance du `DATE` »
         #[arg(long)]
         title: Option<String>,
     },
     /// Liste les séances du cours courant ou de --course.
     List {
+        /// Cours : nom, identifiant complet ou court ; sinon cours courant, ou toutes les séances
         #[arg(long)]
         course: Option<String>,
     },
     /// Affiche une séance.
-    Show { reference: String },
+    Show {
+        /// Séance : titre, identifiant complet ou court
+        reference: String,
+    },
     /// Renomme une séance.
-    Rename { reference: String, title: String },
+    Rename {
+        /// Séance : titre, identifiant complet ou court
+        reference: String,
+        /// Nouveau titre
+        title: String,
+    },
     /// Archive une séance.
-    Archive { reference: String },
+    Archive {
+        /// Séance : titre, identifiant complet ou court
+        reference: String,
+    },
 }
