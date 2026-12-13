@@ -1,61 +1,20 @@
 use super::*;
 
-pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) -> Result<()> {
+pub(crate) fn run_provider_config(
+    command: ProviderConfigCommand,
+    json: bool,
+    no_interactive: bool,
+) -> Result<()> {
     let store = provider_config_store()?;
     let defaults_path = defaults_config_path()?;
     let mut registry = load_provider_registry(&store)?;
     let mut defaults = load_defaults(&defaults_path)?;
     match command {
         ProviderConfigCommand::Inspect { provider } => {
-            let profile =
-                registry.providers.iter().find(|profile| profile.id == provider).ok_or_else(
-                    || anyhow::anyhow!("profil fournisseur `{provider}` introuvable"),
-                )?;
-            profile.validate().context("contrat fournisseur invalide")?;
-            let budgets = BudgetEngine::usable(profile).map_err(|error| anyhow::anyhow!(error))?;
-            let report = serde_json::json!({
-                "provider_profile": profile,
-                "usable_budgets": budgets,
-                "model_contract": profile.model_contract,
-            });
-            if json {
-                emit(true, &report)?;
-            } else {
-                let mut model =
-                    provider_summary_presentation(std::slice::from_ref(profile), Some(&profile.id));
-                model.add_heading("Configuration détaillée");
-                let details = serde_json::json!({
-                    "provider_profile": profile,
-                    "usable_budgets": budgets,
-                });
-                let details_model = presentation::presentation_model(&details);
-                model.sections.extend(details_model.sections);
-                emit_presentation(false, &model)?;
-            }
+            inspect_provider(&registry, json, &provider)?;
         }
         ProviderConfigCommand::List => {
-            if json {
-                emit(true, &registry)?;
-            } else if registry.providers.is_empty() {
-                crate::nemo_println!(
-                    "Aucun fournisseur configuré. Utilise `nemo config providers add --help`."
-                );
-            } else {
-                let marked_default = defaults
-                    .values
-                    .get("digest.provider")
-                    .or(registry.default_provider.as_ref())
-                    .map(String::as_str)
-                    .or_else(|| {
-                        registry
-                            .providers
-                            .first()
-                            .filter(|_| registry.providers.len() == 1)
-                            .map(|profile| profile.id.as_str())
-                    });
-                let model = provider_summary_presentation(&registry.providers, marked_default);
-                emit_presentation(false, &model)?;
-            }
+            list_providers(&registry, &defaults, json)?;
         }
         ProviderConfigCommand::Add {
             id,
@@ -68,10 +27,44 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             max_context_tokens,
             max_supported_output_tokens,
             temperature,
+            capabilities,
             default,
         } => {
             let kind = ProviderKind::from_str(&kind).context("type de fournisseur invalide")?;
+            let capabilities = capabilities
+                .iter()
+                .map(|value| parse_capability(value))
+                .collect::<Result<Vec<_>>>()?;
             let existing = registry.get(&id).cloned();
+            // Une option omise garde la valeur du profil existant de même protocole :
+            // mettre à jour le modèle ne doit pas renvoyer la clé vers l'URL par défaut.
+            let same_kind = existing.as_ref().filter(|existing| existing.kind == kind);
+            let base_url = base_url.or_else(|| same_kind.and_then(|e| e.base_url.clone()));
+            let api_key_env =
+                api_key_env.or_else(|| same_kind.and_then(|e| e.credential_env.clone()));
+            let allow_insecure_http =
+                allow_insecure_http || same_kind.is_some_and(|e| e.allow_insecure_http);
+            let timeout_seconds = timeout_seconds
+                .or_else(|| same_kind.map(|e| e.timeout_seconds))
+                .unwrap_or(nemo_config::defaults().llm.generation.timeout_seconds);
+            let temperature = temperature
+                .or_else(|| same_kind.map(|e| e.temperature))
+                .unwrap_or(nemo_config::defaults().llm.generation.temperature);
+            if kind == ProviderKind::OpenAiCompatible && base_url.is_none() {
+                bail!(
+                    "--base-url est obligatoire pour un service compatible OpenAI ; sans elle la clé partirait vers api.openai.com"
+                );
+            }
+            // Une clé enregistrée pour un autre protocole ou un autre endpoint ne
+            // doit jamais partir vers la nouvelle cible.
+            let target_changed = existing.as_ref().is_some_and(|existing| {
+                existing.kind != kind
+                    || existing.effective_base_url()
+                        != base_url
+                            .as_deref()
+                            .unwrap_or_else(|| kind.default_base_url())
+                            .trim_end_matches('/')
+            });
             let configured_endpoint = base_url
                 .as_deref()
                 .unwrap_or_else(|| kind.default_base_url())
@@ -88,6 +81,7 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                 profile.retry_policy = existing.retry_policy;
                 profile.fallback_profiles = existing.fallback_profiles;
                 if same_model_target {
+                    profile.capabilities = existing.capabilities;
                     profile.max_context_tokens = existing.max_context_tokens;
                     profile.max_input_tokens = existing.max_input_tokens;
                     profile.max_supported_output_tokens = existing.max_supported_output_tokens;
@@ -107,11 +101,27 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             profile.max_supported_output_tokens =
                 max_supported_output_tokens.or(profile.max_supported_output_tokens);
             profile.temperature = temperature;
+            if !capabilities.is_empty() {
+                let mut unique = Vec::with_capacity(capabilities.len());
+                for capability in capabilities {
+                    if !unique.contains(&capability) {
+                        unique.push(capability);
+                    }
+                }
+                profile.capabilities = unique;
+            }
             let profile_id = profile.id.clone();
+            let declared = profile.capabilities.clone();
             registry.upsert(profile)?;
+            let credential_removed =
+                target_changed && nemo_ai::delete_provider_credential(&profile_id).unwrap_or(false);
             if default {
-                registry.set_default(&profile_id)?;
-                defaults.set("digest.provider", &profile_id)?;
+                for capability in declared {
+                    registry.set_default_for(capability, &profile_id)?;
+                    if capability == AiCapability::TextGeneration {
+                        defaults.set("digest.provider", &profile_id)?;
+                    }
+                }
             }
             save_provider_registry(&store, &registry)?;
             if default {
@@ -121,6 +131,8 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
                 json,
                 &serde_json::json!({
                     "status": "saved",
+                    "credential_removed": credential_removed,
+                    "credential_note": credential_removed.then_some("le protocole ou l'endpoint a changé : l'identifiant enregistré a été retiré du trousseau ; enregistre celui de la nouvelle cible avec `nemo config providers set-credential`"),
                     "config": store.path().display().to_string(),
                     "registry": registry,
                     "defaults": defaults.values,
@@ -128,65 +140,24 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             )?;
         }
         ProviderConfigCommand::Remove { id } => {
-            registry.remove(&id)?;
-            defaults.remove_value("digest.provider", &id);
-            save_provider_registry(&store, &registry)?;
-            save_defaults(&defaults_path, &defaults)?;
-            emit(
-                json,
-                &serde_json::json!({"status":"removed", "id":id, "registry":registry, "defaults":defaults.values}),
-            )?;
+            remove_provider(&mut registry, &mut defaults, &store, &defaults_path, json, id)?;
         }
-        ProviderConfigCommand::Use { id } => {
-            registry.set_default(&id)?;
-            defaults.set("digest.provider", &id)?;
-            save_provider_registry(&store, &registry)?;
-            save_defaults(&defaults_path, &defaults)?;
-            emit(
+        ProviderConfigCommand::Use { id, capability } => {
+            use_provider(
+                &mut registry,
+                &mut defaults,
+                &store,
+                &defaults_path,
                 json,
-                &serde_json::json!({"status":"selected", "default_provider":id, "registry":registry, "defaults":defaults.values}),
+                id,
+                capability,
             )?;
         }
         ProviderConfigCommand::SetFallbacks { id, fallback_profiles } => {
-            let profile = registry
-                .providers
-                .iter_mut()
-                .find(|profile| profile.id == id)
-                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-            profile.fallback_profiles = fallback_profiles;
-            registry.validate().context("validation de la chaîne fallback")?;
-            save_provider_registry(&store, &registry)?;
-            emit(
-                json,
-                &serde_json::json!({
-                    "status": "fallbacks_saved",
-                    "profile": id,
-                    "fallback_profiles": registry.get(&id).map(|profile| profile.fallback_profiles.clone()).unwrap_or_default(),
-                    "registry": registry,
-                }),
-            )?;
+            set_provider_fallbacks(&mut registry, &store, json, id, fallback_profiles)?;
         }
         ProviderConfigCommand::SetContextLimit { id, tokens, clear } => {
-            let tokens = if clear { None } else { tokens };
-            let profile = registry
-                .providers
-                .iter_mut()
-                .find(|profile| profile.id == id)
-                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-            profile.max_context_tokens = tokens;
-            registry
-                .validate()
-                .context("validation de la limite de contexte et des chaînes fallback")?;
-            save_provider_registry(&store, &registry)?;
-            emit(
-                json,
-                &serde_json::json!({
-                    "status": "context_limit_saved",
-                    "profile": id,
-                    "max_context_tokens": tokens,
-                    "registry": registry,
-                }),
-            )?;
+            set_provider_context_limit(&mut registry, &store, json, id, tokens, clear)?;
         }
         ProviderConfigCommand::SetModelLimits {
             id,
@@ -340,39 +311,14 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             per_message_overhead_tokens,
             per_tool_overhead_tokens,
         } => {
-            if fixed_overhead_tokens.is_none()
-                && per_message_overhead_tokens.is_none()
-                && per_tool_overhead_tokens.is_none()
-            {
-                bail!("indique au moins un paramètre de comptabilisation à modifier");
-            }
-            let profile = registry
-                .providers
-                .iter_mut()
-                .find(|profile| profile.id == id)
-                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-            let accounting = &mut profile.model_contract.request_accounting;
-            if let Some(value) = fixed_overhead_tokens {
-                accounting.fixed_overhead_tokens = value;
-            }
-            if let Some(value) = per_message_overhead_tokens {
-                accounting.per_message_overhead_tokens = value;
-            }
-            if let Some(value) = per_tool_overhead_tokens {
-                accounting.per_tool_overhead_tokens = value;
-            }
-            profile.validate().context("validation de la comptabilisation des requêtes")?;
-            registry.validate().context("validation du registre fournisseurs")?;
-            save_provider_registry(&store, &registry)?;
-            let updated = registry.get(&id).context("profil mis à jour introuvable")?;
-            emit(
+            set_provider_request_accounting(
+                &mut registry,
+                &store,
                 json,
-                &serde_json::json!({
-                    "status": "request_accounting_saved",
-                    "profile": id,
-                    "request_accounting": updated.model_contract.request_accounting,
-                    "registry": registry,
-                }),
+                id,
+                fixed_overhead_tokens,
+                per_message_overhead_tokens,
+                per_tool_overhead_tokens,
             )?;
         }
         ProviderConfigCommand::SetBudgetRatios {
@@ -623,91 +569,16 @@ pub(crate) fn run_provider_config(command: ProviderConfigCommand, json: bool) ->
             )?;
         }
         ProviderConfigCommand::SetCredential { id } => {
-            if registry.get(&id).is_none() {
-                bail!(
-                    "profil fournisseur `{id}` introuvable ; ajoute-le avec `nemo config providers add`"
-                );
-            }
-            prompt_and_store_provider_credential(&id)?;
-            emit(
-                json,
-                &serde_json::json!({"status":"credential_saved", "profile":id, "storage":"system_keyring"}),
-            )?;
+            set_provider_credential(&registry, json, no_interactive, id)?;
         }
         ProviderConfigCommand::CredentialStatus { id } => {
-            let profile = registry
-                .get(&id)
-                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
-            let inspection = inspect_provider_credential(profile);
-            if json {
-                emit(true, &inspection)?;
-            } else {
-                crate::nemo_println!("Profil : {id}");
-                match inspection.keyring {
-                    nemo_ai::CredentialKeyringStatus::Present => {
-                        crate::nemo_println!("Trousseau : entrée trouvée et relue")
-                    }
-                    nemo_ai::CredentialKeyringStatus::Missing => {
-                        crate::nemo_println!(
-                            "Trousseau : backend accessible, aucune entrée pour ce profil"
-                        )
-                    }
-                    nemo_ai::CredentialKeyringStatus::Unavailable => {
-                        crate::nemo_println!("Trousseau : indisponible")
-                    }
-                }
-                match inspection.source {
-                    nemo_ai::CredentialSource::SystemKeyring => {
-                        crate::nemo_println!("Source effective : trousseau système")
-                    }
-                    nemo_ai::CredentialSource::Environment => crate::nemo_println!(
-                        "Source effective : variable d'environnement {}",
-                        inspection.environment_variable.as_deref().unwrap_or("(non précisée)")
-                    ),
-                    nemo_ai::CredentialSource::None => {
-                        crate::nemo_println!("Source effective : aucun identifiant disponible")
-                    }
-                }
-                if let Some(error) = inspection.keyring_error.as_deref() {
-                    crate::nemo_println!("Diagnostic Secret Service : {error}");
-                }
-                crate::nemo_println!("Valeur du secret : jamais affichée");
-            }
+            show_provider_credential_status(&registry, json, id)?;
         }
         ProviderConfigCommand::RemoveCredential { id } => {
-            let removed = delete_provider_credential(&id)?;
-            emit(
-                json,
-                &serde_json::json!({
-                    "status": if removed { "credential_removed" } else { "credential_not_found" },
-                    "profile": id,
-                }),
-            )?;
+            remove_provider_credential(json, id)?;
         }
         ProviderConfigCommand::RemoveAllCredentials => {
-            let mut removed = 0_usize;
-            let mut failed_profiles = Vec::new();
-            for profile in &registry.providers {
-                match delete_provider_credential(&profile.id) {
-                    Ok(true) => removed += 1,
-                    Ok(false) => {}
-                    Err(_) => failed_profiles.push(profile.id.clone()),
-                }
-            }
-            if !failed_profiles.is_empty() {
-                bail!(
-                    "impossible de supprimer les identifiants du trousseau pour : {}",
-                    failed_profiles.join(", ")
-                );
-            }
-            emit(
-                json,
-                &serde_json::json!({
-                    "status": "credentials_removed",
-                    "profiles_checked": registry.providers.len(),
-                    "credentials_removed": removed,
-                }),
-            )?;
+            remove_all_provider_credentials(&registry, json)?;
         }
     }
     Ok(())

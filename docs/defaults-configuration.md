@@ -68,7 +68,7 @@ ne signifie pas que la valeur doit être configurable.
 ## Ajouter un default
 
 1. Ajouter le champ dans `config/defaults.json` sous le bon groupe.
-2. Ajouter/mettre à jour le DTO typé et sa validation dans `crates/nemo-config/src/lib.rs`.
+2. Ajouter/mettre à jour le DTO typé et sa validation dans `crates/nemo-config/src/model.rs` et `crates/nemo-config/src/validate.rs`.
 3. Mettre à jour `schemas/defaults.schema.json`.
 4. Consommer `nemo_config::defaults()` dans la couche appropriée, sans réintroduire une constante concurrente.
 5. Ajouter un test de parsing/validation et un test comportemental du consommateur.

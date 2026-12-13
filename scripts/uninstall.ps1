@@ -12,9 +12,30 @@ if (-not $env:LOCALAPPDATA -or -not $env:APPDATA) {
 $installDirectory = Join-Path $env:LOCALAPPDATA "Programs\Nemo"
 $configDirectory = Join-Path $env:APPDATA "Nemo\Nemo\config"
 $dataDirectory = Join-Path $env:APPDATA "Nemo\Nemo\data"
+# defaults.json est toujours lu dans le dossier de données de l'application, même
+# lorsque XDG_DATA_HOME déplace le reste des données.
+$defaultsDirectory = $dataDirectory
 $cacheDirectory = Join-Path $env:LOCALAPPDATA "Nemo\Nemo\cache"
 # Ressources installées par Nemo (exécutables, modèles) : données locales.
 $localDataDirectory = Join-Path $env:LOCALAPPDATA "Nemo\Nemo\data"
+
+# Le binaire honore XDG_* sur toutes les plateformes lorsqu'ils sont définis et absolus :
+# le désinstalleur doit nettoyer les mêmes emplacements.
+function Get-XdgNemoDirectory([string]$Value) {
+    if ($Value -and [IO.Path]::IsPathRooted($Value)) {
+        return (Join-Path $Value "nemo")
+    }
+    return $null
+}
+$xdgConfig = Get-XdgNemoDirectory $env:XDG_CONFIG_HOME
+$xdgData = Get-XdgNemoDirectory $env:XDG_DATA_HOME
+$xdgCache = Get-XdgNemoDirectory $env:XDG_CACHE_HOME
+if ($xdgConfig) { $configDirectory = $xdgConfig }
+if ($xdgData) {
+    $dataDirectory = $xdgData
+    $localDataDirectory = $xdgData
+}
+if ($xdgCache) { $cacheDirectory = $xdgCache }
 $nemoBinary = Join-Path $installDirectory "nemo.exe"
 $whisperBinary = Join-Path $installDirectory "whisper-cli.exe"
 
@@ -25,6 +46,7 @@ $guardPaths = @(
     (Join-Path $env:APPDATA "Nemo\Nemo"),
     $configDirectory,
     $dataDirectory,
+    $defaultsDirectory,
     (Join-Path $env:LOCALAPPDATA "Programs"),
     $installDirectory,
     (Join-Path $env:LOCALAPPDATA "Nemo"),
@@ -46,7 +68,7 @@ function Write-Plan {
     Write-Output "  SUPPRIMER fichier : $nemoBinary"
     Write-Output "  SUPPRIMER fichier : $whisperBinary"
     Write-Output "  SUPPRIMER dossier : $configDirectory"
-    Write-Output "  SUPPRIMER fichier : $(Join-Path $dataDirectory 'defaults.json')"
+    Write-Output "  SUPPRIMER fichier : $(Join-Path $defaultsDirectory 'defaults.json')"
     Write-Output "  SUPPRIMER dossier : $(Join-Path $dataDirectory 'logs')"
     Write-Output "  SUPPRIMER dossier : $(Join-Path $localDataDirectory 'resources')"
     Write-Output "  SUPPRIMER dossier : $(Join-Path $dataDirectory 'resources')"
@@ -152,7 +174,7 @@ if (Test-Path -LiteralPath $providerRegistry -PathType Leaf) {
 Remove-ManagedFile $nemoBinary
 Remove-ManagedFile $whisperBinary
 Remove-ManagedTree $configDirectory
-Remove-ManagedFile (Join-Path $dataDirectory "defaults.json")
+Remove-ManagedFile (Join-Path $defaultsDirectory "defaults.json")
 Remove-ManagedTree (Join-Path $dataDirectory "logs")
 # Ressources installées par `nemo deps install` et modèles ASR, puis
 # emplacements des versions antérieures.
@@ -164,6 +186,7 @@ Remove-ManagedTree $cacheDirectory
 
 # The default vault is dataDirectory\vault. Never recurse into dataDirectory itself.
 Remove-EmptyDirectory $dataDirectory
+if ($defaultsDirectory -ne $dataDirectory) { Remove-EmptyDirectory $defaultsDirectory }
 Remove-EmptyDirectory (Join-Path $env:APPDATA "Nemo\Nemo")
 Remove-EmptyDirectory (Join-Path $env:APPDATA "Nemo")
 Remove-EmptyDirectory $installDirectory

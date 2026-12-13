@@ -30,13 +30,14 @@
     ],
   )
   set text(
-    font: (theme.typography.body_font, "Libertinus Serif"),
+    font: (theme.typography.body_font, "DejaVu Sans"),
     size: theme.typography.body_size,
     fill: rgb(theme.colors.text),
   )
+  show raw: set text(font: ("DejaVu Sans Mono", "DejaVu Sans"))
   set heading(numbering: none)
   show heading: set text(
-    font: (theme.typography.heading_font, theme.typography.body_font, "Libertinus Serif"),
+    font: (theme.typography.heading_font, theme.typography.body_font, "DejaVu Sans"),
     weight: "bold",
   )
   set par(

@@ -50,9 +50,9 @@ pub(crate) enum AsrConfigCommand {
 pub(crate) enum AsrEngineCommand {
     /// Affiche le moteur par défaut et sa compatibilité avec le set actif.
     Show,
-    /// Sélectionne faster-whisper ou whisper.cpp.
+    /// Sélectionne faster-whisper, whisper.cpp ou remote.
     Set {
-        /// Moteur : faster-whisper ou whisper.cpp
+        /// Moteur : faster-whisper, whisper.cpp ou remote (transcription par un profil fournisseur)
         engine: String,
     },
 }
@@ -225,19 +225,25 @@ pub(crate) enum ProviderConfigCommand {
         /// Nom de variable d'environnement contenant la clé API, jamais la clé elle-même.
         #[arg(long)]
         api_key_env: Option<String>,
-        /// Délai maximal en secondes (1 à 600).
-        #[arg(long, default_value_t = nemo_config::defaults().llm.generation.timeout_seconds)]
-        timeout_seconds: u64,
+        /// Délai maximal en secondes (1 à 600) ; sans elle, celui du profil existant,
+        /// sinon le défaut de Nemo.
+        #[arg(long)]
+        timeout_seconds: Option<u64>,
         /// Taille de contexte maximale déclarée pour ce modèle.
         #[arg(long)]
         max_context_tokens: Option<u32>,
         /// Capacité maximale de sortie déclarée par le fournisseur pour ce modèle.
         #[arg(long)]
         max_supported_output_tokens: Option<u32>,
-        /// Température (0 à 2).
-        #[arg(long, default_value_t = nemo_config::defaults().llm.generation.temperature)]
-        temperature: f32,
-        /// Définit ce profil comme fournisseur par défaut.
+        /// Température (0 à 2) ; sans elle, celle du profil existant, sinon le défaut de Nemo.
+        #[arg(long)]
+        temperature: Option<f32>,
+        /// Capacité déclarée : text_generation, decision, transcription ou embeddings ;
+        /// option répétable. Sans elle, les capacités d'un profil existant de même
+        /// modèle sont conservées, sinon text_generation.
+        #[arg(long = "capability", action = clap::ArgAction::Append)]
+        capabilities: Vec<String>,
+        /// Définit ce profil comme fournisseur par défaut de chacune de ses capacités.
         #[arg(long)]
         default: bool,
     },
@@ -250,6 +256,9 @@ pub(crate) enum ProviderConfigCommand {
     Use {
         /// Identifiant du profil fournisseur
         id: String,
+        /// Capacité pour laquelle le profil devient le défaut (text_generation par défaut).
+        #[arg(long)]
+        capability: Option<String>,
     },
     /// Définit les profils alternatifs dans l'ordre ; sans --fallback, efface la chaîne.
     SetFallbacks {

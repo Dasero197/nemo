@@ -79,7 +79,7 @@ pub(super) fn dispatch(
                         })?;
                     if open {
                         let path = app.vault().resolve_relative(&outcome.output_path)?;
-                        open_in_system_app(&path)?;
+                        try_open_created_file(&path, cli.json);
                     }
                     emit_audio_normalize_outcome(cli.json, &outcome)?;
                 }
@@ -95,6 +95,23 @@ pub(super) fn dispatch(
                     cli.json,
                     |progress| app.preflight_transcription(args.model.as_deref(), progress),
                 )?;
+                let model_label = match preflight.model() {
+                    nemo_app::AsrModelRequirement::Local { .. } => {
+                        preflight.preferences().default_model.to_string()
+                    }
+                    nemo_app::AsrModelRequirement::Remote { identity } => {
+                        format!("{} (profil {})", identity.model, identity.profile_id)
+                    }
+                };
+                if let nemo_app::AsrModelRequirement::Remote { identity } = preflight.model() {
+                    // Le moteur distant envoie l'audio hors de la machine : l'utilisateur
+                    // le sait avant toute normalisation.
+                    crate::nemo_eprintln!(
+                        "Transcription distante : l'audio normalisé sera envoyé à {} via le profil `{}`.",
+                        identity.provider_kind,
+                        identity.profile_id
+                    );
+                }
                 let threads =
                     args.threads.unwrap_or(preflight.transcribe_set().common.execution.threads);
                 if !(1..=64).contains(&threads) {
@@ -157,7 +174,7 @@ pub(super) fn dispatch(
                     preview.add_paragraph(format!(
                         "Moteur retenu : {} · modèle {} · Transcribe Set {}",
                         preflight.preferences().default_engine,
-                        preflight.preferences().default_model,
+                        model_label,
                         preflight.transcribe_set().id,
                     ));
                     preview.add_paragraph(format!(

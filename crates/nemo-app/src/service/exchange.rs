@@ -18,6 +18,10 @@ use super::*;
 mod apply;
 mod export;
 mod plan;
+mod portable;
+mod select;
+
+pub use select::PackageOutlineNode;
 
 #[cfg(test)]
 mod tests;
@@ -188,6 +192,10 @@ pub struct ImportTargetInput {
     /// Séance où rattacher un document importé.
     #[serde(default)]
     pub into_session: Option<String>,
+    /// Années, cours, séances ou documents du package à importer (références de
+    /// `nemo import inspect`), avec leurs dépendances ; vide : tout le package.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<String>,
 }
 
 /// Import antérieur du même package.
@@ -224,6 +232,9 @@ pub struct PackageInspection {
     /// Le code annoncé (`--expect`) a été vérifié.
     pub check_code_confirmed: bool,
     pub previous_imports: Vec<PreviousImport>,
+    /// Arborescence du package (années, cours, séances, documents) et références
+    /// utilisables avec `--only`.
+    pub contents: Vec<PackageOutlineNode>,
 }
 
 /// Fichier du package déjà présent localement avec un contenu différent.
@@ -240,6 +251,9 @@ pub struct ImportPlanReport {
     pub package_id: String,
     pub scope: ExchangeScope,
     pub label: Option<String>,
+    /// Éléments choisis avec `--only` ; vide : tout le package.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selection: Vec<String>,
     pub destination: String,
     /// Entités à créer, par type.
     pub creates: BTreeMap<String, u64>,
@@ -392,7 +406,8 @@ fn package_error(error: nemo_package::PackageError) -> AppError {
 fn record_counts(records: &[nemo_package::PackageRecord]) -> BTreeMap<String, u64> {
     let mut counts = BTreeMap::new();
     for record in records {
-        *counts.entry(record.entity_type.clone()).or_insert(0) += 1;
+        let count = counts.entry(record.entity_type.clone()).or_insert(0_u64);
+        *count = count.saturating_add(1);
     }
     counts
 }
@@ -453,20 +468,28 @@ impl NemoApp {
             let shutdown = nemo_shutdown::token();
             let mut relay = |event| relay_package_progress(progress, &shutdown, event);
             let package = reader.verify(&mut relay).map_err(package_error)?;
-            let counts = record_counts(&package.records);
-            (package.manifest, Some(counts), package.compressed_bytes, true)
+            // Le code de contrôle et le contenu vérifié doivent venir du même fichier.
+            if package.sha256 != archive_sha256 {
+                return Err(CoreError::Conflict(
+                    "le package a changé pendant sa lecture ; relance la vérification".to_owned(),
+                )
+                .into());
+            }
+            (package.manifest, Some(package.records), package.compressed_bytes, true)
         } else {
             let size = fs::metadata(path)
                 .map_err(|error| CoreError::Persistence(format!("package illisible : {error}")))?
                 .len();
-            (reader.manifest().map_err(package_error)?, None, size, false)
+            // Seuls le manifeste et les enregistrements sont lus : ils précèdent les contenus.
+            let (manifest, records) = reader.records().map_err(package_error)?;
+            (manifest, Some(records), size, false)
         };
         let scope = ExchangeScope::from_entity_type(&manifest.scope.kind).ok_or_else(|| {
             CoreError::Conflict(format!("portée de package inconnue : {}", manifest.scope.kind))
         })?;
-        let records = records.unwrap_or_else(|| {
-            manifest.record_sets.iter().map(|set| (set.entity_type.clone(), set.count)).collect()
-        });
+        let records = records.unwrap_or_default();
+        let contents = select::outline(&records);
+        let records = record_counts(&records);
         Ok(PackageInspection {
             path: path.display().to_string(),
             package_id: manifest.package_id.clone(),
@@ -493,6 +516,7 @@ impl NemoApp {
             check_code,
             check_code_confirmed,
             previous_imports: self.previous_imports(&manifest.package_id)?,
+            contents,
         })
     }
 

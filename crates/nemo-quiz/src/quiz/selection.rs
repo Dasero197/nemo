@@ -213,6 +213,9 @@ pub enum ExclusionReason {
     TopicFilterMismatch,
     MaterialFilterMismatch,
     RecentlyAnswered,
+    /// Version approuvée inutilisable (horodatages incohérents, contenu invalide ou non
+    /// corrigible) : la question est écartée sans bloquer le reste du cours.
+    InvalidCandidate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -576,22 +579,8 @@ pub fn build_deterministic_plan(
     let topic_history: HashMap<TopicId, &TopicPerformance> =
         history.topics.iter().map(|entry| (entry.topic_id, entry)).collect();
 
-    for performance in &history.questions {
-        if performance.last_attempted_at.as_ref().is_some_and(|last| last > &now) {
-            return Err(QuizError::InvalidHistory(format!(
-                "la dernière réponse de {} est postérieure à la date de sélection",
-                performance.question_id
-            )));
-        }
-    }
-    for performance in &history.topics {
-        if performance.last_attempted_at.as_ref().is_some_and(|last| last > &now) {
-            return Err(QuizError::InvalidHistory(format!(
-                "la dernière réponse du thème {} est postérieure à la date de sélection",
-                performance.topic_id
-            )));
-        }
-    }
+    // Une réponse datée dans le futur (horloge corrigée, vault importé d'une machine en
+    // avance) compte comme une réponse donnée à l'instant : elle ne bloque pas le quiz.
 
     let requested_topics: HashSet<TopicId> = request.topic_ids.iter().copied().collect();
     let requested_materials: HashSet<MaterialId> = request.material_ids.iter().copied().collect();
@@ -636,31 +625,17 @@ pub fn build_deterministic_plan(
                 candidate.version.version_no
             ))
         })?;
-        if candidate.version.created_at > now
-            || approved_at < &candidate.version.created_at
-            || approved_at > &now
-        {
-            return Err(QuizError::InvalidCandidate(format!(
-                "les horodatages de la version approuvée {} de la question {question_id} sont incohérents avec la date de sélection",
-                candidate.version.version_no
-            )));
-        }
-        if candidate.question.question_type != candidate.version.payload.question_type {
-            return Err(QuizError::InvalidCandidate(format!(
-                "le type de la question {question_id} ne correspond pas à sa version approuvée"
-            )));
-        }
-        candidate.version.payload.validate().map_err(|error| {
-            QuizError::InvalidCandidate(format!(
-                "la version approuvée {} de la question {question_id} est invalide : {error}",
-                candidate.version.version_no
-            ))
-        })?;
-        if !candidate.version.payload.is_gradable() {
-            return Err(QuizError::InvalidCandidate(format!(
-                "la version approuvée {} de la question {question_id} n'est pas corrigible",
-                candidate.version.version_no
-            )));
+        let timestamps_consistent = candidate.version.created_at <= now
+            && approved_at >= &candidate.version.created_at
+            && approved_at <= &now;
+        let usable = timestamps_consistent
+            && candidate.question.question_type == candidate.version.payload.question_type
+            && candidate.version.payload.validate().is_ok()
+            && candidate.version.payload.is_gradable();
+        if !usable {
+            excluded
+                .push(ExcludedQuestion { question_id, reason: ExclusionReason::InvalidCandidate });
+            continue;
         }
 
         if !requested_topics.is_empty()
@@ -697,12 +672,9 @@ pub fn build_deterministic_plan(
         if let Some(last_attempted_at) =
             performance.and_then(|item| item.last_attempted_at.as_ref())
         {
-            let elapsed = now.signed_duration_since(last_attempted_at.to_owned());
-            if elapsed.num_seconds() < 0 {
-                return Err(QuizError::InvalidHistory(format!(
-                    "la dernière réponse de {question_id} est postérieure à la date de sélection"
-                )));
-            }
+            let elapsed = now
+                .signed_duration_since(last_attempted_at.to_owned())
+                .max(chrono::Duration::zero());
             if request.minimum_repeat_interval_days > 0
                 && elapsed.num_days() < i64::from(request.minimum_repeat_interval_days)
             {

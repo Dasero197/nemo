@@ -1,5 +1,5 @@
 use chrono::Utc;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use crate::StoreError;
 
@@ -20,7 +20,8 @@ const MIGRATION_10: &str = include_str!("../../migrations/0010_material_archival
 const MIGRATION_11: &str = include_str!("../../migrations/0011_course_transcription_profile.sql");
 const MIGRATION_12: &str = include_str!("../../migrations/0012_source_question_proposals.sql");
 const MIGRATION_13: &str = include_str!("../../migrations/0013_package_imports.sql");
-const LATEST_MIGRATION_VERSION: i64 = 13;
+const MIGRATION_14: &str = include_str!("../../migrations/0014_question_evidence_unique.sql");
+const LATEST_MIGRATION_VERSION: i64 = 14;
 
 /// Refuse an incomplete or newer migration ledger before changing the schema.
 /// A database with an unsupported version must be opened by a compatible Nemo
@@ -46,6 +47,34 @@ fn validate_migration_history(connection: &Connection) -> Result<(), StoreError>
     Ok(())
 }
 
+/// Étapes du schéma, dans l'ordre. Les migrations qui reconstruisent des tables (9 et 12)
+/// s'exécutent clés étrangères désactivées puis vérifient toutes les références avant
+/// d'être enregistrées.
+const MIGRATIONS: [(i64, &str, Option<&str>); 14] = [
+    (1, MIGRATION_1, None),
+    (2, MIGRATION_2, None),
+    (3, MIGRATION_3, None),
+    (4, MIGRATION_4, None),
+    (5, MIGRATION_5, None),
+    (6, MIGRATION_6, None),
+    (7, MIGRATION_7, None),
+    (8, MIGRATION_8, None),
+    (
+        9,
+        MIGRATION_9,
+        Some("la migration des provenances de ressources a détecté des références invalides"),
+    ),
+    (10, MIGRATION_10, None),
+    (11, MIGRATION_11, None),
+    (
+        12,
+        MIGRATION_12,
+        Some("la migration des questions sources a détecté des références invalides"),
+    ),
+    (13, MIGRATION_13, None),
+    (14, MIGRATION_14, None),
+];
+
 pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -54,238 +83,60 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {
     )?;
     validate_migration_history(connection)?;
 
-    let applied = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 1)",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if !applied {
-        let transaction = connection.unchecked_transaction()?;
-        transaction.execute_batch(MIGRATION_1)?;
-        transaction.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (1, ?1)",
-            params![Utc::now().to_rfc3339()],
-        )?;
-        transaction.commit()?;
-    }
-
-    let search_migration_applied = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 2)",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if !search_migration_applied {
-        let transaction = connection.unchecked_transaction()?;
-        transaction.execute_batch(MIGRATION_2)?;
-        transaction.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (2, ?1)",
-            params![Utc::now().to_rfc3339()],
-        )?;
-        transaction.commit()?;
-    }
-
-    let search_titles_migration_applied = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 3)",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if !search_titles_migration_applied {
-        let transaction = connection.unchecked_transaction()?;
-        transaction.execute_batch(MIGRATION_3)?;
-        transaction.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (3, ?1)",
-            params![Utc::now().to_rfc3339()],
-        )?;
-        transaction.commit()?;
-    }
-
-    let processing_jobs_migration_applied = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 4)",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if !processing_jobs_migration_applied {
-        let transaction = connection.unchecked_transaction()?;
-        transaction.execute_batch(MIGRATION_4)?;
-        transaction.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (4, ?1)",
-            params![Utc::now().to_rfc3339()],
-        )?;
-        transaction.commit()?;
-    }
-
-    let topic_suggestions_migration_applied = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 5)",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if !topic_suggestions_migration_applied {
-        let transaction = connection.unchecked_transaction()?;
-        transaction.execute_batch(MIGRATION_5)?;
-        transaction.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (5, ?1)",
-            params![Utc::now().to_rfc3339()],
-        )?;
-        transaction.commit()?;
-    }
-
-    let review_iterations_migration_applied = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 6)",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if !review_iterations_migration_applied {
-        let transaction = connection.unchecked_transaction()?;
-        transaction.execute_batch(MIGRATION_6)?;
-        transaction.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (6, ?1)",
-            params![Utc::now().to_rfc3339()],
-        )?;
-        transaction.commit()?;
-    }
-
-    let question_integrity_migration_applied = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 7)",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if !question_integrity_migration_applied {
-        let transaction = connection.unchecked_transaction()?;
-        transaction.execute_batch(MIGRATION_7)?;
-        transaction.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (7, ?1)",
-            params![Utc::now().to_rfc3339()],
-        )?;
-        transaction.commit()?;
-    }
-
-    let quiz_attempt_migration_applied = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 8)",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if !quiz_attempt_migration_applied {
-        let transaction = connection.unchecked_transaction()?;
-        transaction.execute_batch(MIGRATION_8)?;
-        transaction.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (8, ?1)",
-            params![Utc::now().to_rfc3339()],
-        )?;
-        transaction.commit()?;
-    }
-
-    let lab_report_migration_applied = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 9)",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if !lab_report_migration_applied {
-        connection.pragma_update(None, "foreign_keys", "OFF")?;
-        let migration_result = (|| {
-            let transaction = connection.unchecked_transaction()?;
-            transaction.execute_batch(MIGRATION_9)?;
-
-            // Check the rebuilt table before committing. If an old database
-            // already contains an orphaned reference, the migration must roll
-            // back instead of recording v9 as applied on an invalid schema.
-            let mut statement = transaction.prepare("PRAGMA foreign_key_check")?;
-            let mut rows = statement.query([])?;
-            if rows.next()?.is_some() {
-                return Err(StoreError::Migration(
-                    "la migration des provenances de ressources a détecté des références invalides"
-                        .to_owned(),
-                ));
+    for (version, script, foreign_key_failure) in MIGRATIONS {
+        if migration_applied(connection, version)? {
+            continue;
+        }
+        match foreign_key_failure {
+            None => apply_migration(connection, version, script, None)?,
+            Some(message) => {
+                // Le pragma ne change pas dans une transaction : il encadre l'étape.
+                connection.pragma_update(None, "foreign_keys", "OFF")?;
+                let result = apply_migration(connection, version, script, Some(message));
+                let foreign_keys_result = connection.pragma_update(None, "foreign_keys", "ON");
+                result?;
+                foreign_keys_result?;
             }
-            drop(rows);
-            drop(statement);
-
-            transaction.execute(
-                "INSERT INTO schema_migrations(version, applied_at) VALUES (9, ?1)",
-                params![Utc::now().to_rfc3339()],
-            )?;
-            transaction.commit()?;
-            Ok::<(), StoreError>(())
-        })();
-        let foreign_keys_result = connection.pragma_update(None, "foreign_keys", "ON");
-        migration_result?;
-        foreign_keys_result?;
+        }
     }
+    Ok(())
+}
 
-    let material_archival_migration_applied = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 10)",
-        [],
+fn migration_applied(connection: &Connection, version: i64) -> Result<bool, StoreError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+        [version],
         |row| row.get::<_, bool>(0),
-    )?;
-    if !material_archival_migration_applied {
-        let transaction = connection.unchecked_transaction()?;
-        transaction.execute_batch(MIGRATION_10)?;
-        transaction.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (10, ?1)",
-            params![Utc::now().to_rfc3339()],
-        )?;
-        transaction.commit()?;
-    }
+    )?)
+}
 
-    let course_transcription_profile_applied = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 11)",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if !course_transcription_profile_applied {
-        let transaction = connection.unchecked_transaction()?;
-        transaction.execute_batch(MIGRATION_11)?;
-        transaction.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (11, ?1)",
-            params![Utc::now().to_rfc3339()],
-        )?;
-        transaction.commit()?;
+/// Applique une étape sous verrou d'écriture (`BEGIN IMMEDIATE`). Le registre est relu
+/// dans la transaction : si un autre processus Nemo vient d'appliquer l'étape, elle est
+/// ignorée au lieu d'échouer sur une table ou une colonne déjà présente.
+fn apply_migration(
+    connection: &Connection,
+    version: i64,
+    script: &str,
+    foreign_key_failure: Option<&str>,
+) -> Result<(), StoreError> {
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    if migration_applied(&transaction, version)? {
+        return Ok(());
     }
-
-    let source_questions_migration_applied = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 12)",
-        [],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if !source_questions_migration_applied {
-        connection.pragma_update(None, "foreign_keys", "OFF")?;
-        let migration_result = (|| {
-            let transaction = connection.unchecked_transaction()?;
-            transaction.execute_batch(MIGRATION_12)?;
-            let mut statement = transaction.prepare("PRAGMA foreign_key_check")?;
-            let mut rows = statement.query([])?;
-            if rows.next()?.is_some() {
-                return Err(StoreError::Migration(
-                    "la migration des questions sources a détecté des références invalides"
-                        .to_owned(),
-                ));
-            }
-            drop(rows);
-            drop(statement);
-            transaction.execute(
-                "INSERT INTO schema_migrations(version, applied_at) VALUES (12, ?1)",
-                params![Utc::now().to_rfc3339()],
-            )?;
-            transaction.commit()?;
-            Ok::<(), StoreError>(())
-        })();
-        let foreign_keys_result = connection.pragma_update(None, "foreign_keys", "ON");
-        migration_result?;
-        foreign_keys_result?;
+    transaction.execute_batch(script)?;
+    if let Some(message) = foreign_key_failure {
+        // Une base ancienne qui contient déjà une référence orpheline doit rester intacte
+        // plutôt qu'enregistrer l'étape sur un schéma invalide.
+        let mut statement = transaction.prepare("PRAGMA foreign_key_check")?;
+        let mut rows = statement.query([])?;
+        if rows.next()?.is_some() {
+            return Err(StoreError::Migration(message.to_owned()));
+        }
     }
-
-    let package_imports_applied = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 13)",
-        [],
-        |row| row.get::<_, bool>(0),
+    transaction.execute(
+        "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+        params![version, Utc::now().to_rfc3339()],
     )?;
-    if !package_imports_applied {
-        let transaction = connection.unchecked_transaction()?;
-        transaction.execute_batch(MIGRATION_13)?;
-        transaction.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (13, ?1)",
-            params![Utc::now().to_rfc3339()],
-        )?;
-        transaction.commit()?;
-    }
+    transaction.commit()?;
     Ok(())
 }

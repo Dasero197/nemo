@@ -136,6 +136,8 @@ impl TranscribeSet {
         let supported = match engine {
             AsrEngineId::FasterWhisper => self.engines.faster_whisper.is_some(),
             AsrEngineId::WhisperCpp => self.engines.whisper_cpp.is_some(),
+            // Le moteur distant n'a aucun paramètre de décodage local.
+            AsrEngineId::Remote => true,
         };
         if supported {
             Ok(())
@@ -178,6 +180,7 @@ impl TranscribeSet {
                     "no_speech_threshold": options.no_speech_threshold,
                 })
             }
+            AsrEngineId::Remote => json!({}),
         };
         Ok(options)
     }
@@ -561,17 +564,15 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), TranscribeSetError> {
         owns_temporary = true;
         file.write_all(bytes).map_err(|source| io_error(&temporary, source))?;
         file.sync_all().map_err(|source| io_error(&temporary, source))?;
-        // Un hard-link atomique publie sans jamais remplacer un fichier créé en course.
-        fs::hard_link(&temporary, path).map_err(|source| {
+        // Publication sans jamais remplacer un fichier créé en course (lien
+        // physique, ou renommage contrôlé sur une clé exFAT/FAT).
+        nemo_core::publish_file_new(&temporary, path).map_err(|source| {
             if source.kind() == io::ErrorKind::AlreadyExists {
                 TranscribeSetError::AlreadyExists(path.to_path_buf())
             } else {
                 io_error(path, source)
             }
         })?;
-        // Le fichier final est déjà publié. La suppression du second lien temporaire
-        // est un nettoyage best-effort ; ne pas signaler un échec après publication.
-        let _remove_temporary_link = fs::remove_file(&temporary);
         if let Ok(directory) = fs::File::open(parent) {
             let _sync_directory = directory.sync_all();
         }

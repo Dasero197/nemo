@@ -275,6 +275,11 @@ async fn start_cloudflare_quick_tunnel(
         }
     };
 
+    // Le flux de diagnostic reste lu jusqu'à la fin du tunnel : fermé, la
+    // prochaine écriture de cloudflared (un programme Go) sur stderr le tuerait
+    // par SIGPIPE et couperait le tunnel en plein transfert.
+    tokio::spawn(async move { while let Ok(Some(_line)) = lines.next_line().await {} });
+
     Ok(StartedCloudflareTunnel { url, child })
 }
 

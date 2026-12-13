@@ -127,14 +127,14 @@ nemo import ./anglais.nemo-pack --into-year 2026-2027
 ```
 
 Nemo vérifie le package, calcule le plan d'import, l'affiche et demande confirmation avant de
-l'appliquer. Avec `--yes`, la confirmation est implicite ; en mode non interactif, `--yes` est
-obligatoire. `--dry-run` s'arrête après le plan : il reste enregistré et peut être appliqué
+l'appliquer. Avec `--yes`, la confirmation est implicite ; avec `--json`, `--no-interactive` ou sans terminal en
+entrée et en sortie, `--yes` est obligatoire. `--dry-run` s'arrête après le plan : il reste enregistré et peut être appliqué
 plus tard avec `nemo import apply`.
 
 ### Pas à pas
 
 ```bash
-nemo import inspect ./anglais.nemo-pack            # manifeste, sans extraction (instantané)
+nemo import inspect ./anglais.nemo-pack            # contenu et références, sans extraction
 nemo import verify ./anglais.nemo-pack             # vérification complète des empreintes
 nemo import plan ./anglais.nemo-pack --into-year 2026-2027
 nemo import apply <PLAN_REF>                       # confirmation, ou --yes
@@ -146,12 +146,47 @@ nemo import abandon <PLAN_REF>                     # libère un plan non appliqu
 `plan` et l'import en une étape acceptent `--expect <CODE>` et `--passphrase-stdin`.
 `apply` n'a plus besoin de la phrase secrète : le package a été vérifié et extrait par `plan`.
 
+### Importer une partie du package
+
+`nemo import inspect` affiche l'arborescence du package : années, cours, séances et documents,
+chacun avec sa référence courte et le volume de ses fichiers. Seuls le manifeste et les
+enregistrements sont lus : ils sont au début de l'archive, la lecture s'arrête avant les
+fichiers.
+
+`--only <RÉF>` (répétable, avec `plan` ou l'import en une étape) n'importe que les éléments
+désignés, avec ce qu'ils emportent. La règle est celle de l'export : importer une séance d'un
+package d'année donne exactement ce qu'aurait contenu l'export de cette séance (ses
+documents, leurs dérivations, ses digests, les notions qui lui sont associées et les questions
+qui s'appuient sur ses documents).
+
+```bash
+nemo import inspect ./annee.nemo-pack
+# Une séance, rangée dans un cours que j'ai déjà :
+nemo import ./annee.nemo-pack --only 0190a1b2c3d4e5f6 --into-course statistiques
+# Deux cours de l'année, dans mon année existante :
+nemo import ./annee.nemo-pack --only 0190aaaa11112222 --only 0190bbbb33334444 --into-year 2026-2027
+```
+
+| Sélection | Traitée comme |
+| --- | --- |
+| Un seul élément | Un package de cet élément : les règles de destination ci-dessous s'appliquent (une séance demande `--into-course`, un cours `--into-year` ou `--into-course`…). |
+| Plusieurs éléments d'un même cours | Un package de ce cours réduit à ces éléments : `--into-course` les range dans un cours existant, `--into-year` crée le cours avec eux seuls. |
+| Des éléments de cours différents | Un package de l'année réduit à ces éléments et à leurs cours. |
+
+Les liens entre éléments gardés (document d'une séance, preuve d'une question, notion d'un
+document…) sont conservés ; les références vers ce qui n'est pas importé sont retirées, comme
+à l'export. Toute l'archive reste lue et vérifiée, mais seuls les fichiers des éléments
+choisis sont extraits sur le disque. Une référence inconnue est refusée avant toute
+extraction. Le plan affiche la sélection (ligne « Sélection »), et `apply` recalcule la même
+partie.
+
 ### Lire un plan
 
 Le plan décrit tout ce que l'application fera, sans rien avoir modifié :
 
 | Ligne | Sens |
 | --- | --- |
+| Sélection | Éléments choisis avec `--only` (absente : tout le package). |
 | Destination | Où le contenu sera rangé. |
 | À créer | Éléments absents du vault, par type. |
 | Déjà présent | Éléments que le vault possède déjà : ils restent tels quels. |

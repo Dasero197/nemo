@@ -28,19 +28,21 @@ pub(crate) fn command(notice: &Notice) -> Command {
     }
     #[cfg(windows)]
     {
-        let script = format!(
-            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
+        // Titre et corps (titres générés, messages d'erreur) ne sont jamais
+        // insérés dans le script : PowerShell les lit dans l'environnement du
+        // processus, ce qui exclut toute injection par une apostrophe.
+        let script = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
              $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
              $texts = $template.GetElementsByTagName('text'); \
-             $texts.Item(0).AppendChild($template.CreateTextNode('{}')) > $null; \
-             $texts.Item(1).AppendChild($template.CreateTextNode('{}')) > $null; \
+             $texts.Item(0).AppendChild($template.CreateTextNode($env:NEMO_NOTIFY_TITLE)) > $null; \
+             $texts.Item(1).AppendChild($template.CreateTextNode($env:NEMO_NOTIFY_BODY)) > $null; \
              $toast = [Windows.UI.Notifications.ToastNotification]::new($template); \
-             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Nemo').Show($toast)",
-            powershell_escape(&notice.title),
-            powershell_escape(&notice.body)
-        );
+             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Nemo').Show($toast)";
         let mut command = Command::new("powershell.exe");
-        command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("NEMO_NOTIFY_TITLE", &notice.title)
+            .env("NEMO_NOTIFY_BODY", &notice.body);
         command
     }
     #[cfg(not(any(target_os = "macos", windows)))]
@@ -70,9 +72,4 @@ pub(crate) fn show(notice: &Notice) -> std::io::Result<()> {
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn applescript_escape(text: &str) -> String {
     text.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-#[cfg(any(windows, test))]
-pub(crate) fn powershell_escape(text: &str) -> String {
-    text.replace('\'', "''")
 }

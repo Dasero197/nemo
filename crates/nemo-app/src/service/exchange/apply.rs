@@ -124,7 +124,7 @@ impl NemoApp {
             match serde_json::from_str::<JournalEntry>(line) {
                 Ok(entry) => entries.push(entry),
                 // Seule la dernière ligne peut être tronquée par une interruption.
-                Err(_) if index + 1 == lines.len() => {}
+                Err(_) if index.saturating_add(1) == lines.len() => {}
                 Err(_) => {
                     return Err(CoreError::Persistence(format!(
                         "journal d'import corrompu ({}) ; vérifie le vault avant de continuer",
@@ -144,7 +144,7 @@ impl NemoApp {
             let _ = fs::remove_file(&path);
             return Ok(Recovery::Completed);
         }
-        let mut removed = 0;
+        let mut removed = 0_usize;
         for entry in entries.iter().rev() {
             let absolute = self.vault.resolve_relative(&entry.path)?;
             let unchanged = fs::symlink_metadata(&absolute)
@@ -153,7 +153,7 @@ impl NemoApp {
                     .is_ok_and(|fingerprint| fingerprint.sha256 == entry.sha256);
             if unchanged {
                 self.vault.remove_file(&entry.path)?;
-                removed += 1;
+                removed = removed.saturating_add(1);
             }
         }
         let conflicts = self.vault.resolve_relative(imports_relative(plan_id).join("conflicts"))?;
@@ -257,9 +257,9 @@ impl NemoApp {
 
         progress(ExecutionProgress::step_started("Copie des fichiers"));
         let mut done = 0_u64;
-        let mut files_written = 0;
-        let mut files_linked = 0;
-        let mut conflicts_kept = 0;
+        let mut files_written = 0_usize;
+        let mut files_linked = 0_usize;
+        let mut conflicts_kept = 0_usize;
         let copied = (|| {
             for file in &computed.files {
                 let destination = match file.kind {
@@ -313,9 +313,11 @@ impl NemoApp {
                     },
                 )?;
                 match (file.kind, linked) {
-                    (FileActionKind::Create, true) => files_linked += 1,
-                    (FileActionKind::Create, false) => files_written += 1,
-                    _ => conflicts_kept += 1,
+                    (FileActionKind::Create, true) => files_linked = files_linked.saturating_add(1),
+                    (FileActionKind::Create, false) => {
+                        files_written = files_written.saturating_add(1)
+                    }
+                    _ => conflicts_kept = conflicts_kept.saturating_add(1),
                 }
                 done = done.saturating_add(file.size);
                 progress(ExecutionProgress::percentage(
@@ -340,7 +342,8 @@ impl NemoApp {
                 package_id: manifest.package_id.clone(),
                 archive_sha256: stored.archive_sha256.clone(),
                 source_vault_id: manifest.source_vault_id.clone(),
-                scope_kind: manifest.scope.kind.clone(),
+                // Portée effectivement importée : celle de la partie choisie avec `--only`.
+                scope_kind: computed.report.scope.entity_type().to_owned(),
                 root_origin_id: computed.root_origin_id,
                 target_key: computed.target_key,
                 format_version: format!(

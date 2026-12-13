@@ -307,6 +307,13 @@ fn prompt_function_key_choice_from_line(prompt: &str, options: &[String]) -> Res
     }
 }
 
+/// Règle unique des confirmations : une commande ne pose une question que sans `--json`,
+/// sans `--no-interactive`, et avec un terminal en entrée comme en sortie. Sinon elle
+/// exige `--yes` ou n'exécute rien.
+pub(crate) fn can_ask(json: bool, no_interactive: bool) -> bool {
+    !json && !no_interactive && super::output::is_interactive_terminal()
+}
+
 pub(crate) fn prompt_yes_no(prompt: &str) -> Result<bool> {
     let _waiting = nemo_notify::awaiting_input(prompt);
     if let Some(mut reader) = FunctionKeyReader::try_new()? {
@@ -470,6 +477,13 @@ mod tests {
         read_terminal_key,
     };
     use std::io::Cursor;
+
+    #[test]
+    fn json_and_no_interactive_always_forbid_questions() {
+        assert!(!super::can_ask(true, false));
+        assert!(!super::can_ask(false, true));
+        assert!(!super::can_ask(true, true));
+    }
 
     #[test]
     fn decodes_all_xterm_function_key_sequences() {

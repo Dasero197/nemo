@@ -16,7 +16,9 @@ impl ContextRepository for SqliteStore {
 
     fn set_current_course(&self, id: CourseId) -> CoreResult<()> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction().map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         let year_id = transaction
             .query_row(
                 "SELECT academic_year_id FROM courses WHERE id=?1",
@@ -40,7 +42,9 @@ impl ContextRepository for SqliteStore {
 
     fn set_current_session(&self, id: SessionId) -> CoreResult<()> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction().map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         let parent = transaction.query_row(
             "SELECT c.id,c.academic_year_id FROM sessions s JOIN courses c ON c.id=s.course_id WHERE s.id=?1",
             params![id.to_string()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
@@ -61,7 +65,9 @@ impl ContextRepository for SqliteStore {
 
     fn clear_current_context(&self) -> CoreResult<()> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction().map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         transaction.execute("UPDATE academic_years SET is_active=0", []).map_err(map_sql_error)?;
         transaction.execute(
             "UPDATE app_context SET academic_year_id=NULL,course_id=NULL,session_id=NULL WHERE singleton_id=1",
@@ -73,7 +79,9 @@ impl ContextRepository for SqliteStore {
 
     fn record_selection(&self, selected: SelectedReference) -> CoreResult<()> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction().map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         let (kind, id) = match selected {
             SelectedReference::Course(id) => ("course", id.to_string()),
             SelectedReference::Session(id) => ("session", id.to_string()),

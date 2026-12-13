@@ -212,15 +212,15 @@
                 "unsupported",
                 "provider_reported",
                 "configured_estimate"
-              ]
+              ],
+              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
             }
           },
           "additionalProperties": false,
           "required": [
             "fixed_overhead_tokens",
             "per_message_overhead_tokens",
-            "per_tool_overhead_tokens",
-            "multimodal_accounting"
+            "per_tool_overhead_tokens"
           ]
         },
         "output_estimation": {
@@ -249,7 +249,8 @@
             "map_overlap_percent": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 100
+              "maximum": 100,
+              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
             },
             "reduce_group_shrink_percent": {
               "type": "integer",
@@ -267,7 +268,6 @@
             "map_output_percent",
             "reduce_output_percent",
             "expected_output_percent_of_input",
-            "map_overlap_percent",
             "output_escalation_multiplier",
             "reduce_group_shrink_percent"
           ]
@@ -324,8 +324,7 @@
           "properties": {
             "max_attempts": {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 10
+              "minimum": 1
             },
             "base_delay_ms": {
               "type": "integer",
@@ -333,13 +332,12 @@
             },
             "max_delay_ms": {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 60000
+              "minimum": 1
             },
             "max_retry_after_seconds": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 3600
+              "maximum": 86400
             },
             "jitter_percent": {
               "type": "integer",
@@ -381,7 +379,8 @@
             },
             "map_overlap_divisor": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 1,
+              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
             },
             "map_output_capacity_divisor": {
               "type": "integer",
@@ -397,7 +396,8 @@
             },
             "reduce_output_group_balance_divisor": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 1,
+              "description": "Ancien nom de `reduce_fan_in_multiplier`, encore accepté."
             },
             "reduce_fan_in_divisor": {
               "type": "integer",
@@ -413,7 +413,12 @@
             },
             "output_escalation_multiplier": {
               "type": "integer",
-              "minimum": 2
+              "minimum": 2,
+              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
+            },
+            "reduce_fan_in_multiplier": {
+              "type": "integer",
+              "minimum": 1
             }
           },
           "additionalProperties": false,
@@ -423,13 +428,11 @@
             "single_shot_output_capacity_divisor",
             "single_shot_output_compression_divisor",
             "map_input_context_divisor",
-            "map_overlap_divisor",
             "map_output_capacity_divisor",
             "reduce_input_context_divisor",
             "reduce_output_capacity_divisor",
-            "reduce_output_group_balance_divisor",
+            "reduce_fan_in_multiplier",
             "reduce_fan_in_divisor",
-            "output_escalation_multiplier",
             "tokens_per_byte_numerator",
             "tokens_per_byte_denominator"
           ]
@@ -466,7 +469,7 @@
     "cli": {
       "type": "object",
       "properties": {
-        "find_limit": {
+        "search_limit": {
           "type": "integer",
           "minimum": 1,
           "maximum": 100
@@ -503,8 +506,10 @@
         },
         "audio_enhancement": {
           "enum": [
+            "minimal",
             "passthrough",
             "speech",
+            "lecture_room",
             "broadcast"
           ]
         },
@@ -544,7 +549,7 @@
       },
       "additionalProperties": false,
       "required": [
-        "find_limit",
+        "search_limit",
         "history_log_limit",
         "jobs_list_limit",
         "digest_runs_limit",
@@ -606,8 +611,10 @@
             },
             "enhancement": {
               "enum": [
+                "minimal",
                 "passthrough",
                 "speech",
+                "lecture_room",
                 "broadcast"
               ]
             }
@@ -925,15 +932,15 @@
                 "unsupported",
                 "provider_reported",
                 "configured_estimate"
-              ]
+              ],
+              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
             }
           },
           "additionalProperties": false,
           "required": [
             "fixed_overhead_tokens",
             "per_message_overhead_tokens",
-            "per_tool_overhead_tokens",
-            "multimodal_accounting"
+            "per_tool_overhead_tokens"
           ]
         },
         "output_estimation": {
@@ -962,7 +969,8 @@
             "map_overlap_percent": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 100
+              "maximum": 100,
+              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
             },
             "reduce_group_shrink_percent": {
               "type": "integer",
@@ -980,7 +988,6 @@
             "map_output_percent",
             "reduce_output_percent",
             "expected_output_percent_of_input",
-            "map_overlap_percent",
             "output_escalation_multiplier",
             "reduce_group_shrink_percent"
           ]
@@ -1057,7 +1064,8 @@
             },
             "map_overlap_divisor": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 1,
+              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
             },
             "map_output_capacity_divisor": {
               "type": "integer",
@@ -1073,7 +1081,8 @@
             },
             "reduce_output_group_balance_divisor": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 1,
+              "description": "Ancien nom de `reduce_fan_in_multiplier`, encore accepté."
             },
             "reduce_fan_in_divisor": {
               "type": "integer",
@@ -1089,7 +1098,12 @@
             },
             "output_escalation_multiplier": {
               "type": "integer",
-              "minimum": 2
+              "minimum": 2,
+              "description": "Réglage retiré : ignoré à la lecture, conservé pour valider les anciens fichiers."
+            },
+            "reduce_fan_in_multiplier": {
+              "type": "integer",
+              "minimum": 1
             }
           },
           "additionalProperties": false,
@@ -1099,13 +1113,11 @@
             "single_shot_output_capacity_divisor",
             "single_shot_output_compression_divisor",
             "map_input_context_divisor",
-            "map_overlap_divisor",
             "map_output_capacity_divisor",
             "reduce_input_context_divisor",
             "reduce_output_capacity_divisor",
-            "reduce_output_group_balance_divisor",
+            "reduce_fan_in_multiplier",
             "reduce_fan_in_divisor",
-            "output_escalation_multiplier",
             "tokens_per_byte_numerator",
             "tokens_per_byte_denominator"
           ]
@@ -1115,7 +1127,8 @@
           "properties": {
             "max_attempts": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 1,
+              "maximum": 10
             },
             "base_delay_ms": {
               "type": "integer",
@@ -1123,11 +1136,13 @@
             },
             "max_delay_ms": {
               "type": "integer",
-              "minimum": 1
+              "minimum": 1,
+              "maximum": 60000
             },
             "max_retry_after_seconds": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 0,
+              "maximum": 3600
             },
             "jitter_percent": {
               "type": "integer",

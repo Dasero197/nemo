@@ -153,6 +153,8 @@ grep -Eq "^## \\[${VERSION//./\\.}\\]" CHANGELOG.md \
 RELEASE_WORKFLOW=.github/workflows/release.yml
 for required_file in \
   LICENSE \
+  assets/fonts/inter/LICENSE.txt \
+  assets/fonts/dejavu/LICENSE \
   config/defaults.json \
   scripts/install.sh \
   scripts/install.ps1; do
@@ -262,6 +264,10 @@ PACKAGE_DIR="$TEMP_DIR/package/nemo"
 mkdir -p "$PACKAGE_DIR/config"
 cp "$NEMO_BIN" "$PACKAGE_DIR/nemo"
 cp LICENSE "$PACKAGE_DIR/LICENSE"
+# Licences des polices intégrées au binaire (export PDF).
+mkdir -p "$PACKAGE_DIR/licenses/fonts"
+cp assets/fonts/inter/LICENSE.txt "$PACKAGE_DIR/licenses/fonts/Inter-LICENSE.txt"
+cp assets/fonts/dejavu/LICENSE "$PACKAGE_DIR/licenses/fonts/DejaVu-LICENSE.txt"
 cp config/defaults.json "$PACKAGE_DIR/config/defaults.json"
 
 LOCAL_ARCHIVE="$TEMP_DIR/nemo-preflight-${VERSION}.tar.gz"
@@ -272,6 +278,8 @@ tar -tzf "$LOCAL_ARCHIVE" > "$ARCHIVE_LIST" \
 for expected in \
   nemo/nemo \
   nemo/LICENSE \
+  nemo/licenses/fonts/Inter-LICENSE.txt \
+  nemo/licenses/fonts/DejaVu-LICENSE.txt \
   nemo/config/defaults.json; do
   grep -Fxq "$expected" "$ARCHIVE_LIST" \
     || fail "fichier absent de l'archive de préflight : $expected"

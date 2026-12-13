@@ -54,7 +54,7 @@ dupliqués, les métadonnées invalides et les catégories indisponibles sont
 validés avant le rendu. Le manifeste garde les informations de génération,
 le thème et ses empreintes, la version de Typst et l'empreinte/taille du PDF.
 
-Le thème intégré `default` utilise une typographie sans empattement Inter (avec polices de repli), une
+Le thème intégré `default` utilise une typographie sans empattement Inter, une
 hiérarchie de titres dimensionnée par le thème et sans répétition du libellé de catégorie dans chaque carte,
 des badges discrets pour l'importance, les finalités et les notions, ainsi que
 des références documentaires séparées du contenu principal. Les libellés
@@ -104,6 +104,27 @@ même élément. Aucun vault, digest réel ou fournisseur IA n'est requis.
 répertoire temporaire, sans publier de PDF dans le répertoire courant.
 
 Le thème TOML utilise les tables `[theme]`, `[page]`, `[typography]`, `[colors]` et `[elements.<category>]`. Le schéma actuel est volontairement borné : formats A4/A5/Letter, orientation portrait/paysage, longueurs en `pt`, `mm`, `cm` ou `in`, couleurs `#RRGGBB`, colonnes de 1 à 4 et dispositions `auto`, `card`, `formula_block` ou `code_block`. Le nom de police est traité comme une valeur textuelle ; Nemo ne télécharge pas de police.
+
+### Polices
+
+Un PDF n'utilise que des polices fournies avec Nemo et intégrées au fichier ;
+le même document donne donc le même PDF sur toutes les machines :
+
+- **Inter** pour le texte et les titres ;
+- **DejaVu Sans**, uniquement pour les caractères absents d'Inter (symboles
+  mathématiques comme ∈ ∀ ∃ ℝ ⊂ ∪) ;
+- **DejaVu Sans Mono** pour les blocs de code et les formules LaTeX.
+
+Typst est lancé avec `--ignore-system-fonts` et `--ignore-embedded-fonts` :
+les polices installées sur la machine et celles embarquées dans Typst ne sont
+jamais utilisées. Un thème personnalisé peut employer une autre police en
+plaçant son fichier TTF ou OTF dans son dossier `assets/`. Une police
+introuvable fait échouer l'export avec un message explicite, au lieu d'être
+remplacée en silence. Les caractères qu'aucune de ces polices ne couvre
+(idéogrammes, emoji) ne sont pas affichables. Le manifeste liste les polices
+fournies avec leur empreinte SHA-256 (`fonts`), et leurs licences (SIL OFL
+1.1 pour Inter, Bitstream Vera pour DejaVu) sont livrées dans
+`licenses/fonts/` des archives de release.
 
 ## Contrat de données
 

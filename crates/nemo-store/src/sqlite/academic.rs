@@ -62,7 +62,9 @@ impl AcademicRepository for SqliteStore {
 
     fn set_active_year(&self, id: YearId) -> CoreResult<()> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction().map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         let exists = transaction
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM academic_years WHERE id=?1)",

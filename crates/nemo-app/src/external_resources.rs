@@ -7,9 +7,9 @@
 
 use nemo_core::AsrEngineId;
 use nemo_deps::{
-    CommandRunner, Decision, DepsError, Environment, ErrorKind, Importance, Inspector, InstallPlan,
-    Origin, PlanNode, RESOURCE_CATALOG, ResourceId, ResourceSpec, ResourceState, ResourceStore,
-    Root, SystemRunner, plan,
+    CommandRunner, CommandSpec, Decision, DepsError, Environment, ErrorKind, Importance, Inspector,
+    InstallPlan, Origin, Os, PackageManager, PlanNode, RESOURCE_CATALOG, ResourceId, ResourceSpec,
+    ResourceState, ResourceStore, Root, SystemRunner, plan,
 };
 
 use std::path::PathBuf;
@@ -167,6 +167,92 @@ pub fn dependency_doctor_checks(
     checks
 }
 
+/// Contrôle `doctor` des langues OCR : Tesseract ne reconnaît une langue que
+/// si ses données (`<langue>.traineddata`) sont installées, souvent dans un
+/// paquet séparé du moteur. `languages` suit la syntaxe de Tesseract
+/// (`fra+eng`). `None` quand Tesseract est absent : son propre contrôle le
+/// signale déjà.
+#[must_use]
+pub fn tesseract_language_check(context: &ResourceContext, languages: &str) -> Option<DoctorCheck> {
+    let ResourceState::Present { program: Some(program), .. } =
+        context.inspector().inspect(ResourceId::Tesseract)
+    else {
+        return None;
+    };
+    let name = "tesseract_languages".to_owned();
+    let listing = context
+        .runner
+        .probe(&CommandSpec::new(program.as_os_str()).arg("--list-langs"))
+        .filter(|output| output.success);
+    let Some(listing) = listing else {
+        return Some(DoctorCheck {
+            name,
+            status: CheckStatus::Warning,
+            detail: "impossible de lister les langues de Tesseract (`tesseract --list-langs`)"
+                .to_owned(),
+        });
+    };
+    let text = String::from_utf8_lossy(&listing.stdout);
+    let installed = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("List of available languages"))
+        .collect::<Vec<_>>();
+    let missing = languages
+        .split('+')
+        .map(str::trim)
+        .filter(|language| !language.is_empty() && !installed.contains(language))
+        .collect::<Vec<_>>();
+    if missing.is_empty() {
+        return Some(DoctorCheck {
+            name,
+            status: CheckStatus::Ok,
+            detail: format!("langues OCR installées : {languages}"),
+        });
+    }
+    Some(DoctorCheck {
+        name,
+        status: CheckStatus::Warning,
+        detail: format!(
+            "langue(s) OCR configurée(s) absente(s) de Tesseract : {} ; {}",
+            missing.join(", "),
+            language_install_hint(context.environment(), &missing)
+        ),
+    })
+}
+
+/// Comment installer des données de langue Tesseract sur cette machine.
+fn language_install_hint(environment: &Environment, missing: &[&str]) -> String {
+    let packages = |prefix: &str| {
+        missing.iter().map(|language| format!("{prefix}{language}")).collect::<Vec<_>>().join(" ")
+    };
+    match environment.target.os {
+        Os::Linux => match environment.distribution_manager() {
+            Some(PackageManager::Apt) => {
+                format!("installe-les avec `sudo apt-get install {}`", packages("tesseract-ocr-"))
+            }
+            Some(PackageManager::Dnf) => {
+                format!("installe-les avec `sudo dnf install {}`", packages("tesseract-langpack-"))
+            }
+            Some(PackageManager::Pacman) => {
+                format!("installe-les avec `sudo pacman -S {}`", packages("tesseract-data-"))
+            }
+            _ => "installe les données de langue Tesseract depuis les dépôts de ta distribution"
+                .to_owned(),
+        },
+        Os::Macos => "installe-les avec `brew install tesseract-lang`".to_owned(),
+        Os::Windows => format!(
+            "relance l'installeur de Tesseract et coche la langue, ou copie {} dans le dossier \
+             tessdata de Tesseract (depuis https://github.com/tesseract-ocr/tessdata_fast)",
+            missing
+                .iter()
+                .map(|language| format!("{language}.traineddata"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
 /// Libellé lisible de l'emplacement d'une ressource présente.
 #[must_use]
 pub fn origin_label(origin: &Origin) -> String {
@@ -252,6 +338,54 @@ mod tests {
         assert_eq!(importance_of(&roots, ResourceId::WhisperCli), Some(Importance::Required));
         assert_eq!(importance_of(&roots, ResourceId::FasterWhisperWorker), None);
         assert!(roots.iter().all(|root| root.importance == Importance::Required));
+    }
+
+    #[test]
+    fn missing_ocr_languages_are_reported_with_the_package_to_install()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut environment = Environment::bare(Target::new(Os::Linux, Arch::X86_64, Abi::Gnu));
+        environment.os_release = Some("ID=fedora\n".to_owned());
+        let runner = ScriptedRunner::new();
+        runner.present("tesseract");
+        runner.on_probe(
+            "tesseract",
+            &["--list-langs"],
+            Some(nemo_deps::ProbeOutput {
+                success: true,
+                stdout: b"List of available languages in \"/usr/share/tesseract/tessdata/\" (2):\neng\nosd\n"
+                    .to_vec(),
+            }),
+        );
+        let context = ResourceContext::new(
+            environment,
+            Box::new(runner),
+            ResourceStore::new(directory.path().join("resources")),
+        );
+
+        let check = tesseract_language_check(&context, "fra+eng").ok_or("contrôle absent")?;
+        assert_eq!(check.status, CheckStatus::Warning);
+        assert!(check.detail.contains("absente(s) de Tesseract : fra ;"), "{}", check.detail);
+        assert!(
+            check.detail.contains("sudo dnf install tesseract-langpack-fra"),
+            "{}",
+            check.detail
+        );
+        let check = tesseract_language_check(&context, "eng").ok_or("contrôle absent")?;
+        assert_eq!(check.status, CheckStatus::Ok);
+        Ok(())
+    }
+
+    #[test]
+    fn the_language_check_is_skipped_without_tesseract() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let context = ResourceContext::new(
+            Environment::bare(Target::new(Os::Linux, Arch::X86_64, Abi::Gnu)),
+            Box::new(ScriptedRunner::new()),
+            ResourceStore::new(directory.path().join("resources")),
+        );
+        assert!(tesseract_language_check(&context, "fra+eng").is_none());
+        Ok(())
     }
 
     #[test]

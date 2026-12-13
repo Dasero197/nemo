@@ -36,17 +36,23 @@ Clés actuellement appliquées :
 | `digest.provider` | Référence d'un profil de `nemo config providers` |
 | `digest.detail_level` | Détail pédagogique des nouveaux digests (`concise`, `standard`, `detailed`; défaut livré : `detailed`) |
 | `digest.enrichment` | Active par défaut la passe d'enrichissement pédagogique hors sources (`true`/`false` ; défaut livré : `false`). Exemple : `nemo config defaults set digest.enrichment true`. `digest run --enrich`/`--no-enrich` l'emporte. L'enrichissement fait partie de l'empreinte des entrées : l'activer ou le désactiver produit un nouveau run au lieu de réutiliser le précédent |
+| `digest.compaction` | Compaction des extraits à la préparation (`auto`, `normalisation`, `nettoyage`, `condensation` ; défaut : `auto`). `digest prepare --compaction` l'emporte. Voir [Compaction des sources](./source-compaction.md) |
+| `compaction.provider` | Profil fournisseur de `nemo compact run`, sauf `--provider` |
+| `compaction.nettoyage.provider` | Profil fournisseur du mode `nettoyage` ; l'emporte sur `compaction.provider` |
+| `compaction.condensation.provider` | Profil fournisseur du mode `condensation` ; l'emporte sur `compaction.provider` |
 | `digest.temperature` | Température LLM pour les digests (0 à 2, sinon profil fournisseur) |
 | `digest.timeout_seconds` | Timeout HTTP du digest (1 à 600 secondes, sinon profil fournisseur) |
 | `question_generation.max_questions` | Plafond de questions candidates par `nemo questions generate` (1 à 500 ; défaut livré : `50`) |
 | `quiz.count` | Nombre de questions d'un nouveau quiz, sauf `--count` (1 à 100 ; défaut livré : `5`) |
 | `quiz.repeat_after_days` | Délai anti-répétition d'un nouveau quiz, sauf `--repeat-after-days` (défaut livré : `0`) |
-| `asr.default_engine` | Moteur ASR global (`faster-whisper` ou `whisper.cpp`) |
+| `asr.default_engine` | Moteur ASR global (`faster-whisper`, `whisper.cpp` ou `remote`) ; se règle avec `nemo config asr engine set`, qui vérifie le Transcribe Set et le profil distant |
 | `asr.default_model` | ID logique du catalogue de modèles ASR |
-| `asr.default_transcribe_set` | Profil technique actif (décodage, threads et options moteur) |
+| `asr.default_transcribe_set` | Profil technique actif (décodage, threads et options moteur) ; se règle avec `nemo config asr transcribe-set set-default` |
 | `asr.language` | Langue globale ASR (`auto` par défaut) |
 | `asr.timeout_seconds` | Limite d'exécution du moteur (1 à 86400 secondes) |
 | `asr.whisper_cpp_program` | Exécutable `whisper-cli` utilisé lorsque whisper.cpp est sélectionné |
+| `asr.remote.provider` | Profil fournisseur de capacité `transcription` utilisé par le moteur `remote` ; sinon le défaut de la capacité |
+| `asr.remote.segment_seconds` | Durée des morceaux envoyés par le moteur `remote` (60 à 1800 secondes, 420 par défaut) |
 | `asr.legacy_model_reference` | Référence historique conservée par la migration ASR ; non modifiable et jamais chargée |
 | `extract.ocr` | Active/désactive l'OCR par défaut de `extract` et `digest prepare` (défaut intégré : `false`) |
 | `extract.ocr_languages` | Langues Tesseract (défaut intégré : `fra+eng`) |
@@ -80,7 +86,9 @@ pour compatibilité de lecture mais sont obsolètes et ignorées : le modèle et
 capacités de sortie proviennent du profil fournisseur.
 
 Les anciennes préférences `transcription.*` de `defaults.toml` sont migrées une
-seule fois vers le schéma ASR v2 au démarrage. La migration conserve une sauvegarde
+seule fois vers le schéma ASR v2, à la première commande qui utilise la
+transcription ou `nemo config defaults`. Les préférences ASR ne sont lues et
+validées qu'à ce moment : une valeur invalide ne bloque pas les autres commandes. La migration conserve une sauvegarde
 `defaults.toml.pre-asr-v2.bak`, déplace la langue et le timeout, et clone le
 Transcribe Set actif lorsque l'ancien nombre de threads diffère de `standard`.
 Un ancien ID de modèle reconnu est converti en ID logique. Un ancien chemin de

@@ -136,7 +136,7 @@ impl NemoApp {
         let prepared = self.prepare_digest_input(
             &input.session_reference,
             input.packet_reference.as_deref(),
-            super::digest_run::DigestInputSpec {
+            super::digest_input::DigestInputSpec {
                 detail_level: input.detail_level,
                 user_instructions: input.user_instructions.as_deref(),
                 enrich: input.enrich,
@@ -306,7 +306,7 @@ impl NemoApp {
         let prepared = self.prepare_digest_input(
             &input.session_reference,
             input.packet_reference.as_deref(),
-            super::digest_run::DigestInputSpec {
+            super::digest_input::DigestInputSpec {
                 detail_level: input.detail_level,
                 user_instructions: input.user_instructions.as_deref(),
                 enrich: input.enrich,

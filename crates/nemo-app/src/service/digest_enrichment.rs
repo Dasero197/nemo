@@ -74,8 +74,8 @@ impl NemoApp {
 
         let artifact_directory = run_directory.join("enrichment");
         self.vault.ensure_directory(&artifact_directory)?;
-        let (outcome, _) = super::digest_run::execute_on_engine(
-            super::digest_run::EngineCall {
+        let (outcome, _) = super::ai_engine_call::execute_on_engine(
+            super::ai_engine_call::EngineCall {
                 vault: &self.vault,
                 route,
                 strategy: &strategy,
@@ -92,7 +92,19 @@ impl NemoApp {
             CoreError::Persistence(format!("compléments renvoyés illisibles : {error}"))
         })?;
         let instruction_ref = instructions.map(|_| "user_instructions");
-        let enriched_items = batch.into_digest_items(instruction_ref);
+        let mut enriched_items = batch.into_digest_items(instruction_ref);
+        // Le digest est borné : les compléments au-delà de la limite sont
+        // écartés (et signalés) au lieu de faire échouer le run à chaque reprise.
+        let room = nemo_domain::digest::MAX_DIGEST_ITEMS.saturating_sub(draft.items.len());
+        if enriched_items.len() > room {
+            let dropped = enriched_items.len().saturating_sub(room);
+            enriched_items.truncate(room);
+            tracing::warn!(dropped, "compléments écartés : limite d'éléments du digest atteinte");
+            progress(ExecutionProgress::activity(format!(
+                "{dropped} complément(s) écarté(s) : le digest atteint sa limite de {} éléments",
+                nemo_domain::digest::MAX_DIGEST_ITEMS
+            )));
+        }
         let mut item_ids = draft.items.iter().map(|item| item.id.as_str()).collect::<HashSet<_>>();
         if enriched_items.iter().any(|item| !item_ids.insert(item.id.as_str())) {
             return Err(CoreError::Conflict(

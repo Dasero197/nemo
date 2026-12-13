@@ -34,7 +34,7 @@ Cette liste distingue les éléments déjà présents dans le dépôt de ceux qu
 - [ ] Décider si les exécutables macOS/Windows doivent être signés/notariés; les archives générées par le workflow ne sont pas signées.
 - [ ] Définir une politique de versions supportées et de publication des tags/releases.
 - [ ] Générer les notes de release depuis le changelog et joindre les limitations connues et dépendances externes requises.
-- [ ] Vérifier les permissions du workflow GitHub Actions et épingler les actions tierces selon la politique de sécurité du dépôt.
+- [x] Vérifier les permissions du workflow GitHub Actions et épingler les actions tierces selon la politique de sécurité du dépôt (actions épinglées par SHA de commit, pas de cache Cargo dans le build de release).
 
 ## Versionnement et publication 0.2.0
 

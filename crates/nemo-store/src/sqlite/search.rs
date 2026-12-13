@@ -97,7 +97,9 @@ impl SearchRepository for SqliteStore {
 
     fn rebuild_search_index(&self) -> CoreResult<usize> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction().map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         transaction.execute("DELETE FROM search_fts", []).map_err(map_sql_error)?;
         transaction
             .execute(

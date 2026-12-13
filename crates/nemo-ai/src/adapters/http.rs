@@ -74,6 +74,35 @@ pub(crate) fn rate_limit_signals(status: u16, body: &str) -> RateLimitSignals {
     RateLimitSignals { daily_quota, retry_delay }
 }
 
+/// Identifiants structurés d'un refus 4xx (`type`, `code`, `status`, `param`),
+/// pour orienter le diagnostic sans jamais reprendre le texte libre du corps.
+///
+/// Seuls des identifiants courts faits de lettres, `_`, `.` et `-` sont gardés :
+/// un identifiant contenant des chiffres pourrait être une clé recopiée par un
+/// gateway, il est donc écarté.
+pub(crate) fn provider_error_identifiers(status: u16, body: &str) -> Option<String> {
+    if !(400..=499).contains(&status) || status == 401 || status == 403 || status == 429 {
+        return None;
+    }
+    let value = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    let error = value.get("error").unwrap_or(&value);
+    let mut identifiers: Vec<&str> = Vec::new();
+    for key in ["type", "code", "status", "param"] {
+        let Some(candidate) = error.get(key).and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let safe = !candidate.is_empty()
+            && candidate.len() <= 48
+            && candidate
+                .bytes()
+                .all(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'.' | b'-'));
+        if safe && !identifiers.contains(&candidate) {
+            identifiers.push(candidate);
+        }
+    }
+    (!identifiers.is_empty()).then(|| identifiers.join(" / "))
+}
+
 /// Libellés de quota journalier : `PerDay` (Gemini), « per day » (OpenAI, Groq),
 /// « daily », « RPD » (requests per day).
 fn mentions_daily_quota(marker: &str) -> bool {
@@ -109,7 +138,9 @@ pub(super) fn http_provider_status_message(status: u16) -> String {
         400 => "requête fournisseur invalide".to_owned(),
         401 => "authentification fournisseur refusée".to_owned(),
         403 => "autorisation fournisseur refusée".to_owned(),
+        300..=399 => "redirection refusée : corrige l'URL de base du profil".to_owned(),
         404 => "modèle ou endpoint fournisseur introuvable".to_owned(),
+        413 => "requête trop volumineuse pour le fournisseur ; pour une transcription, réduis `asr.remote.segment_seconds`".to_owned(),
         429 => "quota ou débit fournisseur dépassé".to_owned(),
         500 => "erreur interne du fournisseur".to_owned(),
         502 => "passerelle fournisseur indisponible temporairement".to_owned(),
@@ -135,11 +166,20 @@ pub(super) fn map_transport_error(error: reqwest::Error) -> LlmError {
     if error.is_timeout() {
         LlmError::Timeout
     } else {
-        // Ne pas formatter reqwest::Error : son URL pourrait contenir une clé Gemini.
+        // Ne pas formater reqwest::Error : son URL et ses détails restent hors des messages.
         LlmError::Transport(
             "requête HTTP fournisseur échouée (détails sensibles masqués)".to_owned(),
         )
     }
+}
+
+/// Lit au plus `limit` octets d'un corps d'erreur, sans échouer s'il est plus
+/// long ni s'il n'est pas UTF-8 : seuls des signaux structurés en sont extraits.
+pub(super) fn read_error_prefix(response: Response, limit: u64) -> String {
+    let mut bytes = Vec::new();
+    // Une lecture interrompue laisse le préfixe déjà reçu, toujours exploitable.
+    let _read = response.take(limit).read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 pub(super) fn read_limited(response: Response, limit: u64) -> Result<String, LlmError> {

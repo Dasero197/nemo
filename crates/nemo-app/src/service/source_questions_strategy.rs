@@ -8,11 +8,11 @@
 //! le mode, regroupe ou subdivise les extraits, gère quotas, retries,
 //! fallbacks, reprise et usage.
 
-use super::digest_strategy::{overlap_start, split_point};
 use super::*;
 use crate::ai_contracts::{
     SourceQuestionBatch, source_questions_schema, source_questions_system_prompt,
 };
+use crate::digest::segmentation::{overlap_start, split_point};
 use nemo_ai::{
     AiCapability, AiError, AiOperationStrategy, AiPromptTemplate, AiReduction, AiStageContext,
     AiStageInput, AiStageResult, AiWorkItem, LlmError,
@@ -322,11 +322,14 @@ pub(super) fn split_chunk_slice(
     let Some((split, _)) = split_point(&payload.text) else {
         return Ok(None);
     };
-    let first_end = payload.start_byte + split;
+    let first_end = payload
+        .start_byte
+        .checked_add(split)
+        .ok_or_else(|| AiError::Strategy("décalage de découpe hors limites".to_owned()))?;
     let first_text = slice(chunk, payload.start_byte, first_end)?;
     let second_start = overlap_start(first_text, first_text.len() / OVERLAP_DIVISOR)
         .filter(|start| *start > 0)
-        .map_or(first_end, |start| payload.start_byte + start);
+        .map_or(first_end, |start| payload.start_byte.saturating_add(start));
     let pieces = [(payload.start_byte, first_end), (second_start, payload.end_byte)]
         .into_iter()
         .map(|(start, end)| {
@@ -454,6 +457,7 @@ mod tests {
             start_ms: None,
             end_ms: None,
             content,
+            compaction: None,
         }
     }
 

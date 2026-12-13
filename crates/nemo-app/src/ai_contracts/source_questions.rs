@@ -101,7 +101,7 @@ impl SourceQuestionBatch {
         let allowed_topics = allowed_topic_ids.iter().map(String::as_str).collect::<HashSet<_>>();
 
         for (index, question) in self.questions.iter().enumerate() {
-            let number = index + 1;
+            let number = index.saturating_add(1);
             if !matches!(
                 question.question_type.as_str(),
                 "single_choice" | "multi_select" | "true_false" | "open_question"

@@ -116,6 +116,57 @@ pub(crate) fn semantic_ranges(text: &str) -> Vec<SemanticRange> {
     ranges
 }
 
+/// Point de coupe (relatif) le plus proche du milieu : frontière sémantique
+/// d'abord, puis espace, puis caractère. `None` si le texte est indivisible.
+pub(crate) fn split_point(text: &str) -> Option<(usize, SemanticBoundary)> {
+    let middle = text.len() / 2;
+    let distance = |offset: usize| offset.abs_diff(middle);
+    let semantic = semantic_ranges(text)
+        .into_iter()
+        .filter(|range| range.start_byte > 0)
+        .min_by_key(|range| distance(range.start_byte))
+        .map(|range| (range.start_byte, range.boundary_before));
+    if semantic.is_some() {
+        return semantic;
+    }
+    let word = text
+        .char_indices()
+        .filter(|(offset, character)| *offset > 0 && character.is_whitespace())
+        .map(|(offset, _)| offset)
+        .min_by_key(|offset| distance(*offset));
+    if let Some(offset) = word {
+        return Some((offset, SemanticBoundary::Continuation));
+    }
+    text.char_indices()
+        .map(|(offset, _)| offset)
+        .filter(|offset| *offset > 0)
+        .min_by_key(|offset| distance(*offset))
+        .map(|offset| (offset, SemanticBoundary::Continuation))
+}
+
+/// Début (relatif) du contexte de continuité repris de la fin de `text` :
+/// la première frontière sémantique, ou à défaut d'espace, qui laisse au plus
+/// `max_len` octets. `None` si aucune frontière ne convient.
+pub(crate) fn overlap_start(text: &str, max_len: usize) -> Option<usize> {
+    if max_len == 0 {
+        return None;
+    }
+    let minimum_start = text.len().saturating_sub(max_len);
+    let semantic = semantic_ranges(text)
+        .into_iter()
+        .map(|range| range.start_byte)
+        .filter(|start| *start >= minimum_start && *start < text.len())
+        .min();
+    semantic.or_else(|| {
+        text.char_indices()
+            .filter(|(offset, character)| {
+                *offset >= minimum_start && *offset > 0 && character.is_whitespace()
+            })
+            .map(|(offset, _)| offset)
+            .min()
+    })
+}
+
 #[cfg(test)]
 fn split_range_by_chars(text: &str, range: SemanticRange, max_chars: usize) -> Vec<SemanticRange> {
     split_range(text, range, u64::try_from(max_chars).unwrap_or(u64::MAX))

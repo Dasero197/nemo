@@ -4,6 +4,7 @@ use nemo_domain::digest::{DigestImportance, DigestOriginType, DigestPurpose};
 
 use crate::{
     ApprovedDigestDocument, DocumentItem, ElementCategory, ElementLayout, ExportError, PdfTheme,
+    catalog::is_category_content_prefix,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,17 +71,21 @@ pub fn render_typst_source(
 
     writeln!(
         source,
-        "#set text(font: ({}, \"Libertinus Serif\"), size: {}, fill: rgb({}))",
+        "#set text(font: ({}, {}), size: {}, fill: rgb({}))\n#show raw: set text(font: ({}, {}))",
         typst_string(&theme.typography.body_font),
+        typst_string(crate::GLYPH_COMPLEMENT_FONT_FAMILY),
         theme.typography.body_size,
-        typst_string(&theme.colors.text)
+        typst_string(&theme.colors.text),
+        typst_string(crate::MONOSPACE_FONT_FAMILY),
+        typst_string(crate::GLYPH_COMPLEMENT_FONT_FAMILY)
     )
     .map_err(render_error)?;
     writeln!(
         source,
-        "#set heading(numbering: none)\n#show heading: set text(font: ({}, {}, \"Libertinus Serif\"), weight: \"bold\")",
+        "#set heading(numbering: none)\n#show heading: set text(font: ({}, {}, {}), weight: \"bold\")",
         typst_string(&theme.typography.heading_font),
-        typst_string(&theme.typography.body_font)
+        typst_string(&theme.typography.body_font),
+        typst_string(crate::GLYPH_COMPLEMENT_FONT_FAMILY)
     )
     .map_err(render_error)?;
     writeln!(
@@ -107,11 +112,12 @@ pub fn render_typst_source(
     source.push_str("  #v(6pt)\n");
     writeln!(
         source,
-        "  #text({}, size: {} * 1.28, weight: \"bold\", font: ({}, {}, \"Libertinus Serif\"), fill: rgb(\"#24313D\"))",
+        "  #text({}, size: {} * 1.28, weight: \"bold\", font: ({}, {}, {}), fill: rgb(\"#24313D\"))",
         typst_string(&document.metadata.title),
         heading_size,
         typst_string(&theme.typography.heading_font),
-        typst_string(&theme.typography.body_font)
+        typst_string(&theme.typography.body_font),
+        typst_string(crate::GLYPH_COMPLEMENT_FONT_FAMILY)
     )
     .map_err(render_error)?;
     source.push_str("  #v(11pt)\n");
@@ -160,11 +166,12 @@ pub fn render_typst_source(
         .map_err(render_error)?;
         writeln!(
             source,
-            "  #text({}, size: {} * 0.85, weight: \"bold\", font: ({}, {}, \"Libertinus Serif\"), fill: rgb({}))",
+            "  #text({}, size: {} * 0.85, weight: \"bold\", font: ({}, {}, {}), fill: rgb({}))",
             typst_string(&section.title),
             heading_size,
             typst_string(&theme.typography.heading_font),
             typst_string(&theme.typography.body_font),
+            typst_string(crate::GLYPH_COMPLEMENT_FONT_FAMILY),
             typst_string(&theme.colors.text)
         )
         .map_err(render_error)?;
@@ -579,126 +586,6 @@ fn write_labeled_content(
         writeln!(source, "  #text({})", typst_string(value)).map_err(render_error)?;
     }
     Ok(())
-}
-
-fn is_category_content_prefix(category: ElementCategory, label: &str) -> bool {
-    match category {
-        ElementCategory::CourseOutline => label.eq_ignore_ascii_case("Plan du cours"),
-        ElementCategory::Section => {
-            label.eq_ignore_ascii_case("Section") || label.eq_ignore_ascii_case("Sections")
-        }
-        ElementCategory::Summary => {
-            label.eq_ignore_ascii_case("Résumé") || label.eq_ignore_ascii_case("Résumés")
-        }
-        ElementCategory::Definition => {
-            label.eq_ignore_ascii_case("Définition") || label.eq_ignore_ascii_case("Définitions")
-        }
-        ElementCategory::Formula => {
-            label.eq_ignore_ascii_case("Formule") || label.eq_ignore_ascii_case("Formules")
-        }
-        ElementCategory::Example => {
-            label.eq_ignore_ascii_case("Exemple") || label.eq_ignore_ascii_case("Exemples")
-        }
-        ElementCategory::Exercise => {
-            label.eq_ignore_ascii_case("Exercice") || label.eq_ignore_ascii_case("Exercices")
-        }
-        ElementCategory::ProfessorEmphasis => {
-            label.eq_ignore_ascii_case("Point souligné par le professeur")
-                || label.eq_ignore_ascii_case("Points soulignés par le professeur")
-                || label.eq_ignore_ascii_case("À retenir du cours")
-        }
-        ElementCategory::Uncertainty => {
-            label.eq_ignore_ascii_case("Point à clarifier")
-                || label.eq_ignore_ascii_case("Points à clarifier")
-                || label.eq_ignore_ascii_case("À clarifier")
-        }
-        ElementCategory::GlossaryEntry => {
-            label.eq_ignore_ascii_case("Glossaire")
-                || label.eq_ignore_ascii_case("Entrée de glossaire")
-        }
-        ElementCategory::FlashcardDraft => {
-            label.eq_ignore_ascii_case("Carte mémoire")
-                || label.eq_ignore_ascii_case("Cartes mémoire proposées")
-        }
-        ElementCategory::QuestionDraft => {
-            label.eq_ignore_ascii_case("Question proposée")
-                || label.eq_ignore_ascii_case("Questions proposées")
-        }
-        ElementCategory::EssentialPoint => {
-            label.eq_ignore_ascii_case("Point essentiel")
-                || label.eq_ignore_ascii_case("Points essentiels")
-        }
-        ElementCategory::ComprehensionQuestion => {
-            label.eq_ignore_ascii_case("Question de compréhension")
-                || label.eq_ignore_ascii_case("Questions de compréhension")
-                || label.eq_ignore_ascii_case("Compréhension")
-        }
-        ElementCategory::Application => {
-            label.eq_ignore_ascii_case("Application")
-                || label.eq_ignore_ascii_case("Applications pratiques")
-        }
-        ElementCategory::KeyCommand => {
-            label.eq_ignore_ascii_case("Commande")
-                || label.eq_ignore_ascii_case("Commande / syntaxe")
-        }
-        ElementCategory::Comparison => {
-            label.eq_ignore_ascii_case("Comparaison") || label.eq_ignore_ascii_case("Comparaisons")
-        }
-        ElementCategory::ExamGuidance => {
-            label.eq_ignore_ascii_case("Conseil d'examen")
-                || label.eq_ignore_ascii_case("Conseils d'examen")
-        }
-        ElementCategory::RevisionChecklist => {
-            label.eq_ignore_ascii_case("Liste de révision")
-                || label.eq_ignore_ascii_case("Listes de révision")
-                || label.eq_ignore_ascii_case("Checklist de révision")
-        }
-        ElementCategory::Principle => {
-            label.eq_ignore_ascii_case("Principe")
-                || label.eq_ignore_ascii_case("Principes fondamentaux")
-        }
-        ElementCategory::Prerequisite => label.eq_ignore_ascii_case("Prérequis"),
-        ElementCategory::TheoremOrLaw => {
-            label.eq_ignore_ascii_case("Théorème")
-                || label.eq_ignore_ascii_case("Loi")
-                || label.eq_ignore_ascii_case("Théorèmes et lois")
-        }
-        ElementCategory::Assumption => {
-            label.eq_ignore_ascii_case("Hypothèse") || label.eq_ignore_ascii_case("Hypothèses")
-        }
-        ElementCategory::ProofOutline => {
-            label.eq_ignore_ascii_case("Démonstration")
-                || label.eq_ignore_ascii_case("Ébauche de démonstration")
-        }
-        ElementCategory::Algorithm => {
-            label.eq_ignore_ascii_case("Algorithme") || label.eq_ignore_ascii_case("Algorithmes")
-        }
-        ElementCategory::Procedure => {
-            label.eq_ignore_ascii_case("Procédure") || label.eq_ignore_ascii_case("Procédures")
-        }
-        ElementCategory::WorkflowStep => {
-            label.eq_ignore_ascii_case("Étape") || label.eq_ignore_ascii_case("Étapes de workflow")
-        }
-        ElementCategory::CaseStudy => {
-            label.eq_ignore_ascii_case("Étude de cas")
-                || label.eq_ignore_ascii_case("Études de cas")
-        }
-        ElementCategory::Counterexample => {
-            label.eq_ignore_ascii_case("Contre-exemple")
-                || label.eq_ignore_ascii_case("Contre-exemples")
-        }
-        ElementCategory::Analogy => {
-            label.eq_ignore_ascii_case("Analogie") || label.eq_ignore_ascii_case("Analogies")
-        }
-        ElementCategory::Limitation => {
-            label.eq_ignore_ascii_case("Limite") || label.eq_ignore_ascii_case("Limites")
-        }
-        ElementCategory::TradeOff => label.eq_ignore_ascii_case("Compromis"),
-        ElementCategory::CommonPitfall => {
-            label.eq_ignore_ascii_case("Piège courant")
-                || label.eq_ignore_ascii_case("Pièges courants")
-        }
-    }
 }
 
 fn write_source_references(

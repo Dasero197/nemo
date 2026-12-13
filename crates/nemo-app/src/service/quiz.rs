@@ -73,9 +73,7 @@ impl NemoApp {
         )
         .and_then(|request| request.with_material_filter(material_ids))
         .map_err(|error| CoreError::Conflict(error.to_string()))?;
-        let now = Utc::now();
-        let questions =
-            self.repository.list_questions(Some(course.id), Some(QuestionState::Active), 500)?;
+        let questions = self.all_course_questions(course.id, Some(QuestionState::Active))?;
         let mut candidates = Vec::with_capacity(questions.len());
         for question in questions {
             let version_id = question.active_version_id.ok_or_else(|| {
@@ -93,6 +91,9 @@ impl NemoApp {
             candidates.push(QuizCandidate::new(question, version));
         }
         let history = self.repository.quiz_history(course.id)?;
+        // Pris après la lecture de l'historique : une réponse enregistrée entre-temps n'est
+        // jamais postérieure à l'instant de sélection.
+        let now = Utc::now();
         let plan =
             build_deterministic_plan(&request, &candidates, &history, now).map_err(|error| {
                 CoreError::Conflict(format!("sélection du quiz impossible : {error}"))
@@ -241,7 +242,9 @@ impl NemoApp {
             })?,
             selected_option_ids: input.selected_option_ids.clone(),
             elapsed_ms: input.elapsed_ms,
-            answered_at: chrono::Utc::now(),
+            // Si l'horloge a reculé depuis le début de la session, la réponse est datée de
+            // ce début plutôt que refusée.
+            answered_at: chrono::Utc::now().max(session_details.session.started_at),
         };
         self.answer_quiz(session_details.session.id, &answer).map(ApplicationResult::ok)
     }
@@ -344,8 +347,7 @@ impl NemoApp {
         let topics = self.repository.list_topics(course.id)?;
         let topic_names =
             topics.into_iter().map(|topic| (topic.id, topic.slug)).collect::<BTreeMap<_, _>>();
-        let questions =
-            self.repository.list_questions(Some(course.id), Some(QuestionState::Active), 500)?;
+        let questions = self.all_course_questions(course.id, Some(QuestionState::Active))?;
         let mut cards = Vec::new();
         for question in questions {
             let Some(version_id) = question.active_version_id else {

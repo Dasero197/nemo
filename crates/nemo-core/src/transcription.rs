@@ -318,9 +318,25 @@ impl TranscriptionOutput {
 }
 
 /// Port ASR ; aucun type, chemin de modèle ou format JSON Whisper ne fuit dans le domaine.
+/// Modèle distant qu'utilise un moteur sans artefact local : profil
+/// fournisseur, type de fournisseur et modèle déclarés par la configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteModelIdentity {
+    pub profile_id: String,
+    pub provider_kind: String,
+    pub model: String,
+}
+
 pub trait TranscriptionEngine: Send + Sync {
     /// Version du moteur effectivement exécuté.
     fn version(&self) -> CoreResult<String>;
+
+    /// Modèle distant du moteur, résolu sans appel réseau ; `None` pour un
+    /// moteur qui exécute un modèle local.
+    fn remote_model(&self) -> CoreResult<Option<RemoteModelIdentity>> {
+        Ok(None)
+    }
 
     /// Variante observable du contrôle de version du moteur externe.
     fn version_with_progress(&self, progress: &mut ProgressCallback<'_>) -> CoreResult<String> {

@@ -20,7 +20,7 @@ J'ai créé Nemo pour répondre à un besoin personnel : je reprends mes études
 
 Nemo reste un **projet personnel en développement**, et non un produit commercial ou un service hébergé. J'y ai consacré beaucoup de travail et j'en suis satisfait, mais le projet est encore jeune : il reste des améliorations à faire, des idées à explorer et des cas d'usage à mieux comprendre. Les retours, suggestions et contributions sont les bienvenus, sans garantie de calendrier ni de réalisation.
 
-> **Version actuelle :** le workspace Nemo est en version `0.4.0`. Avant la version `1.0`, les fonctionnalités et interfaces peuvent encore évoluer, y compris de manière incompatible. Les évolutions publiées sont suivies dans le [changelog](./CHANGELOG.md) ; les pistes de développement sont présentées dans la [vision du projet](./docs/project-vision.md).
+> **Version actuelle :** le workspace Nemo est en version `0.5.0`. Avant la version `1.0`, les fonctionnalités et interfaces peuvent encore évoluer, y compris de manière incompatible. Les évolutions publiées sont suivies dans le [changelog](./CHANGELOG.md) ; les pistes de développement sont présentées dans la [vision du projet](./docs/project-vision.md).
 
 Pour en savoir plus sur l'origine de Nemo, son état actuel et les évolutions envisagées, consulte la [vision du projet](./docs/project-vision.md).
 
@@ -161,7 +161,7 @@ Le script détecte l'OS et l'architecture, installe ou met à jour Nemo dans `~/
 
 ```bash
 # Installer une version spécifique
-curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --version v0.4.0
+curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --version v0.5.0
 
 # Sans modifier le PATH automatiquement
 curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --no-path
@@ -404,6 +404,7 @@ nemo config providers list
 | [docs/asr-benchmarks.md](./docs/asr-benchmarks.md) | Mesures ASR de référence et protocole de comparaison |
 | [docker/dependency-lab/README.md](./docker/dependency-lab/README.md) | Laboratoire Docker multi-distribution et tests du build local |
 | [docs/dependency-lab-local-build.md](./docs/dependency-lab-local-build.md) | Compiler une fois et tester le build local sur Ubuntu, Fedora et Arch |
+| [docs/releases/v0.5.0.md](./docs/releases/v0.5.0.md) | Notes de publication de la version 0.5.0 |
 | [docs/releases/v0.4.0.md](./docs/releases/v0.4.0.md) | Notes de publication de la version 0.4.0 |
 | [docs/releases/v0.3.0.md](./docs/releases/v0.3.0.md) | Notes de publication de la version 0.3.0 |
 | [docs/releases/v0.2.2.md](./docs/releases/v0.2.2.md) | Notes de publication de la version 0.2.2 |

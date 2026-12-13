@@ -116,7 +116,7 @@ fn collect_files(
 }
 
 /// Identifiants d'opérations `nemo-ai` cités par les manifestes d'un run de digest.
-fn operation_ids(value: &serde_json::Value, output: &mut BTreeSet<String>) {
+pub(super) fn operation_ids(value: &serde_json::Value, output: &mut BTreeSet<String>) {
     match value {
         serde_json::Value::Object(map) => {
             for (key, child) in map {
@@ -136,6 +136,186 @@ fn operation_ids(value: &serde_json::Value, output: &mut BTreeSet<String>) {
     }
 }
 
+/// Source de lignes portables : celles de `table` dont `column` vaut l'une des `values`.
+pub(super) type RowSource<'a> =
+    dyn Fn(ExchangeTable, &str, &[String]) -> Result<Vec<ExchangeRow>, AppError> + 'a;
+
+/// Lignes d'une portée et de toutes ses dépendances, lues dans `rows`. La même règle
+/// délimite un export (lignes du vault) et une sélection à l'import (lignes du package).
+pub(super) fn select_rows(
+    scope: ExchangeScope,
+    root_id: &str,
+    rows: &RowSource<'_>,
+) -> Result<Selection, AppError> {
+    let root = [root_id.to_owned()];
+    let mut selection = Selection::default();
+    match scope {
+        ExchangeScope::AcademicYear => {
+            selection.set(
+                ExchangeTable::AcademicYears,
+                rows(ExchangeTable::AcademicYears, "id", &root)?,
+            );
+            selection.set(
+                ExchangeTable::Courses,
+                rows(ExchangeTable::Courses, "academic_year_id", &root)?,
+            );
+        }
+        ExchangeScope::Course => {
+            selection.set(ExchangeTable::Courses, rows(ExchangeTable::Courses, "id", &root)?);
+        }
+        ExchangeScope::Session => {
+            selection.set(ExchangeTable::Sessions, rows(ExchangeTable::Sessions, "id", &root)?);
+            let links = rows(ExchangeTable::SessionMaterials, "session_id", &root)?;
+            let materials = unique_ids(&links, "material_id");
+            selection
+                .set(ExchangeTable::Materials, rows(ExchangeTable::Materials, "id", &materials)?);
+        }
+        ExchangeScope::Document => {
+            selection.set(ExchangeTable::Materials, rows(ExchangeTable::Materials, "id", &root)?);
+        }
+    }
+    let courses = selection.ids(ExchangeTable::Courses);
+    if !courses.is_empty() {
+        for (table, column) in [
+            (ExchangeTable::Sessions, "course_id"),
+            (ExchangeTable::Materials, "course_id"),
+            (ExchangeTable::Topics, "course_id"),
+            (ExchangeTable::QuizQuestions, "course_id"),
+        ] {
+            selection.set(table, rows(table, column, &courses)?);
+        }
+    }
+    // Une ressource retirée du catalogue (`nemo doc remove`) a perdu son original : elle
+    // reste dans le vault comme trace historique mais ne voyage pas. Ses liens de séance,
+    // preuves, notions, traitements et documents de recherche sont écartés avec elle.
+    if let Some(materials) = selection.rows.remove(&ExchangeTable::Materials) {
+        selection.set(
+            ExchangeTable::Materials,
+            materials.into_iter().filter(|row| column_text(row, "archived_at").is_none()).collect(),
+        );
+    }
+    let sessions = selection.ids(ExchangeTable::Sessions);
+    let materials = selection.ids(ExchangeTable::Materials);
+    let material_set = selection.id_set(ExchangeTable::Materials);
+
+    // Topics d'une séance ou d'un document : ceux qui leur sont associés.
+    if scope == ExchangeScope::Session {
+        let session_topics = rows(ExchangeTable::SessionTopics, "session_id", &sessions)?;
+        let material_topics = rows(ExchangeTable::MaterialTopics, "material_id", &materials)?;
+        let mut topic_ids = unique_ids(&session_topics, "topic_id");
+        topic_ids.extend(unique_ids(&material_topics, "topic_id"));
+        topic_ids.sort();
+        topic_ids.dedup();
+        selection.set(ExchangeTable::Topics, rows(ExchangeTable::Topics, "id", &topic_ids)?);
+    }
+    // Questions d'une séance ou d'un document : celles qui prouvent par ses ressources.
+    if matches!(scope, ExchangeScope::Session | ExchangeScope::Document) {
+        let evidence = rows(ExchangeTable::QuestionEvidence, "material_id", &materials)?;
+        let questions = unique_ids(&evidence, "question_id");
+        selection.set(
+            ExchangeTable::QuizQuestions,
+            rows(ExchangeTable::QuizQuestions, "id", &questions)?,
+        );
+    }
+    let topic_set = selection.id_set(ExchangeTable::Topics);
+    let topics = selection.ids(ExchangeTable::Topics);
+    let questions = selection.ids(ExchangeTable::QuizQuestions);
+    let keep = |rows: Vec<ExchangeRow>, column: &str, allowed: &BTreeSet<String>| {
+        rows.into_iter()
+            .filter(|row| column_text(row, column).is_some_and(|id| allowed.contains(&id)))
+            .collect::<Vec<_>>()
+    };
+
+    selection.set(
+        ExchangeTable::SessionMaterials,
+        keep(
+            rows(ExchangeTable::SessionMaterials, "session_id", &sessions)?,
+            "material_id",
+            &material_set,
+        ),
+    );
+    let mut targets = sessions.clone();
+    targets.extend(materials.iter().cloned());
+    // Les captures audio n'exportent pas leur zone de travail : le document produit suffit.
+    let jobs = rows(ExchangeTable::ProcessingJobs, "target_id", &targets)?
+        .into_iter()
+        .filter(|job| column_text(job, "job_type").as_deref() != Some("audio_capture"))
+        .collect::<Vec<_>>();
+    let job_ids = unique_ids(&jobs, "id");
+    selection.set(ExchangeTable::ProcessingJobs, jobs);
+    let runs = rows(ExchangeTable::ProcessingRuns, "job_id", &job_ids)?;
+    let run_ids = unique_ids(&runs, "id");
+    selection.set(ExchangeTable::ProcessingRuns, runs);
+    selection.set(
+        ExchangeTable::TopicRelations,
+        keep(
+            rows(ExchangeTable::TopicRelations, "source_topic_id", &topics)?,
+            "target_topic_id",
+            &topic_set,
+        ),
+    );
+    selection.set(
+        ExchangeTable::SessionTopics,
+        keep(rows(ExchangeTable::SessionTopics, "session_id", &sessions)?, "topic_id", &topic_set),
+    );
+    selection.set(
+        ExchangeTable::MaterialTopics,
+        keep(
+            rows(ExchangeTable::MaterialTopics, "material_id", &materials)?,
+            "topic_id",
+            &topic_set,
+        ),
+    );
+    let versions = rows(ExchangeTable::QuestionVersions, "question_id", &questions)?;
+    let version_ids = unique_ids(&versions, "id");
+    selection.set(ExchangeTable::QuestionVersions, versions);
+    selection.set(
+        ExchangeTable::QuizOptions,
+        rows(ExchangeTable::QuizOptions, "question_version_id", &version_ids)?,
+    );
+    selection.set(
+        ExchangeTable::QuestionTopics,
+        keep(
+            rows(ExchangeTable::QuestionTopics, "question_id", &questions)?,
+            "topic_id",
+            &topic_set,
+        ),
+    );
+    selection.set(
+        ExchangeTable::QuestionEvidence,
+        keep(
+            rows(ExchangeTable::QuestionEvidence, "question_id", &questions)?,
+            "material_id",
+            &material_set,
+        ),
+    );
+
+    // Documents de recherche : ressources, extractions, transcriptions et notes de digest.
+    let run_set = run_ids.iter().cloned().collect::<BTreeSet<_>>();
+    let mut search_targets = materials.clone();
+    search_targets.extend(run_ids.iter().cloned());
+    let mut documents = rows(ExchangeTable::SearchDocuments, "target_id", &search_targets)?
+        .into_iter()
+        .filter(|row| {
+            matches!(
+                column_text(row, "target_type").as_deref(),
+                Some("material" | "extraction" | "transcript")
+            )
+        })
+        .collect::<Vec<_>>();
+    documents.extend(
+        rows(ExchangeTable::SearchDocuments, "target_type", &["note".to_owned()])?
+            .into_iter()
+            .filter(|row| {
+                column_text(row, "target_id")
+                    .and_then(|target| target.split(':').next().map(str::to_owned))
+                    .is_some_and(|run| run_set.contains(&run))
+            }),
+    );
+    selection.set(ExchangeTable::SearchDocuments, documents);
+    Ok(selection)
+}
+
 impl NemoApp {
     /// Sélectionne les lignes d'une portée et de toutes ses dépendances.
     pub(super) fn select_scope(
@@ -144,186 +324,9 @@ impl NemoApp {
         root_id: &str,
     ) -> Result<Selection, AppError> {
         let exchange = self.exchange();
-        let rows = |table, column: &str, values: &[String]| -> Result<Vec<ExchangeRow>, AppError> {
+        select_rows(scope, root_id, &|table, column, values| {
             Ok(exchange.exchange_rows(table, column, values)?)
-        };
-        let root = [root_id.to_owned()];
-        let mut selection = Selection::default();
-        match scope {
-            ExchangeScope::AcademicYear => {
-                selection.set(
-                    ExchangeTable::AcademicYears,
-                    rows(ExchangeTable::AcademicYears, "id", &root)?,
-                );
-                selection.set(
-                    ExchangeTable::Courses,
-                    rows(ExchangeTable::Courses, "academic_year_id", &root)?,
-                );
-            }
-            ExchangeScope::Course => {
-                selection.set(ExchangeTable::Courses, rows(ExchangeTable::Courses, "id", &root)?);
-            }
-            ExchangeScope::Session => {
-                selection.set(ExchangeTable::Sessions, rows(ExchangeTable::Sessions, "id", &root)?);
-                let links = rows(ExchangeTable::SessionMaterials, "session_id", &root)?;
-                let materials = unique_ids(&links, "material_id");
-                selection.set(
-                    ExchangeTable::Materials,
-                    rows(ExchangeTable::Materials, "id", &materials)?,
-                );
-            }
-            ExchangeScope::Document => {
-                selection
-                    .set(ExchangeTable::Materials, rows(ExchangeTable::Materials, "id", &root)?);
-            }
-        }
-        let courses = selection.ids(ExchangeTable::Courses);
-        if !courses.is_empty() {
-            for (table, column) in [
-                (ExchangeTable::Sessions, "course_id"),
-                (ExchangeTable::Materials, "course_id"),
-                (ExchangeTable::Topics, "course_id"),
-                (ExchangeTable::QuizQuestions, "course_id"),
-            ] {
-                selection.set(table, rows(table, column, &courses)?);
-            }
-        }
-        // Une ressource retirée du catalogue (`nemo doc remove`) a perdu son original : elle
-        // reste dans le vault comme trace historique mais ne voyage pas. Ses liens de séance,
-        // preuves, notions, traitements et documents de recherche sont écartés avec elle.
-        if let Some(materials) = selection.rows.remove(&ExchangeTable::Materials) {
-            selection.set(
-                ExchangeTable::Materials,
-                materials
-                    .into_iter()
-                    .filter(|row| column_text(row, "archived_at").is_none())
-                    .collect(),
-            );
-        }
-        let sessions = selection.ids(ExchangeTable::Sessions);
-        let materials = selection.ids(ExchangeTable::Materials);
-        let material_set = selection.id_set(ExchangeTable::Materials);
-
-        // Topics d'une séance ou d'un document : ceux qui leur sont associés.
-        if scope == ExchangeScope::Session {
-            let session_topics = rows(ExchangeTable::SessionTopics, "session_id", &sessions)?;
-            let material_topics = rows(ExchangeTable::MaterialTopics, "material_id", &materials)?;
-            let mut topic_ids = unique_ids(&session_topics, "topic_id");
-            topic_ids.extend(unique_ids(&material_topics, "topic_id"));
-            topic_ids.sort();
-            topic_ids.dedup();
-            selection.set(ExchangeTable::Topics, rows(ExchangeTable::Topics, "id", &topic_ids)?);
-        }
-        // Questions d'une séance ou d'un document : celles qui prouvent par ses ressources.
-        if matches!(scope, ExchangeScope::Session | ExchangeScope::Document) {
-            let evidence = rows(ExchangeTable::QuestionEvidence, "material_id", &materials)?;
-            let questions = unique_ids(&evidence, "question_id");
-            selection.set(
-                ExchangeTable::QuizQuestions,
-                rows(ExchangeTable::QuizQuestions, "id", &questions)?,
-            );
-        }
-        let topic_set = selection.id_set(ExchangeTable::Topics);
-        let topics = selection.ids(ExchangeTable::Topics);
-        let questions = selection.ids(ExchangeTable::QuizQuestions);
-        let keep = |rows: Vec<ExchangeRow>, column: &str, allowed: &BTreeSet<String>| {
-            rows.into_iter()
-                .filter(|row| column_text(row, column).is_some_and(|id| allowed.contains(&id)))
-                .collect::<Vec<_>>()
-        };
-
-        selection.set(
-            ExchangeTable::SessionMaterials,
-            keep(
-                rows(ExchangeTable::SessionMaterials, "session_id", &sessions)?,
-                "material_id",
-                &material_set,
-            ),
-        );
-        let mut targets = sessions.clone();
-        targets.extend(materials.iter().cloned());
-        // Les captures audio n'exportent pas leur zone de travail : le document produit suffit.
-        let jobs = rows(ExchangeTable::ProcessingJobs, "target_id", &targets)?
-            .into_iter()
-            .filter(|job| column_text(job, "job_type").as_deref() != Some("audio_capture"))
-            .collect::<Vec<_>>();
-        let job_ids = unique_ids(&jobs, "id");
-        selection.set(ExchangeTable::ProcessingJobs, jobs);
-        let runs = rows(ExchangeTable::ProcessingRuns, "job_id", &job_ids)?;
-        let run_ids = unique_ids(&runs, "id");
-        selection.set(ExchangeTable::ProcessingRuns, runs);
-        selection.set(
-            ExchangeTable::TopicRelations,
-            keep(
-                rows(ExchangeTable::TopicRelations, "source_topic_id", &topics)?,
-                "target_topic_id",
-                &topic_set,
-            ),
-        );
-        selection.set(
-            ExchangeTable::SessionTopics,
-            keep(
-                rows(ExchangeTable::SessionTopics, "session_id", &sessions)?,
-                "topic_id",
-                &topic_set,
-            ),
-        );
-        selection.set(
-            ExchangeTable::MaterialTopics,
-            keep(
-                rows(ExchangeTable::MaterialTopics, "material_id", &materials)?,
-                "topic_id",
-                &topic_set,
-            ),
-        );
-        let versions = rows(ExchangeTable::QuestionVersions, "question_id", &questions)?;
-        let version_ids = unique_ids(&versions, "id");
-        selection.set(ExchangeTable::QuestionVersions, versions);
-        selection.set(
-            ExchangeTable::QuizOptions,
-            rows(ExchangeTable::QuizOptions, "question_version_id", &version_ids)?,
-        );
-        selection.set(
-            ExchangeTable::QuestionTopics,
-            keep(
-                rows(ExchangeTable::QuestionTopics, "question_id", &questions)?,
-                "topic_id",
-                &topic_set,
-            ),
-        );
-        selection.set(
-            ExchangeTable::QuestionEvidence,
-            keep(
-                rows(ExchangeTable::QuestionEvidence, "question_id", &questions)?,
-                "material_id",
-                &material_set,
-            ),
-        );
-
-        // Documents de recherche : ressources, extractions, transcriptions et notes de digest.
-        let run_set = run_ids.iter().cloned().collect::<BTreeSet<_>>();
-        let mut search_targets = materials.clone();
-        search_targets.extend(run_ids.iter().cloned());
-        let mut documents = rows(ExchangeTable::SearchDocuments, "target_id", &search_targets)?
-            .into_iter()
-            .filter(|row| {
-                matches!(
-                    column_text(row, "target_type").as_deref(),
-                    Some("material" | "extraction" | "transcript")
-                )
-            })
-            .collect::<Vec<_>>();
-        documents.extend(
-            rows(ExchangeTable::SearchDocuments, "target_type", &["note".to_owned()])?
-                .into_iter()
-                .filter(|row| {
-                    column_text(row, "target_id")
-                        .and_then(|target| target.split(':').next().map(str::to_owned))
-                        .is_some_and(|run| run_set.contains(&run))
-                }),
-        );
-        selection.set(ExchangeTable::SearchDocuments, documents);
-        Ok(selection)
+        })
     }
 
     /// Fichiers d'une séance : paquets préparés, runs de digest, notes et opérations IA.
@@ -515,13 +518,35 @@ impl NemoApp {
                     _ => Vec::new(),
                 };
                 for (path, relative, role) in files {
+                    // Mêmes règles que l'import : un package que le destinataire
+                    // refuserait n'est pas produit, et le fichier fautif est nommé.
+                    let refused = if !super::portable::well_formed(&relative) {
+                        Some(
+                            "son nom n'est pas portable (caractère interdit, nom réservé Windows, point ou espace final)",
+                        )
+                    } else if super::portable::is_executable_name(&relative)
+                        || super::portable::is_native_executable(&path)?
+                    {
+                        Some("c'est un programme ou un script exécutable, refusé à l'import")
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = refused {
+                        return Err(CoreError::Conflict(format!(
+                            "export impossible : {relative} ne peut pas être exporté, {reason} ; retire ou renomme ce fichier"
+                        ))
+                        .into());
+                    }
                     let file =
                         builder.add_file(&path, role, Some(&relative)).map_err(package_error)?;
                     record.files.push(file);
                 }
                 builder.add_record(record).map_err(package_error)?;
-                *counts.entry(table.entity_type().to_owned()).or_insert(0) += 1;
-                handled += 1;
+                {
+                    let counter = counts.entry(table.entity_type().to_owned()).or_insert(0);
+                    *counter = counter.saturating_add(1);
+                }
+                handled = handled.saturating_add(1);
                 if handled % 25 == 0 {
                     progress(ExecutionProgress::activity(format!(
                         "Préparation : {handled}/{total_records} enregistrements"

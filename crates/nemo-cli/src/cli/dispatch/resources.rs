@@ -31,8 +31,10 @@ pub(super) fn dispatch(
         Command::Ingest { command: IngestCommand::Discard { capture_id } } => {
             {
                 if !cli.yes {
-                    if cli.no_interactive || !io::stdin().is_terminal() {
-                        bail!("la suppression de capture exige --yes en mode non interactif");
+                    if cli.json || cli.no_interactive || !io::stdin().is_terminal() {
+                        bail!(
+                            "la suppression de capture exige --yes en mode --json ou non interactif"
+                        );
                     }
                     if !prompt_yes_no(&format!(
                         "Supprimer définitivement le staging de capture `{capture_id}` ?"
@@ -243,8 +245,10 @@ pub(super) fn dispatch(
                 }
                 DocCommand::Remove { reference } => {
                     if !cli.yes {
-                        if cli.no_interactive || !io::stdin().is_terminal() {
-                            bail!("le retrait de ressource exige --yes en mode non interactif");
+                        if cli.json || cli.no_interactive || !io::stdin().is_terminal() {
+                            bail!(
+                                "le retrait de ressource exige --yes en mode --json ou non interactif"
+                            );
                         }
                         if !prompt_yes_no(&format!(
                             "Retirer `{reference}` du catalogue et supprimer son fichier source ? Les preuves et runs seront conservés."

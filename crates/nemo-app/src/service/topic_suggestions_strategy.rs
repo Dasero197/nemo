@@ -304,6 +304,7 @@ mod tests {
                 "Partie {index} sur la dérivation. {}\n\n",
                 "Le cours rappelle les règles de dérivation usuelles. ".repeat(30)
             ),
+            compaction: None,
         }
     }
 

@@ -11,6 +11,7 @@ pub mod logging;
 mod ports;
 pub mod presentation;
 mod progress;
+mod publish;
 mod transcription;
 
 pub use application::{
@@ -22,7 +23,7 @@ pub use application::{
 };
 pub use asr::{
     AsrEngineId, AsrIdentifierError, AsrModelId, AsrPreferences, ModelArtifactFormat,
-    ResolvedModelArtifact, validate_language, validate_profile_id,
+    REMOTE_SEGMENT_SECONDS_RANGE, ResolvedModelArtifact, validate_language, validate_profile_id,
 };
 pub use audio::{
     AudioEngine, AudioEnhancementPreset, AudioInspection, AudioNormalizationOptions,
@@ -50,7 +51,8 @@ pub use presentation::{
     PresentationTable, PresentationTree, PrettyRenderer, TreeNode,
 };
 pub use progress::{ExecutionProgress, ExecutionProgressKind, ProgressCallback};
+pub use publish::publish_file_new;
 pub use transcription::{
-    TranscriptionDiagnostic, TranscriptionEngine, TranscriptionOptions, TranscriptionOutput,
-    TranscriptionSegment,
+    RemoteModelIdentity, TranscriptionDiagnostic, TranscriptionEngine, TranscriptionOptions,
+    TranscriptionOutput, TranscriptionSegment,
 };

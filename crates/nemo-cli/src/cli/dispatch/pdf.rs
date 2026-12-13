@@ -74,13 +74,13 @@ pub(super) fn dispatch(
                     write_new_export(path, &bytes)?;
                     emit_pdf_extraction(cli.json, &result, Some(path))?;
                     if args.open {
-                        open_in_system_app(path)?;
+                        try_open_created_file(path, cli.json);
                     }
                 } else {
                     emit_pdf_extraction(cli.json, &result, None)?;
                     if args.open {
                         let artifact = app.vault().resolve_relative(&result.output_path)?;
-                        open_in_system_app(&artifact)?;
+                        try_open_created_file(&artifact, cli.json);
                     }
                 }
             };
@@ -123,7 +123,7 @@ pub(super) fn dispatch(
                         resources,
                         detail_level,
                     }) => {
-                        args.session = session;
+                        args.session = session.or(args.session.take());
                         if run.is_some() && args.run.is_some() {
                             bail!("--run ne peut être fourni qu'une seule fois");
                         }
@@ -266,9 +266,8 @@ pub(super) fn dispatch(
                                 Some(&manifest_path),
                             )?;
                             let open_command = open_command(&output_path);
-                            if args.open {
-                                open_in_system_app(&output_path)?;
-                            }
+                            // Le fichier existe déjà : un échec d'ouverture n'annule pas la commande.
+                            let opened = args.open && try_open_created_file(&output_path, cli.json);
                             let mut output = serde_json::json!({
                                 "status": "pdf_created",
                                 "format": "pdf",
@@ -285,7 +284,7 @@ pub(super) fn dispatch(
                                 "catalog_record": build_record_path.display().to_string(),
                             });
                             if args.open {
-                                output["opened"] = serde_json::Value::Bool(true);
+                                output["opened"] = serde_json::Value::Bool(opened);
                             }
                             emit_build_output(
                                 cli.json,
@@ -351,9 +350,8 @@ pub(super) fn dispatch(
                             None,
                         )?;
                         let open_command = open_command(&output_path);
-                        if args.open {
-                            open_in_system_app(&output_path)?;
-                        }
+                        // Le fichier existe déjà : un échec d'ouverture n'annule pas la commande.
+                        let opened = args.open && try_open_created_file(&output_path, cli.json);
                         let mut output = serde_json::json!({
                             "status": "typst_source_created",
                             "format": "typst",
@@ -369,7 +367,7 @@ pub(super) fn dispatch(
                             "catalog_record": build_record_path.display().to_string(),
                         });
                         if args.open {
-                            output["opened"] = serde_json::Value::Bool(true);
+                            output["opened"] = serde_json::Value::Bool(opened);
                         }
                         emit_build_output(
                             cli.json,

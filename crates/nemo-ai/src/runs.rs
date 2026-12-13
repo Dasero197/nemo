@@ -148,8 +148,14 @@ impl AiRunStore {
             if Uuid::parse_str(&name).is_err() {
                 continue;
             }
-            if let Some(record) = self.get(&name)? {
-                records.push(record);
+            // Un manifeste illisible (écriture interrompue, version plus récente)
+            // ne doit pas bloquer toutes les opérations IA du vault.
+            match self.get(&name) {
+                Ok(Some(record)) => records.push(record),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(operation_id = %name, %error, "manifeste d'opération IA ignoré");
+                }
             }
         }
         records.sort_by(|left, right| {
@@ -185,24 +191,26 @@ impl AiRunStore {
     pub(crate) fn try_lock(&self, operation_id: &str) -> Result<Option<AiRunLock>, AiStorageError> {
         let directory = self.run_dir(operation_id)?;
         ensure_directory(&directory)?;
-        let lock_error = |error: rusqlite::Error| {
-            AiStorageError::Persistence(format!("verrouillage de l'opération IA : {error}"))
-        };
-        let connection =
-            rusqlite::Connection::open(directory.join("run.lock")).map_err(lock_error)?;
-        connection.busy_timeout(std::time::Duration::ZERO).map_err(lock_error)?;
-        match connection.execute_batch("BEGIN EXCLUSIVE") {
-            Ok(()) => Ok(Some(AiRunLock { _connection: connection })),
-            Err(rusqlite::Error::SqliteFailure(failure, _))
-                if matches!(
-                    failure.code,
-                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(error) => Err(lock_error(error)),
+        exclusive_lock(&directory.join("run.lock"))
+    }
+
+    /// Réserve une identité d'opération (type et clé métier, ou type et entrées)
+    /// pour toute la durée d'une exécution ; `None` si une autre exécution la
+    /// tient. Sans cette réservation, deux lancements simultanés d'une opération
+    /// encore inexistante tireraient deux identifiants et appelleraient tous
+    /// deux le fournisseur.
+    pub(crate) fn try_claim(
+        &self,
+        identity_sha256: &str,
+    ) -> Result<Option<AiRunLock>, AiStorageError> {
+        if identity_sha256.len() != 64
+            || !identity_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(AiStorageError::Conflict("identité d'opération IA invalide".to_owned()));
         }
+        let directory = self.root.with_file_name("claims");
+        ensure_directory(&directory)?;
+        exclusive_lock(&directory.join(format!("{identity_sha256}.lock")))
     }
 
     /// Enregistre le début d'une exécution (verrou déjà tenu).
@@ -343,6 +351,28 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, AiS
     serde_json::from_slice(&bytes).map(Some).map_err(|error| {
         AiStorageError::Persistence(format!("manifeste d'opération IA illisible : {error}"))
     })
+}
+
+/// Verrou exclusif non bloquant tenu par une transaction SQLite : relâché par
+/// le système à la fin du processus, même brutale.
+fn exclusive_lock(path: &Path) -> Result<Option<AiRunLock>, AiStorageError> {
+    let lock_error = |error: rusqlite::Error| {
+        AiStorageError::Persistence(format!("verrouillage de l'opération IA : {error}"))
+    };
+    let connection = rusqlite::Connection::open(path).map_err(lock_error)?;
+    connection.busy_timeout(std::time::Duration::ZERO).map_err(lock_error)?;
+    match connection.execute_batch("BEGIN EXCLUSIVE") {
+        Ok(()) => Ok(Some(AiRunLock { _connection: connection })),
+        Err(rusqlite::Error::SqliteFailure(failure, _))
+            if matches!(
+                failure.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(lock_error(error)),
+    }
 }
 
 fn ensure_directory(directory: &Path) -> Result<(), AiStorageError> {

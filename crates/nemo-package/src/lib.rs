@@ -55,13 +55,16 @@ mod writer;
 mod tests;
 
 pub use compression::{CompressionProfile, is_precompressed_name};
-pub use crypto::{PackageEncryption, SecretString, check_code, check_code_matches, is_encrypted};
+pub use crypto::{
+    DEFAULT_WORK_FACTOR, MAX_WORK_FACTOR, PackageEncryption, SecretString, check_code,
+    check_code_matches, is_encrypted,
+};
 pub use hash::{is_sha256_hex, sha256_file};
 pub use manifest::{
     BlobEntry, CompressionInfo, FORMAT_MAJOR, FORMAT_MINOR, FORMAT_NAME, FormatVersion,
     KNOWN_FEATURES, PACKAGE_EXTENSION, PackageManifest, PackageScope, Producer, RecordSetEntry,
 };
-pub use reader::{ExtractedPackage, PackageReader, ReadLimits, VerifiedPackage};
+pub use reader::{BlobSelector, ExtractedPackage, PackageReader, ReadLimits, VerifiedPackage};
 pub use record::{PackageRecord, RecordFile, record_id};
 pub use writer::{PackageBuilder, PackageHeader, PackageSummary, WriteOptions};
 

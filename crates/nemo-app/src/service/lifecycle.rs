@@ -92,13 +92,11 @@ impl NemoApp {
     }
 
     pub(super) fn from_vault(vault: Vault) -> Result<Self, AppError> {
-        let preferences = resolved_asr_preferences()?;
         Self::from_vault_with_asr_runtime(
             vault,
             Arc::new(FfmpegAudioEngine::new()),
             Arc::new(CpalAudioCaptureEngine::new()),
             None,
-            preferences,
         )
     }
 
@@ -164,73 +162,92 @@ impl NemoApp {
             vault,
             audio_engine,
             audio_capture_engine,
-            Some(transcription_engine),
-            preferences,
+            Some((preferences, transcription_engine)),
         )
     }
 
+    /// `injected` fixe d'emblée les préférences et le moteur (tests) ; sinon le runtime
+    /// ASR est résolu à la première utilisation, par [`Self::asr`].
     fn from_vault_with_asr_runtime(
         vault: Vault,
         audio_engine: Arc<dyn AudioEngine>,
         audio_capture_engine: Arc<dyn AudioCaptureEngine>,
-        transcription_engine: Option<Arc<dyn TranscriptionEngine>>,
-        asr_preferences: AsrPreferences,
+        injected: Option<(AsrPreferences, Arc<dyn TranscriptionEngine>)>,
     ) -> Result<Self, AppError> {
         nemo_config::initialize()?;
-        asr_preferences.validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
-        let transcription_engine = transcription_engine.unwrap_or_else(|| {
-            AsrEngineFactory::create(
-                asr_preferences.default_engine,
-                Duration::from_secs(asr_preferences.timeout_seconds),
-                &asr_preferences.whisper_cpp_program,
-            )
-        });
         let store = Arc::new(SqliteStore::open(vault.database_path())?);
         let repository: Arc<dyn NemoRepository> = store.clone();
         let search_repository: Arc<dyn SearchRepository> = store.clone();
-        let (config_directory, cache_directory) = user_directories(vault.root())?;
-        let asr_model_cache_root = asr_models_root(&cache_directory)?;
+        let (config_directory, user_cache_directory) = user_directories(vault.root())?;
         let transcribe_set_store =
             TranscribeSetStore::new(config_directory.join("transcribe-sets"));
         let asr_preflight_token = Uuid::now_v7();
-        Ok(Self {
+        let app = Self {
             vault,
             store,
             repository,
             search_repository,
             audio_engine,
             audio_capture_engine,
-            transcription_engine,
-            asr_preferences,
-            asr_model_cache_root,
+            asr_runtime: std::sync::OnceLock::new(),
+            user_cache_directory,
             transcribe_set_store,
             asr_preflight_token,
-        })
+        };
+        if let Some((preferences, engine)) = injected {
+            let runtime = app.build_asr_runtime(preferences, Some(engine))?;
+            app.asr_runtime.get_or_init(|| runtime);
+        }
+        Ok(app)
+    }
+
+    fn build_asr_runtime(
+        &self,
+        preferences: AsrPreferences,
+        engine: Option<Arc<dyn TranscriptionEngine>>,
+    ) -> Result<AsrRuntime, AppError> {
+        preferences.validate().map_err(|error| CoreError::Conflict(error.to_string()))?;
+        let engine = engine.unwrap_or_else(|| {
+            // Morceaux déjà transcrits par le moteur distant, pour la reprise.
+            let remote_work_root = self.vault.root().join(".nemo").join("asr-remote");
+            AsrEngineFactory::create(&preferences, &remote_work_root)
+        });
+        let model_cache_root = asr_models_root(&self.user_cache_directory)?;
+        Ok(AsrRuntime { preferences, engine, model_cache_root })
+    }
+
+    /// Runtime ASR de l'instance. Les préférences sont lues, migrées et validées au
+    /// premier appel ; un échec n'est pas mémorisé.
+    pub(super) fn asr(&self) -> Result<&AsrRuntime, AppError> {
+        if let Some(runtime) = self.asr_runtime.get() {
+            return Ok(runtime);
+        }
+        let runtime = self.build_asr_runtime(resolved_asr_preferences()?, None)?;
+        Ok(self.asr_runtime.get_or_init(|| runtime))
     }
 
     /// Préférences ASR effectivement chargées pour cette instance de NemoApp.
-    #[must_use]
-    pub const fn asr_preferences(&self) -> &AsrPreferences {
-        &self.asr_preferences
+    pub fn asr_preferences(&self) -> Result<&AsrPreferences, AppError> {
+        Ok(&self.asr()?.preferences)
     }
 
     /// Charge le Transcribe Set par défaut et valide sa compatibilité moteur.
     pub fn default_transcribe_set(&self) -> Result<TranscribeSet, AppError> {
         self.transcribe_set_store
-            .load(&self.asr_preferences.default_transcribe_set)
+            .load(&self.asr()?.preferences.default_transcribe_set)
             .map_err(|error| CoreError::Conflict(error.to_string()).into())
     }
 
     /// Résout un ID logique du catalogue vers le fichier GGML ou le répertoire CTranslate2 attendu.
     pub fn resolve_asr_model_path(&self, model: AsrModelId) -> Result<PathBuf, AppError> {
-        let descriptor =
-            artifact_for(self.asr_preferences.default_engine, model).ok_or_else(|| {
-                CoreError::Conflict(format!(
-                    "aucun artefact n'est catalogué pour {} / {model}",
-                    self.asr_preferences.default_engine,
-                ))
-            })?;
-        let path = match descriptor.resolve_path(&self.asr_model_cache_root) {
+        let default_engine = self.asr()?.preferences.default_engine;
+        let descriptor = artifact_for(default_engine, model).ok_or_else(|| {
+            CoreError::Conflict(format!(
+                "aucun artefact n'est catalogué pour {} / {model}",
+                default_engine,
+            ))
+        })?;
+        let path = match descriptor.resolve_path(&self.asr()?.model_cache_root) {
             nemo_core::ResolvedModelArtifact::File { path, .. }
             | nemo_core::ResolvedModelArtifact::Directory { path, .. } => path,
         };
@@ -242,92 +259,18 @@ impl NemoApp {
         Ok(path)
     }
 
-    /// Prévalide le Transcribe Set, l'artefact du modèle catalogue et le moteur avant toute transformation audio.
-    #[tracing::instrument(skip_all, fields(operation = "audio.transcribe.preflight"))]
-    pub fn preflight_transcription(
-        &self,
-        explicit_model_id: Option<&str>,
-        progress: &mut ProgressCallback<'_>,
-    ) -> Result<AsrPreflight, AppError> {
-        let model = match explicit_model_id {
-            Some(value) => AsrModelId::from_str(value.trim()).map_err(|error| {
-                CoreError::Conflict(format!(
-                    "modèle ASR ponctuel invalide `{value}` : {error}. Utilise un ID logique du catalogue (`tiny`, `base`, `small`, `medium` ou `large-v3`), pas un chemin de fichier."
-                ))
-            })?,
-            None => self.asr_preferences.default_model,
-        };
-        let model_path = self.resolve_asr_model_path(model)?;
-        self.preflight_transcription_with_resolved_model(model, model_path, progress)
-    }
-
-    /// Chemin interne réservé aux workflows applicatifs et tests qui injectent un artefact local.
-    /// La CLI publique n'accepte que des IDs logiques du catalogue.
-    pub(super) fn preflight_transcription_with_explicit_path(
-        &self,
-        path: &Path,
-        progress: &mut ProgressCallback<'_>,
-    ) -> Result<AsrPreflight, AppError> {
-        let model = self.asr_preferences.default_model;
-        let descriptor =
-            artifact_for(self.asr_preferences.default_engine, model).ok_or_else(|| {
-                CoreError::Conflict(format!(
-                    "aucun artefact n'est catalogué pour {} / {model}",
-                    self.asr_preferences.default_engine,
-                ))
-            })?;
-        descriptor.validate_path(path).map_err(|error| CoreError::Conflict(error.to_string()))?;
-        self.preflight_transcription_with_resolved_model(model, path.to_path_buf(), progress)
-    }
-
-    fn preflight_transcription_with_resolved_model(
-        &self,
-        model: AsrModelId,
-        model_path: PathBuf,
-        progress: &mut ProgressCallback<'_>,
-    ) -> Result<AsrPreflight, AppError> {
-        progress(ExecutionProgress::activity("Validation de la configuration ASR"));
-        let transcribe_set = self.default_transcribe_set()?;
-        transcribe_set
-            .validate_for_engine(self.asr_preferences.default_engine)
-            .map_err(|error| CoreError::Conflict(error.to_string()))?;
-        let engine_options = transcribe_set
-            .engine_options(self.asr_preferences.default_engine)
-            .map_err(|error| CoreError::Conflict(error.to_string()))?;
-        let engine = self.engine_for(self.asr_preferences.default_engine)?;
-        let engine_version = engine.version_with_progress(progress)?;
-        progress(ExecutionProgress::activity("Calcul de l'empreinte du modèle ASR local"));
-        let model_fingerprint = super::audio::fingerprint_model_artifact(&model_path)?;
-        progress(ExecutionProgress::activity(format!(
-            "Prévalidation terminée : {} · modèle {} · set {}",
-            self.asr_preferences.default_engine, model, transcribe_set.id,
-        )));
-        let mut effective_preferences = self.asr_preferences.clone();
-        effective_preferences.default_model = model;
-        Ok(AsrPreflight {
-            preferences: effective_preferences,
-            transcribe_set,
-            engine_options,
-            model_path,
-            model_sha256: model_fingerprint.sha256,
-            model_size_bytes: model_fingerprint.size_bytes,
-            engine_version,
-            preflight_token: self.asr_preflight_token,
-        })
-    }
-
     pub(super) fn engine_for(
         &self,
         engine: AsrEngineId,
     ) -> Result<Arc<dyn TranscriptionEngine>, AppError> {
-        if engine != self.asr_preferences.default_engine {
+        if engine != self.asr()?.preferences.default_engine {
             return Err(CoreError::Conflict(format!(
                 "le moteur demandé ({engine}) ne correspond pas au moteur initialisé ({})",
-                self.asr_preferences.default_engine,
+                self.asr()?.preferences.default_engine,
             ))
             .into());
         }
-        Ok(Arc::clone(&self.transcription_engine))
+        Ok(Arc::clone(&self.asr()?.engine))
     }
 
     #[cfg(test)]

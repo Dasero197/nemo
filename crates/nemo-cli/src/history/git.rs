@@ -1,0 +1,87 @@
+//! Appels à Git : vérification du dépôt du vault, capture de sortie et lancement interactif.
+use std::ffi::{OsStr, OsString};
+
+use super::*;
+
+pub(super) fn ensure_repository(vault_root: &Path) -> Result<()> {
+    let output = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(vault_root)
+        .output()
+        .context("impossible de lancer Git pour détecter le dépôt")?;
+    if !output.status.success() {
+        bail!(
+            "le vault n'est pas la racine d'un dépôt Git ; initialise-le avec `nemo history -- init`"
+        );
+    }
+    let top = fs::canonicalize(output_text(&output.stdout).trim())
+        .context("résolution de la racine du dépôt Git")?;
+    let vault = fs::canonicalize(vault_root).context("résolution de la racine du vault")?;
+    if top != vault {
+        bail!(
+            "le vault doit être la racine de son propre dépôt Git (racine détectée : {}) ; initialise-le avec `nemo history -- init`",
+            top.display()
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn git<I, S>(vault_root: &Path, args: I, action: &str) -> Result<Output>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    // Chemins candidats passés tels quels : `*`, `?` ou `[` ne sont jamais des motifs.
+    let output = Command::new("git")
+        .args(args)
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .current_dir(vault_root)
+        .output()
+        .with_context(|| format!("impossible de lancer Git pour {action}"))?;
+    if !output.status.success() {
+        render_captured_stderr(&output)?;
+        bail!("Git a échoué pendant {action} (code {})", output.status.code().unwrap_or(1));
+    }
+    Ok(output)
+}
+
+pub(super) fn git_bytes<I, S>(vault_root: &Path, args: I, action: &str) -> Result<Vec<u8>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    Ok(git(vault_root, args, action)?.stdout)
+}
+
+pub(super) fn output_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+pub(crate) fn run_git_history(vault_root: &Path, git_args: &[OsString]) -> Result<ExitCode> {
+    run_git_history_with_binary(vault_root, git_args, OsStr::new("git"))
+}
+
+pub(crate) fn run_git_history_with_binary(
+    vault_root: &Path,
+    git_args: &[OsString],
+    binary: &OsStr,
+) -> Result<ExitCode> {
+    // Git hérite des trois flux : éditeur, pager, invites (`add -p`) et couleurs restent
+    // ceux du terminal, et rien n'est retenu en mémoire.
+    let mut command = std::process::Command::new(binary);
+    // Git ne remonte jamais au-dessus du vault : sans dépôt propre, il refuse au lieu
+    // d'agir sur un dépôt englobant (`init` reste possible).
+    if let Some(parent) = fs::canonicalize(vault_root).ok().as_deref().and_then(Path::parent) {
+        command.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+    let status = command
+        .args(git_args)
+        .current_dir(vault_root)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .with_context(|| format!("impossible de lancer Git depuis {}", vault_root.display()))?;
+    let code = status.code().unwrap_or(1);
+    Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+}

@@ -22,6 +22,10 @@ pub const DIGEST_ENRICHMENT_PROMPT_VERSION: &str = "digest-enrich-v2";
 pub const SOURCE_QUESTIONS_SCHEMA_VERSION: u32 = 1;
 /// Version immuable du prompt d'extraction de questions sources.
 pub const SOURCE_QUESTIONS_PROMPT_VERSION: &str = "source-questions-v2";
+/// Version du contrat de compaction IA des sources.
+pub const SOURCE_COMPACTION_SCHEMA_VERSION: u32 = 1;
+/// Version immuable du prompt de compaction IA des sources.
+pub const SOURCE_COMPACTION_PROMPT_VERSION: &str = "source-compaction-v1";
 
 /// Schéma JSON versionné Digest v3 complet ; vérifié par les tests du fichier embarqué.
 #[cfg(test)]
@@ -105,6 +109,24 @@ pub fn source_questions_schema() -> Result<Value, LlmError> {
                 ))
             })?;
     model_outcome_schema(&schema)
+}
+
+/// Schéma JSON versionné de la compaction IA des sources.
+pub fn source_compaction_schema() -> Result<Value, LlmError> {
+    let schema =
+        serde_json::from_str(include_str!("../../../../schemas/source-compaction.schema.json"))
+            .map_err(|error| {
+                LlmError::InvalidResponse(format!(
+                    "schéma de compaction des sources embarqué invalide : {error}"
+                ))
+            })?;
+    model_outcome_schema(&schema)
+}
+
+/// Prompt système versionné pour la compaction IA des sources.
+#[must_use]
+pub const fn source_compaction_system_prompt() -> &'static str {
+    include_str!("../../../../prompts/source-compaction-v1.md")
 }
 
 /// Prompt système versionné embarqué dans le binaire pour Digest v3.

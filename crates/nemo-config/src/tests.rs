@@ -1,0 +1,181 @@
+//! Tests du chargement, de la migration et de la validation des defaults.
+
+use crate::{
+    DefaultsFile, defaults, initialize,
+    load::{EMBEDDED_DEFAULTS, merge_embedded_user_defaults},
+    validate::CURRENT_SCHEMA_VERSION,
+};
+
+#[test]
+fn embedded_defaults_parse_and_validate() {
+    let defaults = DefaultsFile::parse(EMBEDDED_DEFAULTS).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(defaults.schema_version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(defaults.app.timezone, "Africa/Porto-Novo");
+}
+
+#[test]
+fn retired_provider_settings_from_an_installed_file_are_ignored()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    let ai = value.get_mut("ai").and_then(serde_json::Value::as_object_mut).ok_or("ai")?;
+    let insert = |block: &mut serde_json::Map<String, serde_json::Value>,
+                  group: &str,
+                  key: &str,
+                  retired: serde_json::Value|
+     -> Result<(), Box<dyn std::error::Error>> {
+        block
+            .get_mut(group)
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or("groupe absent")?
+            .insert(key.to_owned(), retired);
+        Ok(())
+    };
+    insert(ai, "request_accounting", "multimodal_accounting", "unsupported".into())?;
+    insert(ai, "output_estimation", "map_overlap_percent", 3.into())?;
+    insert(ai, "token_budget", "map_overlap_divisor", 16.into())?;
+    insert(ai, "token_budget", "output_escalation_multiplier", 2.into())?;
+    let budget = ai
+        .get_mut("token_budget")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("token_budget")?;
+    let multiplier = budget.remove("reduce_fan_in_multiplier").ok_or("multiplicateur")?;
+    budget.insert("reduce_output_group_balance_divisor".to_owned(), multiplier);
+
+    let defaults = DefaultsFile::parse(&serde_json::to_string(&value)?)?;
+    assert_eq!(defaults.ai.token_budget.reduce_fan_in_multiplier, 2);
+    Ok(())
+}
+
+#[test]
+fn ai_defaults_are_available_and_legacy_defaults_remain_readable() {
+    let defaults = DefaultsFile::parse(EMBEDDED_DEFAULTS)
+        .unwrap_or_else(|error| panic!("defaults IA invalides : {error}"));
+    assert_eq!(defaults.ai.generation.timeout_seconds, 120);
+    assert_eq!(defaults.ai.token_budget.map_input_context_divisor, 32);
+
+    let mut legacy: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)
+        .unwrap_or_else(|error| panic!("JSON historique invalide : {error}"));
+    let root = legacy.as_object_mut().unwrap_or_else(|| panic!("racine JSON invalide"));
+    root.remove("ai");
+    legacy["llm"]["generation"]["timeout_seconds"] = serde_json::json!(245);
+    legacy["llm"]["generation"]["temperature"] = serde_json::json!(0.75);
+    legacy["llm"]["base_urls"]["ollama"] = serde_json::json!("http://127.0.0.1:11435");
+    legacy["llm"]["runtime"]["max_requests_per_minute"] = serde_json::json!(73);
+    legacy["llm"]["runtime"]["max_concurrent_requests"] = serde_json::json!(4);
+    legacy["llm"]["tokenizer"]["backend"] = serde_json::json!("tiktoken");
+    legacy["llm"]["tokenizer"]["encoding"] = serde_json::json!("cl100k_base");
+    legacy["llm"]["request_accounting"]["fixed_overhead_tokens"] = serde_json::json!(12);
+    legacy["llm"]["output_estimation"]["map_output_percent"] = serde_json::json!(31);
+    legacy["llm"]["model_contract"]["context_utilization_percent"] = serde_json::json!(72);
+    legacy["llm"]["model_contract"]["max_estimation_error_percent"] = serde_json::json!(25);
+    legacy["llm"]["digest_budget"]["map_input_context_divisor"] = serde_json::json!(19);
+    legacy["llm"]["retry"]["max_attempts"] = serde_json::json!(8);
+    legacy["llm"]["retry"]["base_delay_ms"] = serde_json::json!(700);
+
+    let old_defaults = DefaultsFile::parse(&legacy.to_string())
+        .unwrap_or_else(|error| panic!("anciens defaults non migrables : {error}"));
+    assert_eq!(old_defaults.ai.generation.timeout_seconds, 245);
+    assert!((old_defaults.ai.generation.temperature - 0.75).abs() < f32::EPSILON);
+    assert_eq!(old_defaults.ai.base_urls.ollama, "http://127.0.0.1:11435");
+    assert_eq!(old_defaults.ai.runtime.max_requests_per_minute, Some(73));
+    assert_eq!(old_defaults.ai.runtime.max_concurrent_requests, 4);
+    assert_eq!(old_defaults.ai.tokenizer.backend, "tiktoken");
+    assert_eq!(old_defaults.ai.tokenizer.encoding.as_deref(), Some("cl100k_base"));
+    assert_eq!(old_defaults.ai.request_accounting.fixed_overhead_tokens, 12);
+    assert_eq!(old_defaults.ai.output_estimation.map_output_percent, 31);
+    assert_eq!(old_defaults.ai.model_contract.context_utilization_percent, 72);
+    assert_eq!(old_defaults.ai.token_budget.map_input_context_divisor, 19);
+    assert_eq!(old_defaults.ai.retry.max_attempts, 8);
+    assert_eq!(old_defaults.ai.retry.base_delay_ms, 700);
+}
+
+#[test]
+fn explicit_ai_defaults_are_not_overwritten_by_legacy_llm_values()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    value["llm"]["generation"]["timeout_seconds"] = serde_json::json!(240);
+    value["ai"]["generation"]["timeout_seconds"] = serde_json::json!(90);
+
+    let defaults = DefaultsFile::parse(&value.to_string())?;
+    assert_eq!(defaults.ai.generation.timeout_seconds, 90);
+    assert_eq!(defaults.llm.generation.timeout_seconds, 240);
+    Ok(())
+}
+
+#[test]
+fn invalid_ai_runtime_defaults_are_rejected() -> Result<(), Box<dyn std::error::Error>> {
+    let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    value["ai"]["runtime"]["max_concurrent_requests"] = serde_json::json!(0);
+    assert!(DefaultsFile::parse(&value.to_string()).is_err());
+    Ok(())
+}
+
+#[test]
+fn ai_retry_defaults_do_not_have_the_legacy_ten_attempt_ceiling()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    value["ai"]["retry"]["max_attempts"] = serde_json::json!(11);
+    assert!(DefaultsFile::parse(&value.to_string()).is_ok());
+    Ok(())
+}
+
+#[test]
+fn invalid_ai_token_budget_defaults_are_rejected() -> Result<(), Box<dyn std::error::Error>> {
+    let mut value: serde_json::Value = serde_json::from_str(EMBEDDED_DEFAULTS)?;
+    value["ai"]["token_budget"]["map_input_context_divisor"] = serde_json::json!(0);
+    assert!(DefaultsFile::parse(&value.to_string()).is_err());
+    Ok(())
+}
+
+#[test]
+fn initialization_reuses_one_immutable_instance() {
+    let first = initialize().unwrap_or_else(|error| panic!("defaults invalides : {error}"));
+    let second = defaults();
+    assert!(std::ptr::eq(first, second));
+}
+
+#[test]
+fn invalid_default_limits_are_rejected() {
+    let invalid = EMBEDDED_DEFAULTS.replace("\"search_limit\": 20", "\"search_limit\": 0");
+    assert!(DefaultsFile::parse(&invalid).is_err());
+}
+
+#[test]
+fn older_installed_defaults_receive_new_asr_keys_without_overwriting_existing_values()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut older_source = EMBEDDED_DEFAULTS.to_owned();
+    for key in [
+        "asr.default_engine",
+        "asr.default_model",
+        "asr.default_transcribe_set",
+        "asr.language",
+        "asr.timeout_seconds",
+        "asr.whisper_cpp_program",
+    ] {
+        let line = older_source
+            .lines()
+            .find(|line| line.trim_start().starts_with(&format!("\"{key}\"")))
+            .map(str::to_owned);
+        if let Some(line) = line {
+            older_source = older_source.replace(&format!("{line}\n"), "");
+        }
+    }
+    older_source = older_source.replace(",\n  }", "\n  }");
+    let mut older = DefaultsFile::parse(&older_source)?;
+    older.user_defaults.insert("asr.default_model".to_owned(), "tiny".to_owned());
+    merge_embedded_user_defaults(&mut older).map_err(std::io::Error::other)?;
+    assert_eq!(
+        older.user_defaults.get("asr.default_engine").map(String::as_str),
+        Some("faster-whisper")
+    );
+    assert_eq!(older.user_defaults.get("asr.default_model").map(String::as_str), Some("tiny"));
+    assert_eq!(
+        older.user_defaults.get("asr.default_transcribe_set").map(String::as_str),
+        Some("standard")
+    );
+    assert_eq!(
+        older.user_defaults.get("asr.whisper_cpp_program").map(String::as_str),
+        Some("whisper-cli")
+    );
+    Ok(())
+}

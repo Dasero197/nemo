@@ -341,20 +341,13 @@ impl AudioEngine for FfmpegAudioEngine {
                 )
             })?;
 
-            // hard_link fournit un renommage atomique sans écraser une destination
-            // apparue entre le contrôle initial et la fin de la conversion.
-            fs::hard_link(&temporary_output, output).map_err(|error| {
+            // Publication sans écraser une destination apparue entre le contrôle
+            // initial et la fin de la conversion (repli sans liens physiques).
+            nemo_core::publish_file_new(&temporary_output, output).map_err(|error| {
                 external_error(
                     "ffmpeg",
                     "publish_output",
                     format!("publication de {} : {error}", output.display()),
-                )
-            })?;
-            fs::remove_file(&temporary_output).map_err(|error| {
-                external_error(
-                    "ffmpeg",
-                    "cleanup_output",
-                    format!("suppression du temporaire : {error}"),
                 )
             })?;
             if let Ok(directory) = File::open(parent) {

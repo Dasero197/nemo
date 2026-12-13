@@ -16,6 +16,7 @@ mod events;
 mod execution;
 mod operations;
 mod runs;
+mod transcription;
 mod usage;
 
 pub mod adapters;
@@ -35,7 +36,7 @@ pub use checkpoints::{AiCheckpoint, AiCheckpointStore, fingerprint};
 pub use config::{AiConfig, AiConfigStore};
 pub use engine::{
     AiEngine, AiEngineParts, AiOperationRequest, AiProfileAdjustment, AiProfileSelection,
-    AiRouteOverrides, AiRouteRequest, AiStructuredRoute,
+    AiRouteOverrides, AiRouteRequest, AiStructuredRoute, AiTranscriptionInput,
 };
 pub use errors::AiStorageError;
 pub use events::{AI_EVENT_SCHEMA_VERSION, AiEvent, AiEventKind, AiEventSink, NoopAiEventSink};
@@ -52,6 +53,10 @@ pub use operations::{
     AiResumePoint,
 };
 pub use runs::{AI_RUN_SCHEMA_VERSION, AiRunPolicy, AiRunRecord, AiRunState, AiRunStore};
+pub use transcription::{
+    AUDIO_TRANSCRIPTION_OPERATION_TYPE, AiTranscriptionOutcome, AudioPayload, AudioTranscriber,
+    AudioTranscriptionRequest, AudioTranscriptionResponse, TranscribedWord,
+};
 pub use usage::{
     AiUsageAggregate, AiUsageEvent, AiUsageGrouping, AiUsageQuery, AiUsageRecordKind, AiUsageStore,
     AiUsageSummary,
@@ -95,5 +100,7 @@ pub use contracts::{
     StructuredRequest as AiStructuredRequest, StructuredResponse as AiStructuredResponse,
 };
 
+#[cfg(test)]
+mod test_support;
 #[cfg(test)]
 mod tests;

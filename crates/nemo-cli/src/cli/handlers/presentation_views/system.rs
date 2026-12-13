@@ -1,0 +1,196 @@
+//! Vues de la restauration, du diagnostic, du contexte et des sauvegardes.
+
+use super::*;
+
+pub(crate) fn emit_restore_report(
+    json: bool,
+    report: &nemo_app::BackupRestoreReport,
+) -> Result<()> {
+    let title = if report.dry_run {
+        "Prévalidation de restauration réussie"
+    } else {
+        "Restauration terminée"
+    };
+    let mut model = presentation_from_data(title, report)?
+        .with_badge(PresentationBadge::success(if report.dry_run { "DRY-RUN" } else { "OK" }));
+    let mut kv = KeyValueGroup::new();
+    kv.add("Sauvegarde", report.backup_id.clone())
+        .add("Destination", report.destination.display().to_string())
+        .add("Fichiers", format!("{} · {} octets", report.files_count, report.total_bytes))
+        .add("Médias", if report.media_included { "inclus" } else { "exclus" })
+        .add(
+            "SQLite",
+            format!(
+                "migrations jusqu'à {} · {} document(s) FTS5 {}",
+                report.database_migration_version,
+                report.search_documents_reindexed,
+                if report.dry_run { "reconstruisible(s)" } else { "reconstruits" }
+            ),
+        );
+    model.add_key_values(kv);
+    if report.dry_run {
+        model.add_paragraph("Aucun fichier n'a été restauré ; la destination n'a pas été créée.");
+    }
+    emit_presentation(json, &model)
+}
+
+pub(crate) fn emit_doctor_report(json: bool, report: &nemo_app::DoctorReport) -> Result<()> {
+    let mut model = presentation_from_data(
+        format!("Nemo {} — doctor {}", report.version, if report.full { "--full" } else { "" })
+            .trim_end()
+            .to_owned(),
+        report,
+    )?
+    .with_badge(if report.has_errors() {
+        PresentationBadge::error("ERREURS")
+    } else {
+        PresentationBadge::success("OK")
+    });
+
+    let mut table =
+        PresentationTable::new(["État", "Vérification", "Détail"]).with_status_columns([0]);
+    for check in &report.checks {
+        let marker = match check.status {
+            nemo_app::CheckStatus::Ok => "OK",
+            nemo_app::CheckStatus::NotConfigured => "INFO",
+            nemo_app::CheckStatus::OptionalMissing => "OPTIONNEL",
+            nemo_app::CheckStatus::Warning => "ATTENTION",
+            nemo_app::CheckStatus::Error => "ERREUR",
+        };
+        table.add_row([marker.to_owned(), check.name.clone(), check.detail.clone()]);
+    }
+    model.add_table(table);
+    emit_presentation(json, &model)
+}
+
+pub(crate) fn emit_context_show(
+    json: bool,
+    today: &nemo_app::TodaySummary,
+    course: Option<&nemo_domain::Course>,
+) -> Result<()> {
+    let data = if let Some(course) = course {
+        serde_json::json!({
+            "date": today.date,
+            "context": today.current_context,
+            "active_year": today.active_year,
+            "course": course
+        })
+    } else {
+        serde_json::to_value(today)?
+    };
+    let mut model = presentation_from_data("Contexte courant", &data)?;
+    let mut kv = KeyValueGroup::new();
+    kv.add("Date", today.date.to_string())
+        .add("Année", today.active_year.as_deref().unwrap_or("—"))
+        .add("Cours", today.current_course.as_deref().unwrap_or("—"))
+        .add("Séance", today.current_session.as_deref().unwrap_or("—"));
+    if let Some(course) = course {
+        kv.add("Cours filtré", format!("{} ({})", course.name, course.id.short_ref()));
+    }
+    model.add_key_values(kv);
+    model.add_paragraph(
+        "Utilise `nemo context use <référence>` pour changer le contexte ou `nemo context clear` pour l'effacer.",
+    );
+    emit_presentation(json, &model)
+}
+
+pub(crate) fn emit_backups_list(json: bool, backups: &[nemo_app::BackupListEntry]) -> Result<()> {
+    let mut model = presentation_from_data("Sauvegardes locales", backups)?;
+    if backups.is_empty() {
+        model.add_paragraph("Aucune sauvegarde dans ce vault.");
+        return emit_presentation(json, &model);
+    }
+
+    model.add_paragraph("Le contenu n'est pas intégralement vérifié par cette liste.");
+    let mut table =
+        PresentationTable::new(["Réf.", "Créée le", "Fichiers", "Octets", "Médias", "Manifest"])
+            .with_status_columns([5]);
+    let mut issues = Vec::new();
+    for backup in backups {
+        let status = match backup.manifest_status {
+            nemo_app::BackupManifestStatus::Valid => "À vérifier",
+            nemo_app::BackupManifestStatus::Invalid => "Invalide",
+            nemo_app::BackupManifestStatus::Unsafe => "Dangereux",
+        };
+        let created_at = backup
+            .created_at
+            .map(|value| value.to_rfc3339())
+            .unwrap_or_else(|| "date inconnue".to_owned());
+        let files =
+            backup.files_count.map(|value| value.to_string()).unwrap_or_else(|| "?".to_owned());
+        let bytes =
+            backup.total_bytes.map(|value| value.to_string()).unwrap_or_else(|| "?".to_owned());
+        let media = match backup.media_included {
+            Some(true) => "médias inclus",
+            Some(false) => "médias exclus",
+            None => "médias inconnus",
+        };
+        table.add_row([
+            backup.backup_id.clone(),
+            created_at,
+            files,
+            bytes,
+            media.to_owned(),
+            status.to_owned(),
+        ]);
+        if let Some(issue) = &backup.issue {
+            issues.push(format!("{} : {issue}", backup.backup_id));
+        }
+    }
+    model.add_table(table);
+    if !issues.is_empty() {
+        model.add_list(PresentationList::bullet(issues));
+    }
+    model.add_paragraph("Pour contrôler les empreintes : nemo backup verify <BACKUP_REF>");
+    emit_presentation(json, &model)
+}
+
+pub(crate) fn emit_backup_verification(
+    json: bool,
+    verification: &nemo_app::BackupVerification,
+) -> Result<()> {
+    let mut model = presentation_from_data("Intégrité de la sauvegarde vérifiée", verification)?
+        .with_badge(PresentationBadge::success("OK"));
+    let mut kv = KeyValueGroup::new();
+    kv.add("Référence", verification.backup_id.clone())
+        .add(
+            "Fichiers contrôlés",
+            format!("{} · {} octets", verification.files_checked, verification.total_bytes),
+        )
+        .add("Base SQLite", "présente");
+    model.add_key_values(kv);
+    emit_presentation(json, &model)
+}
+
+pub(crate) fn emit_backup_created(
+    json: bool,
+    summary: &nemo_app::BackupSummary,
+    verification: Option<&nemo_app::BackupVerification>,
+) -> Result<()> {
+    let data = serde_json::json!({
+        "backup": summary,
+        "verification": verification,
+    });
+    let mut model = presentation_from_data("Sauvegarde créée", &data)?
+        .with_badge(PresentationBadge::success("OK"));
+    let mut kv = KeyValueGroup::new();
+    kv.add("Fichier", summary.path.display().to_string())
+        .add("Identifiant", summary.backup_id.clone())
+        .add("Fichiers", format!("{} · {} octets", summary.files_count, summary.total_bytes))
+        .add(
+            "Médias",
+            if summary.media_included {
+                "inclus (comportement par défaut)".to_owned()
+            } else {
+                format!("{} fichier(s) exclus", summary.excluded_media_count)
+            },
+        );
+    if let Some(verification) = verification {
+        kv.add(
+            "Vérification",
+            format!("OK · {} fichier(s) contrôlé(s)", verification.files_checked),
+        );
+    }
+    model.add_key_values(kv);
+    emit_presentation(json, &model)
+}

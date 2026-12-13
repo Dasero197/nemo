@@ -155,6 +155,7 @@ impl ExchangeRepository for SqliteStore {
             std::collections::BTreeMap::new();
         let mut versions = Vec::new();
         let mut questions = Vec::new();
+        let mut inserted_ids: Vec<(ExchangeTable, String)> = Vec::new();
         for (table, row) in &batch.rows {
             if !schema.contains_key(table) {
                 schema.insert(*table, table_columns(&transaction, *table)?);
@@ -173,7 +174,7 @@ impl ExchangeRepository for SqliteStore {
                 )));
             }
             if row_exists(&transaction, *table, row)? {
-                applied.already_present += 1;
+                applied.already_present = applied.already_present.saturating_add(1);
                 continue;
             }
             let mut row = row.clone();
@@ -215,7 +216,10 @@ impl ExchangeRepository for SqliteStore {
                         table.table_name()
                     ))
                 })?;
-            applied.inserted += 1;
+            if let Some(id) = text(&row, "id") {
+                inserted_ids.push((*table, id));
+            }
+            applied.inserted = applied.inserted.saturating_add(1);
         }
         // Les options sont insérées tant que la version est brouillon ; on rejoue ensuite
         // le cycle de vie jusqu'à l'état d'origine.
@@ -245,6 +249,13 @@ impl ExchangeRepository for SqliteStore {
                 .map_err(|error| {
                     CoreError::Conflict(format!("version active d'une question importée : {error}"))
                 })?;
+        }
+        // Les contraintes SQL ne disent rien des dates, énumérations et JSON :
+        // chaque ligne insérée est relue par le lecteur typé de sa table, pour
+        // qu'une valeur invalide refuse le package au lieu de casser les listes
+        // de tout le vault.
+        for (table, id) in &inserted_ids {
+            validate_typed_row(&transaction, *table, id)?;
         }
         let package = &batch.package;
         transaction
@@ -351,4 +362,83 @@ fn foreign_key_violations(
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
         .map_err(map_sql_error)?;
     rows.collect::<Result<_, _>>().map_err(map_sql_error)
+}
+
+/// Relit une ligne importée avec le lecteur typé qu'utilisent les listes.
+fn validate_typed_row(
+    connection: &rusqlite::Connection,
+    table: ExchangeTable,
+    id: &str,
+) -> CoreResult<()> {
+    fn check<T>(
+        connection: &rusqlite::Connection,
+        sql: &str,
+        id: &str,
+        mapper: fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<()> {
+        connection.query_row(sql, params![id], mapper).map(|_| ())
+    }
+    let result = match table {
+        ExchangeTable::AcademicYears => check(
+            connection,
+            "SELECT id,label,start_date,end_date,timezone,is_active,created_at FROM academic_years WHERE id=?1",
+            id,
+            row_to_year,
+        ),
+        ExchangeTable::Courses => check(
+            connection,
+            "SELECT id,academic_year_id,name,slug,status,created_at,updated_at,transcription_profile_json FROM courses WHERE id=?1",
+            id,
+            row_to_course,
+        ),
+        ExchangeTable::Sessions => check(
+            connection,
+            "SELECT id,course_id,session_date,title,status,summary,created_at,updated_at FROM sessions WHERE id=?1",
+            id,
+            row_to_session,
+        ),
+        ExchangeTable::Materials => check(
+            connection,
+            "SELECT id,course_id,source_kind,media_kind,original_name,stored_path,sha256,size_bytes,metadata_json,created_at,archived_at FROM materials WHERE id=?1",
+            id,
+            row_to_material,
+        ),
+        ExchangeTable::ProcessingJobs => check(
+            connection,
+            "SELECT id,target_type,target_id,job_type,state,progress,stage,attempt_count,max_attempts,started_at,finished_at,error_code,error_message,created_at,updated_at FROM processing_jobs WHERE id=?1",
+            id,
+            row_to_processing_job,
+        ),
+        ExchangeTable::ProcessingRuns => check(
+            connection,
+            "SELECT id,job_id,attempt_number,engine,engine_version,model_id,options_json,prompt_version,input_manifest_path,output_path,schema_version,validation_state,state,error_code,error_message,created_at,finished_at FROM processing_runs WHERE id=?1",
+            id,
+            row_to_processing_run,
+        ),
+        ExchangeTable::Topics => check(
+            connection,
+            "SELECT id,course_id,name,slug,parent_id,aliases_json,description,review_state FROM topics WHERE id=?1",
+            id,
+            row_to_topic,
+        ),
+        ExchangeTable::QuizQuestions => check(
+            connection,
+            "SELECT id,course_id,question_type,active_version_id,active_state,created_at FROM quiz_questions WHERE id=?1",
+            id,
+            row_to_question,
+        ),
+        ExchangeTable::QuestionVersions => check(
+            connection,
+            "SELECT id,question_id,version_no,payload_json,state,created_at,approved_at FROM question_versions WHERE id=?1",
+            id,
+            row_to_question_version,
+        ),
+        _ => Ok(()),
+    };
+    result.map_err(|error| {
+        CoreError::Conflict(format!(
+            "package refusé : valeur invalide dans `{}` ({error})",
+            table.table_name()
+        ))
+    })
 }

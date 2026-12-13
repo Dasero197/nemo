@@ -1,0 +1,121 @@
+# Compaction des sources
+
+Une séance peut produire beaucoup de texte : une heure de cours enregistrée
+donne environ 60 000 caractères de transcription, avec ses hésitations, ses
+répétitions et ses apartés. La compaction réduit ce texte avant le Digest, pour
+qu'il tienne dans moins de requêtes et coûte moins cher, sans perdre ce qu'il
+enseigne.
+
+Elle a trois modes.
+
+| Mode | IA | Ce qui est retiré | Ce qui est gardé |
+|---|---|---|---|
+| `normalisation` | non | caractères invisibles et lignes vides multiples ; selon le format, voir ci-dessous | tous les autres mots, dans leur ordre |
+| `nettoyage` | oui | en plus : faux départs, remplissage, apartés sans rapport avec le cours, restes d'en-têtes et de pieds de page | toutes les phrases de contenu, avec leurs mots |
+| `condensation` | oui | en plus : la redondance (reformulations d'une même idée, exemples répétés, transitions creuses) | tous les faits, définitions, formules, nombres, unités, noms, sigles, conditions, exceptions et exemples distincts |
+
+La normalisation ne touche qu'à ce qui est sûr pour chaque format :
+
+- transcription : espaces multiples, hésitations isolées (« euh », « hum »…),
+  mot répété à la suite (« le le » ; jamais un nombre ni un symbole), en-têtes
+  répétés à la suite ;
+- page PDF : espaces multiples, lignes et césures coupées par la mise en page,
+  en-têtes répétés à la suite ; une ligne de code ou de formule n'est pas
+  recollée, et une ligne courte répétée (tableau, chiffres) est gardée ;
+- fichier texte : espaces en fin de ligne seulement ; lignes, indentation et
+  tabulations restent telles quelles (code, tableaux, formules).
+
+La normalisation s'applique à chaque `nemo digest prepare`, sans rien demander.
+Le nettoyage et la condensation passent par un fournisseur IA : on les lance
+explicitement avec `nemo compact run`, une fois par séance. Relancez ensuite
+`nemo digest prepare` : `nemo digest run` utilise le paquet actif tel qu'il a
+été préparé, sans le refaire.
+
+Les preuves d'un extrait compacté par l'IA citent le texte compacté : une
+citation exacte d'un fichier texte est exacte par rapport à ce texte.
+
+## Utilisation
+
+```bash
+nemo compact run --mode nettoyage          # séance du contexte courant
+nemo compact run "Séance 3" --mode condensation --provider gemini-main
+nemo compact show                          # état extrait par extrait, sans IA (peut extraire les PDF)
+nemo digest prepare                        # utilise les compactions disponibles
+nemo digest run
+```
+
+`nemo compact run` et `nemo compact show` acceptent les mêmes options que
+`nemo digest prepare` pour choisir les extraits : `--ocr`/`--no-ocr`,
+`--ocr-languages` et `--exclude`. Utilisez les mêmes valeurs des deux côtés :
+une compaction est attachée au texte exact d'un extrait, et un extrait obtenu
+avec d'autres options (par exemple avec l'OCR) est un autre texte.
+
+Un extrait déjà compacté dans le mode demandé n'est pas recompacté.
+`--recompute` les refait tous. Un extrait refusé par les contrôles de fidélité
+garde sa normalisation ; une nouvelle exécution le soumet de nouveau au modèle.
+Un lot que le modèle refuse, ou une unité absente de sa réponse, n'empêche pas
+d'enregistrer les autres extraits : le motif du refus est affiché. Une opération interrompue reprend là où elle
+s'était arrêtée : elle passe par le moteur `nemo-ai` comme les autres
+fonctionnalités IA (quotas, reprises, fournisseurs de secours, `nemo ai list`).
+
+## Choix de la compaction au moment du Digest
+
+`nemo digest prepare --compaction <valeur>`, ou le default
+`digest.compaction` :
+
+- `auto` (défaut) : pour chaque extrait, la compaction IA la plus récente
+  (nettoyage ou condensation), sinon la normalisation ;
+- `normalisation` : jamais de compaction IA ;
+- `nettoyage` ou `condensation` : ce mode quand l'extrait en a un, sinon la
+  normalisation.
+
+Le paquet préparé indique pour chaque extrait la compaction utilisée, sa
+version et l'empreinte SHA-256 du texte d'origine. Changer de compaction
+change l'empreinte du paquet : `nemo digest run` produit alors un nouveau run
+au lieu de réutiliser le précédent.
+
+Dans le paquet, les segments consécutifs d'une transcription approuvée sont
+regroupés en blocs d'environ 1 500 caractères, chacun avec sa plage
+temporelle. Les preuves du Digest citent ces plages.
+
+## Fournisseur
+
+`--provider` l'emporte, puis le default `compaction.<mode>.provider`
+(`compaction.nettoyage.provider`, `compaction.condensation.provider`), puis
+`compaction.provider`, puis le fournisseur `text_generation` par défaut. Un
+modèle rapide et peu coûteux suffit souvent pour le nettoyage :
+
+```bash
+nemo config defaults set compaction.nettoyage.provider ollama-local
+nemo config defaults set compaction.condensation.provider gemini-main
+```
+
+## Contrôles
+
+Nemo ne fait pas confiance au texte rendu par le modèle. Chaque extrait
+compacté est comparé à sa source :
+
+| Contrôle | `nettoyage` | `condensation` |
+|---|---|---|
+| Taille par rapport à la source | 50 % à 110 % | 10 % à 90 % |
+| Termes clés de la source conservés (mots longs, sigles, mots contenant des chiffres) | au moins 90 % | au moins 60 % |
+| Mots de la sortie absents de la source | au plus 15 % | au plus 35 % |
+| Nombre absent de la source | refusé | refusé |
+
+Les contrôles de taille, de termes et de mots nouveaux ne s'appliquent pas aux
+extraits de moins de 80 caractères ; le contrôle des nombres s'applique
+toujours. Un extrait refusé n'est pas enregistré : il garde sa normalisation,
+et `nemo compact run` affiche le motif.
+
+Ces contrôles détectent un ajout ou une perte grossière ; ils ne garantissent
+pas qu'une nuance n'a pas disparu. Le Digest produit à partir de sources
+compactées se relit comme tout autre Digest.
+
+## Fichiers
+
+Chaque compaction est un fichier JSON du vault :
+`.nemo/compactions/<mode>/<sha256 du texte d'origine>.json`. Il contient le
+texte compacté, la provenance de l'extrait (ressource, révision, page ou plage
+temporelle), les mesures des contrôles, l'opération `nemo-ai`, le type de
+fournisseur et le modèle. Supprimer ce fichier fait revenir l'extrait à sa
+normalisation.

@@ -28,6 +28,20 @@
   else if category == "comparison" { "Comparaison" }
   else if category == "exam_guidance" { "Conseil d'examen" }
   else if category == "revision_checklist" { "Checklist de révision" }
+  else if category == "principle" { "Principe" }
+  else if category == "prerequisite" { "Prérequis" }
+  else if category == "theorem_or_law" { "Théorème" }
+  else if category == "assumption" { "Hypothèse" }
+  else if category == "proof_outline" { "Démonstration" }
+  else if category == "algorithm" { "Algorithme" }
+  else if category == "procedure" { "Procédure" }
+  else if category == "workflow_step" { "Étape" }
+  else if category == "case_study" { "Étude de cas" }
+  else if category == "counterexample" { "Contre-exemple" }
+  else if category == "analogy" { "Analogie" }
+  else if category == "limitation" { "Limite" }
+  else if category == "trade_off" { "Compromis" }
+  else if category == "common_pitfall" { "Piège courant" }
   else { category }
 }
 
@@ -51,15 +65,34 @@
   else if category == "comparison" { "Comparaisons" }
   else if category == "exam_guidance" { "Conseils d'examen" }
   else if category == "revision_checklist" { "Listes de révision" }
+  else if category == "principle" { "Principes fondamentaux" }
+  else if category == "prerequisite" { "Prérequis" }
+  else if category == "theorem_or_law" { "Théorèmes et lois" }
+  else if category == "assumption" { "Hypothèses" }
+  else if category == "proof_outline" { "Ébauche de démonstration" }
+  else if category == "algorithm" { "Algorithmes" }
+  else if category == "procedure" { "Procédures" }
+  else if category == "workflow_step" { "Étapes de workflow" }
+  else if category == "case_study" { "Études de cas" }
+  else if category == "counterexample" { "Contre-exemples" }
+  else if category == "analogy" { "Analogies" }
+  else if category == "limitation" { "Limites" }
+  else if category == "trade_off" { "Compromis" }
+  else if category == "common_pitfall" { "Pièges courants" }
   else { category }
 }
+
+#let enriched-fill = rgb("#F5F3FF")
+#let enriched-accent = rgb("#5B4BC4")
 
 #let badge(label, tone: "neutral") = {
   let fill_color = if tone == "accent" { accent-soft }
     else if tone == "warning" { warning }
+    else if tone == "enriched" { rgb("#EFEAFE") }
     else { soft }
   let text_color = if tone == "accent" { accent }
     else if tone == "warning" { warning-accent }
+    else if tone == "enriched" { rgb("#4B3CA8") }
     else { text-muted }
   box(
     fill: fill_color,
@@ -148,6 +181,12 @@
 
 #let item_badges(item) = {
   let tags = ()
+  // Même provenance que le rendu intégré : un complément IA reste identifiable.
+  if item.origin_type == "ai_enriched" {
+    tags.push((label: "COMPLÉMENT IA · HORS SOURCES", tone: "enriched"))
+  } else if item.origin_type == "source_synthesized" {
+    tags.push((label: "SYNTHÈSE SOURCES", tone: "neutral"))
+  }
   if item.importance != none {
     tags.push((
       label: if item.importance == "essential" { "ESSENTIEL" }
@@ -269,12 +308,13 @@
     else { "card" }
   } else { layout }
   let is_uncertain = item.category == "uncertainty"
-  let edge_color = if is_uncertain { warning-accent } else { accent }
+  let is_enriched = item.origin_type == "ai_enriched"
+  let edge_color = if is_enriched { enriched-accent } else if is_uncertain { warning-accent } else { accent }
   block(
     breakable: false,
     inset: (x: 11pt, y: 9pt),
     radius: 5pt,
-    fill: if is_uncertain { warning } else { card },
+    fill: if is_enriched { enriched-fill } else if is_uncertain { warning } else { card },
     stroke: (left: 2pt + edge_color),
   )[
     #item_badges(item)
@@ -305,6 +345,17 @@
         #text("EXPLICATION", size: 6.5pt, weight: "bold", fill: text-muted)
         #v(2pt)
         #text(item.explanation, size: 9pt, fill: ink)
+      ]
+    }
+    #if is_enriched {
+      v(6pt)
+      block(breakable: false, fill: rgb("#EFEAFE"), inset: (x: 8pt, y: 5pt), radius: 4pt, stroke: 0.35pt + rgb("#C8BDF5"))[
+        #text("Complément généré par Nemo — non présent dans les sources fournies", size: 7pt, weight: "bold", fill: rgb("#4B3CA8"))
+        #let derived = item.at("derived_from_item_ids", default: ())
+        #if derived.len() > 0 {
+          linebreak()
+          text("Rattaché à : " + derived.join(", "), size: 6.5pt, fill: enriched-accent)
+        }
       ]
     }
     #source_reference(item.evidence)

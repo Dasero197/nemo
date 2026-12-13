@@ -20,9 +20,12 @@ pub(crate) fn run_search(
         limit: args.limit,
     };
     let results = app.search_use_case(&input)?.data;
-    let mut model = search_model(&results);
-    model = model.with_data(presentation_data_value(&results)?);
-    emit_presentation(json, &model)?;
+    let results_data = presentation_data_value(&results)?;
+    // En JSON, stdout ne reçoit qu'un document : avec --use, les résultats et la sélection
+    // sont émis ensemble à la fin.
+    if !json || args.use_result.is_none() {
+        emit_presentation(json, &search_model(&results).with_data(results_data.clone()))?;
+    }
 
     let Some(requested) = args.use_result else {
         return Ok(());
@@ -42,6 +45,10 @@ pub(crate) fn run_search(
         })?
     };
     let selected = select_result(app, item)?;
+    if json {
+        let data = serde_json::json!({ "results": results_data, "selected": selected });
+        return emit_presentation(true, &search_model(&results).with_data(data));
+    }
     let mut confirmation = nemo_core::PresentationModel::with_title("Contexte de travail");
     confirmation.add_paragraph(format!(
         "{} « {} » ({}) est maintenant le contexte de travail.",
@@ -49,7 +56,7 @@ pub(crate) fn run_search(
         selection_name(item),
         short(&selection_id(item))
     ));
-    emit_presentation(json, &confirmation.with_data(selected))
+    emit_presentation(false, &confirmation.with_data(selected))
 }
 
 /// Ce qui devient réellement le contexte : l'élément, ou la séance ou le cours d'un document.

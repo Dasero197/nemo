@@ -551,9 +551,33 @@ pub(crate) fn configure_setup_provider(
     options: SetupProviderOptions,
     make_default: bool,
 ) -> Result<ProviderProfile> {
-    let mut profile = ProviderProfile::new(options.id, options.kind, options.model);
-    profile.base_url = options.base_url;
-    profile.credential_env = options.credential_env;
+    // Un profil existant garde ses réglages (capacités, limites, quotas, contrat) : setup
+    // ne remplace que le modèle et les champs saisis. Changer de type passe par
+    // `nemo config providers add`, qui gère la suppression du secret associé.
+    let profile = match registry.providers.iter().find(|profile| profile.id == options.id) {
+        Some(existing) if existing.kind != options.kind => bail!(
+            "le profil `{}` existe déjà avec un autre type de fournisseur ; utilise `nemo config providers add {} --kind …` pour le modifier ou choisis un autre identifiant",
+            options.id,
+            options.id
+        ),
+        Some(existing) => {
+            let mut profile = existing.clone();
+            profile.model = options.model;
+            if options.base_url.is_some() {
+                profile.base_url = options.base_url;
+            }
+            if options.credential_env.is_some() {
+                profile.credential_env = options.credential_env;
+            }
+            profile
+        }
+        None => {
+            let mut profile = ProviderProfile::new(options.id, options.kind, options.model);
+            profile.base_url = options.base_url;
+            profile.credential_env = options.credential_env;
+            profile
+        }
+    };
     profile
         .validate()
         .context("profil fournisseur invalide ; aucune configuration n'a été écrite")?;
@@ -588,7 +612,9 @@ pub(crate) fn prompt_and_store_provider_credential(profile_id: &str) -> Result<(
         .context("impossible de lire la clé API de façon masquée")?;
     let confirmation = rpassword::prompt_password("Confirme la clé API : ")
         .context("impossible de confirmer la clé API de façon masquée")?;
-    if credential != confirmation {
+    // Une espace collée avec la clé ne doit pas faire échouer la confirmation ; le
+    // stockage la retire aussi.
+    if credential.trim() != confirmation.trim() {
         bail!("les deux saisies ne correspondent pas ; aucun identifiant n'a été enregistré");
     }
     store_provider_credential(profile_id, &credential).with_context(|| {

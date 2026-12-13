@@ -146,8 +146,16 @@ pub fn store_provider_credential(
     profile_id: &str,
     credential: &str,
 ) -> Result<(), ProviderConfigError> {
-    if credential.trim().is_empty() {
+    // Les espaces de bord viennent d'un copier-coller ; les mêmes règles que
+    // l'adaptateur HTTP évitent d'enregistrer un secret refusé à chaque appel.
+    let credential = credential.trim();
+    if credential.is_empty() {
         return Err(ProviderConfigError::Invalid("l'identifiant ne peut pas être vide".to_owned()));
+    }
+    if credential.len() > 8_192 || credential.chars().any(char::is_control) {
+        return Err(ProviderConfigError::Invalid(
+            "l'identifiant est trop long ou contient des caractères de contrôle".to_owned(),
+        ));
     }
     let entry = provider_credential_entry(profile_id)?;
     entry

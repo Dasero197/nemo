@@ -85,8 +85,9 @@ nemo config providers add llama --kind llama-cpp --model local-model --base-url 
 
 ### Choix du profil par fonctionnalité
 
-Chaque fonctionnalité demande la capacité `text_generation` à `nemo-ai` ; la
-CLI ne construit aucun adaptateur. Le profil est choisi dans cet ordre :
+Chaque fonctionnalité textuelle demande la capacité `text_generation` à
+`nemo-ai`, la transcription distante la capacité `transcription` ; la CLI ne
+construit aucun adaptateur. Le profil est choisi dans cet ordre :
 `--provider` de la commande, préférence propre à la fonctionnalité, puis profil
 par défaut de la capacité (ou l'unique profil compatible).
 
@@ -95,6 +96,14 @@ par défaut de la capacité (ou l'unique profil compatible).
 | `nemo digest plan`, `estimate`, `run` | default `digest.provider` | `digest.temperature`, `digest.timeout_seconds` (fallbacks compris) |
 | `nemo questions generate` | aucune | ceux de chaque profil |
 | `nemo topics suggest` | aucune | ceux de chaque profil |
+| `nemo compact run` | `compaction.<mode>.provider`, puis `compaction.provider` | ceux de chaque profil |
+| `nemo transcribe` (moteur `remote`) | `asr.remote.provider` (capacité `transcription`) | ceux du profil ; voir [asr.md](asr.md#moteur-distant) |
+
+Un profil déclare ses capacités avec `providers add --capability <capacité>`
+(option répétable ; `text_generation` sans elle). `providers add --default` en
+fait le défaut de chacune de ses capacités ; `providers use <id> --capability
+<capacité>` change le défaut d'une seule capacité. La capacité `transcription`
+n'est acceptée que pour un protocole qui transcrit l'audio (Gemini).
 
 `--model` n'est accepté que s'il est identique au modèle du profil sélectionné :
 un modèle, son endpoint, ses capacités et ses ratios forment une seule

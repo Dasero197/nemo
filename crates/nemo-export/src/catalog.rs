@@ -167,6 +167,128 @@ impl ElementCategory {
     }
 }
 
+/// Étiquettes du contenu libellé (`Étiquette : texte`) propres à une catégorie : elles
+/// ne sont pas rendues en gras avec la couleur d'accent.
+pub(crate) fn is_category_content_prefix(category: ElementCategory, label: &str) -> bool {
+    match category {
+        ElementCategory::CourseOutline => label.eq_ignore_ascii_case("Plan du cours"),
+        ElementCategory::Section => {
+            label.eq_ignore_ascii_case("Section") || label.eq_ignore_ascii_case("Sections")
+        }
+        ElementCategory::Summary => {
+            label.eq_ignore_ascii_case("Résumé") || label.eq_ignore_ascii_case("Résumés")
+        }
+        ElementCategory::Definition => {
+            label.eq_ignore_ascii_case("Définition") || label.eq_ignore_ascii_case("Définitions")
+        }
+        ElementCategory::Formula => {
+            label.eq_ignore_ascii_case("Formule") || label.eq_ignore_ascii_case("Formules")
+        }
+        ElementCategory::Example => {
+            label.eq_ignore_ascii_case("Exemple") || label.eq_ignore_ascii_case("Exemples")
+        }
+        ElementCategory::Exercise => {
+            label.eq_ignore_ascii_case("Exercice") || label.eq_ignore_ascii_case("Exercices")
+        }
+        ElementCategory::ProfessorEmphasis => {
+            label.eq_ignore_ascii_case("Point souligné par le professeur")
+                || label.eq_ignore_ascii_case("Points soulignés par le professeur")
+                || label.eq_ignore_ascii_case("À retenir du cours")
+        }
+        ElementCategory::Uncertainty => {
+            label.eq_ignore_ascii_case("Point à clarifier")
+                || label.eq_ignore_ascii_case("Points à clarifier")
+                || label.eq_ignore_ascii_case("À clarifier")
+        }
+        ElementCategory::GlossaryEntry => {
+            label.eq_ignore_ascii_case("Glossaire")
+                || label.eq_ignore_ascii_case("Entrée de glossaire")
+        }
+        ElementCategory::FlashcardDraft => {
+            label.eq_ignore_ascii_case("Carte mémoire")
+                || label.eq_ignore_ascii_case("Cartes mémoire proposées")
+        }
+        ElementCategory::QuestionDraft => {
+            label.eq_ignore_ascii_case("Question proposée")
+                || label.eq_ignore_ascii_case("Questions proposées")
+        }
+        ElementCategory::EssentialPoint => {
+            label.eq_ignore_ascii_case("Point essentiel")
+                || label.eq_ignore_ascii_case("Points essentiels")
+        }
+        ElementCategory::ComprehensionQuestion => {
+            label.eq_ignore_ascii_case("Question de compréhension")
+                || label.eq_ignore_ascii_case("Questions de compréhension")
+                || label.eq_ignore_ascii_case("Compréhension")
+        }
+        ElementCategory::Application => {
+            label.eq_ignore_ascii_case("Application")
+                || label.eq_ignore_ascii_case("Applications pratiques")
+        }
+        ElementCategory::KeyCommand => {
+            label.eq_ignore_ascii_case("Commande")
+                || label.eq_ignore_ascii_case("Commande / syntaxe")
+        }
+        ElementCategory::Comparison => {
+            label.eq_ignore_ascii_case("Comparaison") || label.eq_ignore_ascii_case("Comparaisons")
+        }
+        ElementCategory::ExamGuidance => {
+            label.eq_ignore_ascii_case("Conseil d'examen")
+                || label.eq_ignore_ascii_case("Conseils d'examen")
+        }
+        ElementCategory::RevisionChecklist => {
+            label.eq_ignore_ascii_case("Liste de révision")
+                || label.eq_ignore_ascii_case("Listes de révision")
+                || label.eq_ignore_ascii_case("Checklist de révision")
+        }
+        ElementCategory::Principle => {
+            label.eq_ignore_ascii_case("Principe")
+                || label.eq_ignore_ascii_case("Principes fondamentaux")
+        }
+        ElementCategory::Prerequisite => label.eq_ignore_ascii_case("Prérequis"),
+        ElementCategory::TheoremOrLaw => {
+            label.eq_ignore_ascii_case("Théorème")
+                || label.eq_ignore_ascii_case("Loi")
+                || label.eq_ignore_ascii_case("Théorèmes et lois")
+        }
+        ElementCategory::Assumption => {
+            label.eq_ignore_ascii_case("Hypothèse") || label.eq_ignore_ascii_case("Hypothèses")
+        }
+        ElementCategory::ProofOutline => {
+            label.eq_ignore_ascii_case("Démonstration")
+                || label.eq_ignore_ascii_case("Ébauche de démonstration")
+        }
+        ElementCategory::Algorithm => {
+            label.eq_ignore_ascii_case("Algorithme") || label.eq_ignore_ascii_case("Algorithmes")
+        }
+        ElementCategory::Procedure => {
+            label.eq_ignore_ascii_case("Procédure") || label.eq_ignore_ascii_case("Procédures")
+        }
+        ElementCategory::WorkflowStep => {
+            label.eq_ignore_ascii_case("Étape") || label.eq_ignore_ascii_case("Étapes de workflow")
+        }
+        ElementCategory::CaseStudy => {
+            label.eq_ignore_ascii_case("Étude de cas")
+                || label.eq_ignore_ascii_case("Études de cas")
+        }
+        ElementCategory::Counterexample => {
+            label.eq_ignore_ascii_case("Contre-exemple")
+                || label.eq_ignore_ascii_case("Contre-exemples")
+        }
+        ElementCategory::Analogy => {
+            label.eq_ignore_ascii_case("Analogie") || label.eq_ignore_ascii_case("Analogies")
+        }
+        ElementCategory::Limitation => {
+            label.eq_ignore_ascii_case("Limite") || label.eq_ignore_ascii_case("Limites")
+        }
+        ElementCategory::TradeOff => label.eq_ignore_ascii_case("Compromis"),
+        ElementCategory::CommonPitfall => {
+            label.eq_ignore_ascii_case("Piège courant")
+                || label.eq_ignore_ascii_case("Pièges courants")
+        }
+    }
+}
+
 pub(crate) const ALL_CATEGORIES: [ElementCategory; 33] = [
     ElementCategory::CourseOutline,
     ElementCategory::Section,
@@ -235,7 +357,8 @@ impl PdfProfile {
             "practice" => Self::Practice,
             "exam" => Self::Exam,
             "complete" => Self::Complete,
-            _ => unreachable!("les defaults PDF sont validés avant leur exposition"),
+            // Valeur déjà refusée par la validation des defaults : repli sans panique.
+            _ => Self::Understanding,
         }
     }
 

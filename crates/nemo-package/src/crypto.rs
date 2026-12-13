@@ -23,11 +23,20 @@ const AGE_MAGIC: &[u8] = b"age-encryption.org/v1\n";
 /// Alphabet Crockford base32 : sans I, L, O ni U, donc sans confusion à la lecture.
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
+/// Facteur de travail scrypt (log2 N) des packages écrits : celui de l'outil
+/// `age`, environ 256 Mio de mémoire, identique quelle que soit la machine.
+pub const DEFAULT_WORK_FACTOR: u8 = 18;
+/// Facteur de travail maximal accepté à la lecture (environ 1 Gio de mémoire) :
+/// un package forgé ne peut pas épuiser la mémoire avant la vérification de
+/// la phrase secrète, et un package écrit par Nemo s'ouvre sur toute machine.
+pub const MAX_WORK_FACTOR: u8 = 20;
+
 /// Chiffrement demandé à l'écriture.
 #[derive(Clone)]
 pub struct PackageEncryption {
     pub passphrase: SecretString,
-    /// Facteur de travail scrypt (log2 N). `None` : réglage d'age (environ une seconde).
+    /// Facteur de travail scrypt (log2 N), borné par [`MAX_WORK_FACTOR`].
+    /// `None` : [`DEFAULT_WORK_FACTOR`].
     pub work_factor: Option<u8>,
 }
 
@@ -51,7 +60,7 @@ pub fn is_encrypted(path: &Path) -> PackageResult<bool> {
         if count == 0 {
             return Ok(false);
         }
-        read += count;
+        read = read.saturating_add(count);
     }
     Ok(head == AGE_MAGIC)
 }
@@ -66,7 +75,7 @@ pub fn check_code(sha256: &str) -> String {
     let mut symbols = String::with_capacity(19);
     for byte in bytes.iter().take(10) {
         bits = (bits << 8) | u32::from(*byte);
-        pending += 8;
+        pending = pending.saturating_add(8);
         while pending >= 5 {
             pending -= 5;
             let index = usize::try_from((bits >> pending) & 0x1f).unwrap_or(0);
@@ -111,9 +120,9 @@ impl<W: Write> OutputSink<W> {
             return Ok(Self::Plain(writer));
         };
         let mut recipient = age::scrypt::Recipient::new(encryption.passphrase.clone());
-        if let Some(work_factor) = encryption.work_factor {
-            recipient.set_work_factor(work_factor);
-        }
+        recipient.set_work_factor(
+            encryption.work_factor.unwrap_or(DEFAULT_WORK_FACTOR).min(MAX_WORK_FACTOR),
+        );
         let encryptor =
             age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
                 .map_err(|error| {
@@ -163,7 +172,8 @@ pub(crate) fn plaintext<'a, R: Read + 'a>(
             "package chiffré pour des destinataires : seule une phrase secrète est prise en charge",
         ));
     }
-    let identity = age::scrypt::Identity::new(passphrase.clone());
+    let mut identity = age::scrypt::Identity::new(passphrase.clone());
+    identity.set_max_work_factor(MAX_WORK_FACTOR);
     let reader = decryptor
         .decrypt(std::iter::once(&identity as &dyn age::Identity))
         .map_err(decrypt_error)?;

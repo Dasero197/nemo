@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use reqwest::{
-    blocking::Client,
+    blocking::{Client, RequestBuilder},
     header::{AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER},
     redirect::Policy,
 };
@@ -22,10 +22,12 @@ const MAX_HTTP_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES: u64 = 8 * 1024;
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
+mod base64;
 mod http;
 mod payload;
 mod response;
 mod schema;
+mod transcription;
 
 use http::{
     checked_header_value, http_provider_status_message, map_transport_error, parse_retry_after,
@@ -102,8 +104,14 @@ impl ProviderAdapter {
             request.response_schema.clone()
         };
         let payload = payload::request_payload(&self.profile, request, &schema, output_mode);
-        let mut builder = self.client.post(&url).header(CONTENT_TYPE, "application/json");
+        let builder = self.authorized_post(&url)?.header(CONTENT_TYPE, "application/json");
+        Self::execute(builder.json(&payload))
+    }
 
+    /// Prépare un POST vers le fournisseur avec ses en-têtes d'authentification.
+    /// La clé n'est jamais placée dans l'URL.
+    fn authorized_post(&self, url: &str) -> Result<RequestBuilder, LlmError> {
+        let mut builder = self.client.post(url);
         match self.profile.kind {
             ProviderKind::Anthropic => {
                 let credential = self.required_credential()?;
@@ -127,8 +135,13 @@ impl ProviderAdapter {
                 }
             }
         }
+        Ok(builder)
+    }
 
-        let response = builder.json(&payload).send().map_err(map_transport_error)?;
+    /// Envoie la requête et renvoie le corps JSON borné, sans jamais reprendre
+    /// un corps d'erreur fournisseur.
+    fn execute(builder: RequestBuilder) -> Result<(String, Value), LlmError> {
+        let response = builder.send().map_err(map_transport_error)?;
         let status = response.status();
         if !status.is_success() {
             // Ne jamais reprendre le corps d'erreur : certains gateways y recopient
@@ -136,17 +149,17 @@ impl ProviderAdapter {
             let header_retry_after =
                 response.headers().get(RETRY_AFTER).and_then(parse_retry_after);
             let status_code = status.as_u16();
-            // Le corps n'est lu que pour en extraire deux signaux structurés
-            // (quota journalier, délai conseillé) ; il n'est jamais conservé.
-            let signals = read_limited(response, MAX_ERROR_RESPONSE_BYTES)
-                .map(|body| http::rate_limit_signals(status_code, &body))
-                .unwrap_or_default();
+            // Le corps n'est lu que pour en extraire des signaux structurés (quota
+            // journalier, délai conseillé, identifiants d'erreur filtrés) ; son texte
+            // libre n'est jamais conservé.
+            let body = http::read_error_prefix(response, MAX_ERROR_RESPONSE_BYTES);
+            let signals = http::rate_limit_signals(status_code, &body);
             let retry_after = http::effective_retry_after(header_retry_after, signals);
-            return Err(LlmError::ProviderHttpStatus {
-                status: status_code,
-                retry_after,
-                message: http_provider_status_message(status_code),
-            });
+            let mut message = http_provider_status_message(status_code);
+            if let Some(identifiers) = http::provider_error_identifiers(status_code, &body) {
+                message = format!("{message} (code fournisseur : {identifiers})");
+            }
+            return Err(LlmError::ProviderHttpStatus { status: status_code, retry_after, message });
         }
         let raw = read_limited(response, MAX_HTTP_RESPONSE_BYTES)?;
         let parsed: Value = serde_json::from_str(&raw)

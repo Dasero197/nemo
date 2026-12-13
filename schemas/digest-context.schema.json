@@ -29,7 +29,17 @@
           "page_number": {"type": ["integer", "null"], "minimum": 1},
           "start_ms": {"type": ["integer", "null"], "minimum": 0},
           "end_ms": {"type": ["integer", "null"], "minimum": 0},
-          "content": {"type": "string", "minLength": 1, "maxLength": 12000}
+          "content": {"type": "string", "minLength": 1, "maxLength": 12000},
+          "compaction": {
+            "type": "object",
+            "required": ["mode", "mode_version", "source_sha256"],
+            "properties": {
+              "mode": {"enum": ["normalisation", "nettoyage", "condensation"]},
+              "mode_version": {"type": "string", "minLength": 1},
+              "source_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            },
+            "additionalProperties": false
+          }
         },
         "additionalProperties": false,
         "allOf": [

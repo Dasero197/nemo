@@ -204,6 +204,24 @@ impl AudioCaptureEngine for FakeAudioCaptureEngine {
 }
 
 #[test]
+fn the_asr_runtime_is_resolved_on_first_use_not_when_the_vault_opens()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    drop(NemoApp::initialize(dir.path().join("vault"), None)?);
+    let app = NemoApp::open(dir.path().join("vault"))?;
+    assert!(app.asr_runtime.get().is_none(), "ouvrir un vault ne doit pas résoudre l'ASR");
+
+    // Une commande sans transcription n'y touche pas.
+    app.today()?;
+    assert!(app.asr_runtime.get().is_none());
+
+    let preferences = app.asr_preferences()?.clone();
+    assert!(app.asr_runtime.get().is_some());
+    assert_eq!(app.asr_preferences()?, &preferences);
+    Ok(())
+}
+
+#[test]
 fn academic_lifecycle_use_cases_share_the_same_service_state()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
@@ -1621,7 +1639,7 @@ fn transcription_is_traced_and_keeps_original_and_normalized_sources()
         app.resolve_transcription_for_material(&imported.material.id.short_ref())?;
     assert_eq!(resolved_job, outcome.job.id.short_ref());
     assert_eq!(resolved_run, outcome.run.id.short_ref());
-    assert_eq!(outcome.model_size_bytes, b"test model bytes".len() as u64);
+    assert_eq!(outcome.model_size_bytes, Some(b"test model bytes".len() as u64));
     assert_eq!(outcome.transcription.detected_language.as_deref(), Some("fr"));
     assert_eq!(outcome.transcription.segments.len(), 1);
     let raw_output_path = app.vault().resolve_relative(&outcome.raw_output_path)?;
@@ -1639,7 +1657,7 @@ fn transcription_is_traced_and_keeps_original_and_normalized_sources()
         Some(imported.material.sha256.as_str())
     );
     assert_eq!(transcript["engine"]["version"].as_str(), Some("whisper-cli test 1.0"));
-    assert_eq!(transcript["model_sha256"].as_str(), Some(outcome.model_sha256.as_str()));
+    assert_eq!(transcript["model_sha256"].as_str(), outcome.model_sha256.as_deref());
     assert_eq!(transcript["raw_output_sha256"].as_str(), Some(outcome.raw_output_sha256.as_str()));
     assert_eq!(transcript["segments"][0]["start_ms"].as_u64(), Some(250));
     let search_hits = app.find("transcription locale", 10)?;
@@ -1825,7 +1843,7 @@ fn faster_whisper_uses_the_same_transcription_and_revision_workflow()
         .iter()
         .map(|contents| contents.len() as u64)
         .sum::<u64>();
-    assert_eq!(outcome.model_size_bytes, expected_model_size_bytes);
+    assert_eq!(outcome.model_size_bytes, Some(expected_model_size_bytes));
     assert_eq!(outcome.transcription.detected_language.as_deref(), Some("fr"));
 
     let run_options = &outcome.run.options;
@@ -1876,6 +1894,98 @@ fn asr_preflight_rejects_a_non_catalogue_model_override_before_creating_audio_jo
     };
     assert!(result.is_err());
     assert!(app.list_processing_jobs(None, 10)?.is_empty());
+    Ok(())
+}
+
+/// Moteur distant factice : aucun modèle local, une identité de profil.
+struct FakeRemoteTranscriptionEngine;
+
+impl TranscriptionEngine for FakeRemoteTranscriptionEngine {
+    fn version(&self) -> CoreResult<String> {
+        Ok("nemo-ai gemini / test-transcribe".to_owned())
+    }
+
+    fn remote_model(&self) -> CoreResult<Option<nemo_core::RemoteModelIdentity>> {
+        Ok(Some(nemo_core::RemoteModelIdentity {
+            profile_id: "gemini-audio".to_owned(),
+            provider_kind: "gemini".to_owned(),
+            model: "test-transcribe".to_owned(),
+        }))
+    }
+
+    fn transcribe(
+        &self,
+        input_audio: &Path,
+        model_path: &Path,
+        output_json: &Path,
+        options: TranscriptionOptions,
+    ) -> CoreResult<TranscriptionOutput> {
+        if !model_path.as_os_str().is_empty() {
+            return Err(CoreError::Conflict(
+                "le moteur distant ne reçoit aucun chemin de modèle".to_owned(),
+            ));
+        }
+        FakeTranscriptionEngine.transcribe(input_audio, model_path, output_json, options)
+    }
+}
+
+#[test]
+fn remote_transcription_records_the_provider_profile_without_a_local_model()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let app = NemoApp::from_vault_with_test_asr_engine(
+        vault,
+        Arc::new(FakeAudioEngine),
+        Arc::new(CpalAudioCaptureEngine::new()),
+        AsrEngineId::Remote,
+        Arc::new(FakeRemoteTranscriptionEngine),
+    )?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Transcription distante", None)?;
+    let source = dir.path().join("cours.m4a");
+    std::fs::write(&source, b"\0\0\0\x18ftypM4A \0\0\0\0 remote source")?;
+    let imported =
+        app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+
+    let mut progress = |_event| {};
+    // Un modèle local n'a pas de sens pour le moteur distant.
+    assert!(app.preflight_transcription(Some("small"), &mut progress).is_err());
+    let preflight = app.preflight_transcription(None, &mut progress)?;
+    let crate::AsrModelRequirement::Remote { identity } = preflight.model() else {
+        return Err("le préflight distant doit porter l'identité du profil".into());
+    };
+    assert_eq!(identity.profile_id, "gemini-audio");
+
+    let outcome = app
+        .transcribe_audio_use_case(
+            &crate::TranscribeAudioInput {
+                material_reference: imported.material.id.short_ref(),
+                preflight: preflight.clone(),
+                options: TranscriptionOptions::default(),
+                normalization_run_reference: None,
+            },
+            &mut progress,
+        )?
+        .data;
+    assert_eq!(outcome.run.engine, "remote");
+    assert_eq!(outcome.run.schema_version.as_deref(), Some("nemo-remote-asr-whisper-json-v1"));
+    assert_eq!(outcome.model_sha256, None);
+    assert_eq!(outcome.model_size_bytes, None);
+    assert_eq!(
+        outcome.remote_model.as_ref().map(|model| model.model.as_str()),
+        Some("test-transcribe")
+    );
+    assert_eq!(outcome.run.options["model_format"].as_str(), Some("remote"));
+    assert_eq!(outcome.run.options["remote_model"]["profile_id"].as_str(), Some("gemini-audio"));
+    assert_eq!(outcome.transcription.segments.len(), 1);
+
+    let transcript: serde_json::Value = serde_json::from_slice(&std::fs::read(
+        app.vault().resolve_relative(&outcome.transcript_path)?,
+    )?)?;
+    assert!(transcript["model_sha256"].is_null());
+    assert_eq!(transcript["model"]["remote"]["provider_kind"].as_str(), Some("gemini"));
     Ok(())
 }
 

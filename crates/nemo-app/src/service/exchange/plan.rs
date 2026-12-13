@@ -7,62 +7,22 @@
 use aho_corasick::{AhoCorasick, MatchKind};
 use nemo_core::{EntityOrigin, exchange_row_key};
 use nemo_domain::YearId;
-use nemo_package::{ExtractedPackage, PackageRecord};
+use nemo_package::{ExtractedPackage, PackageRecord, RecordFile};
 
 use super::export::{FOREIGN_KEYS, origin_id};
+use super::portable::{TEXT_EXTENSIONS, extension_of, parent_directory, well_formed};
 use super::*;
 
-/// Taille maximale d'un fichier texte dont les références sont réécrites en mémoire.
-const MAX_REWRITE_BYTES: u64 = 32 << 20;
-/// Extensions des fichiers textuels susceptibles de contenir des références.
-const TEXT_EXTENSIONS: &[&str] =
-    &["json", "jsonl", "md", "txt", "csv", "toml", "yaml", "yml", "srt", "vtt"];
-/// Extensions refusées : programmes et scripts qu'un double-clic exécuterait.
-const EXECUTABLE_EXTENSIONS: &[&str] = &[
-    "exe", "dll", "scr", "msi", "msix", "com", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "wsf",
-    "lnk", "cpl", "sys", "jar", "apk", "appimage", "deb", "rpm", "dmg", "pkg", "so", "dylib",
-];
-/// Noms réservés par Windows, refusés partout pour garder des vaults portables.
-const WINDOWS_RESERVED: &[&str] = &[
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-];
+mod destination;
+mod files;
+mod materials;
+mod rewrite;
+mod validate;
 
-/// Action sur un fichier du package.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum FileActionKind {
-    /// Absent du vault : il sera écrit.
-    Create,
-    /// Déjà présent avec le même contenu : rien à faire.
-    Identical,
-    /// Présent avec un autre contenu : la version locale est gardée.
-    Conflict,
-}
-
-/// Provenance du contenu à écrire.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case", tag = "kind")]
-pub(super) enum FileSource {
-    /// Contenu tel qu'il figure dans le package.
-    Package,
-    /// Contenu réécrit pour le réancrage, rangé dans `.nemo/imports/<plan>/rewritten/`.
-    Rewritten,
-    /// Lien physique vers un fichier local identique (même SHA-256), copie à défaut.
-    Link { from: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(super) struct FileAction {
-    /// SHA-256 du contenu final.
-    pub(super) sha256: String,
-    /// SHA-256 du contenu dans le package (identique sauf réécriture).
-    pub(super) package_sha256: String,
-    pub(super) size: u64,
-    pub(super) path: String,
-    pub(super) kind: FileActionKind,
-    pub(super) source: FileSource,
-}
+pub(super) use files::{FileAction, FileActionKind, FileSource};
+use materials::MaterialFate;
+use rewrite::{MAX_REWRITE_BYTES, Rewriter, rewrite_contents};
+use validate::{IMPORT_ZONES, index_package, is_parent_column};
 
 /// Plan complet, recalculable à l'identique tant que le vault ne change pas.
 pub(super) struct ComputedPlan {
@@ -76,29 +36,6 @@ pub(super) struct ComputedPlan {
     pub(super) fingerprint: String,
 }
 
-/// Contexte cible résolu.
-#[derive(Default)]
-struct Destination {
-    year: Option<String>,
-    course: Option<String>,
-    session: Option<String>,
-    description: String,
-    target_key: String,
-}
-
-/// Décision prise pour un document du package.
-enum MaterialFate {
-    /// Créé tel quel.
-    Create,
-    /// Déjà présent sous le même identifiant dans le cours cible.
-    Present,
-    /// Même contenu déjà présent dans le cours cible sous un autre identifiant : les
-    /// dérivations importées sont rattachées au document local.
-    Reanchor { local: ExchangeRow },
-    /// Identifiant déjà utilisé dans un autre cours : nouveau document dans le cours cible.
-    NewIdentity { id: String, stored_path: String },
-}
-
 fn object(record: &PackageRecord) -> ExchangeRow {
     record.data.as_object().cloned().unwrap_or_default()
 }
@@ -107,127 +44,8 @@ fn origin_of(record_id: &str) -> &str {
     record_id.split_once('/').map_or(record_id, |(_, origin)| origin)
 }
 
-fn refuse(message: impl Into<String>) -> AppError {
+pub(super) fn refuse(message: impl Into<String>) -> AppError {
     CoreError::Conflict(format!("package refusé : {}", message.into())).into()
-}
-
-fn parent_directory(path: &str) -> String {
-    path.rsplit_once('/').map(|(directory, _)| directory.to_owned()).unwrap_or_default()
-}
-
-fn extension_of(path: &str) -> String {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase()).unwrap_or_default()
-}
-
-/// Chemin relatif bien formé, portable et sans élément dangereux.
-fn well_formed(path: &str) -> bool {
-    !path.is_empty()
-        && path.len() <= 1024
-        && !path.starts_with('/')
-        && path.split('/').all(|segment| {
-            let lower = segment.to_ascii_lowercase();
-            let stem = lower.split('.').next().unwrap_or_default();
-            !segment.is_empty()
-                && segment != "."
-                && segment != ".."
-                && !segment.ends_with('.')
-                && !segment.ends_with(' ')
-                && !segment.chars().any(|character| {
-                    character.is_control()
-                        || matches!(character, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-                })
-                && !WINDOWS_RESERVED.contains(&stem)
-        })
-}
-
-fn is_uuid_segment(segment: Option<&str>) -> bool {
-    segment.is_some_and(|value| uuid::Uuid::parse_str(value).is_ok())
-}
-
-/// Zone autorisée d'un fichier selon l'enregistrement qui le porte.
-fn allowed_path(record: &PackageRecord, path: &str) -> bool {
-    if !well_formed(path) {
-        return false;
-    }
-    match record.entity_type.as_str() {
-        "material" => {
-            // academic-years/<année>/courses/<cours>/materials/<id>/<fichier>
-            let stored = column_text(&object(record), "stored_path").unwrap_or_default();
-            let segments = stored.split('/').collect::<Vec<_>>();
-            let directory = parent_directory(&stored);
-            segments.len() == 7
-                && segments.first() == Some(&"academic-years")
-                && segments.get(2) == Some(&"courses")
-                && segments.get(4) == Some(&"materials")
-                && segments.get(5) == Some(&record.origin_id.as_str())
-                && path.starts_with(&format!("{directory}/"))
-        }
-        "session" => {
-            let id = &record.origin_id;
-            let segments = path.split('/').collect::<Vec<_>>();
-            path.starts_with(&format!(".nemo/digests/runs/{id}/"))
-                || path.starts_with(&format!(".nemo/digests/prepared/{id}/"))
-                || ((path.starts_with("ai/runs/") || path.starts_with("ai/checkpoints/"))
-                    && segments.len() > 3
-                    && is_uuid_segment(segments.get(2).copied()))
-                || (path.starts_with("operations/")
-                    && segments.len() > 2
-                    && is_uuid_segment(segments.get(1).copied()))
-                || (path.starts_with("academic-years/")
-                    && nemo_domain::short_ref_from_str(id).is_some_and(|short| {
-                        segments.len() > 6
-                            && segments.get(2) == Some(&"courses")
-                            && segments.get(4) == Some(&"sessions")
-                            && segments
-                                .get(5)
-                                .is_some_and(|name| name.ends_with(&format!("_{short}")))
-                    }))
-        }
-        _ => false,
-    }
-}
-
-/// Programme natif reconnu à sa signature (ELF, PE, Mach-O, classe Java).
-fn is_native_executable(path: &Path) -> Result<bool, AppError> {
-    use std::io::Read as _;
-    let mut head = [0_u8; 512];
-    let mut file = fs::File::open(path)
-        .map_err(|error| CoreError::Persistence(format!("contenu extrait illisible : {error}")))?;
-    let mut read = 0;
-    while read < head.len() {
-        match file.read(&mut head[read..]) {
-            Ok(0) => break,
-            Ok(count) => read += count,
-            Err(error) => {
-                return Err(
-                    CoreError::Persistence(format!("contenu extrait illisible : {error}")).into()
-                );
-            }
-        }
-    }
-    let head = &head[..read];
-    let magic = |bytes: &[u8]| head.starts_with(bytes);
-    if magic(b"\x7fELF")
-        || magic(&[0xfe, 0xed, 0xfa, 0xce])
-        || magic(&[0xfe, 0xed, 0xfa, 0xcf])
-        || magic(&[0xce, 0xfa, 0xed, 0xfe])
-        || magic(&[0xcf, 0xfa, 0xed, 0xfe])
-        || magic(&[0xca, 0xfe, 0xba, 0xbe])
-    {
-        return Ok(true);
-    }
-    // PE : en-tête MZ puis signature PE à l'offset indiqué en 0x3c.
-    if magic(b"MZ") && head.len() >= 0x40 {
-        let offset = u32::from_le_bytes([head[0x3c], head[0x3d], head[0x3e], head[0x3f]]);
-        let offset = usize::try_from(offset).unwrap_or(usize::MAX);
-        if offset.checked_add(4).is_some_and(|end| end <= head.len())
-            && head.get(offset..offset + 4) == Some(b"PE\0\0".as_slice())
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// Identifiant stable d'un élément copié sous une nouvelle identité (son identifiant
@@ -247,586 +65,7 @@ fn derived_id(origin: &str, seed: &str) -> String {
     uuid::Builder::from_unix_timestamp_millis(millis, &random).into_uuid().to_string()
 }
 
-/// Remplacements simultanés, le plus long l'emportant (chemins avant identifiants). Une
-/// correspondance identique est gardée : elle protège un emplacement d'une règle plus large.
-struct Rewriter {
-    patterns: Vec<String>,
-    replacements: Vec<String>,
-    automaton: Option<AhoCorasick>,
-}
-
-impl Rewriter {
-    fn new(map: &BTreeMap<String, String>) -> Result<Self, AppError> {
-        let (patterns, replacements): (Vec<_>, Vec<_>) = map
-            .iter()
-            .filter(|(from, _)| !from.is_empty())
-            .map(|(from, to)| (from.clone(), to.clone()))
-            .unzip();
-        let automaton = if patterns.is_empty() {
-            None
-        } else {
-            Some(
-                AhoCorasick::builder()
-                    .match_kind(MatchKind::LeftmostLongest)
-                    .build(&patterns)
-                    .map_err(|error| CoreError::Persistence(format!("réécriture : {error}")))?,
-            )
-        };
-        Ok(Self { patterns, replacements, automaton })
-    }
-
-    fn is_empty(&self) -> bool {
-        self.patterns.is_empty()
-    }
-
-    fn text(&self, value: &str) -> String {
-        match &self.automaton {
-            Some(automaton) => automaton.replace_all(value, &self.replacements),
-            None => value.to_owned(),
-        }
-    }
-
-    fn bytes(&self, value: &[u8]) -> Vec<u8> {
-        match &self.automaton {
-            Some(automaton) => automaton.replace_all_bytes(value, &self.replacements),
-            None => value.to_vec(),
-        }
-    }
-
-    fn row(&self, row: &mut ExchangeRow) {
-        if self.is_empty() {
-            return;
-        }
-        for value in row.values_mut() {
-            if let serde_json::Value::String(text) = value {
-                *text = self.text(text);
-            }
-        }
-    }
-}
-
-/// Tables admises pour chaque portée.
-fn table_allowed(scope: ExchangeScope, table: ExchangeTable) -> bool {
-    match scope {
-        ExchangeScope::AcademicYear => true,
-        ExchangeScope::Course => table != ExchangeTable::AcademicYears,
-        ExchangeScope::Session => {
-            !matches!(table, ExchangeTable::AcademicYears | ExchangeTable::Courses)
-        }
-        ExchangeScope::Document => !matches!(
-            table,
-            ExchangeTable::AcademicYears
-                | ExchangeTable::Courses
-                | ExchangeTable::Sessions
-                | ExchangeTable::SessionMaterials
-                | ExchangeTable::SessionTopics
-                | ExchangeTable::Topics
-                | ExchangeTable::TopicRelations
-                | ExchangeTable::MaterialTopics
-                | ExchangeTable::QuestionTopics
-        ),
-    }
-}
-
-fn root_table(scope: ExchangeScope) -> ExchangeTable {
-    match scope {
-        ExchangeScope::AcademicYear => ExchangeTable::AcademicYears,
-        ExchangeScope::Course => ExchangeTable::Courses,
-        ExchangeScope::Session => ExchangeTable::Sessions,
-        ExchangeScope::Document => ExchangeTable::Materials,
-    }
-}
-
-/// Colonnes de rattachement remplacées par la destination quand le package n'en fournit
-/// pas la cible.
-fn is_parent_column(table: ExchangeTable, column: &str) -> bool {
-    matches!(
-        (table, column),
-        (ExchangeTable::Courses, "academic_year_id")
-            | (
-                ExchangeTable::Sessions
-                    | ExchangeTable::Materials
-                    | ExchangeTable::Topics
-                    | ExchangeTable::QuizQuestions,
-                "course_id"
-            )
-    )
-}
-
-/// Package indexé par table, après contrôle de sa structure.
-struct Indexed<'a> {
-    scope: ExchangeScope,
-    root: &'a PackageRecord,
-    by_table: BTreeMap<ExchangeTable, Vec<&'a PackageRecord>>,
-    by_id: BTreeMap<&'a str, &'a PackageRecord>,
-    warnings: Vec<String>,
-}
-
-impl<'a> Indexed<'a> {
-    fn records(&self, table: ExchangeTable) -> Vec<&'a PackageRecord> {
-        self.by_table.get(&table).cloned().unwrap_or_default()
-    }
-
-    fn target(&self, record: &PackageRecord, column: &str) -> Option<&'a PackageRecord> {
-        record.refs.get(column).and_then(|reference| self.by_id.get(reference.as_str()).copied())
-    }
-}
-
-/// Contrôle structurel : portée, identifiants, références et fichiers. Un package qui
-/// échoue ici n'a pas été produit par Nemo ou a été modifié.
-fn index_package<'a>(extracted: &'a ExtractedPackage) -> Result<Indexed<'a>, AppError> {
-    let package = &extracted.package;
-    let manifest = &package.manifest;
-    let scope = ExchangeScope::from_entity_type(&manifest.scope.kind)
-        .ok_or_else(|| refuse(format!("portée inconnue `{}`", manifest.scope.kind)))?;
-    let mut by_table: BTreeMap<ExchangeTable, Vec<&PackageRecord>> = BTreeMap::new();
-    let mut warnings = BTreeSet::new();
-    for record in &package.records {
-        match ExchangeTable::from_entity_type(&record.entity_type) {
-            Some(table) if table_allowed(scope, table) => {
-                by_table.entry(table).or_default().push(record);
-            }
-            Some(_) => {
-                return Err(refuse(format!(
-                    "des enregistrements `{}` n'ont pas leur place dans un package de type {}",
-                    record.entity_type,
-                    scope.label()
-                )));
-            }
-            None => {
-                warnings.insert(format!(
-                    "enregistrements `{}` ignorés : inconnus de cette version de Nemo",
-                    record.entity_type
-                ));
-            }
-        }
-    }
-    let by_id = package
-        .records
-        .iter()
-        .map(|record| (record.id.as_str(), record))
-        .collect::<BTreeMap<_, _>>();
-    let root = by_id
-        .get(manifest.scope.root.as_str())
-        .copied()
-        .ok_or_else(|| refuse("enregistrement racine absent"))?;
-    if by_table.get(&root_table(scope)).map_or(0, Vec::len) != 1
-        || ExchangeTable::from_entity_type(&root.entity_type) != Some(root_table(scope))
-    {
-        return Err(refuse(format!(
-            "un package de type {} contient une seule racine",
-            scope.label()
-        )));
-    }
-    let indexed =
-        Indexed { scope, root, by_table, by_id, warnings: warnings.into_iter().collect() };
-    validate_rows(&indexed)?;
-    validate_files(extracted, &indexed)?;
-    Ok(indexed)
-}
-
-fn validate_rows(indexed: &Indexed<'_>) -> Result<(), AppError> {
-    for (table, records) in &indexed.by_table {
-        for record in records {
-            let row = object(record);
-            if table.key_columns() == ["id"] {
-                // Une option de question a pour identifiant `<version>:<clé>`, le reste un UUID.
-                let well_formed_id = if *table == ExchangeTable::QuizOptions {
-                    column_text(&row, "question_version_id")
-                        .zip(column_text(&row, "option_key"))
-                        .is_some_and(|(version, key)| {
-                            uuid::Uuid::parse_str(&version).is_ok()
-                                && record.origin_id == format!("{version}:{key}")
-                        })
-                } else {
-                    uuid::Uuid::parse_str(&record.origin_id).is_ok()
-                };
-                if column_text(&row, "id").as_deref() != Some(record.origin_id.as_str())
-                    || !well_formed_id
-                {
-                    return Err(refuse(format!(
-                        "identifiant incohérent dans `{}`",
-                        record.entity_type
-                    )));
-                }
-            } else if origin_id(*table, &row) != record.origin_id {
-                return Err(refuse(format!("clé incohérente dans `{}`", record.entity_type)));
-            }
-            for (fk_table, column, targets) in FOREIGN_KEYS {
-                if fk_table != table {
-                    continue;
-                }
-                let value = column_text(&row, column);
-                match indexed.target(record, column) {
-                    Some(target) => {
-                        let allowed = targets.iter().any(|candidate| {
-                            ExchangeTable::from_entity_type(&target.entity_type) == Some(*candidate)
-                        });
-                        if !allowed || value.as_deref() != Some(target.origin_id.as_str()) {
-                            return Err(refuse(format!(
-                                "référence `{column}` incohérente dans `{}`",
-                                record.entity_type
-                            )));
-                        }
-                        if *table == ExchangeTable::ProcessingJobs {
-                            let expected = if target.entity_type == "session" {
-                                "session"
-                            } else {
-                                "material"
-                            };
-                            if column_text(&row, "target_type").as_deref() != Some(expected) {
-                                return Err(refuse("cible de traitement incohérente"));
-                            }
-                        }
-                    }
-                    None if record.refs.contains_key(*column) => {
-                        return Err(refuse("référence vers un enregistrement absent"));
-                    }
-                    None => {
-                        let optional = *table == ExchangeTable::Topics && *column == "parent_id";
-                        let search_note = *table == ExchangeTable::SearchDocuments
-                            && column_text(&row, "target_type").as_deref() == Some("note");
-                        if value.is_some()
-                            && !optional
-                            && !search_note
-                            && !is_parent_column(*table, column)
-                        {
-                            return Err(refuse(format!(
-                                "`{}` désigne `{column}` hors du package",
-                                record.entity_type
-                            )));
-                        }
-                    }
-                }
-            }
-            if *table == ExchangeTable::SearchDocuments {
-                validate_search_document(indexed, record, &row)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn validate_search_document(
-    indexed: &Indexed<'_>,
-    record: &PackageRecord,
-    row: &ExchangeRow,
-) -> Result<(), AppError> {
-    let target_type = column_text(row, "target_type").unwrap_or_default();
-    let target = indexed.target(record, "target_id");
-    let valid = match target_type.as_str() {
-        "material" => target.is_some_and(|target| target.entity_type == "material"),
-        "extraction" | "transcript" => {
-            target.is_some_and(|target| target.entity_type == "processing_run")
-        }
-        "note" => column_text(row, "target_id")
-            .and_then(|id| id.split(':').next().map(str::to_owned))
-            .is_some_and(|run| {
-                indexed.by_id.contains_key(nemo_package::record_id("processing_run", &run).as_str())
-            }),
-        _ => false,
-    };
-    if valid { Ok(()) } else { Err(refuse("entrée d'index sans cible dans le package")) }
-}
-
-fn validate_files(extracted: &ExtractedPackage, indexed: &Indexed<'_>) -> Result<(), AppError> {
-    let mut paths: BTreeMap<&str, &str> = BTreeMap::new();
-    for record in &extracted.package.records {
-        if ExchangeTable::from_entity_type(&record.entity_type).is_none() {
-            continue;
-        }
-        if record.entity_type == "material" {
-            let row = object(record);
-            let originals =
-                record.files.iter().filter(|file| file.role == "original").collect::<Vec<_>>();
-            let [original] = originals.as_slice() else {
-                return Err(refuse("un document doit porter exactement un original"));
-            };
-            let size = row.get("size_bytes").and_then(serde_json::Value::as_u64);
-            if original.name != column_text(&row, "stored_path")
-                || Some(original.sha256.as_str()) != column_text(&row, "sha256").as_deref()
-                || Some(original.size) != size
-            {
-                return Err(refuse("l'original d'un document ne correspond pas à sa fiche"));
-            }
-        } else if !record.files.is_empty() && record.entity_type != "session" {
-            return Err(refuse(format!("des fichiers sont attachés à `{}`", record.entity_type)));
-        }
-        for file in &record.files {
-            let path = file.name.as_deref().unwrap_or_default();
-            if !allowed_path(record, path) {
-                return Err(refuse(format!(
-                    "chemin de fichier non autorisé pour `{}`",
-                    record.entity_type
-                )));
-            }
-            if EXECUTABLE_EXTENSIONS.contains(&extension_of(path).as_str()) {
-                return Err(refuse("le package contient un programme ou un script exécutable"));
-            }
-            if let Some(previous) = paths.insert(path, file.sha256.as_str())
-                && previous != file.sha256
-            {
-                return Err(refuse("deux contenus différents pour un même chemin"));
-            }
-        }
-    }
-    for blob in &extracted.package.manifest.blobs {
-        let path = extracted.blob_path(&blob.sha256).ok_or_else(|| refuse("contenu absent"))?;
-        if is_native_executable(&path)? {
-            return Err(refuse("le package contient un programme exécutable"));
-        }
-    }
-    // Chemins des traitements : dans la zone de leur cible.
-    for run in indexed.records(ExchangeTable::ProcessingRuns) {
-        let row = object(run);
-        let target = indexed
-            .target(run, "job_id")
-            .and_then(|job| indexed.target(job, "target_id"))
-            .ok_or_else(|| refuse("traitement sans cible dans le package"))?;
-        for column in ["input_manifest_path", "output_path"] {
-            if let Some(path) = column_text(&row, column)
-                && !allowed_path(target, &path)
-            {
-                return Err(refuse("chemin de traitement hors de la zone de sa cible"));
-            }
-        }
-    }
-    Ok(())
-}
-
 impl NemoApp {
-    fn resolve_destination(
-        &self,
-        indexed: &Indexed<'_>,
-        target: &ImportTargetInput,
-        tokens: &mut BTreeMap<String, String>,
-        merges: &mut Vec<String>,
-    ) -> Result<Destination, AppError> {
-        let scope = indexed.scope;
-        let root_id = indexed.root.origin_id.clone();
-        let data = object(indexed.root);
-        let exchange = self.exchange();
-        let existing = |table: ExchangeTable| -> Result<Option<ExchangeRow>, AppError> {
-            Ok(exchange
-                .exchange_rows(table, "id", std::slice::from_ref(&root_id))?
-                .into_iter()
-                .next())
-        };
-        let conflict =
-            |message: &str| -> AppError { CoreError::Conflict(message.to_owned()).into() };
-        let mut destination = Destination::default();
-        match scope {
-            ExchangeScope::AcademicYear => {
-                if target.into_course.is_some() || target.into_session.is_some() {
-                    return Err(conflict(
-                        "une année s'importe avec --into-year (fusion) ou sans destination",
-                    ));
-                }
-                let label = column_text(&data, "label").unwrap_or_default();
-                if let Some(reference) = &target.into_year {
-                    let year = self.resolve_year(reference)?;
-                    if year.id.to_string() != root_id {
-                        tokens.insert(root_id.clone(), year.id.to_string());
-                        merges.push(format!("année « {label} » fusionnée dans « {} »", year.label));
-                    }
-                    destination.year = Some(year.id.to_string());
-                    destination.description = format!("année existante « {} »", year.label);
-                } else {
-                    let already = existing(ExchangeTable::AcademicYears)?.is_some();
-                    if !already
-                        && let Some(year) = self
-                            .repository
-                            .list_years()?
-                            .into_iter()
-                            .find(|year| year.label.eq_ignore_ascii_case(&label))
-                    {
-                        return Err(CoreError::Conflict(format!(
-                            "l'année « {} » existe déjà ; ajoute --into-year \"{}\" pour fusionner",
-                            year.label, year.label
-                        ))
-                        .into());
-                    }
-                    destination.year = Some(root_id.clone());
-                    destination.description = if already {
-                        format!("année « {label} » déjà présente (import précédent)")
-                    } else {
-                        format!("nouvelle année « {label} » (non activée)")
-                    };
-                }
-                destination.target_key =
-                    format!("academic_year:{}", destination.year.clone().unwrap_or_default());
-            }
-            ExchangeScope::Course => {
-                if target.into_session.is_some() {
-                    return Err(conflict("--into-session ne s'applique qu'à un document"));
-                }
-                let name = column_text(&data, "name").unwrap_or_default();
-                let slug = column_text(&data, "slug").unwrap_or_default();
-                if let Some(reference) = &target.into_course {
-                    let course = self.resolve_course(reference)?;
-                    if let Some(year) = &target.into_year
-                        && self.resolve_year(year)?.id != course.academic_year_id
-                    {
-                        return Err(conflict("le cours cible n'appartient pas à l'année indiquée"));
-                    }
-                    if course.id.to_string() != root_id {
-                        tokens.insert(root_id.clone(), course.id.to_string());
-                        merges.push(format!("cours « {name} » fusionné dans « {} »", course.name));
-                    }
-                    destination.course = Some(course.id.to_string());
-                    destination.year = Some(course.academic_year_id.to_string());
-                    destination.description = format!("cours existant « {} »", course.name);
-                } else if let Some(local) = existing(ExchangeTable::Courses)? {
-                    let year = column_text(&local, "academic_year_id").unwrap_or_default();
-                    if let Some(reference) = &target.into_year
-                        && self.resolve_year(reference)?.id.to_string() != year
-                    {
-                        return Err(conflict(
-                            "ce cours existe déjà dans une autre année de ce vault ; importe-le avec --into-course",
-                        ));
-                    }
-                    destination.course = Some(root_id.clone());
-                    destination.year = Some(year);
-                    destination.description = format!("cours déjà présent « {name} » (complété)");
-                } else {
-                    let reference = target.into_year.as_deref().ok_or_else(|| {
-                        conflict("indique l'année de destination avec --into-year, ou un cours existant avec --into-course")
-                    })?;
-                    let year = self.resolve_year(reference)?;
-                    if let Some(course) = self
-                        .repository
-                        .list_courses(Some(year.id))?
-                        .into_iter()
-                        .find(|course| course.slug == slug)
-                    {
-                        return Err(CoreError::Conflict(format!(
-                            "un cours « {} » existe déjà dans « {} » ; ajoute --into-course \"{}\" pour fusionner",
-                            course.name, year.label, course.name
-                        ))
-                        .into());
-                    }
-                    destination.course = Some(root_id.clone());
-                    destination.year = Some(year.id.to_string());
-                    destination.description =
-                        format!("nouveau cours « {name} » dans « {} »", year.label);
-                }
-                destination.target_key =
-                    format!("course:{}", destination.course.clone().unwrap_or_default());
-            }
-            ExchangeScope::Session | ExchangeScope::Document => {
-                if scope == ExchangeScope::Session && target.into_session.is_some() {
-                    return Err(conflict(
-                        "la fusion de deux séances n'est pas prise en charge : la séance est importée comme séance du cours choisi",
-                    ));
-                }
-                if target.into_year.is_some() {
-                    return Err(conflict("--into-year ne s'applique qu'à une année ou un cours"));
-                }
-                let table = if scope == ExchangeScope::Session {
-                    ExchangeTable::Sessions
-                } else {
-                    ExchangeTable::Materials
-                };
-                let local = existing(table)?;
-                let course = match &target.into_course {
-                    Some(reference) => self.resolve_course(reference)?,
-                    None => {
-                        let local_course = local
-                            .as_ref()
-                            .and_then(|row| column_text(row, "course_id"))
-                            .and_then(|id| CourseId::from_str(&id).ok())
-                            .ok_or_else(|| {
-                                conflict("indique le cours de destination avec --into-course")
-                            })?;
-                        self.repository
-                            .get_course(local_course)?
-                            .ok_or_else(|| conflict("cours de l'élément local introuvable"))?
-                    }
-                };
-                if scope == ExchangeScope::Session
-                    && let Some(local) = &local
-                    && column_text(local, "course_id") != Some(course.id.to_string())
-                {
-                    return Err(conflict(
-                        "cette séance existe déjà dans un autre cours de ce vault",
-                    ));
-                }
-                destination.course = Some(course.id.to_string());
-                destination.year = Some(course.academic_year_id.to_string());
-                destination.description = format!("cours « {} »", course.name);
-                if let Some(reference) = &target.into_session {
-                    let session = self.resolve_session(reference)?;
-                    if session.course_id != course.id {
-                        return Err(conflict(
-                            "la séance cible n'appartient pas au cours de destination",
-                        ));
-                    }
-                    destination.description.push_str(&format!(
-                        ", séance du {} « {} »",
-                        session.session_date, session.title
-                    ));
-                    destination.session = Some(session.id.to_string());
-                }
-                destination.target_key = format!(
-                    "{}:{}:{}",
-                    scope.entity_type(),
-                    course.id,
-                    destination.session.clone().unwrap_or_default()
-                );
-            }
-        }
-        Ok(destination)
-    }
-
-    /// Année (libellé) et cours (slug, référence courte) d'un cours de destination, local
-    /// ou créé par ce même import.
-    fn course_path_parts(
-        &self,
-        indexed: &Indexed<'_>,
-        course_id: &str,
-        destination: &Destination,
-    ) -> Result<(String, String, String), AppError> {
-        if let Ok(id) = CourseId::from_str(course_id)
-            && let Some(course) = self.repository.get_course(id)?
-        {
-            let year = self.repository.get_year(course.academic_year_id)?.ok_or_else(|| {
-                CoreError::NotFound {
-                    entity: "année académique",
-                    reference: course.academic_year_id.to_string(),
-                }
-            })?;
-            return Ok((year.label, course.slug, course.id.short_ref()));
-        }
-        let record = indexed
-            .records(ExchangeTable::Courses)
-            .into_iter()
-            .find(|record| record.origin_id == course_id)
-            .ok_or_else(|| refuse("cours de destination inconnu"))?;
-        let row = object(record);
-        let year_id = indexed
-            .target(record, "academic_year_id")
-            .map(|year| year.origin_id.clone())
-            .or_else(|| destination.year.clone())
-            .unwrap_or_default();
-        let label = match indexed
-            .records(ExchangeTable::AcademicYears)
-            .into_iter()
-            .find(|year| year.origin_id == year_id)
-        {
-            Some(year) => column_text(&object(year), "label").unwrap_or_default(),
-            None => YearId::from_str(&year_id)
-                .ok()
-                .and_then(|id| self.repository.get_year(id).ok().flatten())
-                .map(|year| year.label)
-                .unwrap_or_default(),
-        };
-        Ok((
-            label,
-            column_text(&row, "slug").unwrap_or_default(),
-            nemo_domain::short_ref_from_str(course_id).unwrap_or_default(),
-        ))
-    }
-
     /// Calcule le plan d'un package extrait vers une destination. N'écrit que les contenus
     /// réécrits, dans `rewritten_dir`.
     pub(super) fn compute_plan(
@@ -835,6 +74,30 @@ impl NemoApp {
         target: &ImportTargetInput,
         rewritten_dir: &Path,
     ) -> Result<ComputedPlan, AppError> {
+        // `--only` : le plan porte sur la partie choisie, comme si elle avait été exportée
+        // seule. Recalculé à l'identique à l'application.
+        let narrowed;
+        let mut selection = Vec::new();
+        let package = if target.only.is_empty() {
+            package
+        } else {
+            let reduced = super::select::narrow(
+                &package.package.manifest,
+                &package.package.records,
+                &target.only,
+            )?;
+            selection = reduced.selection;
+            narrowed = ExtractedPackage {
+                root: package.root.clone(),
+                package: nemo_package::VerifiedPackage {
+                    manifest: reduced.manifest,
+                    records: reduced.records,
+                    sha256: package.package.sha256.clone(),
+                    compressed_bytes: package.package.compressed_bytes,
+                },
+            };
+            &narrowed
+        };
         let indexed = index_package(package)?;
         let manifest = &package.package.manifest;
         let scope = indexed.scope;
@@ -984,7 +247,7 @@ impl NemoApp {
                 if local_id == origin {
                     MaterialFate::Present
                 } else {
-                    reanchored += 1;
+                    reanchored = reanchored.saturating_add(1);
                     merges.push(format!(
                         "document « {name} » déjà présent (même contenu) : ses dérivations importées sont rattachées au document local"
                     ));
@@ -1115,7 +378,7 @@ impl NemoApp {
                         .into());
                     }
                     tokens.insert(record.origin_id.clone(), derived_id(&record.origin_id, &seed));
-                    forked += 1;
+                    forked = forked.saturating_add(1);
                 }
             }
         }
@@ -1123,6 +386,32 @@ impl NemoApp {
             merges.push(format!(
                 "{forked} élément(s) déjà rattaché(s) ailleurs dans ce vault : copiés sous une nouvelle identité, l'existant reste intact"
             ));
+        }
+        // Parent hors du package (import vers --into-course ou --into-year) : les
+        // fichiers texte qui citent le cours ou l'année d'origine (metadata.json)
+        // citent désormais la destination.
+        for table in ExchangeTable::ALL {
+            let (column, destination_id) = match table {
+                ExchangeTable::Courses => ("academic_year_id", destination.year.as_ref()),
+                ExchangeTable::Sessions
+                | ExchangeTable::Materials
+                | ExchangeTable::Topics
+                | ExchangeTable::QuizQuestions => ("course_id", destination.course.as_ref()),
+                _ => continue,
+            };
+            let Some(destination_id) = destination_id else { continue };
+            for record in indexed.records(table) {
+                if record.refs.contains_key(column) {
+                    continue;
+                }
+                if let Some(origin_parent) = column_text(&object(record), column) {
+                    if origin_parent != *destination_id
+                        && uuid::Uuid::parse_str(&origin_parent).is_ok()
+                    {
+                        tokens.entry(origin_parent).or_insert_with(|| destination_id.clone());
+                    }
+                }
+            }
         }
         // Réécriture : identifiants fusionnés ou réancrés, chemins, puis empreintes des
         // fichiers dont le contenu change (point fixe : une révision cite l'empreinte de sa
@@ -1133,6 +422,7 @@ impl NemoApp {
             .package
             .records
             .iter()
+            .filter(|record| ExchangeTable::from_entity_type(&record.entity_type).is_some())
             .filter(|record| {
                 !skip.contains(&record.id)
                     || matches!(fates.get(&record.origin_id), Some(MaterialFate::Reanchor { .. }))
@@ -1142,76 +432,27 @@ impl NemoApp {
                 !skipped_files.contains(&(record.id.clone(), file.name.clone().unwrap_or_default()))
             })
             .collect::<Vec<_>>();
+        let rewritable = |file: &RecordFile| {
+            // Un document original n'est jamais modifié : son empreinte fait foi.
+            file.role != "original"
+                && file.size <= MAX_REWRITE_BYTES
+                && TEXT_EXTENSIONS
+                    .contains(&extension_of(file.name.as_deref().unwrap_or_default()).as_str())
+        };
+        // Une empreinte portée aussi par un fichier non réécrit (un original au même
+        // contenu qu'une dérivation texte) reste telle quelle : la réécrire ferait
+        // annoncer à ce fichier une empreinte qu'il n'a pas.
+        let fixed_shas = file_entries
+            .iter()
+            .filter(|(_, file)| !rewritable(file))
+            .map(|(_, file)| file.sha256.clone())
+            .collect::<BTreeSet<_>>();
         let text_candidates = file_entries
             .iter()
-            .filter(|(_, file)| {
-                // Un document original n'est jamais modifié : son empreinte fait foi.
-                file.role != "original"
-                    && file.size <= MAX_REWRITE_BYTES
-                    && TEXT_EXTENSIONS
-                        .contains(&extension_of(file.name.as_deref().unwrap_or_default()).as_str())
-            })
+            .filter(|(_, file)| rewritable(file) && !fixed_shas.contains(&file.sha256))
             .map(|(_, file)| file.sha256.clone())
             .collect::<BTreeSet<_>>();
-        let binary_shas = file_entries
-            .iter()
-            .map(|(_, file)| file.sha256.clone())
-            .filter(|sha| !text_candidates.contains(sha))
-            .collect::<BTreeSet<_>>();
-        let read_blob = |sha: &str| -> Result<Vec<u8>, AppError> {
-            let path = package.blob_path(sha).ok_or_else(|| refuse("contenu absent"))?;
-            fs::read(&path).map_err(|error| {
-                CoreError::Persistence(format!("contenu extrait illisible : {error}")).into()
-            })
-        };
-        let mut rewritten: BTreeMap<String, (String, u64)> = BTreeMap::new();
-        if !map.is_empty() {
-            let mut stable = false;
-            for _ in 0..16 {
-                let rewriter = Rewriter::new(&map)?;
-                let mut added = false;
-                for sha in &text_candidates {
-                    let bytes = read_blob(sha)?;
-                    let output = rewriter.bytes(&bytes);
-                    if output != bytes {
-                        let new_sha = hex::encode(sha2::Sha256::digest(&output));
-                        if !binary_shas.contains(sha) && map.get(sha) != Some(&new_sha) {
-                            map.insert(sha.clone(), new_sha);
-                            added = true;
-                        }
-                    }
-                }
-                if !added {
-                    stable = true;
-                    break;
-                }
-            }
-            if !stable {
-                return Err(refuse(
-                    "références entre fichiers trop imbriquées pour être réécrites",
-                ));
-            }
-            let rewriter = Rewriter::new(&map)?;
-            for sha in &text_candidates {
-                let bytes = read_blob(sha)?;
-                let output = rewriter.bytes(&bytes);
-                if output != bytes {
-                    let new_sha = hex::encode(sha2::Sha256::digest(&output));
-                    let target = rewritten_dir.join(&new_sha);
-                    if !target.exists() {
-                        fs::create_dir_all(rewritten_dir).map_err(|error| {
-                            CoreError::Persistence(format!("répertoire de réécriture : {error}"))
-                        })?;
-                        fs::write(&target, &output).map_err(|error| {
-                            CoreError::Persistence(format!(
-                                "écriture d'un contenu réécrit : {error}"
-                            ))
-                        })?;
-                    }
-                    rewritten.insert(sha.clone(), (new_sha, output.len() as u64));
-                }
-            }
-        }
+        let rewritten = rewrite_contents(package, &text_candidates, &mut map, rewritten_dir)?;
         let rewriter = Rewriter::new(&map)?;
 
         // Lignes finales, dans l'ordre d'insertion.
@@ -1329,9 +570,15 @@ impl NemoApp {
                         .into());
                     }
                 }
-                *present.entry(table.entity_type().to_owned()).or_insert(0) += 1;
+                {
+                    let counter = present.entry(table.entity_type().to_owned()).or_insert(0);
+                    *counter = counter.saturating_add(1);
+                }
             } else {
-                *creates.entry(table.entity_type().to_owned()).or_insert(0) += 1;
+                {
+                    let counter = creates.entry(table.entity_type().to_owned()).or_insert(0);
+                    *counter = counter.saturating_add(1);
+                }
                 if let Some(id) = column_text(row, "id")
                     && table.key_columns() == ["id"]
                 {
@@ -1357,7 +604,9 @@ impl NemoApp {
         for (_, file) in &file_entries {
             let original_path = file.name.clone().unwrap_or_default();
             let path = rewriter.text(&original_path);
-            if !well_formed(&path) {
+            // Défense en profondeur : après réécriture, un fichier reste dans une
+            // zone que l'import a le droit d'écrire.
+            if !well_formed(&path) || !IMPORT_ZONES.iter().any(|zone| path.starts_with(zone)) {
                 return Err(refuse("chemin réécrit invalide"));
             }
             let rewritten_content =
@@ -1426,6 +675,7 @@ impl NemoApp {
             package_id: manifest.package_id.clone(),
             scope,
             label: manifest.scope.label.clone(),
+            selection,
             destination: destination.description,
             creates,
             present,
@@ -1436,7 +686,7 @@ impl NemoApp {
                 .filter(creating)
                 .filter(|file| !matches!(file.source, FileSource::Link { .. }))
                 .map(|file| file.size)
-                .sum(),
+                .fold(0, u64::saturating_add),
             files_linked: files
                 .iter()
                 .filter(creating)
@@ -1499,8 +749,15 @@ impl NemoApp {
             .map_err(package_error)?
             .with_passphrase(options.passphrase.clone());
         let encrypted = reader.is_encrypted().map_err(package_error)?;
-        let manifest = reader.manifest().map_err(package_error)?;
-        self.vault.ensure_available_space(manifest.uncompressed_bytes().saturating_mul(2))?;
+        // Avec `--only`, la sélection est contrôlée avant toute extraction, sur les seuls
+        // enregistrements (début de l'archive), et seuls ses contenus seront écrits.
+        let needed_bytes = if target.only.is_empty() {
+            reader.manifest().map_err(package_error)?.uncompressed_bytes()
+        } else {
+            let (manifest, records) = reader.records().map_err(package_error)?;
+            super::select::narrow(&manifest, &records, &target.only)?.manifest.uncompressed_bytes()
+        };
+        self.vault.ensure_available_space(needed_bytes.saturating_mul(2))?;
         let _lock = self.acquire_import_lock()?;
         self.recover_interrupted_imports(progress)?;
         let plan_id = uuid::Uuid::now_v7().to_string();
@@ -1511,7 +768,18 @@ impl NemoApp {
         let result = (|| {
             progress(ExecutionProgress::step_started("Vérification et extraction du package"));
             let mut relay = |event| relay_package_progress(progress, &shutdown, event);
-            let extracted = reader.extract(&staging, &mut relay).map_err(package_error)?;
+            let extracted = if target.only.is_empty() {
+                reader.extract(&staging, &mut relay)
+            } else {
+                let mut select = |manifest: &nemo_package::PackageManifest,
+                                  records: &[PackageRecord]| {
+                    let narrowed = super::select::narrow(manifest, records, &target.only)
+                        .map_err(|error| nemo_package::PackageError::Invalid(error.to_string()))?;
+                    Ok(narrowed.manifest.blobs.into_iter().map(|blob| blob.sha256).collect())
+                };
+                reader.extract_selected(&staging, &mut select, &mut relay)
+            }
+            .map_err(package_error)?;
             if extracted.package.sha256 != archive_sha256 {
                 return Err(CoreError::Conflict(
                     "le package a changé pendant sa lecture ; relance l'import".to_owned(),

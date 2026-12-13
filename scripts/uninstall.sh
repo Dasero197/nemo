@@ -46,19 +46,29 @@ case "$OS" in
   Linux)
     CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME_DIR/.config}/nemo"
     DATA_DIR="${XDG_DATA_HOME:-$HOME_DIR/.local/share}/nemo"
+    DEFAULTS_DIR="$DATA_DIR"
     CACHE_DIR="${XDG_CACHE_HOME:-$HOME_DIR/.cache}/nemo"
     WHISPER_CACHE_DIR="$CACHE_DIR"
     SHARED_CONFIG_DATA=false
     ;;
   Darwin)
     PROJECT_DIR="$HOME_DIR/Library/Application Support/org.Nemo.Nemo"
+    # Le binaire honore XDG_* (absolus) sur toutes les plateformes ; defaults.json reste
+    # lu dans le dossier de l'application.
     CONFIG_DIR="$PROJECT_DIR"
+    [[ "${XDG_CONFIG_HOME:-}" == /* ]] && CONFIG_DIR="$XDG_CONFIG_HOME/nemo"
     DATA_DIR="$PROJECT_DIR"
+    [[ "${XDG_DATA_HOME:-}" == /* ]] && DATA_DIR="$XDG_DATA_HOME/nemo"
+    DEFAULTS_DIR="$PROJECT_DIR"
     CACHE_DIR="$HOME_DIR/Library/Caches/org.Nemo.Nemo"
+    [[ "${XDG_CACHE_HOME:-}" == /* ]] && CACHE_DIR="$XDG_CACHE_HOME/nemo"
     # install-whisper.cpp.sh historically used the XDG/default cache on macOS,
     # not ProjectDirs::cache_dir(); remove that Nemo-owned source tree too.
     WHISPER_CACHE_DIR="${XDG_CACHE_HOME:-$HOME_DIR/.cache}/nemo"
-    SHARED_CONFIG_DATA=true
+    # Le dossier de l'application peut contenir le vault par défaut : jamais supprimé
+    # en bloc, seuls ses fichiers de configuration le sont.
+    SHARED_CONFIG_DATA=false
+    [[ "$CONFIG_DIR" == "$PROJECT_DIR" ]] && SHARED_CONFIG_DATA=true
     ;;
   *)
     fail "plateforme non prise en charge par uninstall.sh : $OS (Windows : utiliser uninstall.ps1)"
@@ -67,7 +77,7 @@ esac
 
 # Refuse managed roots that are symlinks; never let an uninstall follow an
 # application-directory link into an unrelated user directory.
-for path in "$CONFIG_DIR" "$DATA_DIR" "$CACHE_DIR" "$WHISPER_CACHE_DIR" "$INSTALL_DIR"; do
+for path in "$CONFIG_DIR" "$DATA_DIR" "$DEFAULTS_DIR" "$CACHE_DIR" "$WHISPER_CACHE_DIR" "$INSTALL_DIR"; do
   [[ ! -L "$path" ]] || fail "répertoire géré symbolique refusé : $path"
 done
 if [[ "$SHARED_CONFIG_DATA" == true && -L "$CONFIG_DIR/pdf" ]]; then
@@ -75,7 +85,7 @@ if [[ "$SHARED_CONFIG_DATA" == true && -L "$CONFIG_DIR/pdf" ]]; then
 fi
 
 MANAGED_FILES=(
-  "$DATA_DIR/defaults.json"
+  "$DEFAULTS_DIR/defaults.json"
 )
 MANAGED_TREES=(
   "$DATA_DIR/logs"
@@ -117,9 +127,17 @@ if [[ "$DRY_RUN" == true ]]; then
 fi
 
 if [[ "$YES" != true ]]; then
-  [[ -t 0 ]] || fail "confirmation requise en mode non interactif ; utilise --yes ou --dry-run"
+  # Lancé par `curl … | bash`, l'entrée standard est le script lui-même : la réponse
+  # est alors lue sur le terminal de contrôle s'il existe.
+  if [[ -t 0 ]]; then
+    ANSWER_SOURCE=/dev/stdin
+  elif { : < /dev/tty; } 2>/dev/null; then
+    ANSWER_SOURCE=/dev/tty
+  else
+    fail "confirmation requise en mode non interactif ; utilise --yes ou --dry-run"
+  fi
   printf '\nCette opération supprime la configuration et le cache Nemo, mais conserve les vaults. Continuer ? [y/N] '
-  read -r answer
+  read -r answer < "$ANSWER_SOURCE"
   [[ "$answer" == "y" || "$answer" == "Y" || "$answer" == "yes" || "$answer" == "YES" ]] \
     || { printf 'Désinstallation annulée.\n'; exit 0; }
 fi
@@ -270,6 +288,9 @@ if [[ "$SHARED_CONFIG_DATA" == true ]]; then
   remove_empty_directory "$CONFIG_DIR"
 else
   remove_empty_directory "$DATA_DIR"
+fi
+if [[ "$DEFAULTS_DIR" != "$DATA_DIR" && "$DEFAULTS_DIR" != "$CONFIG_DIR" ]]; then
+  remove_empty_directory "$DEFAULTS_DIR"
 fi
 remove_empty_directory "$INSTALL_DIR"
 printf '\nDésinstallation terminée. Les vaults Nemo ont été conservés.\n'

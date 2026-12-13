@@ -717,3 +717,22 @@ fn per_minute_429_keeps_the_advised_delay_and_other_statuses_are_ignored() {
         .to_string();
     assert!(!super::http::rate_limit_signals(429, &minute).daily_quota);
 }
+
+#[test]
+fn client_errors_keep_only_short_alphabetic_identifiers() {
+    let openai = r#"{"error":{"message":"Invalid value for temperature: sk-proj-abc123","type":"invalid_request_error","param":"temperature","code":null}}"#;
+    assert_eq!(
+        super::http::provider_error_identifiers(400, openai).as_deref(),
+        Some("invalid_request_error / temperature")
+    );
+    let gemini = r#"{"error":{"code":400,"message":"x","status":"INVALID_ARGUMENT"}}"#;
+    assert_eq!(
+        super::http::provider_error_identifiers(400, gemini).as_deref(),
+        Some("INVALID_ARGUMENT")
+    );
+    let echoed = r#"{"error":{"type":"sk-ant-api03-SECRET9","code":"bad key with spaces"}}"#;
+    assert_eq!(super::http::provider_error_identifiers(400, echoed), None);
+    assert_eq!(super::http::provider_error_identifiers(401, openai), None);
+    assert_eq!(super::http::provider_error_identifiers(500, openai), None);
+    assert_eq!(super::http::provider_error_identifiers(400, "plain text"), None);
+}

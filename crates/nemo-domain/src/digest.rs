@@ -51,7 +51,8 @@ impl DigestValidationError {
     }
 }
 
-const MAX_DIGEST_ITEMS: usize = 500;
+/// Nombre maximal d'éléments d'un digest (enrichissements compris).
+pub const MAX_DIGEST_ITEMS: usize = 500;
 const MAX_ITEM_ID_CHARS: usize = 128;
 const MAX_ITEM_SUBTYPE_CHARS: usize = 64;
 const MAX_ITEM_CONTENT_CHARS: usize = 20_000;

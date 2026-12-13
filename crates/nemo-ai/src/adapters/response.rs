@@ -36,7 +36,39 @@ pub(super) fn parse_response(
     // le moteur doit recevoir le corps brut et les compteurs de tokens pour les
     // persister avant de décider d'escalader le budget ou de replanifier Reduce.
     let truncated = output_limit_finish_reason(profile.kind, value).is_some();
-    let (output_text, usage) = match profile.kind {
+    let parsed = parse_output_and_usage(profile, value, truncated);
+    // Un blocage de sécurité ou un refus du modèle laisse le texte vide : la
+    // raison (une énumération connue, sans contenu) remplace « contenu absent ».
+    let (output_text, usage) = match (parsed, blocked_reason(profile.kind, value)) {
+        (Err(LlmError::InvalidResponse(_)), Some(reason)) => {
+            return Err(LlmError::InvalidResponse(format!(
+                "réponse bloquée par le fournisseur ({reason})"
+            )));
+        }
+        (parsed, _) => parsed?,
+    };
+
+    let response = StructuredResponse {
+        provider_id: profile.kind.as_str().to_owned(),
+        provider_profile_id: Some(profile.id.clone()),
+        // Conserver l'alias explicitement demandé ; le modèle effectif retourné
+        // par le service reste disponible dans raw_response pour l'audit.
+        model: profile.model.clone(),
+        output_text,
+        raw_response: Some(raw),
+        usage,
+        finish_reason: response_finish_reason(profile.kind, value).map(str::to_owned),
+    };
+    response.validate_for_profile(profile.kind.as_str(), &profile.id, &profile.model)?;
+    Ok(response)
+}
+
+fn parse_output_and_usage(
+    profile: &ProviderProfile,
+    value: &Value,
+    truncated: bool,
+) -> Result<(String, Option<TokenUsage>), LlmError> {
+    Ok(match profile.kind {
         ProviderKind::Anthropic => (
             output_or_empty_when_truncated(
                 collect_text(value["content"].as_array().map(Vec::as_slice)),
@@ -53,11 +85,7 @@ pub(super) fn parse_response(
                 collect_gemini_text(&value["candidates"][0]["content"]["parts"]),
                 truncated,
             )?,
-            usage_from_fields(
-                value["usageMetadata"]["promptTokenCount"].as_u64(),
-                value["usageMetadata"]["candidatesTokenCount"].as_u64(),
-                value["usageMetadata"]["thoughtsTokenCount"].as_u64(),
-            ),
+            gemini_usage(&value["usageMetadata"]),
         ),
         ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::LlamaCpp => (
             output_or_empty_when_truncated(
@@ -87,21 +115,30 @@ pub(super) fn parse_response(
                 None,
             ),
         ),
-    };
+    })
+}
 
-    let response = StructuredResponse {
-        provider_id: profile.kind.as_str().to_owned(),
-        provider_profile_id: Some(profile.id.clone()),
-        // Conserver l'alias explicitement demandé ; le modèle effectif retourné
-        // par le service reste disponible dans raw_response pour l'audit.
-        model: profile.model.clone(),
-        output_text,
-        raw_response: Some(raw),
-        usage,
-        finish_reason: response_finish_reason(profile.kind, value).map(str::to_owned),
-    };
-    response.validate_for_profile(profile.kind.as_str(), &profile.id, &profile.model)?;
-    Ok(response)
+/// Raison d'un refus ou d'un blocage, limitée à des valeurs connues.
+fn blocked_reason(kind: ProviderKind, value: &Value) -> Option<&'static str> {
+    const GEMINI: [&str; 6] =
+        ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER"];
+    match kind {
+        ProviderKind::Gemini => {
+            let finish = value["candidates"][0]["finishReason"].as_str();
+            let block = value["promptFeedback"]["blockReason"].as_str();
+            GEMINI.into_iter().find(|known| finish == Some(*known) || block == Some(*known))
+        }
+        ProviderKind::Anthropic => {
+            (value["stop_reason"].as_str() == Some("refusal")).then_some("refusal")
+        }
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible | ProviderKind::LlamaCpp => {
+            let message = &value["choices"][0]["message"];
+            let refused = message["refusal"].as_str().is_some_and(|text| !text.is_empty())
+                || value["choices"][0]["finish_reason"].as_str() == Some("content_filter");
+            refused.then_some("refusal")
+        }
+        ProviderKind::Ollama => None,
+    }
 }
 
 fn output_or_empty_when_truncated(
@@ -164,6 +201,22 @@ fn non_empty_output(output: String) -> Result<String, LlmError> {
     } else {
         Ok(output)
     }
+}
+
+/// Usage Gemini : `candidatesTokenCount` exclut les jetons de raisonnement,
+/// pourtant facturés comme de la sortie et comptés dans les quotas. La sortie
+/// les inclut donc, comme `completion_tokens` chez OpenAI, et le total reprend
+/// celui que le fournisseur déclare.
+fn gemini_usage(metadata: &Value) -> Option<TokenUsage> {
+    let reasoning = metadata["thoughtsTokenCount"].as_u64();
+    let output = metadata["candidatesTokenCount"]
+        .as_u64()
+        .map(|candidates| candidates.saturating_add(reasoning.unwrap_or(0)));
+    let mut usage = usage_from_fields(metadata["promptTokenCount"].as_u64(), output, reasoning)?;
+    if let Some(total) = metadata["totalTokenCount"].as_u64() {
+        usage.total_tokens = Some(total);
+    }
+    Some(usage)
 }
 
 fn usage_from_fields(

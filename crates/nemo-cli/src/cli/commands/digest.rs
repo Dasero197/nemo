@@ -199,6 +199,10 @@ pub(crate) struct DigestPrepareArgs {
     /// Exclut une ressource liée à la séance ; option répétable.
     #[arg(long = "exclude", value_name = "RESSOURCE")]
     pub(crate) excluded_materials: Vec<String>,
+    /// Compaction des extraits : auto (compaction IA la plus récente de chaque extrait,
+    /// sinon normalisation), normalisation, nettoyage ou condensation ; défaut : `digest.compaction`.
+    #[arg(long, value_parser = ["auto", "normalisation", "nettoyage", "condensation"])]
+    pub(crate) compaction: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -214,7 +218,7 @@ pub(crate) struct DigestRunArgs {
     /// Niveau de détail : concise, standard ou detailed ; défaut global Nemo.
     #[arg(long, value_parser = ["concise", "standard", "detailed"])]
     pub(crate) detail_level: Option<String>,
-    /// Référence complète ou courte du paquet préparé ; défaut : dernier paquet préparé.
+    /// Référence complète ou courte du paquet préparé ; défaut : paquet actif (le dernier choisi par `digest prepare`).
     #[arg(long = "packet")]
     pub(crate) packet_reference: Option<String>,
     /// Consigne ponctuelle qui complète le prompt Nemo.

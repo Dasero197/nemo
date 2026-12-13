@@ -27,7 +27,8 @@ impl Default for SelectionOptions {
                 "standard" => DetailLevel::Standard,
                 "detailed" => DetailLevel::Detailed,
                 "compact" => DetailLevel::Compact,
-                _ => unreachable!("les defaults PDF sont validés avant leur exposition"),
+                // Valeur déjà refusée par la validation des defaults : repli sans panique.
+                _ => DetailLevel::Standard,
             },
         }
     }

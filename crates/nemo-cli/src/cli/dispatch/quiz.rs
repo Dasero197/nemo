@@ -52,11 +52,14 @@ pub(super) fn dispatch(
                         })?
                         .data;
                     let session_reference = details.session.id.short_ref();
-                    nemo_web::run_quiz_web(
+                    let vault_root = app.vault().root().to_path_buf();
+                    let server_ready = std::cell::Cell::new(false);
+                    let served = nemo_web::run_quiz_web(
                         app,
                         &session_reference,
                         nemo_web::WebQuizOptions { lan, ttl_minutes: ttl },
                         |ready| {
+                            server_ready.set(true);
                             let mut model = nemo_core::PresentationModel::with_title(format!(
                                 "Quiz web — session {}",
                                 ready.session_reference
@@ -85,6 +88,13 @@ pub(super) fn dispatch(
                             crate::cli::output::emit_model(cli.json, &model)
                                 .map_err(|error| error.to_string())
                         },
+                    );
+                    finish_web_quiz(
+                        &vault_root,
+                        &session_reference,
+                        server_ready.get(),
+                        served,
+                        cli.json,
                     )?;
                 }
                 Some(QuizCommand::Resume { reference }) => {
@@ -408,4 +418,60 @@ pub(super) fn dispatch(
         }
         other => Ok(Some(other)),
     }
+}
+
+/// Après le serveur de quiz web : une session créée pour un serveur qui n'a jamais démarré
+/// est abandonnée (elle ne contient aucune réponse) ; sinon l'issue est rappelée, avec la
+/// commande de reprise si le quiz n'est pas terminé.
+fn finish_web_quiz(
+    vault_root: &Path,
+    session_reference: &str,
+    server_ready: bool,
+    served: Result<(), nemo_web::WebQuizError>,
+    json: bool,
+) -> Result<()> {
+    let app = NemoApp::open(vault_root)
+        .with_context(|| format!("réouverture du vault {}", vault_root.display()))?;
+    if !server_ready {
+        let abandoned = app.abandon_quiz_use_case(&nemo_app::AbandonQuizInput {
+            session_reference: session_reference.to_owned(),
+        });
+        let error = served.err().map_or_else(
+            || anyhow::anyhow!("le serveur de quiz web s'est arrêté avant d'être prêt"),
+            anyhow::Error::from,
+        );
+        return Err(match abandoned {
+            Ok(_) => error.context(format!(
+                "le serveur de quiz web n'a pas démarré ; la session {session_reference} a été abandonnée"
+            )),
+            Err(abandon_error) => error.context(format!(
+                "le serveur de quiz web n'a pas démarré ; la session {session_reference} reste ouverte ({abandon_error:#}) : `nemo quiz abandon {session_reference}`"
+            )),
+        });
+    }
+    let details = app
+        .show_quiz_session_use_case(&ShowQuizSessionInput {
+            session_reference: session_reference.to_owned(),
+        })?
+        .data;
+    let completed = details.session.state != nemo_app::QuizSessionState::InProgress;
+    if !json {
+        let mut model = nemo_core::PresentationModel::with_title(format!(
+            "Quiz web — session {session_reference}"
+        ));
+        match details.session.grade.as_ref() {
+            Some(grade) => model.add_paragraph(format!(
+                "Score : {}/{} ({:.2}%).",
+                grade.correct_count,
+                grade.total_count,
+                grade.percentage()
+            )),
+            None if completed => model.add_paragraph("Session close."),
+            None => model.add_paragraph(format!(
+                "Quiz non terminé : reprends-le avec `nemo quiz resume {session_reference}`."
+            )),
+        };
+        crate::cli::output::emit_model_to_stderr(false, &model)?;
+    }
+    served.map_err(anyhow::Error::from)
 }

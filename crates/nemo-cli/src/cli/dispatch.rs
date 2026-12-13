@@ -4,6 +4,7 @@ use super::*;
 mod academic;
 mod ai;
 mod audio;
+mod compaction;
 mod digest;
 mod doctor;
 mod exchange;
@@ -16,6 +17,17 @@ mod topics;
 mod transcript;
 
 pub(super) fn run() -> Result<ExitCode> {
+    // Les valeurs par défaut des options (`default_value_t`) lisent les defaults
+    // de Nemo pendant l'analyse des arguments : un fichier installé invalide doit
+    // produire un message, pas une panique, même pour `--help` ou `doctor`.
+    if let Err(error) = nemo_config::initialize() {
+        let mut model = nemo_core::PresentationModel::with_title("Configuration invalide");
+        model.add_paragraph(format!(
+            "Les valeurs par défaut de Nemo ne peuvent pas être chargées : {error}. Réinstalle Nemo ou corrige le fichier indiqué."
+        ));
+        super::output::emit_model_to_stderr(false, &model)?;
+        return Ok(ExitCode::from(1));
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
@@ -44,7 +56,15 @@ pub(super) fn run() -> Result<ExitCode> {
     // système issus de `nemo-deps` ; elle sera ajoutée au rapport de diagnostic.
     let (vault_path, vault_resolution_error) = match resolve_vault_path(cli.vault.clone()) {
         Ok(path) => (path, None),
-        Err(error) if matches!(&cli.command, Command::Doctor(_) | Command::Upgrade) => {
+        // `config defaults` doit rester utilisable pour réparer un `defaults.toml` invalide.
+        Err(error)
+            if matches!(
+                &cli.command,
+                Command::Doctor(_)
+                    | Command::Upgrade
+                    | Command::Config { command: ConfigCommand::Defaults { .. } }
+            ) =>
+        {
             (None, Some(format!("{error:#}")))
         }
         Err(error) => return Err(error),
@@ -54,7 +74,11 @@ pub(super) fn run() -> Result<ExitCode> {
     // dépendre du vault ni y créer de fichiers.
     let log_vault_path =
         if matches!(&cli.command, Command::Doctor(_)) { None } else { vault_path.as_deref() };
-    super::logging::initialize(&cli, log_vault_path)?;
+    // Les journaux techniques sont un confort de diagnostic : un répertoire de logs
+    // inaccessible ne doit pas empêcher la commande de s'exécuter.
+    if let Err(error) = super::logging::initialize(&cli, log_vault_path) {
+        crate::nemo_eprintln!("Avertissement : journaux techniques désactivés ({error:#}).");
+    }
     super::shutdown::install(cli.json, cli.no_interactive);
     super::notifications::install(
         !cli.json
@@ -185,7 +209,7 @@ pub(super) fn run() -> Result<ExitCode> {
             run_asr_config(command, cli.json, cli.no_interactive, cli.yes)?;
         }
         Command::Config { command: ConfigCommand::Providers { command } } => {
-            run_provider_config(command, cli.json)?;
+            run_provider_config(command, cli.json, cli.no_interactive)?;
         }
         Command::Config { command: ConfigCommand::Defaults { command } } => {
             run_defaults_config(command, cli.json)?;
@@ -240,6 +264,10 @@ fn dispatch_vault_command(app: NemoApp, cli: &DispatchOptions, command: Command)
         None => return Ok(()),
     };
     let command = match pdf::dispatch(&app, cli, command)? {
+        Some(command) => command,
+        None => return Ok(()),
+    };
+    let command = match compaction::dispatch(&app, cli, command)? {
         Some(command) => command,
         None => return Ok(()),
     };

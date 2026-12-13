@@ -18,10 +18,11 @@ impl NemoApp {
 
     /// Compare un run digest au précédent run réussi, ou à une base antérieure explicite de sa séance.
     ///
-    /// Les éléments sont rapprochés uniquement par leur ID stable. Cette règle
-    /// évite de présenter une similarité textuelle heuristique comme une identité
-    /// sémantique. Les changements de couverture sont calculés depuis les preuves
-    /// validées et les ressources présentes dans le manifeste de chaque run.
+    /// Les éléments sont rapprochés sans similarité heuristique : même type et
+    /// même contenu d'abord, puis même identifiant quand celui-ci est stable
+    /// (les identifiants positionnels de Map/Reduce ne le sont pas). Les
+    /// changements de couverture sont calculés depuis les preuves validées et
+    /// les ressources présentes dans le manifeste de chaque run.
     pub fn diff_digest_runs(&self, run_reference: &str) -> Result<DigestRunDiffOutcome, AppError> {
         self.diff_digest_runs_with_previous(run_reference, None)
     }
@@ -385,45 +386,10 @@ impl NemoApp {
         latex: Option<&str>,
         explanation: Option<&str>,
     ) -> Result<DigestReviewOutcome, AppError> {
-        if content.is_none() && latex.is_none() && explanation.is_none() {
-            return Err(CoreError::Conflict(
-                "indique au moins un champ à corriger : --content, --latex ou --explanation"
-                    .to_owned(),
-            )
-            .into());
-        }
         let content = content.map(str::trim);
         let latex = latex.map(str::trim);
         let explanation = explanation.map(str::trim);
-        if content.is_some_and(|value| {
-            value.is_empty()
-                || value.chars().count() > MAX_DIGEST_REVIEW_CONTENT_CHARS
-                || value.chars().any(|character| {
-                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                })
-        }) {
-            return Err(CoreError::Conflict(format!(
-                "le contenu corrigé doit contenir entre 1 et {MAX_DIGEST_REVIEW_CONTENT_CHARS} caractères sans caractères de contrôle"
-            )).into());
-        }
-        if latex.is_some_and(|value| {
-            value.is_empty()
-                || value.chars().count() > 20_000
-                || value.chars().any(|character| {
-                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                })
-        }) {
-            return Err(CoreError::Conflict("le LaTeX corrigé doit contenir entre 1 et 20000 caractères sans caractères de contrôle".to_owned()).into());
-        }
-        if explanation.is_some_and(|value| {
-            value.is_empty()
-                || value.chars().count() > 20_000
-                || value.chars().any(|character| {
-                    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-                })
-        }) {
-            return Err(CoreError::Conflict("l'explication corrigée doit contenir entre 1 et 20000 caractères sans caractères de contrôle".to_owned()).into());
-        }
+        validate_digest_correction_fields(content, latex, explanation)?;
         let location = self.resolve_digest_run_location(run_reference)?;
         let item =
             location.digest.items.iter().find(|item| item.id == item_id).ok_or_else(|| {

@@ -1,0 +1,378 @@
+//! Compilation Typst d'un document approuvé en PDF : staging, polices, diagnostics et validation.
+
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail};
+use nemo_export::{
+    ApprovedDigestDocument, PdfTheme, TypstTemplateModules, render_typst_source,
+    render_typst_template_modules, typst_template_entry_point,
+};
+use tempfile::Builder as TempFileBuilder;
+
+use super::{
+    manifest::build_export_manifest,
+    publish::{
+        ensure_output_absent, pdf_manifest_path, publish_without_overwrite, resolve_pdf_output,
+        write_stage_file, write_temp_path,
+    },
+    themes::{ThemeBundle, copy_optional_theme_assets, reject_package_imports},
+};
+
+const MAX_DIAGNOSTIC_BYTES: usize = 32 * 1024;
+pub(super) const COMPILE_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_EXEC_BUSY_RETRIES: usize = 10;
+const EXEC_BUSY_RETRY_DELAY: Duration = Duration::from_millis(10);
+
+pub fn compile_pdf_document(
+    document: &ApprovedDigestDocument,
+    theme: &PdfTheme,
+    custom_theme: Option<&ThemeBundle>,
+    output: &Path,
+) -> Result<PathBuf> {
+    compile_pdf_document_with_binary(
+        document,
+        theme,
+        custom_theme,
+        output,
+        &nemo_app::external_resources::program_path(nemo_deps::ResourceId::Typst),
+        COMPILE_TIMEOUT,
+    )
+}
+
+pub(super) fn compile_pdf_document_with_binary(
+    document: &ApprovedDigestDocument,
+    theme: &PdfTheme,
+    custom_theme: Option<&ThemeBundle>,
+    output: &Path,
+    binary: &Path,
+    timeout: Duration,
+) -> Result<PathBuf> {
+    if let Some(bundle) = custom_theme {
+        if bundle.theme != *theme {
+            bail!("le thème et le template du dossier sélectionné ne correspondent pas");
+        }
+        reject_package_imports(&bundle.template)?;
+    }
+    let (output, parent) = resolve_pdf_output(output)?;
+    ensure_output_absent(&output)?;
+    let manifest_path = pdf_manifest_path(&output)?;
+    ensure_output_absent(&manifest_path)?;
+    let typst_version = typst_version(binary)?;
+
+    let staging = tempfile::tempdir().context("création du répertoire de compilation Typst")?;
+    let stage = staging.path();
+    fs::create_dir(stage.join("assets"))
+        .with_context(|| format!("création du répertoire de staging {}", stage.display()))?;
+    write_bundled_fonts(&stage.join(BUNDLED_FONTS_DIRECTORY))?;
+
+    let assets = if let Some(bundle) = custom_theme {
+        let modules = render_typst_template_modules(document, theme)?;
+        write_template_modules(stage, &modules)?;
+        write_stage_file(stage.join("template.typ"), bundle.template.as_bytes())?;
+        copy_optional_theme_assets(&bundle.directory.join("assets"), &stage.join("assets"))?
+    } else {
+        Vec::new()
+    };
+    let main_source = if custom_theme.is_some() {
+        typst_template_entry_point().to_owned()
+    } else {
+        render_typst_source(document, theme)?
+    };
+    let main_path = stage.join("main.typ");
+    write_stage_file(main_path.clone(), main_source.as_bytes())?;
+
+    let temporary_output = TempFileBuilder::new()
+        .prefix(".nemo-pdf-")
+        .suffix(".pdf")
+        .tempfile_in(&parent)
+        .with_context(|| format!("création du fichier PDF temporaire dans {}", parent.display()))?
+        .into_temp_path();
+    compile_typst(stage, &main_path, &temporary_output, timeout, binary)?;
+    validate_pdf(&temporary_output)?;
+    let manifest = build_export_manifest(
+        document,
+        theme,
+        custom_theme,
+        &typst_version,
+        assets,
+        &temporary_output,
+        &output,
+    )?;
+    let manifest_bytes =
+        serde_json::to_vec_pretty(&manifest).context("sérialisation du manifeste PDF")?;
+    let temporary_manifest = TempFileBuilder::new()
+        .prefix(".nemo-manifest-")
+        .suffix(".json")
+        .tempfile_in(&parent)
+        .with_context(|| format!("création du manifeste temporaire dans {}", parent.display()))?
+        .into_temp_path();
+    write_temp_path(&temporary_manifest, &manifest_bytes)?;
+    publish_without_overwrite(temporary_output, &output)?;
+    if let Err(error) = publish_without_overwrite(temporary_manifest, &manifest_path) {
+        let cleanup = fs::remove_file(&output);
+        if let Err(cleanup_error) = cleanup {
+            bail!(
+                "{error:#}; le PDF publié n'a pas pu être retiré après l'échec du manifeste {}: {cleanup_error}",
+                output.display()
+            );
+        }
+        return Err(error)
+            .with_context(|| format!("publication du manifeste PDF {}", manifest_path.display()));
+    }
+    Ok(manifest_path)
+}
+
+fn is_text_file_busy(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(26)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
+
+fn typst_version_output(binary: &Path) -> std::io::Result<std::process::Output> {
+    let mut attempt = 0;
+    loop {
+        match Command::new(binary).arg("--version").output() {
+            Ok(output) => return Ok(output),
+            Err(error) if is_text_file_busy(&error) && attempt < MAX_EXEC_BUSY_RETRIES => {
+                attempt += 1;
+                thread::sleep(EXEC_BUSY_RETRY_DELAY);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub(super) fn typst_version(binary: &Path) -> Result<String> {
+    let output = typst_version_output(binary)
+        .with_context(|| format!("lecture de la version Typst depuis {}", binary.display()))?;
+    if !output.status.success() {
+        bail!(
+            "Typst n'a pas pu fournir sa version ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    if output.stdout.len() > 1024 {
+        bail!("la sortie de version Typst dépasse la limite autorisée");
+    }
+    let version = String::from_utf8(output.stdout)
+        .context("la version Typst retournée n'est pas en UTF-8")?
+        .trim()
+        .to_owned();
+    if version.is_empty() || version.chars().any(char::is_control) {
+        bail!("Typst a retourné une version vide ou invalide");
+    }
+    Ok(version)
+}
+
+/// Dossier de compilation des polices fournies par Nemo.
+const BUNDLED_FONTS_DIRECTORY: &str = "fonts";
+
+fn write_bundled_fonts(directory: &Path) -> Result<()> {
+    for font in nemo_export::BUNDLED_FONTS {
+        let path = directory.join(font.path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).with_context(|| {
+                format!("création du répertoire des polices {}", parent.display())
+            })?;
+        }
+        write_stage_file(path, font.bytes)?;
+    }
+    Ok(())
+}
+
+/// Refuse un PDF composé avec une police de remplacement : Typst ne fait
+/// qu'avertir quand une police demandée est introuvable.
+pub(super) fn reject_unknown_fonts(diagnostics: &str) -> Result<()> {
+    let unknown = diagnostics
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("warning: unknown font family:"))
+        .map(str::trim)
+        .collect::<std::collections::BTreeSet<_>>();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "police introuvable : {}. Les PDF n'utilisent que les polices fournies par Nemo ({}) et \
+         celles placées dans le dossier assets/ du thème : ajoute le fichier de police au thème \
+         ou choisis l'une de ces polices",
+        unknown.into_iter().collect::<Vec<_>>().join(", "),
+        nemo_export::BUNDLED_FONT_FAMILIES.join(", ")
+    )
+}
+
+fn compile_typst(
+    stage: &Path,
+    input: &Path,
+    output: &Path,
+    timeout: Duration,
+    binary: &Path,
+) -> Result<()> {
+    let packages = stage.join("packages");
+    fs::create_dir(&packages).with_context(|| {
+        format!("création du répertoire des packages Typst {}", packages.display())
+    })?;
+    let mut command = Command::new(binary);
+    command
+        .arg("compile")
+        .arg("--root")
+        .arg(stage)
+        // Uniquement les polices fournies par Nemo et le thème : le même
+        // document donne le même PDF sur toutes les machines.
+        .arg("--ignore-system-fonts")
+        .arg("--ignore-embedded-fonts")
+        .arg("--font-path")
+        .arg(stage.join(BUNDLED_FONTS_DIRECTORY))
+        .arg("--font-path")
+        .arg(stage.join("assets"))
+        .arg("--package-path")
+        .arg(&packages)
+        .arg("--package-cache-path")
+        .arg(&packages)
+        .arg(input)
+        .arg(output)
+        .current_dir(stage)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    // Le filtre textuel des imports `@namespace/…` se contourne (échappements, chaînes
+    // calculées) : un proxy injoignable empêche en plus tout téléchargement de package.
+    for variable in
+        ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+    {
+        command.env(variable, UNREACHABLE_PROXY);
+    }
+    command.env_remove("NO_PROXY").env_remove("no_proxy");
+    // Ctrl+C n'atteint pas Typst directement : Nemo décide de l'arrêter.
+    nemo_shutdown::process::isolate(&mut command);
+    let mut child = {
+        let mut attempt = 0;
+        loop {
+            match command.spawn() {
+                Ok(child) => break child,
+                Err(error) if is_text_file_busy(&error) && attempt < MAX_EXEC_BUSY_RETRIES => {
+                    attempt += 1;
+                    thread::sleep(EXEC_BUSY_RETRY_DELAY);
+                }
+                Err(error) => return Err(error)
+                    .context("impossible de lancer Typst ; installez le compilateur Typst et vérifiez qu'il est dans PATH"),
+            }
+        }
+    };
+    let guard = nemo_shutdown::process::supervise("compilation Typst", &child);
+    let shutdown = nemo_shutdown::token();
+    let stderr = child.stderr.take().context("capture des diagnostics Typst indisponible")?;
+    let diagnostics = thread::spawn(move || read_diagnostics(stderr));
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait().context("attente du compilateur Typst")? {
+            Some(status) => break status,
+            None if shutdown.is_requested() => {
+                guard.terminate();
+                let _status = child.wait();
+                let _diagnostics = diagnostics.join();
+                bail!("arrêt demandé : compilation Typst interrompue");
+            }
+            None if started.elapsed() >= timeout => {
+                child.kill().context("arrêt du compilateur Typst après expiration du délai")?;
+                child.wait().context("attente de l'arrêt du compilateur Typst")?;
+                diagnostics
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("la lecture des diagnostics Typst a échoué"))?
+                    .context("lecture des diagnostics Typst")?;
+                bail!("la compilation Typst a dépassé le délai de {} secondes", timeout.as_secs());
+            }
+            None => thread::sleep(Duration::from_millis(25)),
+        }
+    };
+    let diagnostic_bytes = diagnostics
+        .join()
+        .map_err(|_| anyhow::anyhow!("la lecture des diagnostics Typst a échoué"))?
+        .context("lecture des diagnostics Typst")?;
+    let diagnostics = String::from_utf8_lossy(&diagnostic_bytes);
+    if !status.success() {
+        bail!("la compilation Typst a échoué ({}): {}", status, diagnostics.trim());
+    }
+    // Dernier barrage : un package arrivé dans le cache, quelle qu'en soit la voie, rend le
+    // document dépendant du réseau ; il est refusé.
+    let packages_used = fs::read_dir(&packages)
+        .with_context(|| format!("lecture des packages Typst {}", packages.display()))?
+        .next()
+        .is_some();
+    if packages_used {
+        bail!(
+            "le thème importe un package Typst externe ; seuls les fichiers du thème et de Nemo sont autorisés"
+        );
+    }
+    reject_unknown_fonts(&diagnostics)
+}
+
+/// Adresse locale sans service (port discard) : toute connexion de Typst échoue aussitôt.
+const UNREACHABLE_PROXY: &str = "http://127.0.0.1:9";
+
+fn read_diagnostics(mut stderr: impl Read) -> std::io::Result<Vec<u8>> {
+    let mut diagnostics = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    loop {
+        let count = stderr.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        let remaining = MAX_DIAGNOSTIC_BYTES.saturating_sub(diagnostics.len());
+        diagnostics.extend_from_slice(&buffer[..count.min(remaining)]);
+    }
+    Ok(diagnostics)
+}
+
+fn validate_pdf(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)
+        .with_context(|| format!("lecture des métadonnées du PDF compilé {}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() < 12 {
+        bail!("Typst n'a pas produit un fichier PDF régulier non vide");
+    }
+    let mut file =
+        File::open(path).with_context(|| format!("ouverture du PDF compilé {}", path.display()))?;
+    let mut header = [0_u8; 5];
+    file.read_exact(&mut header).context("lecture de l'en-tête du PDF compilé")?;
+    if &header != b"%PDF-" {
+        bail!("le fichier généré ne possède pas un en-tête PDF valide");
+    }
+    let tail_length = metadata.len().min(1024);
+    file.seek(SeekFrom::End(-(i64::try_from(tail_length).context("taille PDF hors limites")?)))
+        .context("lecture de la fin du PDF compilé")?;
+    let mut tail = Vec::with_capacity(tail_length as usize);
+    file.read_to_end(&mut tail).context("lecture de la fin du PDF compilé")?;
+    if !tail.windows(5).any(|window| window == b"%%EOF") {
+        bail!("le PDF compilé ne contient pas de marqueur de fin valide");
+    }
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .with_context(|| {
+            format!("ouverture du PDF compilé pour synchronisation {}", path.display())
+        })?
+        .sync_all()
+        .context("synchronisation du PDF compilé")?;
+    Ok(())
+}
+
+fn write_template_modules(stage: &Path, modules: &TypstTemplateModules) -> Result<()> {
+    write_stage_file(stage.join("document_data.typ"), modules.document_data.as_bytes())?;
+    write_stage_file(stage.join("theme_data.typ"), modules.theme_data.as_bytes())?;
+    write_stage_file(stage.join("nemo_kit.typ"), modules.nemo_kit.as_bytes())?;
+    Ok(())
+}

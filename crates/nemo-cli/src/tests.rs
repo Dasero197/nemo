@@ -791,6 +791,49 @@ fn setup_can_select_a_new_provider_as_default_for_the_digest()
 }
 
 #[test]
+fn setup_keeps_existing_provider_settings_and_refuses_a_kind_change()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut registry = ProviderRegistry::default();
+    let mut defaults = nemo_config::DefaultsRegistry::default();
+    let mut existing =
+        ProviderProfile::new("gemini-main".to_owned(), ProviderKind::Gemini, "old".to_owned());
+    existing.timeout_seconds = 777;
+    existing.max_context_tokens = Some(123_456);
+    registry.upsert(existing)?;
+
+    let options = |kind| super::SetupProviderOptions {
+        id: "gemini-main".to_owned(),
+        kind,
+        model: "new-model".to_owned(),
+        base_url: None,
+        credential_env: None,
+    };
+    let profile = super::configure_setup_provider(
+        &mut registry,
+        &mut defaults,
+        options(ProviderKind::Gemini),
+        false,
+    )?;
+    assert_eq!(profile.model, "new-model");
+    assert_eq!(profile.timeout_seconds, 777);
+    assert_eq!(profile.max_context_tokens, Some(123_456));
+    assert_eq!(registry.providers.len(), 1);
+
+    let before = registry.clone();
+    assert!(
+        super::configure_setup_provider(
+            &mut registry,
+            &mut defaults,
+            options(ProviderKind::OpenAi),
+            false,
+        )
+        .is_err()
+    );
+    assert_eq!(registry, before);
+    Ok(())
+}
+
+#[test]
 fn setup_provider_configuration_rejects_invalid_profile_without_mutating_registries()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = ProviderRegistry::default();
@@ -1203,6 +1246,8 @@ fn quiz_answer_and_anki_tsv_fields_are_normalized() {
     assert!(super::parse_quiz_answer("pass").is_empty());
     assert_eq!(super::anki_tsv_field("a\tb\nc"), "a b<br>c");
     assert_eq!(super::anki_tsv_field("<x> & y"), "&lt;x&gt; &amp; y");
+    assert_eq!(super::anki_tsv_field("#include <stdio.h>"), "&#35;include &lt;stdio.h&gt;");
+    assert_eq!(super::anki_tsv_field("\"Big O\" désigne"), "&quot;Big O&quot; désigne");
 }
 
 #[test]
@@ -1215,9 +1260,10 @@ fn anki_export_does_not_overwrite_an_existing_file() -> Result<(), Box<dyn std::
         tags: vec!["notion".to_owned()],
     }];
     super::write_anki_export(&path, &cards)?;
-    assert_eq!(std::fs::read_to_string(&path)?, "Recto\tVerso\tnotion\n");
+    let expected = "#separator:tab\n#html:true\n#tags column:3\nRecto\tVerso\tnotion\n";
+    assert_eq!(std::fs::read_to_string(&path)?, expected);
     assert!(super::write_anki_export(&path, &cards).is_err());
-    assert_eq!(std::fs::read_to_string(&path)?, "Recto\tVerso\tnotion\n");
+    assert_eq!(std::fs::read_to_string(&path)?, expected);
     Ok(())
 }
 
@@ -3315,6 +3361,7 @@ fn export_and_import_commands_parse_scopes_targets_and_shortcut()
                     into_course: Some(_),
                     into_session: Some(_),
                     into_year: None,
+                    ..
                 },
                 ..
             }),
@@ -3329,6 +3376,23 @@ fn export_and_import_commands_parse_scopes_targets_and_shortcut()
         "2026-2027",
         "--dry-run",
     ])?;
+    let partial = Cli::try_parse_from([
+        "nemo",
+        "import",
+        "annee.nemo-pack",
+        "--only",
+        "0190abcdef012345",
+        "--only",
+        "0190fedcba543210",
+        "--into-course",
+        "anglais",
+    ])?;
+    match partial.command {
+        super::Command::Import(super::commands::ImportArgs { target, .. }) => {
+            assert_eq!(target.input().only, vec!["0190abcdef012345", "0190fedcba543210"]);
+        }
+        _ => return Err("`nemo import --only` mal interprété".into()),
+    }
     assert!(matches!(
         shortcut.command,
         super::Command::Import(super::commands::ImportArgs {

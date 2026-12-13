@@ -241,25 +241,23 @@ pub(super) fn dispatch(
                         session_reference: args.session.clone(),
                     })?
                     .data;
-                let ocr = resolve_boolean_option(
+                let (ocr, ocr_languages) = super::compaction::resolve_source_extraction(
                     args.ocr,
                     args.no_ocr,
-                    defaults.values.get("extract.ocr").map(String::as_str),
-                    nemo_config::defaults().document_extraction.ocr,
+                    args.ocr_languages,
+                    &defaults,
                 )?;
-                let requested_languages = args
-                    .ocr_languages
-                    .or_else(|| defaults.values.get("extract.ocr_languages").cloned())
-                    .unwrap_or_else(|| {
-                        nemo_config::defaults().document_extraction.ocr_languages.clone()
-                    });
-                let languages = validate_ocr_languages(&requested_languages)?;
+                let compaction = super::compaction::resolve_digest_compaction(
+                    args.compaction.as_deref(),
+                    &defaults,
+                )?;
                 let session_reference = session.id.to_string();
                 let input = PrepareDigestContextInput {
                     session_reference: session_reference.clone(),
                     ocr,
-                    ocr_languages: languages.to_owned(),
+                    ocr_languages,
                     excluded_material_references: args.excluded_materials.clone(),
+                    compaction,
                 };
                 let preparation =
                     run_with_cli_operation_events("digest.prepare", cli.json, |progress| {

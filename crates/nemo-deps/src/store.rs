@@ -18,150 +18,15 @@ const STAGING_PREFIX: &str = ".staging-";
 const DOWNLOADS_DIR: &str = ".downloads";
 const RECEIPT_SCHEMA_VERSION: u32 = 1;
 
-/// Clé d'une ressource dans le stockage : segments `[a-z0-9][a-z0-9._-]*`
-/// séparés par `/` (au plus quatre).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct ResourceKey(String);
+mod key;
+mod receipt;
+mod verify;
 
-impl ResourceKey {
-    pub fn new(value: &str) -> Result<Self> {
-        let valid_segment = |segment: &str| {
-            let mut bytes = segment.bytes();
-            bytes.next().is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
-                && bytes.all(|byte| {
-                    byte.is_ascii_lowercase()
-                        || byte.is_ascii_digit()
-                        || matches!(byte, b'.' | b'_' | b'-')
-                })
-        };
-        let segments = value.split('/').collect::<Vec<_>>();
-        if segments.is_empty()
-            || segments.len() > 4
-            || !segments.iter().all(|segment| valid_segment(segment))
-        {
-            return Err(DepsError::new(
-                ErrorKind::InvalidCatalog,
-                format!("clé de ressource invalide : {value}"),
-            ));
-        }
-        Ok(Self(value.to_owned()))
-    }
+use receipt::CurrentPointer;
+use verify::manifest;
 
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// Clé issue d'un identifiant du catalogue compilé (déjà conforme).
-    pub(crate) fn from_catalog(value: &'static str) -> Self {
-        Self(value.to_owned())
-    }
-}
-
-impl TryFrom<String> for ResourceKey {
-    type Error = DepsError;
-
-    fn try_from(value: String) -> Result<Self> {
-        Self::new(&value)
-    }
-}
-
-impl From<ResourceKey> for String {
-    fn from(key: ResourceKey) -> Self {
-        key.0
-    }
-}
-
-impl std::fmt::Display for ResourceKey {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-/// Valide un nom de version utilisable comme dossier.
-pub fn validate_version(version: &str) -> Result<()> {
-    let valid = !version.is_empty()
-        && version.len() <= 128
-        && version.bytes().next().is_some_and(|first| first.is_ascii_alphanumeric())
-        && version
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'+'));
-    if valid {
-        Ok(())
-    } else {
-        Err(DepsError::new(ErrorKind::InvalidCatalog, format!("version invalide : {version}")))
-    }
-}
-
-/// Origine d'une installation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReceiptSource {
-    /// `github_release`, `download`, `build`…
-    pub kind: String,
-    /// URL, dépôt et tag, ou commit.
-    pub location: String,
-    pub digest: Option<String>,
-}
-
-/// Fichier installé et son empreinte.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReceiptFile {
-    pub path: String,
-    pub size: u64,
-    pub sha256: String,
-}
-
-/// Reçu d'installation, écrit avant publication.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Receipt {
-    pub schema_version: u32,
-    pub key: ResourceKey,
-    pub version: String,
-    pub target: String,
-    pub source: ReceiptSource,
-    /// Secondes depuis l'époque Unix.
-    pub installed_at: u64,
-    /// Exécutable principal, relatif au dossier de version.
-    pub entry_point: Option<String>,
-    pub files: Vec<ReceiptFile>,
-    /// Liens symboliques internes (chemin, cible).
-    #[serde(default)]
-    pub links: Vec<(String, String)>,
-}
-
-/// Ressource publiée.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Installed {
-    pub key: ResourceKey,
-    pub version: String,
-    pub directory: PathBuf,
-    pub entry_point: Option<PathBuf>,
-    pub receipt: Receipt,
-}
-
-/// Ressource retirée du magasin.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Removal {
-    pub key: ResourceKey,
-    /// Version courante au moment du retrait, si son pointeur était lisible.
-    pub version: Option<String>,
-    pub directory: PathBuf,
-}
-
-/// Résultat d'une revérification.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct VerifyReport {
-    pub key: ResourceKey,
-    pub version: String,
-    pub checked_files: usize,
-    pub problems: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct CurrentPointer {
-    version: String,
-}
+pub use key::{ResourceKey, validate_version};
+pub use receipt::{Installed, Receipt, ReceiptFile, ReceiptSource, Removal, VerifyReport};
 
 /// Verrou exclusif d'une ressource, libéré à la destruction.
 #[derive(Debug)]
@@ -399,11 +264,10 @@ impl ResourceStore {
             &lock.directory.join(CURRENT_FILE),
             &CurrentPointer { version: version.to_owned() },
         )?;
-        if let Some(aside) = displaced {
-            let _ = std::fs::remove_dir_all(aside);
-        }
-        // La version précédente reste en place : `prune` la retire une fois la
-        // nouvelle confirmée, `roll_back` la rétablit sinon.
+        // La version précédente (ou la copie mise de côté d'une réinstallation de
+        // la même version) reste en place : `prune` la retire une fois la nouvelle
+        // confirmée, `roll_back` la rétablit sinon.
+        let _ = displaced;
         self.cleanup(lock, false)?;
         Ok(Installed {
             key: lock.key.clone(),
@@ -589,6 +453,21 @@ impl ResourceStore {
         previous: Option<&str>,
     ) -> Result<()> {
         let pointer = lock.directory.join(CURRENT_FILE);
+        // Réinstallation de la même version : la copie mise de côté par
+        // `publish` reprend sa place, et le pointeur reste inchangé.
+        if previous == Some(refused.version.as_str()) {
+            if let Some(aside) = self.latest_replaced(lock, &refused.version) {
+                std::fs::remove_dir_all(&refused.directory).map_err(|error| {
+                    DepsError::io(format!("suppression de {}", refused.directory.display()), &error)
+                })?;
+                return std::fs::rename(&aside, &refused.directory).map_err(|error| {
+                    DepsError::io(
+                        format!("rétablissement de {}", refused.directory.display()),
+                        &error,
+                    )
+                });
+            }
+        }
         let restorable = previous.filter(|version| {
             *version != refused.version
                 && read_json::<Receipt>(&lock.directory.join(version).join(RECEIPT_FILE))
@@ -610,6 +489,22 @@ impl ResourceStore {
         })
     }
 
+    /// Copie la plus récente mise de côté par `publish` pour cette version.
+    fn latest_replaced(&self, lock: &ResourceLock, version: &str) -> Option<PathBuf> {
+        let prefix = format!(".replaced-{version}-");
+        std::fs::read_dir(&lock.directory)
+            .ok()?
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let stamp = name.strip_prefix(&prefix)?.parse::<u64>().ok()?;
+                Some((stamp, entry.path()))
+            })
+            .max_by_key(|(stamp, _)| *stamp)
+            .map(|(_, path)| path)
+    }
+
     fn cleanup(&self, lock: &ResourceLock, stale_versions: bool) -> Result<()> {
         let current = self.current(&lock.key)?.map(|installed| installed.version);
         let Ok(entries) = std::fs::read_dir(&lock.directory) else {
@@ -627,72 +522,15 @@ impl ResourceStore {
                     .ok()
                     .flatten()
                     .is_some_and(|receipt| receipt.key == lock.key);
-            if name.starts_with(STAGING_PREFIX) || name.starts_with(".replaced-") || stale_version {
+            // Une copie mise de côté n'est retirée qu'avec les versions périmées :
+            // `roll_back` doit pouvoir la rétablir jusque-là.
+            let replaced = stale_versions && name.starts_with(".replaced-");
+            if name.starts_with(STAGING_PREFIX) || replaced || stale_version {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
         Ok(())
     }
-}
-
-type Manifest = (Vec<ReceiptFile>, Vec<(String, String)>);
-
-fn manifest(root: &Path) -> Result<Manifest> {
-    let mut files = Vec::new();
-    let mut links = Vec::new();
-    walk(root, root, &mut files, &mut links)?;
-    files.sort_by(|left, right| left.path.cmp(&right.path));
-    links.sort();
-    Ok((files, links))
-}
-
-fn walk(
-    root: &Path,
-    directory: &Path,
-    files: &mut Vec<ReceiptFile>,
-    links: &mut Vec<(String, String)>,
-) -> Result<()> {
-    let entries = std::fs::read_dir(directory)
-        .map_err(|error| DepsError::io(format!("lecture de {}", directory.display()), &error))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| DepsError::io("lecture de l'arborescence", &error))?;
-        let path = entry.path();
-        let relative = path
-            .strip_prefix(root)
-            .ok()
-            .and_then(Path::to_str)
-            .map(|relative| relative.replace('\\', "/"))
-            .ok_or_else(|| {
-                DepsError::new(
-                    ErrorKind::InvalidArchive,
-                    format!("nom de fichier non UTF-8 : {}", path.display()),
-                )
-            })?;
-        let kind = entry
-            .file_type()
-            .map_err(|error| DepsError::io(format!("inspection de {}", path.display()), &error))?;
-        if kind.is_symlink() {
-            let target = std::fs::read_link(&path).map_err(|error| {
-                DepsError::io(format!("lecture du lien {}", path.display()), &error)
-            })?;
-            links.push((relative, target.to_string_lossy().into_owned()));
-        } else if kind.is_dir() {
-            walk(root, &path, files, links)?;
-        } else if kind.is_file() {
-            let size = entry
-                .metadata()
-                .map_err(|error| {
-                    DepsError::io(format!("inspection de {}", path.display()), &error)
-                })?
-                .len();
-            files.push(ReceiptFile {
-                path: relative,
-                size,
-                sha256: hash_file(&path, DigestAlgorithm::Sha256)?,
-            });
-        }
-    }
-    Ok(())
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>> {
@@ -828,6 +666,52 @@ mod tests {
         assert_eq!(store.current(&key)?.map(|current| current.version), Some("v1".to_owned()));
         assert!(first.directory.exists());
         assert!(!refused.directory.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_reinstall_of_the_same_version_restores_the_working_copy() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path());
+        let key = ResourceKey::new("tool")?;
+        let lock = store.lock(&key)?;
+        let first = store.publish(
+            &lock,
+            stage(&store, &lock, b"ancien")?,
+            "v1",
+            "t",
+            source(),
+            Some("bin/tool"),
+        )?;
+        let refused = store.publish(
+            &lock,
+            stage(&store, &lock, b"nouveau")?,
+            "v1",
+            "t",
+            source(),
+            Some("bin/tool"),
+        )?;
+        store.roll_back(&lock, &refused, Some("v1"))?;
+        assert_eq!(store.current(&key)?.map(|current| current.version), Some("v1".to_owned()));
+        assert_eq!(std::fs::read(first.directory.join("bin/tool"))?, b"ancien");
+
+        // Une réinstallation confirmée retire la copie mise de côté.
+        store.publish(
+            &lock,
+            stage(&store, &lock, b"nouveau")?,
+            "v1",
+            "t",
+            source(),
+            Some("bin/tool"),
+        )?;
+        store.prune(&lock)?;
+        drop(lock);
+        let replaced = std::fs::read_dir(store.root().join("tool"))?
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".replaced-"))
+            .count();
+        assert_eq!(replaced, 0);
+        assert_eq!(std::fs::read(first.directory.join("bin/tool"))?, b"nouveau");
         Ok(())
     }
 

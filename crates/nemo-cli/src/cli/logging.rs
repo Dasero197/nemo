@@ -24,7 +24,9 @@ const LOG_RETENTION: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// Les messages destinés à l'utilisateur sont émis séparément par le renderer.
 pub(super) fn initialize(cli: &Cli, vault_path: Option<&Path>) -> Result<()> {
     let log_directory = resolve_log_directory(vault_path)?;
-    prune_expired_logs(&log_directory)?;
+    // Un ancien journal impossible à supprimer ne doit pas couper la journalisation :
+    // l'échec est consigné dans le journal du jour une fois le subscriber installé.
+    let prune_error = prune_expired_logs(&log_directory).err();
     open_daily_log(&log_directory).context("création du fichier journal Nemo")?;
 
     let file_filter = if cli.debug {
@@ -46,7 +48,11 @@ pub(super) fn initialize(cli: &Cli, vault_path: Option<&Path>) -> Result<()> {
     tracing_subscriber::registry()
         .with(file_layer)
         .try_init()
-        .context("initialisation du système de journalisation")
+        .context("initialisation du système de journalisation")?;
+    if let Some(error) = prune_error {
+        tracing::warn!(error = %format!("{error:#}"), "nettoyage des anciens journaux impossible");
+    }
+    Ok(())
 }
 
 fn resolve_log_directory(vault_path: Option<&Path>) -> Result<PathBuf> {
@@ -91,6 +97,9 @@ fn vault_log_directory(vault_path: &Path) -> Result<Option<PathBuf>> {
     ensure_directory(&metadata_directory.join("logs")).map(Some)
 }
 
+/// Prépare le répertoire de logs. Seul un répertoire créé ici est restreint à son
+/// propriétaire : un répertoire existant (par exemple fourni par `NEMO_LOG_DIR`) garde
+/// ses droits, les journaux eux-mêmes étant toujours créés en 0600.
 fn ensure_directory(path: &Path) -> Result<PathBuf> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -108,6 +117,7 @@ fn ensure_directory(path: &Path) -> Result<PathBuf> {
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
                 bail!("le répertoire de logs a changé pendant sa création : {}", path.display());
             }
+            restrict_to_owner(path)?;
         }
         Err(error) => {
             return Err(error)
@@ -115,22 +125,26 @@ fn ensure_directory(path: &Path) -> Result<PathBuf> {
         }
     }
 
-    let canonical = fs::canonicalize(path)
-        .with_context(|| format!("résolution du répertoire de logs {}", path.display()))?;
+    fs::canonicalize(path)
+        .with_context(|| format!("résolution du répertoire de logs {}", path.display()))
+}
+
+/// Retire les droits groupe/autres d'un répertoire de logs que Nemo vient de créer.
+fn restrict_to_owner(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let metadata = fs::metadata(&canonical)?;
-        let mut permissions = metadata.permissions();
+        let mut permissions = fs::metadata(path)?.permissions();
         let private_mode = permissions.mode() & !0o077;
         if permissions.mode() != private_mode {
             permissions.set_mode(private_mode);
-            fs::set_permissions(&canonical, permissions).with_context(|| {
-                format!("protection du répertoire de logs {}", canonical.display())
-            })?;
+            fs::set_permissions(path, permissions)
+                .with_context(|| format!("protection du répertoire de logs {}", path.display()))?;
         }
     }
-    Ok(canonical)
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 fn daily_log_path(directory: &Path, date: NaiveDate, max_bytes: u64) -> io::Result<PathBuf> {

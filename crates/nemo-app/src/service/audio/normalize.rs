@@ -1,0 +1,411 @@
+//! Normalisation audio d'une ressource : job, run, artefact normalisé et reprise d'un résultat existant.
+
+use super::*;
+
+impl NemoApp {
+    /// Cas d'usage typé de normalisation audio avec progression.
+    #[tracing::instrument(skip_all, fields(operation = "audio.normalize"))]
+    pub fn normalize_audio_use_case(
+        &self,
+        input: &crate::NormalizeAudioInput,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<AudioNormalizationOutcome>, AppError> {
+        self.normalize_audio_with_options_and_progress(
+            &input.material_reference,
+            input.options,
+            progress,
+        )
+        .map(ApplicationResult::ok)
+    }
+
+    /// Convertit une ressource audio vers WAV PCM signé 16 kHz mono sans toucher à l'original.
+    ///
+    /// La préparation est tracée par un job de transcription et un run immuable. Le fichier
+    /// dérivé est publié atomiquement dans un dossier propre à cette tentative.
+    pub fn normalize_audio(&self, reference: &str) -> Result<AudioNormalizationOutcome, AppError> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.normalize_audio_with_options_and_progress(
+            reference,
+            AudioNormalizationOptions::default(),
+            &mut no_progress,
+        )
+    }
+
+    pub fn normalize_audio_with_options(
+        &self,
+        reference: &str,
+        options: AudioNormalizationOptions,
+    ) -> Result<AudioNormalizationOutcome, AppError> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.normalize_audio_with_options_and_progress(reference, options, &mut no_progress)
+    }
+
+    /// Normalise une ressource tout en relayant les événements de l'adaptateur audio.
+    pub fn normalize_audio_with_progress(
+        &self,
+        reference: &str,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<AudioNormalizationOutcome, AppError> {
+        self.normalize_audio_with_options_and_progress(
+            reference,
+            AudioNormalizationOptions::default(),
+            progress,
+        )
+    }
+
+    pub fn normalize_audio_with_options_and_progress(
+        &self,
+        reference: &str,
+        options: AudioNormalizationOptions,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<AudioNormalizationOutcome, AppError> {
+        let _activity = nemo_shutdown::activity("normalisation audio");
+        progress(ExecutionProgress::activity("Préparation de la normalisation audio"));
+        let material = self.resolve_audio_material(reference)?;
+        let source_path = self.vault.resolve_relative(&material.stored_path)?;
+        let input_fingerprint = Vault::fingerprint_file(&source_path)?;
+        if input_fingerprint.sha256 != material.sha256
+            || input_fingerprint.size_bytes != material.size_bytes
+        {
+            return Err(CoreError::Conflict(
+                "l'original audio ne correspond plus à l'empreinte enregistrée".to_owned(),
+            )
+            .into());
+        }
+
+        let versions: AudioToolchainVersion = self.audio_engine.versions_with_progress(progress)?;
+        let options = if options.noise_sample_duration_ms.is_none() {
+            let inherited_sample = material
+                .metadata
+                .get("noise_sample_duration_ms")
+                .and_then(serde_json::Value::as_u64);
+            AudioNormalizationOptions { noise_sample_duration_ms: inherited_sample, ..options }
+        } else {
+            options
+        }
+        .validate()?;
+        let material_directory = Path::new(&material.stored_path)
+            .parent()
+            .ok_or_else(|| CoreError::Conflict("chemin de ressource audio invalide".to_owned()))?;
+        let input_manifest = material_directory.join("metadata.json");
+        let input_manifest_absolute = self.vault.resolve_relative(&input_manifest)?;
+        if !input_manifest_absolute.is_file() {
+            return Err(CoreError::Conflict(
+                "le manifeste de la ressource audio est absent".to_owned(),
+            )
+            .into());
+        }
+        let input_manifest_path = input_manifest.to_string_lossy().replace('\\', "/");
+        let run_options = serde_json::json!({
+            "output_container": "wav",
+            "output_codec": "pcm_s16le",
+            "sample_rate_hz": options.sample_rate_hz,
+            "channels": options.channels,
+            "enhancement": options.enhancement,
+            "noise_sample_duration_ms": options.noise_sample_duration_ms,
+            "source_sha256": material.sha256.clone(),
+            "ffprobe_version": versions.ffprobe.clone(),
+        });
+        let metadata = RunMetadata::new(
+            "ffmpeg",
+            Some(versions.ffmpeg.clone()),
+            None,
+            run_options,
+            None,
+            input_manifest_path,
+            Some("audio-normalization-v1".to_owned()),
+        )?;
+
+        let job = self.create_processing_job(
+            ProcessingTarget::Material(material.id),
+            ProcessingJobType::Transcription,
+        )?;
+        let job_reference = job.id.short_ref();
+        let run = self.start_processing_attempt(&job_reference, metadata)?;
+        super::processing::report_processing_run_started(&run, progress);
+        let run_directory = material_directory
+            .join("derived")
+            .join("audio")
+            .join(format!("run-{}", run.id.short_ref()));
+        let output_relative = run_directory.join("normalized.wav");
+        let output_manifest_relative = run_directory.join("normalization.json");
+        let output_relative_string = output_relative.to_string_lossy().replace('\\', "/");
+
+        let processing_result =
+            (|| -> Result<(AudioNormalizationResult, String, u64), AppError> {
+                self.vault.ensure_directory(&run_directory)?;
+                self.update_processing_progress(&job_reference, ProcessingStage::Inspect, 0.05)?;
+                let source_inspection =
+                    self.audio_engine.inspect_with_progress(&source_path, progress)?;
+                if source_inspection.audio_streams.is_empty() {
+                    return Err(CoreError::Conflict(
+                        "aucun flux audio exploitable dans la ressource".to_owned(),
+                    )
+                    .into());
+                }
+                self.update_processing_progress(&job_reference, ProcessingStage::Normalize, 0.10)?;
+                let output_path = self.vault.resolve_relative(&output_relative)?;
+                let mut progress_error = None;
+                let mut last_percent = 0_u8;
+                let normalized = {
+                    let mut report_audio_progress = |event: ExecutionProgress| {
+                        if let Some(percent) = event.percent {
+                            if percent > last_percent {
+                                let mapped = 0.10 + (f64::from(percent) * 0.80 / 100.0);
+                                if let Err(error) = self.update_processing_progress(
+                                    &job_reference,
+                                    ProcessingStage::Normalize,
+                                    mapped.min(0.90),
+                                ) {
+                                    if progress_error.is_none() {
+                                        progress_error = Some(error.to_string());
+                                    }
+                                }
+                                last_percent = percent;
+                            }
+                        }
+                        progress(event);
+                    };
+                    self.audio_engine.normalize_with_progress(
+                        &source_path,
+                        &output_path,
+                        options,
+                        &mut report_audio_progress,
+                    )?
+                };
+                if let Some(error) = progress_error {
+                    progress(ExecutionProgress::activity(format!(
+                        "Attention : progression FFmpeg non enregistrée en base ({}) ; le traitement continue",
+                        truncate_failure_message(&error),
+                    )));
+                }
+                self.update_processing_progress(&job_reference, ProcessingStage::Normalize, 0.95)?;
+
+                // Vérifie une seconde fois l'original : un fichier externe modifié pendant
+                // la conversion ne doit pas être associé au hash enregistré à l'import.
+                let final_source_fingerprint = Vault::fingerprint_file(&source_path)?;
+                if final_source_fingerprint.sha256 != material.sha256
+                    || final_source_fingerprint.size_bytes != material.size_bytes
+                {
+                    return Err(CoreError::Conflict(
+                    "l'original audio a changé pendant la normalisation ; la dérivation est rejetée".to_owned(),
+                )
+                .into());
+                }
+
+                let fingerprint = Vault::fingerprint_file(&output_path)?;
+                let manifest = serde_json::json!({
+                    "schema_version": 1,
+                    "artifact_kind": "normalized_audio",
+                    "job_id": job.id,
+                    "run_id": run.id,
+                    "material_id": material.id,
+                    "source_path": material.stored_path.clone(),
+                    "source_sha256": material.sha256.clone(),
+                    "source_inspection": source_inspection,
+                    "engine": "ffmpeg",
+                    "engine_version": versions.ffmpeg.clone(),
+                    "ffprobe_version": versions.ffprobe.clone(),
+                    "options": options,
+                    "output": {
+                        "path": output_relative_string.clone(),
+                        "sha256": fingerprint.sha256.clone(),
+                        "size_bytes": fingerprint.size_bytes,
+                        "format_name": normalized.format_name.clone(),
+                        "codec_name": normalized.codec_name.clone(),
+                        "duration_ms": normalized.duration_ms,
+                        "sample_rate_hz": normalized.sample_rate_hz,
+                        "channels": normalized.channels,
+                    },
+                });
+                let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| {
+                    CoreError::Persistence(format!("sérialisation du manifeste audio : {error}"))
+                })?;
+                self.vault.write_atomic(&output_manifest_relative, &manifest_bytes)?;
+                Ok((normalized, fingerprint.sha256, fingerprint.size_bytes))
+            })();
+
+        let (audio, output_sha256, output_size_bytes) = match processing_result {
+            Ok(result) => result,
+            Err(error) => {
+                let _remove_audio = self.vault.remove_file(&output_relative);
+                let _remove_manifest = self.vault.remove_file(&output_manifest_relative);
+                let failure_message = truncate_failure_message(&error.to_string());
+                if nemo_shutdown::token().is_requested() {
+                    self.interrupt_after_shutdown(&job_reference, &failure_message)?;
+                    return Err(error);
+                }
+                self.fail_processing_job(
+                    &job_reference,
+                    "audio_normalization_failed",
+                    &failure_message,
+                )?;
+                return Err(error);
+            }
+        };
+
+        let completed_job = self.succeed_processing_job(
+            &job_reference,
+            Some(output_relative_string.clone()),
+            RunValidationState::Valid,
+        )?;
+        let completed_run =
+            self.repository.list_processing_runs(completed_job.id)?.into_iter().last().ok_or_else(
+                || CoreError::Conflict("run audio introuvable après finalisation".to_owned()),
+            )?;
+
+        Ok(AudioNormalizationOutcome {
+            material_id: material.id,
+            job: completed_job,
+            run: completed_run,
+            output_path: output_relative_string,
+            output_sha256,
+            output_size_bytes,
+            audio,
+        })
+    }
+
+    /// Recharge et vérifie intégralement un run FFmpeg appartenant à la ressource.
+    /// Les chemins, manifestes et empreintes sont revalidés avant toute réutilisation.
+    pub(super) fn load_audio_normalization_outcome(
+        &self,
+        material: &Material,
+        run_reference: &str,
+    ) -> Result<AudioNormalizationOutcome, AppError> {
+        let requested = run_reference.trim();
+        if requested.is_empty() {
+            return Err(CoreError::Conflict("référence de normalisation vide".to_owned()).into());
+        }
+        let jobs = self.repository.list_processing_jobs_for_target(
+            ProcessingTarget::Material(material.id),
+            ProcessingJobType::Transcription,
+            100,
+        )?;
+        let mut matches = Vec::new();
+        for job in jobs {
+            for run in self.repository.list_processing_runs(job.id)? {
+                let run_matches = run.id.short_ref().eq_ignore_ascii_case(requested)
+                    || run.id.to_string().eq_ignore_ascii_case(requested);
+                if run_matches {
+                    matches.push((job.clone(), run));
+                }
+            }
+        }
+        if matches.len() != 1 {
+            return Err(CoreError::NotFound {
+                entity: "run de normalisation audio réussi",
+                reference: requested.to_owned(),
+            }
+            .into());
+        }
+        let Some((job, run)) = matches.pop() else {
+            return Err(CoreError::NotFound {
+                entity: "run de normalisation audio réussi",
+                reference: requested.to_owned(),
+            }
+            .into());
+        };
+        if run.state != ProcessingRunState::Succeeded || !run.engine.eq_ignore_ascii_case("ffmpeg")
+        {
+            return Err(CoreError::Conflict(
+                "le run demandé n'est pas une normalisation FFmpeg terminée avec succès".to_owned(),
+            )
+            .into());
+        }
+        let output_path = run.output_path.as_deref().ok_or_else(|| {
+            CoreError::Conflict("run de normalisation sans fichier de sortie".to_owned())
+        })?;
+        let output_absolute = self.vault.resolve_relative(Path::new(output_path))?;
+        let fingerprint = Vault::fingerprint_file(&output_absolute)?;
+        let manifest_relative = Path::new(output_path)
+            .parent()
+            .ok_or_else(|| CoreError::Conflict("chemin de normalisation invalide".to_owned()))?
+            .join("normalization.json");
+        let manifest_absolute = self.vault.resolve_relative(&manifest_relative)?;
+        let manifest_bytes = fs::read(&manifest_absolute).map_err(|error| {
+            CoreError::Persistence(format!(
+                "lecture du manifeste de normalisation impossible : {error}"
+            ))
+        })?;
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&manifest_bytes).map_err(|error| {
+                CoreError::Persistence(format!("manifeste de normalisation invalide : {error}"))
+            })?;
+        if manifest.get("artifact_kind").and_then(serde_json::Value::as_str)
+            != Some("normalized_audio")
+            || manifest.get("material_id").and_then(serde_json::Value::as_str)
+                != Some(material.id.to_string().as_str())
+            || manifest.get("run_id").and_then(serde_json::Value::as_str)
+                != Some(run.id.to_string().as_str())
+            || manifest.get("source_sha256").and_then(serde_json::Value::as_str)
+                != Some(material.sha256.as_str())
+        {
+            return Err(CoreError::Conflict(
+                "le manifeste de normalisation ne correspond pas à l'original, au matériel ou au run demandé".to_owned(),
+            ).into());
+        }
+        let output = manifest.get("output").ok_or_else(|| {
+            CoreError::Persistence(
+                "section output absente du manifeste de normalisation".to_owned(),
+            )
+        })?;
+        let manifest_output_path = output.get("path").and_then(serde_json::Value::as_str);
+        let expected_sha = output.get("sha256").and_then(serde_json::Value::as_str);
+        let expected_size = output.get("size_bytes").and_then(serde_json::Value::as_u64);
+        if manifest_output_path != Some(output_path)
+            || expected_sha != Some(fingerprint.sha256.as_str())
+            || expected_size != Some(fingerprint.size_bytes)
+        {
+            return Err(CoreError::Conflict(
+                "le WAV normalisé ne correspond plus aux empreintes du manifeste".to_owned(),
+            )
+            .into());
+        }
+        let audio = AudioNormalizationResult {
+            format_name: output
+                .get("format_name")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    CoreError::Persistence("format audio absent du manifeste".to_owned())
+                })?
+                .to_owned(),
+            duration_ms: output.get("duration_ms").and_then(serde_json::Value::as_u64).ok_or_else(
+                || CoreError::Persistence("durée audio absente du manifeste".to_owned()),
+            )?,
+            size_bytes: fingerprint.size_bytes,
+            codec_name: output
+                .get("codec_name")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    CoreError::Persistence("codec audio absent du manifeste".to_owned())
+                })?
+                .to_owned(),
+            sample_rate_hz: u32::try_from(
+                output.get("sample_rate_hz").and_then(serde_json::Value::as_u64).ok_or_else(
+                    || CoreError::Persistence("fréquence audio absente du manifeste".to_owned()),
+                )?,
+            )
+            .map_err(|error| {
+                CoreError::Persistence(format!("fréquence audio invalide : {error}"))
+            })?,
+            channels: u16::try_from(
+                output.get("channels").and_then(serde_json::Value::as_u64).ok_or_else(|| {
+                    CoreError::Persistence("nombre de canaux absent du manifeste".to_owned())
+                })?,
+            )
+            .map_err(|error| {
+                CoreError::Persistence(format!("nombre de canaux invalide : {error}"))
+            })?,
+        };
+        let output_path = output_path.to_owned();
+        Ok(AudioNormalizationOutcome {
+            material_id: material.id,
+            job,
+            run,
+            output_path,
+            output_sha256: fingerprint.sha256,
+            output_size_bytes: fingerprint.size_bytes,
+            audio,
+        })
+    }
+}

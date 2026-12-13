@@ -37,11 +37,12 @@ pub use question_generation::{
 pub use schema::{
     DIGEST_ENRICHMENT_PROMPT_VERSION, DIGEST_ENRICHMENT_SCHEMA_VERSION, DIGEST_PROMPT_VERSION,
     QUESTION_DRAFT_GENERATION_PROMPT_VERSION, QUESTION_DRAFT_GENERATION_SCHEMA_VERSION,
+    SOURCE_COMPACTION_PROMPT_VERSION, SOURCE_COMPACTION_SCHEMA_VERSION,
     SOURCE_QUESTIONS_PROMPT_VERSION, SOURCE_QUESTIONS_SCHEMA_VERSION,
     TOPIC_SUGGESTION_PROMPT_VERSION, TOPIC_SUGGESTION_SCHEMA_VERSION, digest_enrichment_schema,
     digest_enrichment_system_prompt, digest_generation_schema, digest_system_prompt,
-    source_questions_schema, source_questions_system_prompt, topic_suggestion_schema,
-    topic_suggestion_system_prompt,
+    source_compaction_schema, source_compaction_system_prompt, source_questions_schema,
+    source_questions_system_prompt, topic_suggestion_schema, topic_suggestion_system_prompt,
 };
 pub use source_questions::{ExtractedAnswerStatus, SourceQuestionBatch, SourceQuestionProposal};
 pub use topic_suggestions::{

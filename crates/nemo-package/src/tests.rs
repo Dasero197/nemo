@@ -463,3 +463,95 @@ fn check_codes_are_short_stable_and_tolerant_when_typed() {
     assert!(!crate::check_code_matches(&code, &other));
     assert!(!crate::check_code_matches(&code, ""));
 }
+
+#[test]
+fn record_data_must_be_a_flat_object_of_scalars() -> TestResult {
+    let parse = |data: &str| {
+        serde_json::from_str::<PackageRecord>(&format!(
+            r#"{{"id":"course/c1","entity_type":"course","origin_id":"c1"{data}}}"#
+        ))
+    };
+    let flat =
+        parse(r#","data":{"name":"Anglais","credits":3,"ratio":0.5,"active":true,"end":null}"#)?;
+    assert_eq!(flat.data["credits"], serde_json::json!(3));
+    assert_eq!(flat.data["end"], serde_json::Value::Null);
+    assert!(parse("")?.data.is_null());
+    assert!(parse(r#","data":null"#)?.data.is_null());
+    assert!(parse(r#","data":{"bloat":[0,0,0,0]}"#).is_err());
+    assert!(parse(r#","data":{"nested":{"a":1}}"#).is_err());
+    assert!(parse(r#","data":[1,2]"#).is_err());
+
+    // L'écriture applique la même règle : un package illisible n'est jamais produit.
+    let directory = tempfile::tempdir()?;
+    let mut builder = PackageBuilder::new(header());
+    builder.add_record(PackageRecord::new(
+        "course",
+        "c1",
+        serde_json::json!({"nested": {"a": 1}}),
+    ))?;
+    let mut progress = no_progress();
+    assert!(matches!(
+        builder.write(
+            &directory.path().join("p.nemo-pack"),
+            WriteOptions::default(),
+            &mut progress
+        ),
+        Err(PackageError::Invalid(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn records_are_read_without_the_contents_that_follow() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = sample(directory.path(), CompressionProfile::Fast)?;
+    let reader = PackageReader::open(&path)?;
+    let mut progress = no_progress();
+    let verified = reader.verify(&mut progress)?;
+    let (manifest, records) = reader.records()?;
+    assert_eq!(manifest, verified.manifest);
+    assert_eq!(records, verified.records);
+
+    // Fin d'archive altérée : la lecture des enregistrements s'arrête avant elle.
+    let mut bytes = fs::read(&path)?;
+    let length = bytes.len();
+    for byte in bytes.iter_mut().skip(length.saturating_sub(64)) {
+        *byte ^= 0xA5;
+    }
+    let damaged = directory.path().join("abime.nemo-pack");
+    fs::write(&damaged, &bytes)?;
+    let damaged_reader = PackageReader::open(&damaged)?;
+    assert_eq!(damaged_reader.records()?.1, verified.records);
+    assert!(damaged_reader.verify(&mut progress).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_selected_extraction_writes_only_the_chosen_contents_but_verifies_all() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let path = sample(directory.path(), CompressionProfile::Fast)?;
+    let reader = PackageReader::open(&path)?;
+    let staging = directory.path().join("staging");
+    fs::create_dir(&staging)?;
+    let mut progress = no_progress();
+    let mut select = |_: &crate::PackageManifest, records: &[PackageRecord]| {
+        Ok(records
+            .iter()
+            .filter(|record| record.id == "material/m1")
+            .flat_map(|record| record.files.iter().map(|file| file.sha256.clone()))
+            .collect::<std::collections::BTreeSet<_>>())
+    };
+    let extracted = reader.extract_selected(&staging, &mut select, &mut progress)?;
+    let kept = extracted
+        .package
+        .records
+        .iter()
+        .find(|record| record.id == "material/m1")
+        .and_then(|record| record.files.first())
+        .ok_or("fichier absent")?;
+    for blob in &extracted.package.manifest.blobs {
+        let file = extracted.blob_path(&blob.sha256).ok_or("blob absent")?;
+        assert_eq!(file.exists(), blob.sha256 == kept.sha256, "{}", blob.sha256);
+    }
+    Ok(())
+}

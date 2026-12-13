@@ -6,9 +6,9 @@ fn confirm_apply(cli: &DispatchOptions, plan: &nemo_app::ImportPlanReport) -> Re
     if cli.yes {
         return Ok(());
     }
-    if cli.no_interactive || !io::stdin().is_terminal() {
+    if !can_ask(cli.json, cli.no_interactive) {
         bail!(
-            "l'application d'un import exige --yes en mode non interactif ; le plan reste \
+            "l'application d'un import exige --yes en mode --json ou non interactif ; le plan reste \
              disponible : nemo import apply {id} --yes (ou nemo import abandon {id})",
             id = plan.plan_id
         );
@@ -23,15 +23,33 @@ fn confirm_apply(cli: &DispatchOptions, plan: &nemo_app::ImportPlanReport) -> Re
     Ok(())
 }
 
-/// Première ligne de l'entrée standard, sans son saut de ligne.
-fn passphrase_from_stdin() -> Result<nemo_app::SecretString> {
-    let mut line = String::new();
+/// Longueur minimale d'une phrase secrète d'export, quelle que soit sa source.
+const MIN_EXPORT_PASSPHRASE_CHARS: usize = 8;
+
+/// Première ligne de l'entrée standard, sans son saut de ligne, dans un
+/// tampon effacé à sa libération.
+fn read_stdin_passphrase() -> Result<zeroize::Zeroizing<String>> {
+    let mut line = zeroize::Zeroizing::new(String::new());
     io::stdin().read_line(&mut line).context("lecture de la phrase secrète impossible")?;
-    let passphrase = line.trim_end_matches(['\r', '\n']).to_owned();
+    let passphrase = zeroize::Zeroizing::new(line.trim_end_matches(['\r', '\n']).to_owned());
     if passphrase.is_empty() {
         bail!("phrase secrète vide sur l'entrée standard");
     }
-    Ok(nemo_app::SecretString::from(passphrase))
+    Ok(passphrase)
+}
+
+fn passphrase_from_stdin() -> Result<nemo_app::SecretString> {
+    read_stdin_passphrase().map(|passphrase| nemo_app::SecretString::from(passphrase.to_string()))
+}
+
+/// Refuse une phrase secrète d'export trop courte, saisie ou lue sur stdin.
+fn ensure_export_passphrase_length(passphrase: &str) -> Result<()> {
+    if passphrase.chars().count() < MIN_EXPORT_PASSPHRASE_CHARS {
+        bail!(
+            "phrase secrète trop courte : {MIN_EXPORT_PASSPHRASE_CHARS} caractères au minimum, plusieurs mots de préférence"
+        );
+    }
+    Ok(())
 }
 
 fn interactive(cli: &DispatchOptions) -> bool {
@@ -44,7 +62,9 @@ fn export_passphrase(
     args: &ExportArgs,
 ) -> Result<Option<nemo_app::SecretString>> {
     if args.passphrase_stdin {
-        return passphrase_from_stdin().map(Some);
+        let passphrase = read_stdin_passphrase()?;
+        ensure_export_passphrase_length(&passphrase)?;
+        return Ok(Some(nemo_app::SecretString::from(passphrase.to_string())));
     }
     if !args.encrypt {
         return Ok(None);
@@ -54,17 +74,19 @@ fn export_passphrase(
             "--encrypt demande la phrase secrète en saisie masquée ; en mode non interactif, utilise --passphrase-stdin"
         );
     }
-    let passphrase = rpassword::prompt_password("Phrase secrète du package (saisie masquée) : ")
-        .context("impossible de lire la phrase secrète de façon masquée")?;
-    if passphrase.chars().count() < 8 {
-        bail!("phrase secrète trop courte : 8 caractères au minimum, plusieurs mots de préférence");
-    }
-    let confirmation = rpassword::prompt_password("Confirme la phrase secrète : ")
-        .context("impossible de confirmer la phrase secrète de façon masquée")?;
-    if passphrase != confirmation {
+    let passphrase = zeroize::Zeroizing::new(
+        rpassword::prompt_password("Phrase secrète du package (saisie masquée) : ")
+            .context("impossible de lire la phrase secrète de façon masquée")?,
+    );
+    ensure_export_passphrase_length(&passphrase)?;
+    let confirmation = zeroize::Zeroizing::new(
+        rpassword::prompt_password("Confirme la phrase secrète : ")
+            .context("impossible de confirmer la phrase secrète de façon masquée")?,
+    );
+    if *passphrase != *confirmation {
         bail!("les deux saisies ne correspondent pas ; aucun package n'a été écrit");
     }
-    Ok(Some(nemo_app::SecretString::from(passphrase)))
+    Ok(Some(nemo_app::SecretString::from(passphrase.to_string())))
 }
 
 /// Options de lecture d'un package reçu ; la phrase secrète n'est demandée que s'il est chiffré.
@@ -163,6 +185,9 @@ pub(super) fn dispatch(
                     emit_import_plan(cli.json, &plan)?;
                 }
                 Some(ImportCommand::Apply { plan, keep_local }) => {
+                    if plan.trim().is_empty() {
+                        bail!("indique la référence du plan à appliquer (nemo import list)");
+                    }
                     let report = app
                         .list_import_plans()?
                         .into_iter()
@@ -175,10 +200,14 @@ pub(super) fn dispatch(
                             }
                             apply_plan(app, cli, one, keep_local)?;
                         }
-                        // Référence inconnue ou ambiguë : le service produit l'erreur précise.
-                        _ => {
-                            app.apply_import(&plan, keep_local, &mut |_| {})?;
-                        }
+                        [] => bail!(
+                            "aucun plan d'import ne correspond à `{}` ; voir nemo import list",
+                            plan.trim()
+                        ),
+                        _ => bail!(
+                            "référence de plan ambiguë : `{}` ; utilise un identifiant plus long",
+                            plan.trim()
+                        ),
                     }
                 }
                 Some(ImportCommand::List) => {

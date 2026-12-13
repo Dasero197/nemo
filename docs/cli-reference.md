@@ -17,6 +17,7 @@
 - Sans option de verbosité explicite, `RUST_LOG` fournit le filtre avancé du fichier ; `--info` et `--debug` ont priorité sur cette variable. `NEMO_LOG_DIR` permet de choisir explicitement le dossier des journaux.
 - `--no-interactive` refuse toute question interactive.
 - `--yes` confirme les opérations qui affichent un aperçu et demandent normalement un accord.
+- Toutes les confirmations suivent la même règle : Nemo ne pose la question que sans `--json`, sans `--no-interactive`, et avec un terminal en entrée comme en sortie. Sinon il n'exécute rien ou demande `--yes`. Les réponses `o`, `oui`, `y` et `yes` valent accord.
 - La vérification périodique des releases se configure avec `nemo config defaults set update.check false|true`. `nemo upgrade` (alias `nemo update`) ignore ce réglage et le cache, vérifie en ligne puis lance l'installateur officiel à jour.
 - `-h/--help` affiche l’aide ; `-V/--version` affiche la version.
 
@@ -109,7 +110,7 @@ Exemple : `nemo config defaults set notifications.events task_failed,input_requi
 | Traitements, sauvegardes, historique | `jobs`, `backup`, `restore`, `history` | Piloter les jobs, sauvegarder et restaurer le vault, versionner avec Git. |
 | Découverte | `discover` | Décrire toute la CLI (aussi en JSON). |
 
-Parcours type d'une séance : `nemo context set …` → `nemo ingest add <fichier>` ou `nemo ingest record` → `nemo transcribe <audio>` → `nemo transcript validate <audio>` → `nemo digest prepare` → `nemo digest plan` → `nemo digest run` → `nemo review …` ou `nemo iter start digest` → `nemo topics suggest` → `nemo questions generate` → `nemo quiz` → `nemo build`.
+Parcours type d'une séance : `nemo context set …` → `nemo ingest add <fichier>` ou `nemo ingest record` → `nemo transcribe <audio>` → `nemo transcript validate <audio>` → `nemo digest prepare` (après `nemo compact run --mode nettoyage|condensation`, facultatif) → `nemo digest plan` → `nemo digest run` → `nemo review …` ou `nemo iter start digest` → `nemo topics suggest` → `nemo questions generate` → `nemo quiz` → `nemo build`.
 
 ## Découverte et contexte
 
@@ -176,7 +177,7 @@ nemo search audit fin --type course --use 1  # sélectionne le cours trouvé
 L'administration du moteur, des modèles et des profils techniques est centralisée sous `nemo config asr`. `nemo transcribe <ressource>` reste la commande d'exécution ; elle ne sert pas à administrer le catalogue.
 
 - `nemo config asr show` affiche les préférences effectives, le modèle actif, le chemin de cache et la validité du Transcribe Set sélectionné.
-- `nemo config asr engine show` affiche le moteur actif ; `nemo config asr engine set faster-whisper|whisper.cpp` change le moteur après validation de la compatibilité du Transcribe Set par défaut.
+- `nemo config asr engine show` affiche le moteur actif ; `nemo config asr engine set faster-whisper|whisper.cpp|remote` change le moteur après validation de la compatibilité du Transcribe Set par défaut. Pour `remote`, un profil fournisseur de capacité `transcription` (Gemini) doit être résolu : `asr.remote.provider`, sinon le défaut de la capacité. Le moteur distant n'a pas de modèle local : les commandes `model` le refusent et `--model` est refusé à la transcription (voir [asr.md](asr.md#moteur-distant)).
 - `nemo config asr model list [--engine <engine>]` et `show <model> [--engine <engine>]` exposent le catalogue logique, le format physique, la quantification, le chemin et l'état local.
 - `nemo config asr model verify <model> [--engine <engine>]` interroge en ligne la révision Hugging Face épinglée, compare la taille et le SHA-256 de chaque fichier installé, puis contrôle la structure du fichier GGML ou du répertoire CTranslate2. Elle nécessite une connexion à Hugging Face et ne modifie aucun fichier.
 - `nemo config asr model set-default <model>` met à jour l'ID logique global. Le modèle peut être sélectionné avant son installation ; le préflight de transcription signalera alors son absence.
@@ -201,7 +202,7 @@ Règle de relance, identique pour toutes ces opérations :
 
 Suivi des opérations :
 
-- `nemo ai list [--type <type>] [--limit <n>]` liste les opérations du moteur dans le vault, les plus récentes d'abord (`digest`, `digest_source_questions`, `digest_enrichment`, `question_drafts`, `topic_suggestions`).
+- `nemo ai list [--type <type>] [--limit <n>]` liste les opérations du moteur dans le vault, les plus récentes d'abord (`digest`, `digest_source_questions`, `digest_enrichment`, `question_drafts`, `topic_suggestions`, `source_compaction_cleaning`, `source_compaction_condensation`).
 - `nemo ai show <operation-id>` affiche l'état, le rapport d'exécution et les unités validées (checkpoints) : étape, profil, modèle, version de prompt, appel fournisseur et usage.
 - `nemo ai usage [--days <n>] [--operation <id>] [--type <type>] [--provider <profil>] [--model <modèle>] [--by profile|kind|model|capability|operation|day]` totalise la consommation enregistrée par `nemo-ai` pour tous les vaults (requêtes, jetons estimés et rapportés, durée, attentes de quota, coûts connus) et peut la regrouper. Les coûts n'apparaissent que si une tarification est configurée.
 - `nemo digest runs show <run>` donne le diagnostic d'un run Digest précis (étapes, budgets, usage, opération nemo-ai).
@@ -277,6 +278,7 @@ Commands:
   transcribe  Transcrit une ressource audio importée avec Whisper local
   transcript  Consulte, récupère et corrige les transcriptions
   extract     Extrait le texte natif d'un PDF, avec OCR facultatif
+  compact     Compacte les extraits d'une séance par l'IA avant le Digest (nettoyage, condensation)
   digest      Prépare, planifie et génère les digests de séance avec le moteur nemo-ai
   review      Consulte, corrige, approuve ou adopte les éléments d'un digest
   runs        Compare les runs Digest immuables d'une même séance
@@ -489,12 +491,12 @@ Usage: nemo config asr engine show [OPTIONS]
 ## `nemo config asr engine set`
 
 ```text
-Sélectionne faster-whisper ou whisper.cpp
+Sélectionne faster-whisper, whisper.cpp ou remote
 
 Usage: nemo config asr engine set [OPTIONS] <ENGINE>
 
 Arguments:
-  <ENGINE>  Moteur : faster-whisper ou whisper.cpp
+  <ENGINE>  Moteur : faster-whisper, whisper.cpp ou remote (transcription par un profil fournisseur)
 ```
 
 ## `nemo config asr model`
@@ -819,8 +821,10 @@ Options:
           Capacité maximale de sortie déclarée par le fournisseur pour ce modèle
       --temperature <TEMPERATURE>
           Température (0 à 2) [default: 0.2]
+      --capability <CAPABILITIES>
+          Capacité déclarée : text_generation, decision, transcription ou embeddings ; option répétable. Sans elle, les capacités d'un profil existant de même modèle sont conservées, sinon text_generation
       --default
-          Définit ce profil comme fournisseur par défaut
+          Définit ce profil comme fournisseur par défaut de chacune de ses capacités
 ```
 
 ## `nemo config providers remove`
@@ -843,6 +847,9 @@ Usage: nemo config providers use [OPTIONS] <ID>
 
 Arguments:
   <ID>  Identifiant du profil fournisseur
+
+Options:
+      --capability <CAPABILITY>  Capacité pour laquelle le profil devient le défaut (text_generation par défaut)
 ```
 
 ## `nemo config providers set-fallbacks`
@@ -1787,7 +1794,7 @@ Arguments:
 
 Options:
       --format <FORMAT>
-          Format d'affichage ou d'export
+          Format du fichier exporté (avec --output)
 
           Possible values:
           - text: Texte lisible avec horodatages
@@ -1899,6 +1906,60 @@ Options:
       --open                           Ouvre l'extraction dans l'application système
 ```
 
+## `nemo compact`
+
+```text
+Compacte les extraits d'une séance par l'IA avant le Digest (nettoyage, condensation)
+
+Usage: nemo compact [OPTIONS] <COMMAND>
+
+Commands:
+  run   Compacte par l'IA les extraits d'une séance (nettoyage ou condensation) ; les extraits déjà compactés dans ce mode sont gardés (`--recompute` pour les refaire)
+  show  Affiche, extrait par extrait, les compactions disponibles d'une séance, sans appel IA (les PDF peuvent être extraits)
+```
+
+La normalisation déterministe s'applique à chaque `nemo digest prepare` ; `nemo compact` ajoute le nettoyage ou la condensation par l'IA. Voir [Compaction des sources](./source-compaction.md).
+
+## `nemo compact run`
+
+```text
+Compacte par l'IA les extraits d'une séance (nettoyage ou condensation) ; les extraits déjà compactés dans ce mode sont gardés (`--recompute` pour les refaire)
+
+Usage: nemo compact run [OPTIONS] --mode <MODE> [SESSION]
+
+Arguments:
+  [SESSION]  Référence de séance ; sinon contexte courant ou séance unique du contexte
+
+Options:
+      --ocr                            Active l'OCR complémentaire, comme `nemo digest prepare --ocr`
+      --no-ocr                         Désactive l'OCR même si un default l'active
+      --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json
+      --exclude <RESSOURCE>            Exclut une ressource liée à la séance ; option répétable
+      --mode <MODE>                    nettoyage : retire le bruit, garde tout le contenu ; condensation : retire aussi la redondance, garde tous les faits [possible values: nettoyage, condensation]
+      --provider <PROVIDER>            Profil fournisseur ; défaut : préférence `compaction.<mode>.provider`, puis `compaction.provider`, puis fournisseur `text_generation` sélectionné
+      --model <MODEL>                  Modèle attendu ; doit correspondre à celui du profil
+      --recompute                      Recompacte aussi les extraits qui ont déjà une compaction dans ce mode
+```
+
+Chaque extrait compacté est contrôlé contre sa source (taille, termes clés, mots nouveaux, aucun nombre inventé) ; un extrait refusé garde sa normalisation et le motif est affiché.
+
+## `nemo compact show`
+
+```text
+Affiche, extrait par extrait, les compactions disponibles d'une séance, sans appel IA (les PDF peuvent être extraits)
+
+Usage: nemo compact show [OPTIONS] [SESSION]
+
+Arguments:
+  [SESSION]  Référence de séance ; sinon contexte courant ou séance unique du contexte
+
+Options:
+      --ocr                            Active l'OCR complémentaire, comme `nemo digest prepare --ocr`
+      --no-ocr                         Désactive l'OCR même si un default l'active
+      --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json
+      --exclude <RESSOURCE>            Exclut une ressource liée à la séance ; option répétable
+```
+
 ## `nemo digest`
 
 ```text
@@ -1930,7 +1991,10 @@ Options:
       --no-ocr                         Désactive l'OCR même si un default l'active
       --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json
       --exclude <RESSOURCE>            Exclut une ressource liée à la séance ; option répétable
+      --compaction <COMPACTION>        Compaction des extraits : auto (compaction IA la plus récente de chaque extrait, sinon normalisation), normalisation, nettoyage ou condensation ; défaut : `digest.compaction` [possible values: auto, normalisation, nettoyage, condensation]
 ```
+
+Voir [Compaction des sources](./source-compaction.md).
 
 ## `nemo digest plan`
 
@@ -1985,7 +2049,7 @@ Options:
       --provider <PROVIDER>          Identifiant du profil dans `nemo config providers`; défaut : profil sélectionné
       --model <MODEL>                Modèle attendu ; doit correspondre à celui du profil (un autre modèle exige son propre profil)
       --detail-level <DETAIL_LEVEL>  Niveau de détail : concise, standard ou detailed ; défaut global Nemo [possible values: concise, standard, detailed]
-      --packet <PACKET_REFERENCE>    Référence complète ou courte du paquet préparé ; défaut : dernier paquet préparé
+      --packet <PACKET_REFERENCE>    Référence complète ou courte du paquet préparé ; défaut : paquet actif (le dernier choisi par `digest prepare`)
       --instructions <INSTRUCTIONS>  Consigne ponctuelle qui complète le prompt Nemo
       --instructions-file <FILE>     Fichier UTF-8 contenant la consigne ponctuelle (maximum 16 KiB)
       --no-fallback                  Désactive les fournisseurs alternatifs ; les tentatives du profil principal restent actives [alias: --primary-only]
@@ -3256,7 +3320,7 @@ Usage: nemo import [OPTIONS] [PACKAGE]
        nemo import <COMMAND>
 
 Commands:
-  inspect  Affiche le manifeste d'un package sans l'extraire
+  inspect  Affiche le contenu d'un package (années, cours, séances, documents et leurs références) sans l'extraire
   verify   Vérifie intégralement un package : structure, empreintes et références
   plan     Vérifie et extrait un package, puis calcule et enregistre le plan d'import
   apply    Applique un plan enregistré (confirmation demandée, sauf --yes)
@@ -3270,6 +3334,7 @@ Options:
       --into-year <INTO_YEAR>        Année locale cible : fusionne une année, ou accueille un cours importé
       --into-course <INTO_COURSE>    Cours local cible : fusionne un cours, ou accueille une séance ou un document
       --into-session <INTO_SESSION>  Séance locale à laquelle rattacher un document importé
+      --only <REF>                   Importe seulement cette année, ce cours, cette séance ou ce document du package (référence affichée par `nemo import inspect`), avec ses dépendances. Répétable ; sans cette option, tout le package est importé
       --passphrase-stdin             Lit la phrase secrète d'un package chiffré sur l'entrée standard (première ligne) ; sans cette option, elle est demandée en saisie masquée si le package est chiffré
       --expect <CODE>                Code de contrôle annoncé par l'expéditeur (XXXX-XXXX-XXXX-XXXX) ; refuse le package s'il diffère
       --dry-run                      S'arrête après le plan, sans rien modifier
@@ -3279,7 +3344,7 @@ Options:
 ## `nemo import inspect`
 
 ```text
-Affiche le manifeste d'un package sans l'extraire
+Affiche le contenu d'un package (années, cours, séances, documents et leurs références) sans l'extraire
 
 Usage: nemo import inspect [OPTIONS] <PACKAGE>
 
@@ -3320,6 +3385,7 @@ Options:
       --into-year <INTO_YEAR>        Année locale cible : fusionne une année, ou accueille un cours importé
       --into-course <INTO_COURSE>    Cours local cible : fusionne un cours, ou accueille une séance ou un document
       --into-session <INTO_SESSION>  Séance locale à laquelle rattacher un document importé
+      --only <REF>                   Importe seulement cette année, ce cours, cette séance ou ce document du package (référence affichée par `nemo import inspect`), avec ses dépendances. Répétable ; sans cette option, tout le package est importé
       --passphrase-stdin             Lit la phrase secrète d'un package chiffré sur l'entrée standard (première ligne) ; sans cette option, elle est demandée en saisie masquée si le package est chiffré
       --expect <CODE>                Code de contrôle annoncé par l'expéditeur (XXXX-XXXX-XXXX-XXXX) ; refuse le package s'il diffère
 ```

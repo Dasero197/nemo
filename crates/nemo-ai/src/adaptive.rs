@@ -124,17 +124,15 @@ impl LocalTokenizer {
                 };
                 let cache_key = format!("{backend_name}:{file}:{expected_hash}");
                 if !self.backends.contains_key(&cache_key) {
-                    self.verify_vocab(&file, expected_hash)?;
+                    // Les octets chargés sont exactement ceux dont l'empreinte est vérifiée.
+                    let bytes = Self::verified_vocab(&file, expected_hash)?;
                     let backend = if tokenizer.backend == ProviderTokenizerBackend::HuggingFace {
                         LocalTokenizerBackend::HuggingFace(Box::new(
-                            Tokenizer::from_file(&file).map_err(|error| {
+                            Tokenizer::from_bytes(&bytes).map_err(|error| {
                                 format!("chargement du tokenizer.json `{file}` impossible: {error}")
                             })?,
                         ))
                     } else {
-                        let bytes = fs::read(Path::new(&file)).map_err(|error| {
-                            format!("impossible de lire le modèle SentencePiece `{file}`: {error}")
-                        })?;
                         LocalTokenizerBackend::SentencePiece(
                             Box::new(SentencePieceProcessor::from_serialized_model(&bytes).map_err(|error| {
                                 format!("chargement du modèle SentencePiece `{file}` impossible: {error}")
@@ -179,7 +177,15 @@ impl LocalTokenizer {
         })
     }
 
-    fn verify_vocab(&mut self, file: &str, expected: &str) -> Result<(), String> {
+    fn verified_vocab(file: &str, expected: &str) -> Result<Vec<u8>, String> {
+        /// Un vocabulaire réel pèse quelques Mio ; la borne évite une lecture démesurée.
+        const MAX_VOCAB_BYTES: u64 = 256 * 1024 * 1024;
+        let size = fs::metadata(Path::new(file))
+            .map_err(|error| format!("impossible de lire le vocabulaire local `{file}`: {error}"))?
+            .len();
+        if size > MAX_VOCAB_BYTES {
+            return Err(format!("vocabulaire local `{file}` trop volumineux"));
+        }
         let bytes = fs::read(Path::new(file)).map_err(|error| {
             format!("impossible de lire le vocabulaire local `{file}`: {error}")
         })?;
@@ -187,7 +193,7 @@ impl LocalTokenizer {
         if !hash.eq_ignore_ascii_case(expected) {
             return Err("empreinte SHA-256 du vocabulaire incompatible".to_owned());
         }
-        Ok(())
+        Ok(bytes)
     }
 }
 

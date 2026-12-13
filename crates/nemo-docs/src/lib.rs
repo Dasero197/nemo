@@ -12,6 +12,16 @@ use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 use thiserror::Error;
 
+mod assemble;
+mod ocr;
+mod poppler;
+mod tools;
+
+use assemble::{assemble_page, split_pages};
+use ocr::{OcrCandidate, native_text_needs_page_ocr, recognize_image, recognize_rendered_page};
+use poppler::{extract_embedded_images, parse_pdfimages_listing};
+use tools::{run_command, validate_pdf};
+
 const MAX_PDF_SIZE: u64 = 1_073_741_824;
 const MAX_EMBEDDED_IMAGES_PER_DOCUMENT: usize = 512;
 const MAX_EXTRACTED_IMAGE_BYTES: u64 = 536_870_912;
@@ -27,8 +37,6 @@ pub enum DocumentError {
     InvalidInput(PathBuf),
     #[error("le PDF dépasse la limite de taille de {MAX_PDF_SIZE} octets")]
     TooLarge,
-    #[error("le PDF contient plus de {MAX_EMBEDDED_IMAGES_PER_DOCUMENT} images à inspecter")]
-    TooManyImages,
     #[error(
         "les images extraites dépassent la limite totale de {MAX_EXTRACTED_IMAGE_BYTES} octets"
     )]
@@ -43,7 +51,16 @@ pub enum DocumentError {
     EmptyDocument,
     #[error("arrêt demandé : outil {tool} interrompu")]
     Interrupted { tool: &'static str },
+    #[error("outil {tool} arrêté après {seconds} s sans terminer")]
+    ToolTimeout { tool: &'static str, seconds: u64 },
 }
+
+/// Délai maximal d'un outil qui parcourt tout le document (`pdftotext`, `pdfimages`).
+const DOCUMENT_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// Délai maximal d'un outil appliqué à une page ou une image (`pdftoppm`, `tesseract`).
+const PAGE_TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// Part de la sortie d'erreur d'un outil conservée dans le message d'échec.
+const MAX_TOOL_STDERR_CHARS: usize = 4_096;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtractedBlock {
@@ -120,23 +137,6 @@ impl Default for ExtractionOptions<'static> {
     }
 }
 
-struct OcrCandidate {
-    image_index: Option<u32>,
-    text: String,
-}
-
-#[derive(Default)]
-struct PageImageEntries {
-    output_file_count: usize,
-    /// Couples the sequential output file index with the one-based actual image index.
-    image_output_indices: Vec<(usize, u32)>,
-}
-
-struct PdfImageListing {
-    pages: HashMap<u32, PageImageEntries>,
-    image_count: usize,
-}
-
 /// Adaptateur Poppler + Tesseract ; les outils sont appelés sans shell.
 pub struct PdfExtractor;
 
@@ -173,10 +173,14 @@ impl PdfExtractor {
             let listing =
                 run_command("pdfimages", Command::new("pdfimages").arg("-list").arg(input))?;
             let parsed = parse_pdfimages_listing(&String::from_utf8_lossy(&listing.stdout));
+            let image_count = u32::try_from(parsed.image_count).unwrap_or(u32::MAX);
             if parsed.image_count > MAX_EMBEDDED_IMAGES_PER_DOCUMENT {
-                return Err(DocumentError::TooManyImages);
+                // Trop d'images pour les inspecter une à une (polycopié scanné) : les pages à
+                // faible texte natif passent par l'OCR du rendu de page.
+                (HashMap::new(), image_count)
+            } else {
+                (parsed.pages, image_count)
             }
-            (parsed.pages, u32::try_from(parsed.image_count).unwrap_or(u32::MAX))
         } else {
             (HashMap::new(), 0)
         };
@@ -226,10 +230,11 @@ impl PdfExtractor {
                         if extracted_image_bytes > MAX_EXTRACTED_IMAGE_BYTES {
                             return Err(DocumentError::ExtractedImagesTooLarge);
                         }
-                        ocr_candidates.push(OcrCandidate {
-                            image_index: Some(*image_index),
-                            text: recognize_image(image_path, options)?,
-                        });
+                        let text = recognize_image(image_path, options)?;
+                        // Chaque image est retirée après son OCR : le dossier temporaire
+                        // (souvent un tmpfs en mémoire) ne grossit pas avec le document.
+                        let _ = std::fs::remove_file(image_path);
+                        ocr_candidates.push(OcrCandidate { image_index: Some(*image_index), text });
                     }
                     // If Poppler listed an image but could not publish every expected file,
                     // OCR the rendered page as a completeness fallback instead of losing text.
@@ -292,333 +297,11 @@ impl PdfExtractor {
     }
 }
 
-fn validate_pdf(input: &Path) -> Result<(), DocumentError> {
-    let metadata = std::fs::symlink_metadata(input)
-        .map_err(|source| DocumentError::Io { path: input.to_path_buf(), source })?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err(DocumentError::InvalidInput(input.to_path_buf()));
-    }
-    if metadata.len() > MAX_PDF_SIZE {
-        return Err(DocumentError::TooLarge);
-    }
-    let mut file = std::fs::File::open(input)
-        .map_err(|source| DocumentError::Io { path: input.to_path_buf(), source })?;
-    let mut signature = [0_u8; 5];
-    use std::io::Read;
-    let read = file
-        .read(&mut signature)
-        .map_err(|source| DocumentError::Io { path: input.to_path_buf(), source })?;
-    if read != signature.len() || &signature != b"%PDF-" {
-        return Err(DocumentError::InvalidInput(input.to_path_buf()));
-    }
-    Ok(())
-}
-
-/// Lance un outil PDF isolé des signaux du terminal et supervisé par
-/// `nemo-shutdown` : un arrêt demandé termine l'outil (et ses enfants) au lieu
-/// d'attendre la fin d'un OCR de plusieurs minutes.
-fn run_command(tool: &'static str, command: &mut Command) -> Result<Output, DocumentError> {
-    use std::process::Stdio;
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    nemo_shutdown::process::isolate(command);
-    let child = command.spawn().map_err(|source| DocumentError::ToolLaunch { tool, source })?;
-    let guard = nemo_shutdown::process::supervise(format!("outil PDF {tool}"), &child);
-    let (sender, receiver) = mpsc::channel();
-    std::thread::Builder::new()
-        .name(format!("nemo-docs-{tool}"))
-        .spawn(move || {
-            let _sent = sender.send(child.wait_with_output());
-        })
-        .map_err(|source| DocumentError::ToolLaunch { tool, source })?;
-    let shutdown = nemo_shutdown::token();
-    let output = loop {
-        match receiver.recv_timeout(Duration::from_millis(100)) {
-            Ok(result) => {
-                break result.map_err(|source| DocumentError::ToolLaunch { tool, source })?;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) if shutdown.is_requested() => {
-                guard.terminate();
-                return Err(DocumentError::Interrupted { tool });
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(DocumentError::ToolLaunch {
-                    tool,
-                    source: std::io::Error::other("surveillance de l'outil interrompue"),
-                });
-            }
-        }
-    };
-    drop(guard);
-    if !output.status.success() {
-        return Err(DocumentError::ToolFailed {
-            tool,
-            code: output.status.code(),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        });
-    }
-    Ok(output)
-}
-
-fn parse_pdfimages_listing(listing: &str) -> PdfImageListing {
-    let mut pages = HashMap::<u32, PageImageEntries>::new();
-    let mut image_count = 0_usize;
-    for line in listing.lines() {
-        let mut fields = line.split_whitespace();
-        let Some(page_field) = fields.next() else {
-            continue;
-        };
-        let Some(_number_field) = fields.next() else {
-            continue;
-        };
-        let Some(image_kind) = fields.next() else {
-            continue;
-        };
-        let Ok(page_number) = page_field.parse::<u32>() else {
-            continue;
-        };
-        if !matches!(image_kind, "image" | "mask" | "smask") {
-            continue;
-        }
-        let page_entries = pages.entry(page_number).or_default();
-        let output_file_index = page_entries.output_file_count;
-        page_entries.output_file_count = page_entries.output_file_count.saturating_add(1);
-        if image_kind == "image" {
-            let image_index =
-                u32::try_from(page_entries.image_output_indices.len() + 1).unwrap_or(u32::MAX);
-            page_entries.image_output_indices.push((output_file_index, image_index));
-            image_count = image_count.saturating_add(1);
-        }
-    }
-    PdfImageListing { pages, image_count }
-}
-
-fn native_text_needs_page_ocr(text: &str) -> bool {
-    text.chars().filter(|character| character.is_alphanumeric()).count()
-        < MIN_NATIVE_TEXT_CHARS_FOR_PAGE_OCR
-}
-
-fn extract_embedded_images(
-    input: &Path,
-    page_number: u32,
-    entries: &PageImageEntries,
-    temp: &TempDir,
-) -> Result<Vec<(u32, PathBuf)>, DocumentError> {
-    let prefix = temp.path().join(format!("page-{page_number}-image"));
-    let page = page_number.to_string();
-    run_command(
-        "pdfimages",
-        Command::new("pdfimages").args(["-f", &page, "-l", &page, "-png"]).arg(input).arg(&prefix),
-    )?;
-    collect_extracted_images(temp, &prefix, entries)
-}
-
-fn collect_extracted_images(
-    temp: &TempDir,
-    prefix: &Path,
-    entries: &PageImageEntries,
-) -> Result<Vec<(u32, PathBuf)>, DocumentError> {
-    let prefix_name = prefix
-        .file_name()
-        .and_then(OsStr::to_str)
-        .ok_or_else(|| DocumentError::InvalidInput(prefix.to_path_buf()))?;
-    let mut extracted_by_index = HashMap::<usize, PathBuf>::new();
-    let directory = std::fs::read_dir(temp.path())
-        .map_err(|source| DocumentError::Io { path: temp.path().to_path_buf(), source })?;
-    for entry in directory {
-        let entry = entry
-            .map_err(|source| DocumentError::Io { path: temp.path().to_path_buf(), source })?;
-        let file_name = entry.file_name();
-        let Some(output_file_index) = extracted_image_file_index(&file_name, prefix_name) else {
-            continue;
-        };
-        if !is_supported_image(&entry.path()) {
-            continue;
-        }
-        let path = entry.path();
-        let metadata = std::fs::symlink_metadata(&path)
-            .map_err(|source| DocumentError::Io { path: path.clone(), source })?;
-        if metadata.is_file() && !metadata.file_type().is_symlink() {
-            extracted_by_index.insert(output_file_index, path);
-        }
-    }
-
-    let mut images = entries
-        .image_output_indices
-        .iter()
-        .filter_map(|(output_file_index, image_index)| {
-            extracted_by_index.get(output_file_index).map(|path| (*image_index, path.clone()))
-        })
-        .collect::<Vec<_>>();
-    images.sort_by_key(|(image_index, _)| *image_index);
-    Ok(images)
-}
-
-fn extracted_image_file_index(file_name: &OsStr, prefix_name: &str) -> Option<usize> {
-    let file_name = file_name.to_str()?;
-    let suffix = file_name.strip_prefix(prefix_name)?.strip_prefix('-')?;
-    let index = suffix.split('.').next()?;
-    index.parse::<usize>().ok()
-}
-
-fn is_supported_image(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(OsStr::to_str).unwrap_or_default().to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "pbm" | "pgm" | "ppm" | "tif" | "tiff"
-    )
-}
-
-fn recognize_image(image: &Path, options: ExtractionOptions<'_>) -> Result<String, DocumentError> {
-    let output = run_command(
-        "tesseract",
-        Command::new(options.tesseract)
-            .arg(image)
-            .arg("stdout")
-            .args(["-l", options.ocr_languages]),
-    )?;
-    String::from_utf8(output.stdout)
-        .map(|text| text.trim().to_owned())
-        .map_err(|_| DocumentError::InvalidUtf8)
-}
-
-fn recognize_rendered_page(
-    input: &Path,
-    page_number: u32,
-    temp: &TempDir,
-    options: ExtractionOptions<'_>,
-) -> Result<String, DocumentError> {
-    let prefix = temp.path().join(format!("page-{page_number}-rendered"));
-    let page = page_number.to_string();
-    run_command(
-        "pdftoppm",
-        Command::new("pdftoppm")
-            .args(["-f", &page, "-l", &page, "-png", "-singlefile"])
-            .arg(input)
-            .arg(&prefix),
-    )?;
-    recognize_image(&prefix.with_extension("png"), options)
-}
-
-fn split_pages(text: &str) -> Vec<String> {
-    let mut pages = text.split('\u{000c}').map(str::to_owned).collect::<Vec<_>>();
-    if pages.last().is_some_and(String::is_empty) {
-        pages.pop();
-    }
-    pages
-}
-
-fn normalize_for_comparison(text: &str) -> String {
-    let mut normalized = String::new();
-    let mut pending_space = false;
-    for character in text.chars().flat_map(char::to_lowercase) {
-        if character.is_alphanumeric() {
-            if pending_space && !normalized.is_empty() {
-                normalized.push(' ');
-            }
-            normalized.push(character);
-            pending_space = false;
-        } else {
-            pending_space = true;
-        }
-    }
-    normalized
-}
-
-fn has_possible_token_overlap(native_text: &str, ocr_text: &str) -> bool {
-    let native_tokens = normalize_for_comparison(native_text)
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<HashSet<_>>();
-    normalize_for_comparison(ocr_text).split_whitespace().any(|token| native_tokens.contains(token))
-}
-
-fn is_confident_native_duplicate(native_normalized: &str, candidate_normalized: &str) -> bool {
-    if native_normalized == candidate_normalized {
-        return true;
-    }
-    candidate_normalized.chars().count() >= 18
-        && candidate_normalized.split_whitespace().count() >= 3
-        && native_normalized.contains(candidate_normalized)
-}
-
-fn assemble_page(
-    page_number: u32,
-    native_text: &str,
-    ocr_candidates: Vec<OcrCandidate>,
-    ocr_attempted: bool,
-) -> ExtractedPage {
-    let native_text = native_text.trim();
-    let native_normalized = normalize_for_comparison(native_text);
-    let mut blocks = Vec::new();
-    let mut known_text = HashSet::new();
-    let mut duplicate_blocks_suppressed = 0_u32;
-
-    if !native_text.is_empty() {
-        if !native_normalized.is_empty() {
-            known_text.insert(native_normalized.clone());
-        }
-        blocks.push(ExtractedBlock {
-            block_index: 1,
-            origin: ExtractionOrigin::Native,
-            image_index: None,
-            text: native_text.to_owned(),
-            possible_overlap_with_native: false,
-        });
-    }
-
-    for candidate in ocr_candidates {
-        let text = candidate.text.trim();
-        if text.is_empty() {
-            continue;
-        }
-        let normalized = normalize_for_comparison(text);
-        if normalized.is_empty() {
-            continue;
-        }
-        let already_present_in_native = !native_normalized.is_empty()
-            && is_confident_native_duplicate(&native_normalized, &normalized);
-        if already_present_in_native || !known_text.insert(normalized) {
-            duplicate_blocks_suppressed = duplicate_blocks_suppressed.saturating_add(1);
-            continue;
-        }
-        let block_index = u32::try_from(blocks.len() + 1).unwrap_or(u32::MAX);
-        blocks.push(ExtractedBlock {
-            block_index,
-            origin: ExtractionOrigin::Ocr,
-            image_index: candidate.image_index,
-            text: text.to_owned(),
-            possible_overlap_with_native: !native_text.is_empty()
-                && has_possible_token_overlap(native_text, text),
-        });
-    }
-
-    let has_native = blocks.iter().any(|block| block.origin == ExtractionOrigin::Native);
-    let has_ocr = blocks.iter().any(|block| block.origin == ExtractionOrigin::Ocr);
-    let extraction_method = match (has_native, has_ocr) {
-        (true, true) => ExtractionMethod::Mixed,
-        (true, false) => ExtractionMethod::Native,
-        (false, true) => ExtractionMethod::Ocr,
-        (false, false) => ExtractionMethod::Empty,
-    };
-    let text = blocks.iter().map(|block| block.text.as_str()).collect::<Vec<_>>().join("\n\n");
-
-    ExtractedPage {
-        page_number,
-        text,
-        extraction_method,
-        blocks,
-        ocr_attempted,
-        duplicate_blocks_suppressed,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use super::poppler::{PageImageEntries, collect_extracted_images, extracted_image_file_index};
     use super::*;
 
     #[test]

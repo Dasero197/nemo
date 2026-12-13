@@ -97,6 +97,11 @@ pub(crate) enum Command {
     /// Extrait le texte natif d'un PDF, avec OCR facultatif.
     Extract(ExtractArgs),
     // ─── Étude assistée par IA et revue humaine ───
+    /// Compacte les extraits d'une séance par l'IA avant le Digest (nettoyage, condensation).
+    Compact {
+        #[command(subcommand)]
+        command: CompactCommand,
+    },
     /// Prépare, planifie et génère les digests de séance avec le moteur nemo-ai.
     Digest {
         #[command(subcommand)]
@@ -186,6 +191,7 @@ pub(crate) enum Command {
 // Domain-specific argument and command definitions.
 pub(crate) mod academic;
 pub(crate) mod audio;
+pub(crate) mod compaction;
 pub(crate) mod configuration;
 pub(crate) mod digest;
 pub(crate) mod exchange;
@@ -200,6 +206,7 @@ pub(crate) mod transcript;
 
 pub(crate) use academic::*;
 pub(crate) use audio::*;
+pub(crate) use compaction::*;
 pub(crate) use configuration::*;
 pub(crate) use digest::*;
 pub(crate) use exchange::*;

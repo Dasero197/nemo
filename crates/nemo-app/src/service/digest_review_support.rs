@@ -191,6 +191,9 @@ pub(super) fn validate_digest_review_reason(reason: &str) -> Result<(), AppError
     Ok(())
 }
 
+/// Limite du LaTeX et de l'explication d'une correction.
+const MAX_DIGEST_REVIEW_FIELD_CHARS: usize = 20_000;
+
 pub(super) fn validate_digest_correction_fields(
     content: Option<&str>,
     latex: Option<&str>,
@@ -198,30 +201,27 @@ pub(super) fn validate_digest_correction_fields(
 ) -> Result<(), AppError> {
     if content.is_none() && latex.is_none() && explanation.is_none() {
         return Err(CoreError::Conflict(
-            "une correction doit renseigner au moins un champ".to_owned(),
+            "indique au moins un champ à corriger : contenu, LaTeX ou explication".to_owned(),
         )
         .into());
     }
-    if content.is_some_and(|value| {
-        value.is_empty()
-            || value.chars().count() > MAX_DIGEST_REVIEW_CONTENT_CHARS
-            || value
-                .chars()
-                .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
-    }) {
-        return Err(CoreError::Conflict(format!(
-            "le contenu corrigé doit contenir entre 1 et {MAX_DIGEST_REVIEW_CONTENT_CHARS} caractères sans caractères de contrôle"
-        )).into());
-    }
-    for (field, value) in [("LaTeX", latex), ("l'explication", explanation)] {
+    let fields = [
+        ("le contenu corrigé", content, MAX_DIGEST_REVIEW_CONTENT_CHARS),
+        ("le LaTeX corrigé", latex, MAX_DIGEST_REVIEW_FIELD_CHARS),
+        ("l'explication corrigée", explanation, MAX_DIGEST_REVIEW_FIELD_CHARS),
+    ];
+    for (label, value, maximum) in fields {
         if value.is_some_and(|value| {
             value.is_empty()
-                || value.chars().count() > 20_000
+                || value.chars().count() > maximum
                 || value.chars().any(|character| {
                     character.is_control() && !matches!(character, '\n' | '\r' | '\t')
                 })
         }) {
-            return Err(CoreError::Conflict(format!("{field} corrigé doit contenir entre 1 et 20000 caractères sans caractères de contrôle")).into());
+            return Err(CoreError::Conflict(format!(
+                "{label} doit contenir entre 1 et {maximum} caractères sans caractères de contrôle"
+            ))
+            .into());
         }
     }
     Ok(())
@@ -419,71 +419,83 @@ pub(super) fn digest_run_summary(location: &DigestRunLocation) -> DigestRunSumma
     }
 }
 
+/// Identifiant attribué par rang en Map/Reduce (`digest-item-000001`) : il ne
+/// désigne pas le même élément d'un run à l'autre.
+fn is_positional_item_id(id: &str) -> bool {
+    id.strip_prefix("digest-item-")
+        .is_some_and(|rank| !rank.is_empty() && rank.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn changed_item_fields(before: &DigestItem, after: &DigestItem) -> Vec<String> {
+    let mut changed_fields = Vec::new();
+    let mut compare = |name: &str, differs: bool| {
+        if differs {
+            changed_fields.push(name.to_owned());
+        }
+    };
+    compare("kind", before.kind != after.kind);
+    compare("content", before.content != after.content);
+    compare("latex", before.latex != after.latex);
+    compare("explanation", before.explanation != after.explanation);
+    compare("purposes", before.purposes != after.purposes);
+    compare("importance", before.importance != after.importance);
+    compare("presentation", before.presentation != after.presentation);
+    compare("topic_ids", before.topic_ids != after.topic_ids);
+    compare("evidence", before.evidence != after.evidence);
+    compare("review_state", before.review_state != after.review_state);
+    changed_fields
+}
+
+/// Compare les éléments de deux runs sans heuristique de similarité :
+/// 1. un élément de même type et de même contenu est le même élément, quel que
+///    soit son identifiant (ses autres champs peuvent avoir changé) ;
+/// 2. les éléments restants sont rapprochés par identifiant, sauf les
+///    identifiants positionnels de Map/Reduce, qui ne désignent pas le même
+///    élément d'un run à l'autre ;
+/// 3. le reste est compté comme ajouté ou supprimé.
 pub(super) fn diff_digest_items(
     before: &DigestDraft,
     after: &DigestDraft,
 ) -> (Vec<DigestItem>, Vec<DigestItem>, Vec<DigestItemChange>, usize) {
-    let before_by_id =
-        before.items.iter().map(|item| (item.id.clone(), item)).collect::<BTreeMap<_, _>>();
-    let after_by_id =
-        after.items.iter().map(|item| (item.id.clone(), item)).collect::<BTreeMap<_, _>>();
-    let mut all_ids = BTreeMap::<String, ()>::new();
-    for id in before_by_id.keys().chain(after_by_id.keys()) {
-        all_ids.insert(id.clone(), ());
+    let mut remaining_before = before.items.iter().collect::<Vec<_>>();
+    let mut pairs: Vec<(&DigestItem, &DigestItem)> = Vec::new();
+    let mut unpaired_after = Vec::new();
+    for after_item in &after.items {
+        let same_content = remaining_before.iter().position(|before_item| {
+            before_item.kind == after_item.kind && before_item.content == after_item.content
+        });
+        match same_content {
+            Some(index) => pairs.push((remaining_before.remove(index), after_item)),
+            None => unpaired_after.push(after_item),
+        }
     }
-
     let mut added = Vec::new();
-    let mut removed = Vec::new();
+    for after_item in unpaired_after {
+        let same_id = (!is_positional_item_id(&after_item.id))
+            .then(|| {
+                remaining_before.iter().position(|before_item| before_item.id == after_item.id)
+            })
+            .flatten();
+        match same_id {
+            Some(index) => pairs.push((remaining_before.remove(index), after_item)),
+            None => added.push(after_item.clone()),
+        }
+    }
+    let removed = remaining_before.into_iter().cloned().collect::<Vec<_>>();
+
     let mut changed = Vec::new();
     let mut unchanged = 0_usize;
-    for item_id in all_ids.keys() {
-        match (before_by_id.get(item_id), after_by_id.get(item_id)) {
-            (None, Some(item)) => added.push((**item).clone()),
-            (Some(item), None) => removed.push((**item).clone()),
-            (Some(before_item), Some(after_item)) => {
-                let mut changed_fields = Vec::new();
-                if before_item.kind != after_item.kind {
-                    changed_fields.push("kind".to_owned());
-                }
-                if before_item.content != after_item.content {
-                    changed_fields.push("content".to_owned());
-                }
-                if before_item.latex != after_item.latex {
-                    changed_fields.push("latex".to_owned());
-                }
-                if before_item.explanation != after_item.explanation {
-                    changed_fields.push("explanation".to_owned());
-                }
-                if before_item.purposes != after_item.purposes {
-                    changed_fields.push("purposes".to_owned());
-                }
-                if before_item.importance != after_item.importance {
-                    changed_fields.push("importance".to_owned());
-                }
-                if before_item.presentation != after_item.presentation {
-                    changed_fields.push("presentation".to_owned());
-                }
-                if before_item.topic_ids != after_item.topic_ids {
-                    changed_fields.push("topic_ids".to_owned());
-                }
-                if before_item.evidence != after_item.evidence {
-                    changed_fields.push("evidence".to_owned());
-                }
-                if before_item.review_state != after_item.review_state {
-                    changed_fields.push("review_state".to_owned());
-                }
-                if changed_fields.is_empty() {
-                    unchanged = unchanged.saturating_add(1);
-                } else {
-                    changed.push(DigestItemChange {
-                        item_id: item_id.clone(),
-                        changed_fields,
-                        before: (**before_item).clone(),
-                        after: (**after_item).clone(),
-                    });
-                }
-            }
-            (None, None) => {}
+    for (before_item, after_item) in pairs {
+        let changed_fields = changed_item_fields(before_item, after_item);
+        if changed_fields.is_empty() {
+            unchanged = unchanged.saturating_add(1);
+        } else {
+            changed.push(DigestItemChange {
+                item_id: after_item.id.clone(),
+                changed_fields,
+                before: before_item.clone(),
+                after: after_item.clone(),
+            });
         }
     }
     (added, removed, changed, unchanged)

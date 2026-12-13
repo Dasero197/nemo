@@ -251,13 +251,31 @@ impl NemoApp {
                 return Err(CoreError::Persistence(error.to_string()).into());
             }
         };
+        // Une ressource archivée garde son metadata.json, référencé par ses runs passés : un
+        // réimport qui échoue doit le rétablir, jamais le supprimer.
+        let previous_manifest = if restoring_archived_material {
+            self.vault
+                .resolve_relative(&manifest_path)
+                .ok()
+                .and_then(|path| std::fs::read(path).ok())
+        } else {
+            None
+        };
+        let discard_manifest = || match previous_manifest.as_deref() {
+            Some(bytes) => {
+                let _ = self.vault.write_atomic(&manifest_path, bytes);
+            }
+            None => {
+                let _ = self.vault.remove_file(&manifest_path);
+            }
+        };
         let file_setup = self
             .vault
             .ensure_directory(&extracted_path)
             .and_then(|_| self.vault.write_atomic(&manifest_path, &manifest_bytes).map(|_| ()));
         if let Err(error) = file_setup {
             let _ = self.vault.remove_file(relative_path);
-            let _ = self.vault.remove_file(&manifest_path);
+            discard_manifest();
             return Err(error.into());
         }
 
@@ -268,7 +286,7 @@ impl NemoApp {
             Ok(value) => value,
             Err(error) => {
                 let _ = self.vault.remove_file(relative_path);
-                let _ = self.vault.remove_file(&manifest_path);
+                discard_manifest();
                 return Err(error.into());
             }
         };

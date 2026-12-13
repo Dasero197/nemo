@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+nemo-redact.workspace = true
 chrono.workspace = true
 nemo-config.workspace = true
 nemo-domain = { path = "../nemo-domain" }
@@ -17,6 +18,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

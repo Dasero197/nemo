@@ -53,13 +53,13 @@ pub(crate) struct PdfBuildArgs {
     #[arg(long)]
     pub(crate) open: bool,
     /// Écrit un nouveau fichier de sortie ; sans cette option, un nom Nemo unique est choisi.
-    #[arg(long, requires = "format")]
+    #[arg(long)]
     pub(crate) output: Option<PathBuf>,
     /// Thème personnalisé installé via `nemo pdf theme init`.
     #[arg(long, conflicts_with = "theme_file")]
     pub(crate) theme: Option<String>,
     /// Charge un thème TOML local sans template personnalisé.
-    #[arg(long, requires = "format", conflicts_with = "theme")]
+    #[arg(long, conflicts_with = "theme")]
     pub(crate) theme_file: Option<PathBuf>,
 }
 

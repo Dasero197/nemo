@@ -23,11 +23,22 @@ pub(super) fn validate_digest_user_instructions(
     Ok(())
 }
 
+/// Forme de comparaison d'un énoncé : minuscules, sans blancs ni ponctuation
+/// de phrase (guillemets, apostrophes, `? ! . , ; :`). Les opérateurs, signes
+/// et parenthèses restent : « 2+3 » et « 2×3 » ne se confondent pas.
 pub(super) fn normalize_question_prompt(value: &str) -> String {
+    const SENTENCE_PUNCTUATION: &[char] = &[
+        '\'', '\u{2019}', '\u{2018}', '"', '\u{AB}', '\u{BB}', '\u{201C}', '\u{201D}', '?', '.',
+        ',', ';', ':', '!', '\u{2026}', '\u{BF}', '\u{A1}',
+    ];
     value
         .chars()
         .flat_map(char::to_lowercase)
-        .filter(|character| character.is_alphanumeric())
+        .filter(|character| {
+            !character.is_whitespace()
+                && !character.is_control()
+                && !SENTENCE_PUNCTUATION.contains(character)
+        })
         .collect()
 }
 
@@ -120,6 +131,22 @@ pub(super) fn resolve_digest_chunk_evidence(
             })?;
             let quote =
                 proof_fields.get("quote_or_excerpt").cloned().unwrap_or(serde_json::Value::Null);
+            // Même règle qu'en Map : une citation qui n'est pas une sous-chaîne
+            // exacte de l'extrait est retirée quand la page ou la plage suffit à
+            // localiser la preuve ; un fichier texte garde la citation, que la
+            // validation domaine refusera si elle est inexacte.
+            let has_locator =
+                chunk.page_number.is_some() || (chunk.start_ms.is_some() && chunk.end_ms.is_some());
+            let quote = match quote.as_str() {
+                Some(text)
+                    if !chunk.content.contains(text)
+                        && chunk.source_format != "text_file"
+                        && has_locator =>
+                {
+                    serde_json::Value::Null
+                }
+                _ => quote,
+            };
             *proof = serde_json::json!({
                 "resource_id": chunk.source_id,
                 "session_id": packet.session_id,

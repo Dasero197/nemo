@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+nemo-ai.workspace = true
 nemo-config.workspace = true
 nemo-deps.workspace = true
 nemo-shutdown.workspace = true
@@ -17,6 +18,8 @@ thiserror.workspace = true
 toml.workspace = true
 sha2.workspace = true
 hex.workspace = true
+hound.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

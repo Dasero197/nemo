@@ -38,6 +38,6 @@ impl DigestDetailLevel {
 }
 
 /// Version du prompt Reduce Digest (fragments consolidés).
-pub const DIGEST_REDUCE_PROMPT_VERSION: &str = "digest-reduce-fragment-v4";
+pub const DIGEST_REDUCE_PROMPT_VERSION: &str = "digest-reduce-fragment-v5";
 #[cfg(test)]
 pub(crate) use segmentation::split_semantic_text_by_chars;

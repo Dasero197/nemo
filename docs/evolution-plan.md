@@ -1,0 +1,175 @@
+# Plan d'évolution de Nemo (après la 0.5.0)
+
+Document d'idées, pas d'engagement. Chaque piste devra recevoir sa propre spécification
+avant d'être implémentée. Rédigé le 2026-12-12, complété le 2026-12-13.
+
+## 1. Usage étudiant : ce qui manque aujourd'hui
+
+Par ordre de valeur estimée pour un usage personnel quotidien.
+
+### 1.1 Échéances et examens
+- Entités datées rattachées à un cours : examen, partiel, devoir à rendre, exposé, TP noté.
+- `nemo today` et une vue « semaine » montrent ce qui arrive.
+- Périmètre d'un examen : séances et notions concernées.
+- Plan de révision calculé à rebours depuis la date de l'examen.
+
+### 1.2 Répétition espacée et maîtrise par notion
+- Aujourd'hui, le quiz évite seulement de reposer une question avant un intervalle minimal.
+- Planification par question (date de prochaine révision selon les réponses passées).
+- Commande « à réviser aujourd'hui », tous cours confondus.
+- Niveau de maîtrise par notion : notions jamais interrogées, notions faibles, quiz ciblé
+  sur les faiblesses ; couverture d'un cours avant un examen.
+
+### 1.3 Interroger ses propres cours
+- « Explique-moi X d'après mes cours » : réponse construite sur les extraits indexés et
+  les digests approuvés, avec citations (séance, document, page ou horodatage).
+- Passe par `nemo-ai` comme les autres opérations ; aucune réponse sans source.
+
+### 1.4 Notes et moyennes (gestion académique)
+- Évaluations avec note, barème, coefficient, date ; cours avec crédits et coefficient.
+- Regroupements (UE, semestre) et règles de calcul configurables : pondération, note
+  éliminatoire, compensation, rattrapage. Les règles varient selon l'école : elles se
+  déclarent, elles ne se codent pas en dur.
+- Moyennes en cours d'année, simulation (« quelle note me faut-il pour valider ? »),
+  alertes sur les cours en difficulté.
+- Croisement avec la maîtrise par notion : relier une mauvaise note aux notions faibles.
+
+### 1.5 Emploi du temps
+- Import d'un calendrier ICS : création des séances à l'avance.
+- Séances passées sans ressource ni digest : ce qui reste à rattraper.
+
+### 1.6 Annales et examens blancs
+- Import d'anciens sujets, rattachés aux notions.
+- Mode examen blanc : durée limitée, pas de correction avant la fin, barème.
+
+### 1.7 Notes personnelles
+- Annotations de l'étudiant sur une séance, un élément de digest ou une notion.
+- Questions à poser à l'enseignant, liste de choses à faire par cours.
+- Les annotations suivent les exports et la recherche.
+
+### 1.8 Divers
+- Fiches de révision et formulaires par cours (sélection d'éléments de digest, export PDF).
+- Suivi du temps de travail par cours.
+- Bibliographie et références d'un cours.
+
+## 2. Version hébergée, multi-utilisateur, interface graphique
+
+Le code est déjà une bibliothèque (`nemo-app`) derrière des adaptateurs. Points à tenir
+dès maintenant pour ne pas fermer cette porte :
+
+- **Modèle de cloisonnement : un vault par utilisateur.** Le serveur ouvre le vault de
+  l'utilisateur authentifié ; l'authentification reste hors de Nemo. Nemo ne connaît
+  qu'un identifiant d'entité.
+- **État global du processus à réduire** : cache de configuration process-wide de
+  `nemo-config`, répertoires dérivés de `HOME`, registre et quotas de `nemo-ai`. Chacun
+  doit pouvoir être fourni par utilisateur.
+- **Aucune logique dans la CLI** dont une API ou une GUI aurait besoin : confirmations
+  (décision dans l'adaptateur, mais règle unique), vérifications de quarantaine des
+  transcripts, écriture des defaults.
+- **Identité de l'auteur** sur les entités créées et dans les origines d'import, utile
+  aussi pour le partage entre étudiants.
+- **Secrets** : clés des fournisseurs par utilisateur, jamais partagées entre vaults.
+- **Traitements longs** (transcription, digest) : déjà des jobs repris et annulables ;
+  à exposer comme tâches asynchrones avec progression.
+- **Synchronisation entre appareils** : l'import/export avec dédoublonnage en est la base.
+
+## 3. Autres axes
+
+### 3.1 Mobile
+- Enregistrer un cours ou réviser depuis le téléphone. `nemo-web` sert déjà un quiz et
+  reçoit des fichiers : c'est le point de départ.
+
+### 3.2 Travail à plusieurs
+- Fusionner les notes de plusieurs étudiants sur un même cours. L'import avec
+  dédoublonnage le permet déjà en partie ; il manque l'identité de l'auteur (§2).
+- Paquets signés avec une clé personnelle ; partage par lien (long terme).
+- Synchronisation continue entre vaults (hors périmètre de l'import/export 0.5).
+- Transfert facultatif des tentatives de quiz et des statistiques personnelles.
+
+### 3.3 Schémas, figures et formules
+- Aujourd'hui un PDF donne du texte : figures, tableaux et formules manuscrites se
+  perdent. Piste : analyse multimodale par `nemo-ai` (nouvelle capacité), avec preuve
+  rattachée à la page.
+- Compaction des images et des documents non extractibles.
+
+### 3.4 Mesure de la qualité de l'IA
+- Jeu de séances de référence pour mesurer si un changement de modèle, de prompt ou de
+  mode de compaction améliore ou dégrade les digests et les questions.
+- Sert aussi à trancher une question restée ouverte : quel niveau de modèle pour le
+  nettoyage et pour la condensation.
+
+### 3.5 Coût
+- Budget IA mensuel avec alerte, par profil. Les prix ne s'inventent pas : ils se
+  déclarent, comme les quotas.
+
+### 3.6 Cycle de vie du vault
+- Archiver une année terminée, alléger le vault, purger les artefacts intermédiaires.
+
+## 4. Suites des chantiers livrés en 0.5
+
+Ce que les spécifications de la 0.5 avaient laissé hors périmètre. Ces spécifications ont
+été retirées du dépôt une fois implémentées ; l'historique git les conserve.
+
+- **Recherche** : digests, quiz et questions comme types cherchables ; recherche
+  sémantique par embeddings locaux si le besoin apparaît.
+- **ASR distant** : API Files pour envoyer au-delà de la limite en ligne ; diarisation ;
+  temps réel ; OpenAI quand un modèle durable fournira des horodatages. La limite d'envoi
+  en ligne de l'adaptateur Gemini reste à confirmer par un appel réel.
+- **Compaction** : dédoublonnage entre extraits différents.
+- **Questions ouvertes** : aujourd'hui exclues des quiz, faute de correction fiable.
+  Piste : capacité `decision` de `nemo-ai` pour corriger une réponse libre ; pour les
+  questions ouvertes importées des sources, proposer une réponse ou les transformer en
+  QCM.
+- **`nemo-ai`** : capacité d'embeddings ; analyse multimodale (§3.3).
+- **Arrêt sûr** : délai maximal d'attente, état de reprise affiché à la relance.
+- **Notifications** : page web locale (écartée pour la 0.5) ; retour à la fenêtre au
+  clic hors voie OSC.
+
+## 5. Dette technique reportée
+
+Le découpage de la 0.5 s'est fait en déplacements purs. Ce qui suit a été reporté parce
+que cela change la logique, des messages ou la structure. À décider point par point.
+
+### 5.1 Defaults dans `nemo-config` (à concevoir avant de coder)
+- Table unique des clés (type, bornes, valeurs permises) à la place des deux validations
+  actuelles (`DefaultsRegistry::validate` et `validate_default_value` de la CLI), soit
+  environ 35 clés dupliquées.
+- Lecture et écriture atomique de `defaults.toml` dans `nemo-config`.
+- Deux obstacles : la lecture déclenche une migration de `nemo-asr`, et certaines clés se
+  valident contre les profils de `nemo-ai`. `nemo-config` étant une primitive, ces deux
+  contrôles doivent rester dans `nemo-app`, branchés sur la table.
+- `validate_provider_block` : les blocs `ai` et `llm` n'ont pas les mêmes contrôles.
+
+### 5.2 Primitives partagées
+- Lecteurs bornés, écritures atomiques, lancement de processus : les copies existantes
+  ne sont pas identiques.
+- Chaînes d'état à remplacer par des énumérations.
+
+### 5.3 Par crate
+- **nemo-ai** : `resume_call`/`handle_truncation` (les deux branches de troncature
+  diffèrent) ; `resolve_operation_id` (la réservation doit vivre tout `execute`) ;
+  `ProtocolCodec` ; `COLUMNS`/`event_from_row` de l'usage.
+- **nemo-app** :
+  - `run_digest_internal` en trois fonctions et `DigestRunManifest` typé ;
+  - `collect_pdf/text/audio` (état mutable partagé) ; `scan_session_runs` commun (les
+    deux boucles diffèrent) ;
+  - écriture et indexation du transcript (3 copies, titres et messages différents) ;
+    contrôle d'identité du manifeste de capture (2 versions) ;
+  - `compute_plan` en `PlanContext` : seulement si le besoin apparaît, le code actuel
+    fonctionne ;
+  - `manifest_base` et manifestes d'échec topics/questions (clés différentes).
+- **nemo-cli** : codes de sortie des confirmations ; `BuildOutput` et fusion
+  `digest plan`/`digest estimate` ; 6 branches de `run_provider_config` au-delà de
+  7 arguments (structures de paramètres) ; `update_profile` (validations différentes) ;
+  `EffectiveDefaults` typé ; `StatusEntry`/`LogEntry` ; `demo` PDF vers `nemo-export` ;
+  `remove_model_artifact_safely` vers `nemo-asr`.
+- **nemo-store** : `accept_in_transaction` (les deux séquences diffèrent).
+- **nemo-package** : `scan` non découpé (état mutable partagé).
+- **nemo-media** : `WriterContext` pour `writer_loop`.
+
+## 6. Organisation git après la 0.5.0
+
+- `main` ne reçoit que les releases ; le travail se fait sur des branches de fonctionnalité
+  fusionnées dans `develop`, puis `develop` → `main` à chaque release.
+- La CI (`.github/workflows/ci.yml`) ne se déclenche aujourd'hui que sur `main`,
+  `master` et `patch/**` : ajouter `develop` et les demandes de fusion vers `develop`.

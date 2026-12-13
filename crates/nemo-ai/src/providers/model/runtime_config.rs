@@ -1,0 +1,141 @@
+//! Limites de quota, de concurrence et de cooldown déclarées par un profil.
+use super::*;
+
+/// Limites d'exécution non secrètes appliquées par le gestionnaire runtime.
+///
+/// Les quotas RPM/TPM restent optionnels : Nemo ne déduit jamais les limites
+/// commerciales d'un fournisseur. La concurrence est bornée à une requête par
+/// défaut afin de préserver les profils existants sans présumer de leur quota.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderRuntimeConfig {
+    /// Nombre maximal de requêtes admises sur une fenêtre glissante de 60 secondes.
+    pub max_requests_per_minute: Option<u32>,
+    /// Budget maximal de tokens estimés/confirmés sur une fenêtre glissante de 60 secondes.
+    pub max_tokens_per_minute: Option<u64>,
+    /// Nombre maximal d'appels simultanés pour ce profil.
+    pub max_concurrent_requests: u32,
+    /// Cooldown de base après un échec admissible définitif.
+    pub cooldown_base_seconds: u64,
+    /// Plafond du cooldown exponentiel local.
+    pub cooldown_max_seconds: u64,
+    /// Requêtes admises par jour, si le compte en impose (voir `daily_reset_timezone`).
+    pub max_requests_per_day: Option<u32>,
+    /// Tokens admis par jour, si le compte en impose (voir `daily_reset_timezone`).
+    pub max_tokens_per_day: Option<u64>,
+    /// Fuseau IANA dans lequel le fournisseur remet ses quotas journaliers à zéro
+    /// (par exemple `America/Los_Angeles`, `Europe/Paris`, `UTC`). Avec ce fuseau,
+    /// la journée de quota commence à `daily_reset_time` dans ce fuseau. Sans
+    /// fuseau, la journée est une fenêtre glissante de 24 heures : plus prudente,
+    /// mais en retard sur la remise à zéro réelle.
+    pub daily_reset_timezone: Option<String>,
+    /// Heure locale (`HH:MM`, dans `daily_reset_timezone`) de la remise à zéro
+    /// des quotas journaliers. `None` : minuit. Exige `daily_reset_timezone`.
+    pub daily_reset_time: Option<String>,
+    /// Attente maximale acceptée sur une limite locale avant d'abandonner la route
+    /// (la chaîne fallback essaie alors la suivante). `None` : attente illimitée.
+    pub max_quota_wait_seconds: Option<u64>,
+    /// Groupe de quotas partagé : les profils d'un même compte fournisseur
+    /// déclarent le même groupe et partagent leurs compteurs. Par défaut, le
+    /// groupe est l'identifiant du profil.
+    pub quota_group: Option<String>,
+}
+
+impl Default for ProviderRuntimeConfig {
+    fn default() -> Self {
+        let defaults = &nemo_config::defaults().ai.runtime;
+        Self {
+            max_requests_per_minute: defaults.max_requests_per_minute,
+            max_tokens_per_minute: defaults.max_tokens_per_minute,
+            max_concurrent_requests: defaults.max_concurrent_requests,
+            cooldown_base_seconds: defaults.cooldown_base_seconds,
+            cooldown_max_seconds: defaults.cooldown_max_seconds,
+            max_requests_per_day: defaults.max_requests_per_day,
+            max_tokens_per_day: defaults.max_tokens_per_day,
+            daily_reset_timezone: None,
+            daily_reset_time: None,
+            max_quota_wait_seconds: defaults.max_quota_wait_seconds,
+            quota_group: None,
+        }
+    }
+}
+
+impl ProviderRuntimeConfig {
+    /// Clé des compteurs partagés : le groupe déclaré ou, à défaut, le profil.
+    #[must_use]
+    pub fn quota_key<'a>(&'a self, profile_id: &'a str) -> &'a str {
+        self.quota_group.as_deref().unwrap_or(profile_id)
+    }
+
+    /// Remise à zéro calendaire des quotas journaliers : fuseau et heure locale.
+    /// `None` sans fuseau (ou réglage illisible) : fenêtre glissante de 24 heures.
+    #[must_use]
+    pub fn daily_reset(&self) -> Option<(chrono_tz::Tz, chrono::NaiveTime)> {
+        let zone = self.daily_reset_timezone.as_deref()?.parse::<chrono_tz::Tz>().ok()?;
+        let time = match self.daily_reset_time.as_deref() {
+            Some(time) => chrono::NaiveTime::parse_from_str(time, "%H:%M").ok()?,
+            None => chrono::NaiveTime::MIN,
+        };
+        Some((zone, time))
+    }
+
+    /// Valide les limites sans supposer les quotas réels du fournisseur.
+    pub fn validate(&self) -> Result<(), ProviderConfigError> {
+        if self.max_requests_per_minute == Some(0)
+            || self.max_tokens_per_minute == Some(0)
+            || self.max_requests_per_day == Some(0)
+            || self.max_tokens_per_day == Some(0)
+            || self.max_quota_wait_seconds == Some(0)
+        {
+            return Err(ProviderConfigError::Invalid(
+                "les quotas et l'attente maximale doivent être positifs lorsqu'ils sont configurés"
+                    .to_owned(),
+            ));
+        }
+        if let Some(zone) = &self.daily_reset_timezone
+            && zone.parse::<chrono_tz::Tz>().is_err()
+        {
+            return Err(ProviderConfigError::Invalid(format!(
+                "fuseau de remise à zéro des quotas `{zone}` inconnu (attendu un nom IANA, par exemple America/Los_Angeles, Europe/Paris ou UTC)"
+            )));
+        }
+        if let Some(time) = &self.daily_reset_time {
+            if self.daily_reset_timezone.is_none() {
+                return Err(ProviderConfigError::Invalid(
+                    "l'heure de remise à zéro des quotas exige un fuseau (daily_reset_timezone)"
+                        .to_owned(),
+                ));
+            }
+            if chrono::NaiveTime::parse_from_str(time, "%H:%M").is_err() {
+                return Err(ProviderConfigError::Invalid(format!(
+                    "heure de remise à zéro des quotas `{time}` invalide (attendu HH:MM, par exemple 00:00 ou 07:30)"
+                )));
+            }
+        }
+        if let Some(group) = &self.quota_group
+            && (group.trim().is_empty()
+                || group.len() > 64
+                || !group
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')))
+        {
+            return Err(ProviderConfigError::Invalid(
+                "runtime.quota_group doit contenir 1 à 64 caractères ASCII (lettres, chiffres, - _ .)"
+                    .to_owned(),
+            ));
+        }
+        if self.max_concurrent_requests == 0 {
+            return Err(ProviderConfigError::Invalid(
+                "runtime.max_concurrent_requests doit être strictement positif".to_owned(),
+            ));
+        }
+        if self.cooldown_base_seconds == 0 || self.cooldown_max_seconds < self.cooldown_base_seconds
+        {
+            return Err(ProviderConfigError::Invalid(
+                "runtime.cooldown doit être positif et son maximum supérieur ou égal à sa base"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}

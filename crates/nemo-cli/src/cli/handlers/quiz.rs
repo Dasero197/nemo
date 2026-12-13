@@ -360,28 +360,36 @@ pub(crate) fn emit_quiz_statistics(
     emit_presentation(json, &model)
 }
 
+/// En-tête de l'importeur Anki : séparateur, champs HTML et colonne des tags déclarés, pour
+/// que l'import n'exige aucun réglage manuel.
+const ANKI_EXPORT_HEADER: &str = "#separator:tab\n#html:true\n#tags column:3\n";
+
 pub(crate) fn write_anki_export(path: &Path, cards: &[nemo_app::AnkiExportCard]) -> Result<()> {
-    let mut file =
-        OpenOptions::new().write(true).create_new(true).open(path).with_context(|| {
-            format!("création du fichier Anki sans écrasement {}", path.display())
-        })?;
+    let mut contents = String::from(ANKI_EXPORT_HEADER);
     for card in cards {
         let front = anki_tsv_field(&card.front);
         let back = anki_tsv_field(&card.back);
         let tags = card.tags.iter().map(|tag| anki_tsv_field(tag)).collect::<Vec<_>>().join(" ");
-        writeln!(file, "{front}\t{back}\t{tags}")?;
+        contents.push_str(&format!("{front}\t{back}\t{tags}\n"));
     }
-    file.sync_all()?;
-    Ok(())
+    // Création sans écrasement, droits 0600 et suppression d'un fichier partiel sur erreur.
+    write_new_export(path, contents.as_bytes())
 }
 
 pub(crate) fn anki_tsv_field(value: &str) -> String {
-    value
+    let escaped = value
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+        // Un champ qui commence par `"` serait lu comme champ CSV entre guillemets.
+        .replace('"', "&quot;")
         .replace('\t', " ")
         .replace("\r\n", "<br>")
         .replace('\r', "")
-        .replace('\n', "<br>")
+        .replace('\n', "<br>");
+    // Une ligne qui commence par `#` serait lue comme commentaire ou en-tête par Anki.
+    match escaped.strip_prefix('#') {
+        Some(rest) => format!("&#35;{rest}"),
+        None => escaped,
+    }
 }

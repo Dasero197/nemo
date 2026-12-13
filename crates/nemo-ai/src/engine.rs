@@ -236,6 +236,73 @@ impl AiEngine {
     }
 }
 
+impl AiEngine {
+    /// Transcrit un audio avec le profil résolu pour la capacité `transcription`
+    /// (profil nommé ou défaut de la capacité), via le runtime partagé, les
+    /// retries du profil et le catalogue d'usage. Aucune route fallback n'est
+    /// utilisée : un profil incompatible ou sans identifiant échoue avant tout
+    /// appel réseau.
+    pub fn transcribe(
+        &self,
+        input: AiTranscriptionInput<'_>,
+    ) -> Result<crate::AiTranscriptionOutcome, AiError> {
+        let AiTranscriptionInput {
+            profile: selection,
+            audio,
+            language_codes,
+            vocabulary,
+            word_timestamps,
+            cancellation,
+        } = input;
+        let explicit = match &selection {
+            AiProfileSelection::Default => None,
+            AiProfileSelection::Named(id) => Some(id.as_str()),
+        };
+        let profile = self.resolve_profile(AiCapability::Transcription, explicit)?.profile.clone();
+        if !profile.kind.supports_audio_transcription() {
+            return Err(AiError::Configuration(format!(
+                "le profil `{}` utilise le protocole `{}`, qui ne propose pas de transcription audio dans Nemo",
+                profile.id,
+                profile.kind.as_str()
+            )));
+        }
+        let credential = match self.credentials.resolve(&profile) {
+            Ok(secret) => secret,
+            Err(
+                crate::ProviderConfigError::MissingCredential(_)
+                | crate::ProviderConfigError::MissingProviderCredential(_),
+            ) => {
+                return Err(AiError::Provider(crate::LlmError::MissingCredential {
+                    profile_id: profile.id.clone(),
+                }));
+            }
+            Err(error) => return Err(AiError::Configuration(error.to_string())),
+        };
+        let adapter = ProviderAdapter::new(profile.clone(), credential)?;
+        let request = crate::AudioTranscriptionRequest {
+            model: profile.model.clone(),
+            audio,
+            language_codes,
+            vocabulary,
+            word_timestamps,
+        };
+        self.execution.transcribe(&profile, &adapter, &request, cancellation)
+    }
+}
+
+/// Demande de transcription audio adressée à [`AiEngine::transcribe`].
+#[derive(Debug, Clone)]
+pub struct AiTranscriptionInput<'a> {
+    pub profile: AiProfileSelection,
+    pub audio: crate::AudioPayload,
+    /// Langues attendues (BCP 47) ; vide pour la détection automatique.
+    pub language_codes: Vec<String>,
+    /// Termes à favoriser (noms propres, jargon du cours).
+    pub vocabulary: Vec<String>,
+    pub word_timestamps: bool,
+    pub cancellation: Option<&'a AiCancellation>,
+}
+
 /// Composants explicites d'un [`AiEngine`].
 pub struct AiEngineParts {
     pub config: AiConfig,

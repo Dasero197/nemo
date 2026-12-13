@@ -23,6 +23,16 @@ check_linux_runtime_libraries() {
   output="$(ldd "$binary" 2>&1)" || status=$?
   missing="$(printf '%s\n' "$output" | awk '$2 == "=>" && $3 == "not" && $4 == "found" { print $1 }')"
 
+  # Une glibc trop ancienne n'apparaît pas comme bibliothèque manquante mais comme
+  # « version `GLIBC_x.y' not found » : on la nomme au lieu d'un échec générique.
+  local glibc_required
+  glibc_required="$(printf '%s\n' "$output" | grep -o "GLIBC_[0-9.]*' not found" | sed "s/' not found//" | sort -Vu | tail -n 1 || true)"
+  if [[ -n "$glibc_required" ]]; then
+    printf 'ERREUR: glibc trop ancienne pour ce binaire Nemo : %s est requise.\n' "${glibc_required#GLIBC_}" >&2
+    printf 'Mets à jour la distribution, ou compile Nemo depuis les sources (README, « Option C — Compilation depuis les sources »).\n' >&2
+    return 1
+  fi
+
   if [[ -n "$missing" ]]; then
     printf 'ERREUR: bibliothèques natives manquantes pour démarrer Nemo :\n' >&2
     printf '%s\n' "$missing" | while IFS= read -r library; do

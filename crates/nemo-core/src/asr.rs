@@ -14,6 +14,10 @@ pub enum AsrEngineId {
     FasterWhisper,
     #[serde(rename = "whisper.cpp")]
     WhisperCpp,
+    /// Transcription par un fournisseur distant (profil `nemo-ai` avec la
+    /// capacité `transcription`), sans modèle local.
+    #[serde(rename = "remote")]
+    Remote,
 }
 
 impl AsrEngineId {
@@ -22,7 +26,14 @@ impl AsrEngineId {
         match self {
             Self::FasterWhisper => "faster-whisper",
             Self::WhisperCpp => "whisper.cpp",
+            Self::Remote => "remote",
         }
+    }
+
+    /// Le moteur exécute un modèle local (catalogue, verrou, empreinte).
+    #[must_use]
+    pub const fn uses_local_model(self) -> bool {
+        !matches!(self, Self::Remote)
     }
 }
 
@@ -39,6 +50,7 @@ impl FromStr for AsrEngineId {
         match value.trim() {
             "faster-whisper" => Ok(Self::FasterWhisper),
             "whisper.cpp" => Ok(Self::WhisperCpp),
+            "remote" => Ok(Self::Remote),
             other => Err(AsrIdentifierError::UnknownEngine(other.to_owned())),
         }
     }
@@ -121,6 +133,22 @@ pub struct AsrPreferences {
     pub timeout_seconds: u64,
     /// Exécutable whisper.cpp conservé pour les installations ayant un override historique.
     pub whisper_cpp_program: String,
+    /// Profil `nemo-ai` du moteur `remote` ; à défaut, le profil par défaut de
+    /// la capacité `transcription`.
+    #[serde(default)]
+    pub remote_provider: Option<String>,
+    /// Durée des morceaux d'audio envoyés au fournisseur distant.
+    #[serde(default = "default_remote_segment_seconds")]
+    pub remote_segment_seconds: u64,
+}
+
+/// Bornes de `asr.remote.segment_seconds` : au-delà de 30 minutes, un
+/// morceau WAV dépasse la taille admise d'une requête.
+pub const REMOTE_SEGMENT_SECONDS_RANGE: std::ops::RangeInclusive<u64> = 60..=1_800;
+
+/// Valeur des transcripts enregistrés avant l'existence du réglage.
+const fn default_remote_segment_seconds() -> u64 {
+    420
 }
 
 impl AsrPreferences {
@@ -172,6 +200,22 @@ impl AsrPreferences {
             )?
             .trim()
             .to_owned(),
+            remote_provider: user_overrides
+                .get("asr.remote.provider")
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty()),
+            remote_segment_seconds: required_asr_value(
+                user_overrides,
+                builtin_defaults,
+                "asr.remote.segment_seconds",
+            )?
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| {
+                AsrIdentifierError::InvalidPreferences(
+                    "asr.remote.segment_seconds doit être un entier".to_owned(),
+                )
+            })?,
         };
         preferences.validate()?;
         Ok(preferences)
@@ -188,6 +232,22 @@ impl AsrPreferences {
             return Err(AsrIdentifierError::InvalidPreferences(
                 "asr.whisper_cpp_program doit être un nom ou chemin d’exécutable valide".to_owned(),
             ));
+        }
+        if !REMOTE_SEGMENT_SECONDS_RANGE.contains(&self.remote_segment_seconds) {
+            return Err(AsrIdentifierError::InvalidPreferences(
+                "asr.remote.segment_seconds doit être compris entre 60 et 1800".to_owned(),
+            ));
+        }
+        if let Some(provider) = &self.remote_provider {
+            if provider.trim().is_empty()
+                || provider.chars().count() > 128
+                || provider.chars().any(char::is_control)
+            {
+                return Err(AsrIdentifierError::InvalidPreferences(
+                    "asr.remote.provider doit être l'identifiant d'un profil fournisseur"
+                        .to_owned(),
+                ));
+            }
         }
         if !(1..=86_400).contains(&self.timeout_seconds) {
             return Err(AsrIdentifierError::InvalidPreferences(
@@ -213,7 +273,7 @@ fn required_asr_value<'a>(
 /// Erreurs de parsing/validation des identifiants et préférences ASR.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AsrIdentifierError {
-    #[error("moteur ASR inconnu : `{0}` (attendu : faster-whisper ou whisper.cpp)")]
+    #[error("moteur ASR inconnu : `{0}` (attendu : faster-whisper, whisper.cpp ou remote)")]
     UnknownEngine(String),
     #[error("modèle ASR inconnu : `{0}` (attendu : tiny, base, small, medium ou large-v3)")]
     UnknownModel(String),
@@ -266,6 +326,8 @@ mod tests {
     fn engine_ids_are_unambiguous() {
         assert_eq!(AsrEngineId::from_str("faster-whisper"), Ok(AsrEngineId::FasterWhisper));
         assert_eq!(AsrEngineId::from_str("whisper.cpp"), Ok(AsrEngineId::WhisperCpp));
+        assert_eq!(AsrEngineId::from_str("remote"), Ok(AsrEngineId::Remote));
+        assert!(!AsrEngineId::Remote.uses_local_model());
         assert!(AsrEngineId::from_str("whisper").is_err());
     }
 
@@ -281,6 +343,7 @@ mod tests {
             ("asr.language".to_owned(), "auto".to_owned()),
             ("asr.timeout_seconds".to_owned(), "21600".to_owned()),
             ("asr.whisper_cpp_program".to_owned(), "whisper-cli".to_owned()),
+            ("asr.remote.segment_seconds".to_owned(), "420".to_owned()),
         ]);
         let empty_overrides = BTreeMap::new();
         let defaults = AsrPreferences::from_layers(&builtins, &empty_overrides)?;

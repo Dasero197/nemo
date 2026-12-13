@@ -10,7 +10,8 @@ use super::*;
 use crate::ai_contracts::{
     DIGEST_FRAGMENT_PROMPT_VERSION, DigestFragment, DigestFragmentItem, digest_fragment_schema,
 };
-use crate::digest::{DIGEST_REDUCE_PROMPT_VERSION, DigestDetailLevel, segmentation};
+use crate::digest::segmentation::{self, overlap_start, split_point};
+use crate::digest::{DIGEST_REDUCE_PROMPT_VERSION, DigestDetailLevel};
 use nemo_ai::{
     AiCapability, AiError, AiOperationStrategy, AiPromptTemplate, AiStageContext, AiStageInput,
     AiStageResult, AiWorkItem, LlmError,
@@ -25,9 +26,9 @@ pub(crate) const DIGEST_OPERATION_TYPE: &str = "digest";
 /// Version sémantique : prompts, schémas et règles de la stratégie. La changer
 /// rend les checkpoints et résultats antérieurs incompatibles.
 pub(crate) const DIGEST_SEMANTIC_VERSION: &str =
-    "digest-v6+map-fragment-v4+reduce-fragment-v4+strategy-1";
+    "digest-v6+map-fragment-v4+reduce-fragment-v5+strategy-2";
 const MAP_PROMPT: &str = include_str!("../../../../prompts/digest-map-fragment-v4.md");
-const REDUCE_PROMPT: &str = include_str!("../../../../prompts/digest-reduce-fragment-v4.md");
+const REDUCE_PROMPT: &str = include_str!("../../../../prompts/digest-reduce-fragment-v5.md");
 /// Part maximale (en octets) de la première moitié reprise comme contexte de
 /// continuité au début de la seconde lors d'une subdivision.
 const OVERLAP_DIVISOR: usize = 4;
@@ -643,7 +644,10 @@ impl AiOperationStrategy for DigestStrategy {
         let Some((split, boundary)) = split_point(&own.text) else {
             return Ok(None);
         };
-        let first_end = own.start_byte + split;
+        let first_end = own
+            .start_byte
+            .checked_add(split)
+            .ok_or_else(|| AiError::Strategy("décalage de découpe hors limites".to_owned()))?;
         let first = segment_of(chunk, own.start_byte, first_end, false, &own.boundary_before)?;
         let second = segment_of(chunk, first_end, own.end_byte, false, boundary.as_str())?;
         let mut second_segments = Vec::with_capacity(2);
@@ -651,7 +655,9 @@ impl AiOperationStrategy for DigestStrategy {
         {
             second_segments.push(segment_of(
                 chunk,
-                own.start_byte + overlap_start,
+                own.start_byte.checked_add(overlap_start).ok_or_else(|| {
+                    AiError::Strategy("décalage de découpe hors limites".to_owned())
+                })?,
                 first_end,
                 true,
                 segmentation::SemanticBoundary::Continuation.as_str(),
@@ -667,7 +673,9 @@ impl AiOperationStrategy for DigestStrategy {
             if let Some(start) = overlap_start(&overlap.text, first_overlap_limit) {
                 first_segments.push(segment_of(
                     chunk,
-                    overlap.start_byte + start,
+                    overlap.start_byte.checked_add(start).ok_or_else(|| {
+                        AiError::Strategy("décalage de découpe hors limites".to_owned())
+                    })?,
                     overlap.end_byte,
                     true,
                     segmentation::SemanticBoundary::Continuation.as_str(),
@@ -835,460 +843,6 @@ fn segment_of(
     })
 }
 
-/// Point de coupe (relatif) le plus proche du milieu : frontière sémantique
-/// d'abord, puis espace, puis caractère. `None` si le texte est indivisible.
-pub(super) fn split_point(text: &str) -> Option<(usize, segmentation::SemanticBoundary)> {
-    let middle = text.len() / 2;
-    let distance = |offset: usize| offset.abs_diff(middle);
-    let semantic = segmentation::semantic_ranges(text)
-        .into_iter()
-        .filter(|range| range.start_byte > 0)
-        .min_by_key(|range| distance(range.start_byte))
-        .map(|range| (range.start_byte, range.boundary_before));
-    if semantic.is_some() {
-        return semantic;
-    }
-    let word = text
-        .char_indices()
-        .filter(|(offset, character)| *offset > 0 && character.is_whitespace())
-        .map(|(offset, _)| offset)
-        .min_by_key(|offset| distance(*offset));
-    if let Some(offset) = word {
-        return Some((offset, segmentation::SemanticBoundary::Continuation));
-    }
-    text.char_indices()
-        .map(|(offset, _)| offset)
-        .filter(|offset| *offset > 0)
-        .min_by_key(|offset| distance(*offset))
-        .map(|offset| (offset, segmentation::SemanticBoundary::Continuation))
-}
-
-/// Début (relatif) du contexte de continuité repris de la fin de `text` :
-/// la première frontière sémantique, ou à défaut d'espace, qui laisse au plus
-/// `max_len` octets. `None` si aucune frontière ne convient.
-pub(super) fn overlap_start(text: &str, max_len: usize) -> Option<usize> {
-    if max_len == 0 {
-        return None;
-    }
-    let minimum_start = text.len().saturating_sub(max_len);
-    let semantic = segmentation::semantic_ranges(text)
-        .into_iter()
-        .map(|range| range.start_byte)
-        .filter(|start| *start >= minimum_start && *start < text.len())
-        .min();
-    semantic.or_else(|| {
-        text.char_indices()
-            .filter(|(offset, character)| {
-                *offset >= minimum_start && *offset > 0 && character.is_whitespace()
-            })
-            .map(|(offset, _)| offset)
-            .min()
-    })
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use nemo_ai::{
-        AiExecutionEngine, AiExecutionMode, AiExecutionRequest, AiRunOptions, NoopAiEventSink,
-        ProviderCapabilities, ProviderKind, StructuredRequest, StructuredResponse,
-    };
-    use std::sync::Mutex;
-
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    const SESSION_ID: &str = "0193a8f2-0000-7000-8000-000000000001";
-    const PDF_ID: &str = "0193a8f2-0000-7000-8000-0000000000a1";
-    const TEXT_ID: &str = "0193a8f2-0000-7000-8000-0000000000b2";
-
-    fn chunk(chunk_id: &str, source_id: &str, format: &str, content: String) -> DigestContextChunk {
-        DigestContextChunk {
-            chunk_id: chunk_id.to_owned(),
-            source_id: source_id.to_owned(),
-            source_kind: "professor_material".to_owned(),
-            source_title: "Support".to_owned(),
-            source_media_kind: if format == "pdf_page" { "pdf" } else { "text" }.to_owned(),
-            source_format: format.to_owned(),
-            source_revision_id: None,
-            page_number: (format == "pdf_page").then_some(1),
-            start_ms: None,
-            end_ms: None,
-            content,
-        }
-    }
-
-    fn input(chunks: Vec<DigestContextChunk>) -> DigestOperationInput {
-        DigestOperationInput {
-            session_id: SESSION_ID.to_owned(),
-            session_title: "Analyse".to_owned(),
-            detail_level: DigestDetailLevel::Standard,
-            user_instructions: None,
-            lexicon_terms: Vec::new(),
-            chunks,
-        }
-    }
-
-    fn paragraph(index: usize) -> String {
-        format!(
-            "Paragraphe {index}. La dérivée mesure la variation instantanée d'une fonction. {}\n\n",
-            "Le cours détaille les limites et les exemples associés. ".repeat(40)
-        )
-    }
-
-    fn profile(context_tokens: u32) -> Result<ProviderProfile, Box<dyn std::error::Error>> {
-        let mut profile = ProviderProfile::new(
-            "digest-test".to_owned(),
-            ProviderKind::Ollama,
-            "model".to_owned(),
-        );
-        profile.max_context_tokens = Some(context_tokens);
-        profile.max_input_tokens = Some(context_tokens);
-        profile.max_supported_output_tokens = Some(4_096);
-        profile.structured_output_mode = nemo_ai::ProviderStructuredOutputMode::JsonObject;
-        let ratios = &mut profile.token_budget_ratios;
-        ratios.context_overhead_divisor = u32::MAX;
-        ratios.single_shot_input_context_divisor = 1;
-        ratios.single_shot_output_capacity_divisor = 1;
-        ratios.map_input_context_divisor = 1;
-        ratios.map_output_capacity_divisor = 1;
-        ratios.reduce_input_context_divisor = 1;
-        ratios.reduce_output_capacity_divisor = 1;
-        ratios.reduce_fan_in_multiplier = u32::MAX;
-        ratios.reduce_fan_in_divisor = 1;
-        profile.model_contract.output_estimation.expected_output_percent_of_input = 0;
-        profile.validate()?;
-        Ok(profile)
-    }
-
-    /// Fournisseur déterministe : un élément par chunk au Map (citation exacte
-    /// du premier segment), concaténation des éléments au Reduce.
-    #[derive(Default)]
-    struct DigestProvider {
-        prompt_versions: Mutex<Vec<String>>,
-    }
-
-    impl DigestProvider {
-        fn calls(&self) -> Vec<String> {
-            self.prompt_versions.lock().map(|calls| calls.clone()).unwrap_or_default()
-        }
-
-        fn respond(&self, request: &StructuredRequest) -> Result<serde_json::Value, LlmError> {
-            let invalid = |message: &str| LlmError::InvalidRequest(message.to_owned());
-            if request.prompt_version == DIGEST_PROMPT_VERSION {
-                let context = request
-                    .user_prompt
-                    .split("CONTEXTE_JSON\n")
-                    .nth(1)
-                    .and_then(|rest| rest.split("\nFIN_CONTEXTE_JSON").next())
-                    .ok_or_else(|| invalid("contexte One-Shot absent"))?;
-                let context: serde_json::Value = serde_json::from_str(context)
-                    .map_err(|_| invalid("contexte One-Shot illisible"))?;
-                let chunk = &context["chunks"][0];
-                return Ok(serde_json::json!({
-                    "schema_version": 3,
-                    "items": [{
-                        "id": "item-1", "kind": "definition", "subtype": null,
-                        "content": "La dérivée mesure une variation instantanée.",
-                        "review_state": "needs_review", "topic_ids": [],
-                        "evidence": [{"chunk_id": chunk["chunk_id"], "quote_or_excerpt": null}],
-                        "latex": null, "explanation": null, "purposes": ["understand"],
-                        "importance": "important",
-                        "presentation": {"compact": null, "detailed": null},
-                        "origin": {"type": "source_extracted", "derived_from_item_ids": [], "instruction_ref": null}
-                    }]
-                }));
-            }
-            let payload: serde_json::Value = serde_json::from_str(&request.user_prompt)
-                .map_err(|_| invalid("prompt illisible"))?;
-            if request.prompt_version == DIGEST_FRAGMENT_PROMPT_VERSION {
-                let unit = &payload["work_unit"];
-                let items = payload["input_chunks"]
-                    .as_array()
-                    .ok_or_else(|| invalid("chunks absents"))?
-                    .iter()
-                    .enumerate()
-                    .map(|(index, chunk)| {
-                        let quote = chunk["segments"][0]["text"]
-                            .as_str()
-                            .map(|text| text.chars().take(40).collect::<String>());
-                        serde_json::json!({
-                            "id": format!("map-{index}"), "kind": "summary", "subtype": null,
-                            "content": "Synthèse partielle.", "topic_ids": [],
-                            "evidence": [{"chunk_id": chunk["chunk_id"], "quote_or_excerpt": quote}],
-                            "latex": null, "explanation": null, "purposes": ["understand"],
-                            "importance": "important",
-                            "presentation": {"compact": null, "detailed": null},
-                            "origin": {"type": "source_extracted", "derived_from_item_ids": [], "instruction_ref": null}
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                return Ok(serde_json::json!({
-                    "schema_version": 2,
-                    "fragment_id": unit["expected_fragment_id"],
-                    "work_unit_id": unit["work_unit_id"],
-                    "input_chunk_ids": unit["expected_input_chunk_ids"],
-                    "items": items
-                }));
-            }
-            let unit = &payload["reduce_unit"];
-            let items = payload["fragments"]
-                .as_array()
-                .ok_or_else(|| invalid("fragments absents"))?
-                .iter()
-                .filter_map(|fragment| fragment["items"].as_array())
-                .flatten()
-                .enumerate()
-                .map(|(index, item)| {
-                    let mut item = item.clone();
-                    item["id"] = serde_json::json!(format!("reduced-{index}"));
-                    item
-                })
-                .collect::<Vec<_>>();
-            Ok(serde_json::json!({
-                "schema_version": 2,
-                "fragment_id": unit["fragment_id"],
-                "work_unit_id": unit["work_unit_id"],
-                "input_chunk_ids": unit["expected_input_chunk_ids"],
-                "items": items
-            }))
-        }
-    }
-
-    impl nemo_ai::LlmProvider for DigestProvider {
-        fn id(&self) -> &'static str {
-            "ollama"
-        }
-
-        fn manages_retry_policy(&self) -> bool {
-            true
-        }
-
-        fn capabilities(&self) -> ProviderCapabilities {
-            ProviderCapabilities {
-                structured_json: true,
-                json_schema: false,
-                streaming: false,
-                max_context_tokens: None,
-            }
-        }
-
-        fn generate_structured(
-            &self,
-            request: &StructuredRequest,
-        ) -> Result<StructuredResponse, LlmError> {
-            if let Ok(mut calls) = self.prompt_versions.lock() {
-                calls.push(request.prompt_version.clone());
-            }
-            let output = self.respond(request)?;
-            Ok(StructuredResponse {
-                provider_id: self.id().to_owned(),
-                provider_profile_id: None,
-                model: request.model.clone(),
-                output_text: output.to_string(),
-                raw_response: None,
-                usage: None,
-                finish_reason: Some("stop".to_owned()),
-            })
-        }
-    }
-
-    fn execute(
-        vault: &Vault,
-        profile: &ProviderProfile,
-        provider: &DigestProvider,
-        input: &DigestOperationInput,
-    ) -> Result<(DigestDraft, nemo_ai::AiExecutionReport), Box<dyn std::error::Error>> {
-        let strategy = DigestStrategy::new(input.clone(), 0.0)?;
-        let value = input.to_value()?;
-        let engine = AiExecutionEngine::in_memory();
-        let (result, report) = engine.execute(AiExecutionRequest {
-            vault,
-            operation_id: None,
-            profile,
-            provider,
-            strategy: &strategy,
-            input: &value,
-            events: &NoopAiEventSink,
-            cancellation: None,
-            run: AiRunOptions::default(),
-        })?;
-        Ok((serde_json::from_value(result)?, report))
-    }
-
-    #[test]
-    fn digest_map_reduce_runs_on_the_engine_and_a_completed_result_is_reused() -> TestResult {
-        let directory = tempfile::tempdir()?;
-        let vault = Vault::initialize(directory.path().join("vault"), "Europe/Paris")?;
-        let chunks = (1..=12)
-            .map(|page| chunk(&format!("{PDF_ID}:p{page}"), PDF_ID, "pdf_page", paragraph(page)))
-            .chain(std::iter::once(chunk(
-                &format!("{TEXT_ID}:text"),
-                TEXT_ID,
-                "text_file",
-                paragraph(99),
-            )))
-            .collect::<Vec<_>>();
-        let input = input(chunks);
-        let profile = profile(16_384)?;
-        let provider = DigestProvider::default();
-
-        let (draft, report) = execute(&vault, &profile, &provider, &input)?;
-        assert_eq!(report.mode, AiExecutionMode::MapReduce);
-        assert!(report.map_units > 1);
-        assert!(report.reduce_levels >= 1);
-        assert_eq!(draft.items.len(), 13);
-        let resources = draft
-            .items
-            .iter()
-            .flat_map(|item| item.evidence.iter())
-            .map(|evidence| evidence.resource_id.as_str())
-            .collect::<HashSet<_>>();
-        assert_eq!(resources, HashSet::from([PDF_ID, TEXT_ID]));
-        assert!(draft.items.iter().all(|item| item.id.starts_with("digest-item-")));
-        let calls = provider.calls().len();
-
-        // Mêmes entrées : le résultat terminé est servi sans aucun appel.
-        let (again, reused) = execute(&vault, &profile, &provider, &input)?;
-        assert!(reused.reused_result);
-        assert_eq!(again, draft);
-        assert_eq!(provider.calls().len(), calls);
-        Ok(())
-    }
-
-    #[test]
-    fn digest_one_shot_resolves_chunk_evidence() -> TestResult {
-        let directory = tempfile::tempdir()?;
-        let vault = Vault::initialize(directory.path().join("vault"), "Europe/Paris")?;
-        let input = input(vec![chunk(&format!("{PDF_ID}:p1"), PDF_ID, "pdf_page", paragraph(1))]);
-        let provider = DigestProvider::default();
-        let (draft, report) = execute(&vault, &profile(128_000)?, &provider, &input)?;
-        assert_eq!(report.mode, AiExecutionMode::OneShot);
-        assert_eq!(provider.calls(), vec![DIGEST_PROMPT_VERSION.to_owned()]);
-        assert_eq!(draft.items[0].evidence[0].resource_id, PDF_ID);
-        assert_eq!(draft.items[0].evidence[0].page_number, Some(1));
-        Ok(())
-    }
-
-    fn map_items(strategy: &DigestStrategy) -> Result<Vec<AiWorkItem>, AiError> {
-        strategy.map_items(&serde_json::Value::Null)
-    }
-
-    fn fragment_value(
-        identity: &FragmentIdentity,
-        chunk_id: &str,
-        quote: Option<&str>,
-    ) -> serde_json::Value {
-        serde_json::json!({
-            "schema_version": 2,
-            "fragment_id": identity.fragment_id,
-            "work_unit_id": identity.work_unit_id,
-            "input_chunk_ids": identity.input_chunk_ids,
-            "items": [{
-                "id": "a", "kind": "summary", "subtype": null, "content": "Synthèse.",
-                "topic_ids": [], "evidence": [{"chunk_id": chunk_id, "quote_or_excerpt": quote}],
-                "latex": null, "explanation": null, "purposes": ["understand"],
-                "importance": "important", "presentation": {"compact": null, "detailed": null},
-                "origin": {"type": "source_extracted", "derived_from_item_ids": [], "instruction_ref": null}
-            }]
-        })
-    }
-
-    #[test]
-    fn map_results_must_cite_exactly_the_transmitted_text() -> TestResult {
-        let text_chunk = format!("{TEXT_ID}:text");
-        let strategy = DigestStrategy::new(
-            input(vec![chunk(&text_chunk, TEXT_ID, "text_file", paragraph(1))]),
-            0.0,
-        )?;
-        let items = map_items(&strategy)?;
-        let identity = DigestStrategy::map_identity(&items)?;
-        let context = AiStageContext { unit_id: "map-test", input: AiStageInput::Map(&items) };
-
-        let exact = fragment_value(&identity, &text_chunk, Some("La dérivée mesure"));
-        assert!(strategy.accept_stage_result(&context, exact).is_ok());
-        let invented = fragment_value(&identity, &text_chunk, Some("Une citation inventée"));
-        assert!(strategy.accept_stage_result(&context, invented).is_err());
-        let missing_quote = fragment_value(&identity, &text_chunk, None);
-        assert!(strategy.accept_stage_result(&context, missing_quote).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn reduce_cannot_introduce_evidence_absent_from_its_children() -> TestResult {
-        let pdf_chunk = format!("{PDF_ID}:p1");
-        let strategy = DigestStrategy::new(
-            input(vec![chunk(&pdf_chunk, PDF_ID, "pdf_page", paragraph(1))]),
-            0.0,
-        )?;
-        let items = map_items(&strategy)?;
-        let map_identity = DigestStrategy::map_identity(&items)?;
-        let map_context = AiStageContext { unit_id: "map", input: AiStageInput::Map(&items) };
-        let child = strategy.accept_stage_result(
-            &map_context,
-            fragment_value(&map_identity, &pdf_chunk, Some("La dérivée")),
-        )?;
-        let children = vec![
-            AiStageResult { id: "c1".to_owned(), value: child.clone() },
-            AiStageResult { id: "c2".to_owned(), value: child },
-        ];
-        let fragments = child_fragments(&children)?;
-        let identity = DigestStrategy::reduce_identity(&fragments);
-        let context = AiStageContext { unit_id: "reduce", input: AiStageInput::Reduce(&children) };
-
-        let kept = fragment_value(&identity, &pdf_chunk, Some("La dérivée"));
-        assert!(strategy.accept_stage_result(&context, kept).is_ok());
-        let changed = fragment_value(&identity, &pdf_chunk, Some("La dérivée mesure"));
-        assert!(strategy.accept_stage_result(&context, changed).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn oversized_items_split_at_semantic_boundaries_with_bounded_overlap() -> TestResult {
-        let pdf_chunk = format!("{PDF_ID}:p1");
-        let content = (1..=4).map(paragraph).collect::<String>();
-        let strategy = DigestStrategy::new(
-            input(vec![chunk(&pdf_chunk, PDF_ID, "pdf_page", content.clone())]),
-            0.0,
-        )?;
-        let item = map_items(&strategy)?.remove(0);
-        let pieces = strategy.split_oversized_item(&item)?.ok_or("subdivision attendue")?;
-        assert_eq!(pieces.len(), 2);
-        let first = item_payload(&pieces[0])?;
-        let second = item_payload(&pieces[1])?;
-        let first_own = &first.segments[0];
-        let second_own =
-            second.segments.iter().find(|segment| !segment.overlap).ok_or("contenu")?;
-        assert_eq!(first_own.start_byte, 0);
-        assert_eq!(first_own.end_byte, second_own.start_byte);
-        assert_eq!(second_own.end_byte, content.len());
-        assert_eq!(format!("{}{}", first_own.text, second_own.text), content);
-        let overlap = second.segments.iter().find(|segment| segment.overlap).ok_or("overlap")?;
-        assert_eq!(overlap.end_byte, first_own.end_byte);
-        assert!(overlap.text.len() <= first_own.text.len() / OVERLAP_DIVISOR);
-        // Les identifiants restent stables et distincts du chunk entier.
-        assert_ne!(pieces[0].id, pieces[1].id);
-        assert!(pieces.iter().all(|piece| piece.id.starts_with(&pdf_chunk)));
-
-        // Subdivisions successives : le contexte hérité reste borné au quart du
-        // contenu propre de chaque morceau, sinon la subdivision ne converge pas.
-        let mut current = pieces[1].clone();
-        for _ in 0..4 {
-            let Some(mut pieces) = strategy.split_oversized_item(&current)? else {
-                break;
-            };
-            for piece in &pieces {
-                let payload = item_payload(piece)?;
-                let own = payload.segments.iter().find(|segment| !segment.overlap).ok_or("own")?;
-                let overlap_len = payload
-                    .segments
-                    .iter()
-                    .filter(|segment| segment.overlap)
-                    .map(|segment| segment.text.len())
-                    .sum::<usize>();
-                assert!(overlap_len <= own.text.len() / OVERLAP_DIVISOR);
-            }
-            current = pieces.remove(0);
-        }
-        Ok(())
-    }
-}
+#[path = "digest_strategy_tests.rs"]
+mod tests;

@@ -92,7 +92,8 @@ impl Default for AudioNormalizationOptions {
             "minimal" | "passthrough" => AudioEnhancementPreset::Minimal,
             "speech" => AudioEnhancementPreset::Speech,
             "lecture_room" | "broadcast" => AudioEnhancementPreset::LectureRoom,
-            _ => unreachable!("les defaults audio sont validés avant leur exposition"),
+            // Valeur déjà refusée par la validation des defaults : repli sans panique.
+            _ => AudioEnhancementPreset::default(),
         };
         Self {
             sample_rate_hz: defaults.sample_rate_hz,

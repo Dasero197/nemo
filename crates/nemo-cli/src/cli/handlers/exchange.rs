@@ -75,6 +75,23 @@ pub(crate) fn emit_export_report(json: bool, report: &nemo_app::ExportPackageRep
     emit_presentation(json, &model)
 }
 
+/// Lignes de l'arborescence d'un package, indentées par niveau.
+fn add_outline_rows(
+    table: &mut PresentationTable,
+    nodes: &[nemo_app::PackageOutlineNode],
+    depth: usize,
+) {
+    for node in nodes {
+        let indent = "  ".repeat(depth);
+        table.add_row([
+            format!("{indent}{} « {} »", node.kind.label(), node.label),
+            node.reference.clone(),
+            nemo_app::human_bytes(node.bytes),
+        ]);
+        add_outline_rows(table, &node.children, depth.saturating_add(1));
+    }
+}
+
 pub(crate) fn emit_package_inspection(
     json: bool,
     inspection: &nemo_app::PackageInspection,
@@ -116,6 +133,14 @@ pub(crate) fn emit_package_inspection(
         },
     );
     model.add_key_values(kv);
+    if !inspection.contents.is_empty() {
+        let mut table = PresentationTable::new(["Élément", "Référence", "Taille"]);
+        add_outline_rows(&mut table, &inspection.contents, 0);
+        model.add_table(table);
+        model.add_paragraph(
+            "Pour n'importer qu'une partie : `nemo import <package> --only <référence>` (répétable), avec --into-course ou --into-year selon la destination.",
+        );
+    }
     if !inspection.previous_imports.is_empty() {
         model.add_paragraph(format!(
             "Déjà importé {} fois dans ce vault (dernier import : {}).",
@@ -129,7 +154,7 @@ pub(crate) fn emit_package_inspection(
     }
     if !inspection.verified {
         model.add_paragraph(
-            "Manifeste lu sans contrôle des empreintes : `nemo import verify` vérifie tout le package.",
+            "Manifeste et enregistrements lus sans contrôle des fichiers : `nemo import verify` vérifie tout le package.",
         );
     }
     emit_presentation(json, &model)
@@ -153,8 +178,11 @@ pub(crate) fn emit_import_plan(json: bool, plan: &nemo_app::ImportPlanReport) ->
                 plan.label.clone().unwrap_or_else(|| "sans titre".to_owned())
             ),
         )
-        .add("Destination", plan.destination.clone())
-        .add("À créer", counts_line(&plan.creates))
+        .add("Destination", plan.destination.clone());
+    if !plan.selection.is_empty() {
+        kv.add("Sélection", plan.selection.join(" · "));
+    }
+    kv.add("À créer", counts_line(&plan.creates))
         .add("Déjà présent", counts_line(&plan.present))
         .add(
             "Fichiers",

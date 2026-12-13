@@ -222,7 +222,9 @@ impl MaterialRepository for SqliteStore {
         session_id: SessionId,
     ) -> CoreResult<()> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
-        let transaction = connection.transaction().map_err(map_sql_error)?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
         let changed = transaction
             .execute(
                 "DELETE FROM session_materials WHERE material_id=?1 AND session_id=?2",
@@ -268,10 +270,11 @@ impl MaterialRepository for SqliteStore {
             return Ok(false);
         }
 
-        let has_active_jobs = transaction
+        // Le job est nommé : après un arrêt brutal (OOM, coupure), il reste `running` et
+        // seul `nemo jobs cancel` le libère.
+        let active_job = transaction
             .query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM processing_jobs p
+                "SELECT p.id, p.job_type FROM processing_jobs p
                     WHERE p.state IN ('queued','running')
                       AND (
                           (p.target_type IN ('material','resource') AND p.target_id=?1)
@@ -279,16 +282,16 @@ impl MaterialRepository for SqliteStore {
                               SELECT sm.session_id FROM session_materials sm WHERE sm.material_id=?1
                           ))
                       )
-                 )",
+                 ORDER BY p.created_at, p.id LIMIT 1",
                 params![&id],
-                |row| row.get::<_, bool>(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
+            .optional()
             .map_err(map_sql_error)?;
-        if has_active_jobs {
-            return Err(CoreError::Conflict(
-                "la ressource ou une séance liée possède un traitement en cours ; termine ou annule le job avant le retrait"
-                    .to_owned(),
-            ));
+        if let Some((job_id, job_type)) = active_job {
+            return Err(CoreError::Conflict(format!(
+                "la ressource ou une séance liée possède un traitement en cours (job {job_id}, {job_type}) ; attends sa fin ou, s'il a été interrompu brutalement, annule-le avec `nemo jobs cancel {job_id}` avant le retrait"
+            )));
         }
 
         let session_ids = transaction

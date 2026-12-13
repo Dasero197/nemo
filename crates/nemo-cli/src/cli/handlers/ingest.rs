@@ -61,13 +61,24 @@ pub(crate) fn run_ingest_add(
             }
         })?;
         let original_name = uploaded.original_name().to_owned();
-        let noise_sample_duration_ms = resolve_ingest_noise_sample(
+        // Un fichier reçu (parfois lourd, envoyé depuis un téléphone) n'est jamais perdu :
+        // toute erreur après la réception le conserve et donne son chemin.
+        let noise_sample_duration_ms = match resolve_ingest_noise_sample(
             app,
             uploaded.path(),
             args.noise_sample_seconds,
             json_output,
             no_interactive,
-        )?;
+        ) {
+            Ok(value) => value,
+            Err(error) => {
+                let retained_path = uploaded.retain();
+                return Err(error).context(format!(
+                    "fichier `{original_name}` reçu, mais sa préparation a échoué ; fichier conservé à `{}` pour réessayer",
+                    retained_path.display(),
+                ));
+            }
+        };
         let input = IngestAddInput {
             source_path: uploaded.path().to_path_buf(),
             source_kind: source,

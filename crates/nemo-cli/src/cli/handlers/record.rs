@@ -153,6 +153,51 @@ pub(crate) fn run_ingest_record(
             )
         })?;
 
+    // Toute erreur après le démarrage tente quand même de finaliser la capture : ce qui a
+    // été enregistré est importé, ou reste récupérable par `nemo ingest recover`.
+    let control = run_capture_until_stop(
+        app,
+        &mut capture,
+        &started,
+        noise_sample_duration_ms,
+        bounded_duration,
+        json,
+    );
+    let event_json = json && bounded_duration.is_some();
+    let stopped = run_with_cli_operation_events("audio.capture.stop", event_json, |_progress| {
+        app.stop_audio_capture(capture)
+    });
+    let outcome = match (control, stopped) {
+        (Ok(()), stopped) => stopped?,
+        (Err(error), Ok(outcome)) => {
+            if let Err(emit_error) = emit_recorded_capture(app, event_json, &outcome) {
+                tracing::warn!(%emit_error, "résultat de la capture finalisée non affiché");
+            }
+            return Err(error.context(
+                "capture interrompue par une erreur ; l'enregistrement déjà capturé a été finalisé et importé",
+            ));
+        }
+        (Err(error), Err(stop_error)) => {
+            return Err(error.context(format!(
+                "capture interrompue ; sa finalisation a aussi échoué ({stop_error:#}) : elle reste récupérable avec `nemo ingest recover`"
+            )));
+        }
+    };
+    app.use_reference_use_case(&UseReferenceInput { reference: session.id.to_string() })?;
+    emit_recorded_capture(app, event_json, &outcome)
+}
+
+/// Phase active d'une capture démarrée : préambule de bruit, panneau, puis attente de la
+/// durée fixée ou des commandes de l'utilisateur. Ne finalise jamais la capture.
+fn run_capture_until_stop(
+    app: &NemoApp,
+    capture: &mut nemo_app::ActiveAudioCapture,
+    started: &nemo_app::AudioCaptureStarted,
+    noise_sample_duration_ms: Option<u64>,
+    bounded_duration: Option<Duration>,
+    json: bool,
+) -> Result<()> {
+    let bounded = bounded_duration.is_some();
     if let Some(sample_duration_ms) = noise_sample_duration_ms {
         if !json {
             let mut model = PresentationModel::with_title("Mesure du bruit ambiant")
@@ -163,7 +208,7 @@ pub(crate) fn run_ingest_record(
             ));
             emit_presentation(false, &model)?;
         }
-        wait_for_noise_sample(app, &mut capture, sample_duration_ms, json)?;
+        wait_for_noise_sample(app, capture, sample_duration_ms, json)?;
     }
 
     // Détermine le mode de contrôle avant d'afficher le panneau : celui-ci doit
@@ -194,22 +239,9 @@ pub(crate) fn run_ingest_record(
     }
 
     if let Some(duration) = bounded_duration {
-        wait_for_bounded_capture(app, &capture, duration, json)?;
-        let outcome = run_with_cli_operation_events("audio.capture.stop", json, |_progress| {
-            app.stop_audio_capture(capture)
-        })?;
-        app.use_reference_use_case(&UseReferenceInput { reference: session.id.to_string() })?;
-        return emit_recorded_capture(app, json, &outcome);
+        return wait_for_bounded_capture(app, capture, duration, json);
     }
-
-    run_capture_control_loop(app, &mut capture, function_key_reader)?;
-
-    let outcome = run_with_cli_operation_events("audio.capture.stop", false, |_progress| {
-        app.stop_audio_capture(capture)
-    })?;
-    app.use_reference_use_case(&UseReferenceInput { reference: session.id.to_string() })?;
-
-    emit_recorded_capture(app, false, &outcome)
+    run_capture_control_loop(app, capture, function_key_reader)
 }
 
 fn resolve_record_noise_sample(
@@ -452,10 +484,22 @@ fn toggle_capture_pause(
     capture: &mut nemo_app::ActiveAudioCapture,
     paused: &mut bool,
 ) -> Result<()> {
+    // Un refus du périphérique n'arrête pas l'enregistrement : il est signalé et la capture
+    // continue dans son état actuel.
+    let warn_and_continue = |action: &str, error: anyhow::Error| {
+        let mut model = PresentationModel::with_title(format!("{action} impossible"))
+            .with_badge(PresentationBadge::warning("Capture inchangée"));
+        model.add_paragraph(format!("{error:#}"));
+        emit_presentation(false, &model)
+    };
     if *paused {
-        run_with_cli_operation_events("audio.capture.resume", false, |_progress| {
-            app.resume_audio_capture(capture)
-        })?;
+        if let Err(error) =
+            run_with_cli_operation_events("audio.capture.resume", false, |_progress| {
+                app.resume_audio_capture(capture)
+            })
+        {
+            return warn_and_continue("Reprise", error);
+        }
         *paused = false;
         emit_presentation(
             false,
@@ -463,9 +507,13 @@ fn toggle_capture_pause(
                 .with_badge(PresentationBadge::success("Active")),
         )?;
     } else {
-        run_with_cli_operation_events("audio.capture.pause", false, |_progress| {
-            app.pause_audio_capture(capture)
-        })?;
+        if let Err(error) =
+            run_with_cli_operation_events("audio.capture.pause", false, |_progress| {
+                app.pause_audio_capture(capture)
+            })
+        {
+            return warn_and_continue("Pause", error);
+        }
         *paused = true;
         emit_presentation(
             false,

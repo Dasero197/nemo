@@ -4,23 +4,7 @@
   "title": "Nemo canonical transcription artifact",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "schema_version",
-    "artifact_kind",
-    "material_id",
-    "source",
-    "engine",
-    "model_file",
-    "model_sha256",
-    "model_size_bytes",
-    "options",
-    "raw_output_path",
-    "raw_output_sha256",
-    "raw_output_size_bytes",
-    "audio_duration_ms",
-    "detected_language",
-    "segments"
-  ],
+  "required": ["schema_version", "artifact_kind", "material_id", "source", "engine", "model_file", "model_sha256", "model_size_bytes", "options", "raw_output_path", "raw_output_sha256", "raw_output_size_bytes", "audio_duration_ms", "detected_language", "segments"],
   "properties": {
     "schema_version": {"const": 1},
     "artifact_kind": {"const": "transcription"},
@@ -42,13 +26,39 @@
       "additionalProperties": false,
       "required": ["id", "version"],
       "properties": {
-        "id": {"const": "whisper.cpp"},
+        "id": {"enum": ["faster-whisper", "whisper.cpp", "remote", "nemo-asr-recovery"]},
         "version": {"type": "string", "minLength": 1}
       }
     },
     "model_file": {"type": "string", "minLength": 1},
-    "model_sha256": {"$ref": "#/$defs/sha256"},
-    "model_size_bytes": {"type": "integer", "minimum": 1},
+    "model_sha256": {
+      "oneOf": [
+        {"type": "null"},
+        {"$ref": "#/$defs/sha256"}
+      ],
+      "description": "null pour le moteur distant, qui n'a pas d'artefact local"
+    },
+    "model_size_bytes": {
+      "oneOf": [
+        {"type": "null"},
+        {"type": "integer", "minimum": 1}
+      ]
+    },
+    "remote_model": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["profile_id", "provider_kind", "model"],
+          "properties": {
+            "profile_id": {"type": "string", "minLength": 1},
+            "provider_kind": {"type": "string", "minLength": 1},
+            "model": {"type": "string", "minLength": 1}
+          }
+        }
+      ]
+    },
     "options": {
       "type": "object",
       "additionalProperties": false,
@@ -61,18 +71,52 @@
           "type": "array",
           "maxItems": 32,
           "items": {"type": "string", "minLength": 1, "maxLength": 64}
-        }
+        },
+        "language_override": {
+          "type": ["string", "null"],
+          "description": "Langue demandée pour cette exécution ; prévaut sur le cours."
+        },
+        "replace_initial_prompt": {"type": "boolean"},
+        "replace_lexicon": {"type": "boolean"}
       }
     },
     "raw_output_path": {"type": "string", "minLength": 1},
     "raw_output_sha256": {"$ref": "#/$defs/sha256"},
     "raw_output_size_bytes": {"type": "integer", "minimum": 1},
     "audio_duration_ms": {"type": "integer", "minimum": 0},
-    "detected_language": {"oneOf": [{"type": "null"}, {"type": "string", "pattern": "^[a-zA-Z]{2,3}$"}]},
+    "detected_language": {
+      "oneOf": [
+        {"type": "null"},
+        {"type": "string", "pattern": "^[a-zA-Z]{2,3}$"}
+      ]
+    },
     "segments": {
       "type": "array",
       "items": {"$ref": "#/$defs/segment"}
-    }
+    },
+    "job_id": {"type": "string", "minLength": 1, "description": "Job de récupération (artefact récupéré)."},
+    "run_id": {"type": "string", "minLength": 1, "description": "Run de récupération (artefact récupéré)."},
+    "model": {
+      "type": "object",
+      "description": "Identité du modèle utilisé ; `remote` reprend `remote_model`.",
+      "properties": {
+        "id": {"type": ["string", "null"]},
+        "artifact_name": {"type": ["string", "null"]},
+        "format": {"type": ["string", "null"]},
+        "sha256": {"type": ["string", "null"]},
+        "size_bytes": {"type": ["integer", "null"], "minimum": 0},
+        "remote": {"$ref": "#/properties/remote_model"}
+      }
+    },
+    "asr_preferences": {"description": "Préférences ASR résolues pour l'exécution."},
+    "transcribe_set": {"description": "Transcribe set retenu, ou null."},
+    "engine_options": {"description": "Options propres au moteur, ou null."},
+    "review_state": {"enum": ["pending_approval", "needs_review"]},
+    "quarantine_path": {"type": ["string", "null"]},
+    "automatic_repairs": {"type": "array"},
+    "diagnostics": {"type": "array"},
+    "recovered_from": {"type": "object", "description": "Run d'origine d'un transcript récupéré."},
+    "recovery_report": {"type": "object", "description": "Rapport de récupération."}
   },
   "$defs": {
     "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},

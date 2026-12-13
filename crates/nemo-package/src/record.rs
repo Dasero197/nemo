@@ -28,8 +28,10 @@ pub struct PackageRecord {
     pub entity_type: String,
     /// Identifiant de l'entité dans le vault d'origine.
     pub origin_id: String,
-    /// Champs métier de l'entité, sans clé locale à remapper.
-    #[serde(default)]
+    /// Champs métier de l'entité, sans clé locale à remapper : un objet plat dont
+    /// chaque valeur est un scalaire (texte, nombre, booléen ou null). Un tableau ou
+    /// un objet imbriqué est refusé dès la lecture, sans être chargé en mémoire.
+    #[serde(default, deserialize_with = "flat_data::deserialize")]
     pub data: serde_json::Value,
     /// Références nommées vers d'autres enregistrements du package.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -94,6 +96,98 @@ fn is_origin_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
+/// Lecture de `PackageRecord::data` en objet plat de scalaires. Le visiteur refuse
+/// un tableau ou un objet imbriqué au premier caractère, au lieu de construire un
+/// `serde_json::Value` complet (32 octets par élément pour 2 octets lus).
+mod flat_data {
+    use std::fmt;
+
+    use serde::{
+        Deserialize, Deserializer,
+        de::{self, MapAccess, Visitor},
+    };
+
+    pub(super) fn is_scalar(value: &serde_json::Value) -> bool {
+        !matches!(value, serde_json::Value::Array(_) | serde_json::Value::Object(_))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<serde_json::Value, D::Error> {
+        deserializer.deserialize_any(DataVisitor)
+    }
+
+    struct DataVisitor;
+
+    impl<'de> Visitor<'de> for DataVisitor {
+        type Value = serde_json::Value;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("un objet JSON plat de valeurs scalaires")
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(serde_json::Value::Null)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+            let mut fields = serde_json::Map::new();
+            while let Some((key, Scalar(value))) = access.next_entry::<String, Scalar>()? {
+                fields.insert(key, value);
+            }
+            Ok(serde_json::Value::Object(fields))
+        }
+    }
+
+    struct Scalar(serde_json::Value);
+
+    impl<'de> Deserialize<'de> for Scalar {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_any(ScalarVisitor).map(Scalar)
+        }
+    }
+
+    struct ScalarVisitor;
+
+    impl Visitor<'_> for ScalarVisitor {
+        type Value = serde_json::Value;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("une valeur scalaire (texte, nombre, booléen ou null)")
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(serde_json::Value::Null)
+        }
+
+        fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
+            Ok(serde_json::Value::Bool(value))
+        }
+
+        fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+            Ok(serde_json::Value::from(value))
+        }
+
+        fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+            Ok(serde_json::Value::from(value))
+        }
+
+        fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
+            serde_json::Number::from_f64(value)
+                .map(serde_json::Value::Number)
+                .ok_or_else(|| E::custom("nombre non fini"))
+        }
+
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            Ok(serde_json::Value::String(value.to_owned()))
+        }
+
+        fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+            Ok(serde_json::Value::String(value))
+        }
+    }
+}
+
 /// Valide les enregistrements contre le manifeste : identifiants uniques et bien formés,
 /// comptes exacts, références toutes résolues dans le package, fichiers tous déclarés,
 /// aucun contenu orphelin, racine présente et du type annoncé.
@@ -113,16 +207,24 @@ pub(crate) fn validate_records(
                 truncate(&record.id)
             )));
         }
-        if !record.data.is_object() && !record.data.is_null() {
+        let flat = match &record.data {
+            serde_json::Value::Null => true,
+            serde_json::Value::Object(fields) => fields.values().all(flat_data::is_scalar),
+            _ => false,
+        };
+        if !flat {
             return Err(PackageError::invalid(format!(
-                "données de `{}` : un objet JSON est attendu",
+                "données de `{}` : un objet JSON plat de valeurs scalaires est attendu",
                 record.id
             )));
         }
         if !ids.insert(record.id.as_str()) {
             return Err(PackageError::invalid(format!("enregistrement `{}` en double", record.id)));
         }
-        *counts.entry(record.entity_type.as_str()).or_default() += 1;
+        {
+            let counter = counts.entry(record.entity_type.as_str()).or_default();
+            *counter = counter.saturating_add(1);
+        }
     }
     for set in &manifest.record_sets {
         if counts.remove(set.entity_type.as_str()).unwrap_or(0) != set.count {

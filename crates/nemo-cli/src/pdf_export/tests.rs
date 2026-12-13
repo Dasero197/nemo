@@ -1,0 +1,395 @@
+//! Tests de la compilation PDF avec un faux compilateur Typst.
+
+#![allow(clippy::expect_used)]
+
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::Duration,
+};
+
+use nemo_export::{ApprovedDigestDocument, ElementCategory, PdfTheme};
+
+use super::{
+    compile::{
+        COMPILE_TIMEOUT, compile_pdf_document_with_binary, reject_unknown_fonts, typst_version,
+    },
+    demo::validation_fixture,
+    manifest::sha256_hex,
+    publish::{pdf_manifest_path, resolve_pdf_output},
+    themes::{ThemeBundle, copy_theme_assets, validate_theme_name},
+    *,
+};
+
+fn test_document() -> ApprovedDigestDocument {
+    validation_fixture().expect("document de test")
+}
+
+fn fake_typst(directory: &Path, contents: &str) -> PathBuf {
+    let path = directory.join("typst");
+    let contents = contents.strip_prefix("#!/bin/sh\n").expect("shebang du faux compilateur");
+    let temporary = directory.join("typst.fixture-tmp");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .expect("création du faux compilateur temporaire");
+    file.write_all(
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'typst 0.15.1\\n'; exit 0; fi\n{contents}"
+        ).as_bytes(),
+    )
+    .expect("écriture du faux compilateur");
+    file.sync_all().expect("synchronisation du faux compilateur");
+    let mut permissions = file.metadata().expect("métadonnées").permissions();
+    permissions.set_mode(0o700);
+    file.set_permissions(permissions).expect("permissions exécutables");
+    drop(file);
+    fs::rename(&temporary, &path).expect("publication atomique du faux compilateur");
+    path
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn typst_version_retries_transient_text_file_busy() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let binary = fake_typst(root.path(), "#!/bin/sh\necho 'PDF fixture' > \"$2\"\n");
+    let writer =
+        OpenOptions::new().write(true).open(&binary).expect("ouverture d'écriture du binaire");
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(75));
+        drop(writer);
+    });
+    let version = typst_version(&binary);
+    assert!(releaser.join().is_ok(), "le thread de libération doit se terminer");
+    assert_eq!(version.expect("la sonde Typst doit réessayer ETXTBSY"), "typst 0.15.1");
+}
+
+#[test]
+fn initializes_lists_and_loads_a_named_theme_without_overwriting() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let themes = root.path().join("themes");
+    initialize_theme(&themes, "academic").expect("initialisation du thème");
+    let bundle = load_theme(&themes, "academic").expect("chargement du thème");
+    assert_eq!(bundle.theme.theme.name, "academic");
+    assert!(bundle.template.contains("kit.render_item"));
+    assert_eq!(list_themes(&themes).expect("liste des thèmes"), ["academic"]);
+    assert!(initialize_theme(&themes, "academic").is_err());
+}
+
+#[test]
+fn rejects_theme_path_traversal_links_and_remote_package_imports() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let themes = root.path().join("themes");
+    initialize_theme(&themes, "academic").expect("initialisation du thème");
+    fs::write(
+        themes.join("academic").join("template.typ"),
+        "#import \"@preview/example:1.0.0\": thing",
+    )
+    .expect("écriture du template");
+    assert!(load_theme(&themes, "academic").is_err());
+    assert!(validate_theme_name("../outside").is_err());
+}
+
+#[test]
+fn refuses_symbolic_theme_assets_and_invalid_pdf_destinations() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let themes = root.path().join("themes");
+    initialize_theme(&themes, "academic").expect("initialisation du thème");
+    let assets = themes.join("academic").join("assets");
+    let outside = root.path().join("outside.png");
+    fs::write(&outside, b"image").expect("asset externe");
+    std::os::unix::fs::symlink(&outside, assets.join("linked.png")).expect("lien d'asset");
+    let destination = tempfile::tempdir().expect("répertoire de staging");
+    fs::create_dir(destination.path().join("assets")).expect("dossier assets");
+    assert!(copy_theme_assets(&assets, &destination.path().join("assets")).is_err());
+
+    assert!(resolve_pdf_output(&root.path().join("output.typ")).is_err());
+}
+
+#[test]
+fn typst_only_sees_the_fonts_shipped_with_nemo() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    // Le faux Typst échoue si une option manque ou si Inter n'a pas été
+    // écrite dans le dossier de polices qu'on lui désigne.
+    let fake = fake_typst(
+        root.path(),
+        "#!/bin/sh\nseen=0\nfonts=\"\"\nprevious=\"\"\nfor argument do\n  case \"$argument\" in --ignore-system-fonts|--ignore-embedded-fonts) seen=$((seen + 1)) ;; esac\n  if [ \"$previous\" = \"--font-path\" ] && [ -z \"$fonts\" ]; then fonts=\"$argument\"; fi\n  previous=\"$argument\"\n  output=\"$argument\"\ndone\n[ \"$seen\" = 2 ] || exit 3\n[ -f \"$fonts/inter/Inter-Regular.ttf\" ] || exit 4\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+    );
+    compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &root.path().join("isolated.pdf"),
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("compilation isolée des polices système");
+}
+
+#[test]
+fn an_unknown_font_is_an_error_not_a_silent_substitution() {
+    assert!(reject_unknown_fonts("warning: something else\n").is_ok());
+    let error = reject_unknown_fonts(
+        "warning: unknown font family: arial\n  ┌─ main.typ:1:16\nwarning: unknown font family: arial\n",
+    )
+    .expect_err("police inconnue refusée")
+    .to_string();
+    assert!(error.contains("police introuvable : arial."));
+    assert!(error.contains("Inter"));
+}
+
+#[test]
+fn compilation_publishes_a_valid_pdf_without_overwriting() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let fake = fake_typst(
+        root.path(),
+        "#!/bin/sh\nfor output do :; done\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+    );
+    let output = root.path().join("result.pdf");
+    let theme = PdfTheme::default();
+    compile_pdf_document_with_binary(
+        &test_document(),
+        &theme,
+        None,
+        &output,
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("génération du PDF");
+    assert!(fs::read(&output).expect("PDF").starts_with(b"%PDF-"));
+    let manifest_path = pdf_manifest_path(&output).expect("chemin du manifeste");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_path).expect("manifeste PDF"))
+            .expect("JSON du manifeste");
+    assert_eq!(manifest["artifact_kind"], "pdf_export_manifest");
+    assert_eq!(manifest["schema_version"], 1);
+    assert_eq!(manifest["document"]["digest_run_reference"], "fixture");
+    assert_eq!(manifest["document"]["review_revision"], 1);
+    assert_eq!(manifest["document"]["profile"], "understanding");
+    assert_eq!(manifest["document"]["selected_categories"], serde_json::json!(["definition"]));
+    assert_eq!(
+        manifest["document"]["source_resources"],
+        serde_json::json!([{"resource_id": "fixture", "resource_title": null}])
+    );
+    assert_eq!(manifest["typst_version"], "typst 0.15.1");
+    assert_eq!(manifest["template"]["kind"], "built_in");
+    assert_eq!(manifest["assets"], serde_json::json!([]));
+    assert_eq!(manifest["fonts"].as_array().map(Vec::len), Some(nemo_export::BUNDLED_FONTS.len()));
+    assert_eq!(manifest["pdf"]["sha256"], sha256_hex(&fs::read(&output).expect("contenu PDF")));
+    assert_eq!(
+        manifest["pdf"]["size_bytes"],
+        fs::metadata(&output).expect("métadonnées PDF").len()
+    );
+    assert!(
+        compile_pdf_document_with_binary(
+            &test_document(),
+            &theme,
+            None,
+            &output,
+            &fake,
+            COMPILE_TIMEOUT,
+        )
+        .is_err()
+    );
+
+    let conflicting_output = root.path().join("reserved.pdf");
+    fs::write(
+        pdf_manifest_path(&conflicting_output).expect("chemin du manifeste"),
+        b"existing manifest",
+    )
+    .expect("manifeste préexistant");
+    assert!(
+        compile_pdf_document_with_binary(
+            &test_document(),
+            &theme,
+            None,
+            &conflicting_output,
+            &fake,
+            COMPILE_TIMEOUT,
+        )
+        .is_err()
+    );
+    assert!(!conflicting_output.exists());
+}
+
+#[test]
+fn custom_manifest_records_theme_template_and_asset_hashes() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let fake = fake_typst(
+        root.path(),
+        "#!/bin/sh\nfor output do :; done\nprintf '%%PDF-1.7\\n%%%%EOF\\n' > \"$output\"\n",
+    );
+    let themes = root.path().join("themes");
+    initialize_theme(&themes, "academic").expect("initialisation du thème");
+    let asset_path = themes.join("academic").join("assets").join("logo.png");
+    fs::write(&asset_path, b"fake-png-content").expect("asset de thème");
+    let bundle = load_theme(&themes, "academic").expect("chargement du thème");
+    let output = root.path().join("custom.pdf");
+    let mut document = test_document();
+    document.sections[0].items[0].evidence[0].resource_title =
+        Some("Cours de mathématiques.pdf".to_owned());
+    let manifest_path = compile_pdf_document_with_binary(
+        &document,
+        &bundle.theme,
+        Some(&bundle),
+        &output,
+        &fake,
+        COMPILE_TIMEOUT,
+    )
+    .expect("génération PDF et manifeste");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(manifest_path).expect("manifeste PDF"))
+            .expect("JSON du manifeste");
+    assert_eq!(manifest["template"]["kind"], "custom");
+    assert_eq!(manifest["template"]["sha256"], sha256_hex(bundle.template.as_bytes()));
+    assert_eq!(manifest["theme"]["sha256"], sha256_hex(&bundle.theme_source));
+    assert_eq!(
+        manifest["document"]["source_resources"],
+        serde_json::json!([{
+            "resource_id": "fixture",
+            "resource_title": "Cours de mathématiques.pdf"
+        }])
+    );
+    assert_eq!(manifest["assets"][0]["path"], "logo.png");
+    assert_eq!(
+        manifest["assets"][0]["sha256"],
+        sha256_hex(&fs::read(asset_path).expect("contenu asset"))
+    );
+}
+
+#[test]
+fn compilation_errors_are_reported_and_timeout_is_enforced() {
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let corrupt = fake_typst(
+        root.path(),
+        "#!/bin/sh\nfor output do :; done\nprintf 'not a valid pdf\\n' > \"$output\"\n",
+    );
+    let corrupt_output = root.path().join("corrupt.pdf");
+    assert!(
+        compile_pdf_document_with_binary(
+            &test_document(),
+            &PdfTheme::default(),
+            None,
+            &corrupt_output,
+            &corrupt,
+            COMPILE_TIMEOUT,
+        )
+        .expect_err("un fichier invalide doit être refusé")
+        .to_string()
+        .contains("en-tête PDF")
+    );
+    assert!(!corrupt_output.exists());
+
+    let failing = fake_typst(root.path(), "#!/bin/sh\necho 'fixture failure' >&2\nexit 1\n");
+    let output = root.path().join("failure.pdf");
+    let result = compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &output,
+        &failing,
+        COMPILE_TIMEOUT,
+    );
+    assert!(
+        result.expect_err("l'échec doit être rapporté").to_string().contains("fixture failure")
+    );
+
+    let slow = fake_typst(root.path(), "#!/bin/sh\nsleep 1\n");
+    let result = compile_pdf_document_with_binary(
+        &test_document(),
+        &PdfTheme::default(),
+        None,
+        &root.path().join("timeout.pdf"),
+        &slow,
+        Duration::from_millis(10),
+    );
+    assert!(
+        result.expect_err("le délai doit être appliqué").to_string().contains("dépassé le délai")
+    );
+}
+
+#[test]
+fn typst_cli_compiles_builtin_and_custom_template_when_available() {
+    let version = Command::new("typst").arg("--version").output();
+    let Ok(version) = version else {
+        return;
+    };
+    assert!(version.status.success());
+
+    let root = tempfile::tempdir().expect("répertoire temporaire");
+    let document = demo_document().expect("dataset Typst complet");
+    let theme = PdfTheme::default();
+    compile_pdf_document(&document, &theme, None, &root.path().join("builtin.pdf"))
+        .expect("compilation intégrée");
+
+    let themes = root.path().join("themes");
+    initialize_theme(&themes, "academic").expect("initialisation du thème");
+    let theme_dir = themes.join("academic");
+    let mut custom_theme = PdfTheme::default();
+    custom_theme.theme.name = "academic".to_owned();
+    custom_theme.elements.insert(
+        ElementCategory::Definition,
+        nemo_export::ElementTheme {
+            layout: nemo_export::ElementLayout::CodeBlock,
+            ..nemo_export::ElementTheme::default()
+        },
+    );
+    fs::write(
+        theme_dir.join("theme.toml"),
+        toml::to_string_pretty(&custom_theme).expect("sérialisation du thème"),
+    )
+    .expect("écriture du thème personnalisé");
+    let bundle = load_theme(&themes, "academic").expect("chargement du thème");
+    validate_theme(&themes, "academic").expect("validation et compilation du thème");
+    compile_pdf_document(&document, &bundle.theme, Some(&bundle), &root.path().join("custom.pdf"))
+        .expect("compilation du template personnalisé");
+
+    let kit_bundle = ThemeBundle {
+        template: r##"#let render(doc, theme, kit) = {
+  (kit.title_page)(doc.metadata)
+  (kit.table_of_contents)(doc.sections)
+  for section in doc.sections {
+(kit.section_heading)(section.title)
+(kit.glossary_table)(section.items)
+for item in section.items {
+  (kit.definition_card)(item)
+  (kit.essential_note)(item)
+  (kit.formula_block)(item)
+  (kit.example_block)(item)
+  (kit.exercise_block)(item)
+  (kit.question_block)(item)
+  (kit.command_block)(item)
+}
+  }
+}
+"##
+        .to_owned(),
+        ..bundle.clone()
+    };
+    compile_pdf_document(
+        &document,
+        &kit_bundle.theme,
+        Some(&kit_bundle),
+        &root.path().join("kit.pdf"),
+    )
+    .expect("compilation de tous les composants du kit");
+
+    let hostile_bundle = ThemeBundle {
+        template: "#let render(doc, theme, kit) = read(\"/etc/passwd\")".to_owned(),
+        ..bundle
+    };
+    assert!(
+        compile_pdf_document(
+            &document,
+            &hostile_bundle.theme,
+            Some(&hostile_bundle),
+            &root.path().join("outside-root.pdf"),
+        )
+        .is_err()
+    );
+}

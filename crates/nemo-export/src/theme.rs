@@ -169,12 +169,13 @@ impl Default for PageTheme {
                 "a4" => PaperSize::A4,
                 "a5" => PaperSize::A5,
                 "letter" => PaperSize::Letter,
-                _ => unreachable!("les defaults PDF sont validés avant leur exposition"),
+                // Valeurs déjà refusées par la validation des defaults : repli sans panique.
+                _ => PaperSize::A4,
             },
             orientation: match defaults.orientation.as_str() {
                 "portrait" => PageOrientation::Portrait,
                 "landscape" => PageOrientation::Landscape,
-                _ => unreachable!("les defaults PDF sont validés avant leur exposition"),
+                _ => PageOrientation::Portrait,
             },
             margin_top: defaults.margin_top.clone(),
             margin_bottom: defaults.margin_bottom.clone(),
@@ -272,7 +273,8 @@ impl Default for ElementTheme {
                 "card" => ElementLayout::Card,
                 "formula_block" => ElementLayout::FormulaBlock,
                 "code_block" => ElementLayout::CodeBlock,
-                _ => unreachable!("les defaults PDF sont validés avant leur exposition"),
+                // Valeur déjà refusée par la validation des defaults : repli sans panique.
+                _ => ElementLayout::Auto,
             },
             columns: defaults.columns,
             spacing: defaults.spacing.clone(),

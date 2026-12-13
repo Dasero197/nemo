@@ -33,7 +33,7 @@ import re
 import sys
 
 path = Path(sys.argv[1])
-allowed_workspace_crates = {"nemo-ai", "nemo-config", "nemo-vault"}
+allowed_workspace_crates = {"nemo-ai", "nemo-config", "nemo-redact", "nemo-vault"}
 workspace_crates: set[str] = set()
 for line in path.read_text(encoding="utf-8").splitlines():
     fields = line.split()
@@ -49,7 +49,7 @@ if forbidden_packages:
     )
     raise SystemExit(1)
 
-print("Graphe Cargo autonome : seules nemo-config et nemo-vault sont utilisées côté Nemo.")
+print("Graphe Cargo autonome : seules nemo-config, nemo-redact et nemo-vault sont utilisées côté Nemo.")
 
 forbidden_modules = {name.replace("-", "_") for name in forbidden_packages}
 # Garde explicite pour les noms architecturaux interdits, même si un import
@@ -103,10 +103,12 @@ for source in sorted(Path("crates").glob("*/src/**/*.rs")):
 # directement ni l'ancien registre d'opérations : toute exécution passe par
 # `AiRoute::execute` (stratégie, budgets, checkpoints, reprise, usage). Les
 # fournisseurs simulés des tests implémentent `generate_structured`, ils ne
-# l'appellent pas ; le code après le premier `#[cfg(test)]` est ignoré.
+# l'appellent pas ; le code après le premier `#[cfg(test)]` est ignoré, comme les
+# fichiers de test et ceux rangés dans un dossier de tests (`…_tests/support.rs`).
 direct_call = re.compile(r"\.generate_structured\s*\(|\bAiOperationStore\b")
 for source in sorted(Path("crates").glob("*/src/**/*.rs")):
-    if source.parts[1] == "nemo-ai" or "tests" in source.stem:
+    in_test_directory = any(part.endswith("tests") for part in source.parts[3:-1])
+    if source.parts[1] == "nemo-ai" or "tests" in source.stem or in_test_directory:
         continue
     for line_number, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1):
         if line.startswith("#[cfg(test)]"):

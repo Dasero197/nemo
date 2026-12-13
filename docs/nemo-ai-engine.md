@@ -40,7 +40,7 @@ nemo-cli ──▶ nemo-app ─────────────────�
               ─ assemblage final (finalize)            ─ checkpoints, reprise, usage, événements
 ```
 
-`nemo-ai` ne dépend que de `nemo-config` et `nemo-vault`. Il ne connaît ni les
+`nemo-ai` ne dépend que des primitives `nemo-config`, `nemo-redact` et `nemo-vault`. Il ne connaît ni les
 cours, ni les digests, ni les questions. `scripts/check-nemo-ai-architecture.sh`
 le vérifie à chaque `verify.sh`.
 
@@ -64,7 +64,9 @@ le vérifie à chaque `verify.sh`.
 5. **Appels.** Pour chaque lot, la route fournisseur s'applique (profil puis
    fallbacks, retries et quotas). `accept_stage_result` valide chaque réponse,
    qui est enregistrée comme checkpoint avant de passer à la suite. Une sortie
-   tronquée relance l'unité avec un budget de sortie augmenté, ou la découpe.
+   tronquée relance l'unité avec un budget de sortie augmenté ; pour un Reduce,
+   le groupe est ensuite réduit. Une unité Map ou One-Shot encore tronquée au
+   plafond fait échouer l'opération.
 6. **Consolidation.** Les résultats Map sont regroupés par Reduce, sur
    plusieurs niveaux si besoin : par le modèle pour le digest, localement et
    sans appel pour les autres opérations.
@@ -81,7 +83,7 @@ un run échoue.
 | Module | Rôle |
 |---|---|
 | `engine.rs` | Point d'entrée `AiEngine` : profil, route et exécution d'une opération |
-| `execution.rs`, `execution/planning.rs` | Planification, regroupement Map, découpage, Reduce, escalade de sortie, plan à blanc |
+| `execution.rs`, `execution/{planning,packing,estimation,output_budget,call,reduce}.rs` | Planification, regroupement Map, découpage, Reduce, escalade de sortie, plan à blanc |
 | `providers/` | Profils (`ai/providers.toml`), contrat modèle, calcul des budgets |
 | `adapters/` | Un adaptateur par protocole fournisseur (Anthropic, Gemini, OpenAI, Ollama…) |
 | `adaptive.rs` | Comptage des jetons (tokenizers locaux ou estimation) |
@@ -392,7 +394,11 @@ Garanties couvertes par les tests de `nemo-ai` :
   recalcul complet n'a lieu que sur `AiRunPolicy::Recompute`.
 - **Exclusivité.** Un verrou par opération (transaction SQLite exclusive,
   libérée si le processus meurt) empêche deux exécutions simultanées, dans le
-  même processus ou entre processus (`AiError::OperationInProgress`).
+  même processus ou entre processus (`AiError::OperationInProgress`). Sans
+  identifiant fourni, l'identité de l'opération (type et clé métier, ou type et
+  entrées) est réservée de la même façon (`<vault>/ai/claims/`) avant de choisir
+  l'identifiant : deux lancements simultanés d'une opération encore inexistante
+  ne paient pas deux fois.
 - **Reprise sans rappel inutile.** À la reprise, un appel interrompu est classé
   en `Validated`, `RawResponse` ou `NoResponse`. Un résultat validé ou une
   réponse brute déjà persistée est revalidé et checkpointé localement, sans
@@ -457,16 +463,55 @@ Garanties couvertes par les tests de `nemo-ai` :
   d'idempotence ; aucun en-tête non documenté n'est envoyé. L'idempotence est
   garantie localement par le verrou et la reprise.
 
-Limite acceptée : une tentative peut ne pas être comptée si le processus
-s'arrête entre la persistance de la réponse brute et l'écriture de la ligne
-d'usage (elle n'est jamais comptée deux fois).
+Limite acceptée : pour une tentative HTTP, la ligne d'usage est écrite à la fin
+de l'appel, avant la persistance de la réponse brute. Si le processus s'arrête
+entre les deux, la réponse est perdue : la reprise rappelle le fournisseur, et
+les deux appels réels sont comptés.
+
+## Transcription audio distante
+
+La capacité `transcription` dispose d'un contrat propre, indépendant du
+fournisseur : `AudioTranscriptionRequest` (modèle, audio et type MIME, langues
+BCP 47, vocabulaire, horodatage par mot) et `AudioTranscriptionResponse` (texte,
+mots horodatés en millisecondes, langue détectée, usage). Un adaptateur
+implémente le trait `AudioTranscriber` ; un protocole sans transcription répond
+par une erreur explicite (`Unsupported`), et `AiEngine::transcribe` refuse un tel
+profil avant tout appel réseau (`Configuration`).
+
+- **Profil.** Un profil déclare la capacité `transcription` dans
+  `capabilities` ; le profil utilisé est celui désigné explicitement, sinon le
+  défaut de la capacité (`default_providers.transcription`), sinon l'unique
+  profil compatible. La génération structurée continue de refuser cette
+  capacité.
+- **Gemini.** Seul protocole pris en charge : API Interactions
+  (`POST {base_url}/interactions`, clé dans l'en-tête `x-goog-api-key`), audio
+  envoyé en ligne en base64 (champ `data`), mode `verbatim`, horodatage
+  `word` lorsqu'il est demandé, `language_codes` et `custom_vocabulary`
+  (1 000 termes au plus), `store: false`. Une requête dépassant 100 Mo
+  (base64 compris) est refusée localement ; l'envoi par l'API Files n'est pas
+  implémenté.
+- **Runtime.** `AiExecutionEngine::transcribe` réserve chaque tentative auprès
+  du runtime partagé (RPM, RPD, concurrence, cooldowns ; un cooldown actif est
+  attendu, faute de route fallback), rejoue les seules erreurs transitoires selon
+  la `retry_policy` du profil et vérifie l'annulation avant chaque tentative et
+  pendant les attentes. Le coût en tokens de l'audio n'étant pas connu à
+  l'avance, aucune réservation TPM n'est faite a priori ; les tokens déclarés
+  par le fournisseur sont ensuite comptés dans les fenêtres.
+- **Usage.** Chaque tentative HTTP produit une ligne `http_attempt` de type
+  d'opération `audio_transcription` (capacité `transcription`, étape
+  `transcription`), avec la taille de l'audio (`input_audio_bytes`) et sa durée
+  (`input_audio_ms`) lorsque l'appelant la fournit. L'estimation d'entrée en
+  tokens vaut zéro ; les tokens rapportés et le coût (si un `pricing` est
+  configuré) sont renseignés comme pour les autres opérations.
+- **Timeout.** Une transcription longue est un appel unique : le
+  `timeout_seconds` du profil (1 800 s au plus) doit couvrir sa durée.
 
 ## Capacités et limites actuelles
 
 - Le contrat de génération structurée prend en charge les capacités
-  `text_generation` et `decision`. Les capacités `transcription` et
-  `embeddings` sont déclarées, mais leurs adaptateurs ne sont pas implémentés ;
-  le sous-système ASR reste séparé.
+  `text_generation` et `decision`. La capacité `transcription` passe par son
+  propre contrat (voir ci-dessus, Gemini uniquement, sans fallback). La
+  capacité `embeddings` est déclarée, mais aucun adaptateur n'est implémenté.
 - Les adaptateurs ne fournissent pas de streaming, d'outils ni d'exécution
   multimodale générique.
 - Le plan à blanc annonce exactement les unités Map ; les groupes Reduce

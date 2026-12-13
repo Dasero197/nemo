@@ -236,7 +236,11 @@ vérifiée puis publiée ; l'ancienne n'est retirée qu'après ce contrôle. Les
 paquets du système ne sont ni mis à jour ni désinstallés par Nemo : leur
 gestionnaire (apt, dnf, pacman, brew, winget) s'en charge.
 
-`nemo doctor` ne modifie jamais l'environnement et ne télécharge rien. Il vérifie
+`nemo doctor` ne modifie jamais l'environnement et ne télécharge rien. Quand
+Tesseract est présent, il vérifie aussi avec `tesseract --list-langs` que les
+langues OCR configurées (`extract.ocr_languages`, `fra+eng` par défaut) sont
+installées, et indique sinon le paquet de langue à ajouter (Tesseract ne lit
+une langue que si ses données `<langue>.traineddata` sont présentes). Il vérifie
 les ressources externes même avant l'initialisation du premier vault ; lorsqu'un
 vault est configuré et ouvrable, il ajoute les contrôles applicatifs (droits
 d'écriture, espace disque, intégrité SQLite, clés étrangères, FTS5 et
@@ -245,9 +249,9 @@ retenue et la commande à lancer ; un prérequis absent n'est signalé que
 lorsqu'il est nécessaire à cette méthode.
 
 `nemo deps install` affiche le plan avant de demander confirmation. `--yes`
-confirme le plan et les replis ; lorsque stdin n'est pas un terminal, que
-`--no-interactive` est actif ou que `--json` est demandé, `--yes` est
-nécessaire. La progression et la sortie des outils lancés (apt, brew, cmake…)
+confirme le plan et les replis ; lorsque l'entrée ou la sortie standard n'est
+pas un terminal, que `--no-interactive` est actif ou que `--json` est demandé,
+`--yes` est nécessaire. La progression et la sortie des outils lancés (apt, brew, cmake…)
 s'affichent sur la sortie d'erreur ; la sortie standard ne contient que le
 résultat. Avec `--json`, c'est un seul document : le plan (`steps`, `manual`)
 et, si l'installation a eu lieu, son rapport (`report`).

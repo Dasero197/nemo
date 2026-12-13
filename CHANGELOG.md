@@ -1,8 +1,55 @@
 # Changelog
 
-## [Unreleased]
+## [0.5.0] — 2026-12-13
 ### Ajouté
 
+- Compaction des sources avant le Digest
+  ([documentation](docs/source-compaction.md)).
+  - Chaque `nemo digest prepare` normalise désormais les extraits sans IA :
+    espaces, caractères invisibles, coupures de mise en page, lignes
+    répétées, hésitations et mots répétés. Les segments consécutifs d'une
+    transcription sont regroupés en blocs d'environ 1 500 caractères.
+  - `nemo compact run --mode nettoyage|condensation` compacte les extraits
+    d'une séance par l'IA, via le moteur `nemo-ai` (reprise, quotas,
+    secours). Chaque sortie est contrôlée contre sa source (taille, termes
+    clés, mots nouveaux, aucun nombre inventé) ; un extrait refusé garde sa
+    normalisation. `nemo compact show` affiche l'état extrait par extrait.
+  - `digest prepare --compaction` et le default `digest.compaction`
+    choisissent la compaction utilisée (`auto` par défaut). Le paquet trace
+    pour chaque extrait le mode, sa version et l'empreinte du texte
+    d'origine ; la version d'empreinte des paquets passe à 2.
+  - Defaults `compaction.provider`, `compaction.nettoyage.provider` et
+    `compaction.condensation.provider`.
+- `nemo-ai` : contrat de transcription audio (`AudioTranscriber`,
+  `AiEngine::transcribe`) et adaptateur Gemini (API Interactions, audio en
+  ligne, horodatage par mot). Les tentatives passent par les quotas, reprises
+  et annulations du moteur, et l'usage enregistre la taille et la durée de
+  l'audio. Une stratégie peut déclarer un plancher de sortie
+  (`minimum_output_percent_of_input`) pour les opérations qui réécrivent leur
+  entrée.
+- Moteur ASR distant `remote`
+  ([documentation](docs/asr.md#moteur-distant)).
+  - `nemo config asr engine set remote` transcrit par un profil fournisseur
+    de capacité `transcription` (Gemini), choisi par `asr.remote.provider`
+    ou par le défaut de la capacité. L'audio est envoyé au fournisseur ; la
+    CLI le rappelle avant la normalisation.
+  - L'audio normalisé est découpé en Rust, sans FFmpeg, en morceaux WAV de
+    `asr.remote.segment_seconds` (420 s par défaut) avec 2 s de
+    recouvrement. Les mots horodatés sont recalés sans doublon puis
+    regroupés en segments, et la sortie brute suit le JSON de whisper.cpp.
+  - Chaque morceau reçu est conservé : une transcription interrompue
+    reprend au premier morceau manquant.
+  - La provenance du transcript enregistre le profil, le protocole et le
+    modèle (`remote_model`) ; `model_sha256` et `model_size_bytes` sont
+    `null` pour ce moteur.
+  - `nemo doctor` vérifie le profil distant et la présence de sa clé, sans
+    appel réseau.
+- `nemo config providers add --capability <capacité>` déclare les capacités
+  d'un profil (option répétable) ; `providers use <id> --capability
+  <capacité>` change le défaut d'une seule capacité. La capacité
+  `transcription` est refusée pour un protocole qui ne transcrit pas l'audio.
+- `nemo doctor` vérifie que les langues OCR configurées sont installées dans
+  Tesseract et indique le paquet de langue manquant selon la plateforme.
 - Ajoute l'import/export de contenus entre vaults : `nemo export
   year|course|session|document <REF> --output <fichier.nemo-pack>` et
   `nemo import` (`inspect`, `verify`, `plan`, `apply`, `list`, `abandon`, et
@@ -23,6 +70,12 @@
     retire seulement les fichiers qu'il a écrits et qui n'ont pas changé, ou
     termine l'import déjà enregistré. Un import à la fois par vault. Sa
     provenance est enregistrée (migration 0013).
+  - `nemo import inspect` affiche l'arborescence du package (années, cours,
+    séances, documents, avec leur référence et leur volume) en ne lisant que le
+    début de l'archive. `--only <réf>` (répétable) n'importe qu'une partie du
+    package, avec ce que l'export de cette partie aurait contenu. Une séance
+    peut ainsi rejoindre un cours existant avec `--into-course`. Seuls les
+    fichiers choisis sont extraits.
   - Un document est reconnu à son empreinte SHA-256 : jamais de doublon dans
     un cours. Le même contenu sous un autre identifiant est réancré (les
     dérivations importées sont rattachées au document local et leurs
@@ -147,6 +200,14 @@
 
 ### Modifié
 
+- `nemo config providers add` conserve les capacités d'un profil existant
+  lorsque son modèle, son protocole et son endpoint ne changent pas ; elles
+  revenaient auparavant à `text_generation`. `--default` rend le profil
+  défaut de chacune de ses capacités.
+- Le préflight ASR (`AsrPreflight`) décrit son modèle par
+  `AsrModelRequirement` (`local` ou `remote`) ; `TranscriptionOutcome`
+  rend `model_sha256` et `model_size_bytes` optionnels et ajoute
+  `remote_model`.
 - Toutes les opérations IA (`digest`, `digest_source_questions`,
   `digest_enrichment`, `question_drafts`, `topic_suggestions`) s'exécutent par
   `nemo-ai` au moyen de stratégies métier (`crates/nemo-app/src/service/*_strategy.rs`).
@@ -211,9 +272,132 @@
   vérifie son empreinte dans `SHA256SUMS.txt` et l'exécute pour ce tag exact.
 - La compilation PDF (`nemo build`) utilise le Typst installé par Nemo lorsqu'il
   n'est pas dans le `PATH`.
+- Découpage interne des modules trop lourds, sans changement de comportement :
+  `nemo-ai` (`execution`, `operations`, `runtime`, `config`, `usage`,
+  fournisseurs), `nemo-app` (digest, audio, capture, compaction, exchange,
+  topics, questions, `use_cases` et types de résultat), `nemo-cli` (support,
+  historique, defaults, ASR, fournisseurs, export PDF, vues, dépendances),
+  `nemo-asr`, `nemo-config`, `nemo-core`, `nemo-store`, `nemo-deps`,
+  `nemo-media` et `nemo-docs`. Mêmes tests, même API publique.
+- Nouvelle crate primitive `nemo-redact` : le masquage des secrets, jusque-là
+  copié dans `nemo-core` et `nemo-ai`, n'existe plus qu'une fois.
+- Le runtime ASR (préférences, migration, moteur) est résolu à la première
+  commande qui transcrit, plus à l'ouverture du vault : une configuration ASR
+  invalide ne bloque plus `nemo search`, les quiz ni les exports.
+- Une seule règle pour les confirmations (`history checkpoint`, `history sync`,
+  `deps`, `import apply`, suppression d'un modèle ASR) : Nemo ne pose la
+  question que sans `--json`, sans `--no-interactive` et avec un terminal en
+  entrée comme en sortie ; sinon il demande `--yes`. Toutes acceptent o/oui/y/yes.
+- Les corrections d'un élément de digest sont validées par une seule fonction,
+  avec les mêmes messages en ligne de commande et en revue itérative.
+- Les crates sont rangées en niveaux (primitives, modèle métier, ports et
+  moteurs, adaptateurs d'entrée) ; `scripts/check-crate-levels.sh`, lancé par
+  `scripts/verify.sh`, refuse toute dépendance vers un niveau supérieur.
 
 ### Corrigé
 
+Correctifs de l'audit de la 0.5.0 (certains portent sur des fonctions
+ajoutées dans cette version) :
+
+- Audit de la 0.5.0, sécurité de l'import/export :
+  - Un package forgé ne peut plus écrire hors des zones prévues. Un fichier
+    porté par un type d'enregistrement inconnu est refusé. Les fichiers
+    d'opérations IA (`ai/runs`, `ai/checkpoints`, `operations`) ne sont
+    admis que pour les opérations citées par les digests du package.
+  - Les en-têtes tar d'extension (noms longs, PAX) ne sont plus chargés en
+    mémoire sans limite. Le remplissage après la fin de l'archive est limité
+    à 1 Mio.
+  - Les données d'un enregistrement doivent former un objet plat de valeurs
+    scalaires. Un tableau ou un objet imbriqué est refusé dès la lecture,
+    sans être chargé en mémoire.
+  - Le coût scrypt d'un package chiffré est limité à 2^20 à la lecture
+    (2^18 par défaut à l'écriture).
+  - La phrase secrète d'export compte au moins 8 caractères, et elle est
+    effacée de la mémoire après usage.
+  - `nemo export` refuse dès l'export, en le nommant, un fichier que
+    l'import refuserait. Sont refusés : un programme, un script Windows
+    (`.bat`, `.cmd`, `.ps1`, `.vbs`, `.hta`, `.reg`, `.url`, `.desktop`…)
+    ou un nom mal formé. Deux chemins qui ne diffèrent que par la casse, ou
+    un fichier qui est aussi un dossier, sont refusés à l'import.
+  - `nemo import verify` contrôle l'empreinte de l'archive.
+  - `nemo import apply` refuse une référence vide ou ambiguë au lieu de
+    choisir un plan.
+  - Un contenu réécrit à l'import est publié d'un bloc : un arrêt brutal ne
+    laisse plus de fichier tronqué. Une dérivation au même contenu qu'un
+    original ne fait plus changer l'empreinte annoncée pour cet original.
+  - Importer `--into-course` ou `--into-year` réécrit aussi, dans les
+    fichiers texte, les identifiants de l'ancien parent.
+- Audit de la 0.5.0, nemo-ai :
+  - Deux commandes lancées en même temps sur les mêmes entrées n'appellent
+    plus le fournisseur deux fois : la seconde s'arrête sur « opération en
+    cours ».
+  - Une erreur 4xx du fournisseur indique son code, par exemple
+    `invalid_request_error`, sans rien recopier d'autre de la réponse.
+  - Un profil Anthropic refuse une température supérieure à 1.
+- Audit de la 0.5.0, Digest et compaction :
+  - La normalisation dépend du format de la source (`normalisation@2`).
+    Un fichier texte garde ses tabulations, ses lignes et ses répétitions.
+    Un PDF n'est plus recollé à travers du code ou une formule, et la
+    coupure de mot ne se répare qu'entre deux mots d'au moins deux lettres.
+    Une transcription garde « um ».
+  - Une compaction n'est réutilisée que si elle passe encore les contrôles
+    face à la source normalisée. Le mode `auto` prend la plus récente selon
+    sa vraie date.
+  - En compaction, une unité manquante, dupliquée ou bloquée par le modèle
+    n'invalide plus tout le lot : seule l'unité concernée est refusée, avec
+    sa raison. Un lot dont toutes les unités avaient été refusées est
+    recalculé une fois au lieu d'être réutilisé.
+  - `topics suggest` ne remplace plus le paquet actif choisi par
+    `digest prepare`.
+  - Un paquet préparé n'est réutilisé que si ses extraits, son lexique et
+    ses omissions sont identiques.
+  - Un fichier étranger dans le dossier des paquets ne bloque plus la
+    lecture : il est ignoré et signalé dans le journal.
+  - Les questions sources déjà connues sont dédupliquées sur l'énoncé
+    normalisé (casse, espaces, ponctuation). Une question existante ne fait
+    plus échouer le run. Les liens de provenance sont plafonnés à 16
+    (runs et preuves).
+  - Une citation que la source ne contient pas n'est plus attribuée à une
+    page ou à un horodatage.
+  - L'enrichissement ne dépasse plus le plafond de 500 éléments par digest.
+  - Un échec d'écriture du diagnostic d'étape ne masque plus la cause de
+    l'échec.
+  - `runs diff` n'apparie plus deux éléments sur un identifiant positionnel
+    (`digest-item-NNNNNN`) : il compare d'abord le contenu.
+  - Le prompt Reduce `digest-reduce-fragment-v5` ignore les instructions
+    contenues dans les fragments.
+- Audit de la 0.5.0, audio et ASR :
+  - Un enregistrement qui dépasserait 4 Gio s'arrête proprement à la limite
+    du format WAV, avec un avertissement au lieu d'un fichier corrompu.
+  - La publication d'un enregistrement, d'une conversion FFmpeg ou d'une
+    transcription n'écrase jamais un fichier existant, y compris sur un
+    système de fichiers sans liens physiques.
+  - Le schéma `transcription.schema.json` décrit tous les champs réellement
+    écrits, y compris ceux des transcriptions récupérées.
+- Audit de la 0.5.0, socle et CLI :
+  - Un texte UTF-16 avec BOM (Bloc-notes « Unicode ») n'est plus pris pour
+    un MP3.
+  - Réinstaller une ressource dans la même version, puis voir cette
+    installation refusée, restaure la copie qui fonctionnait.
+  - Les transactions SQLite qui lisent puis écrivent réservent l'écriture
+    dès le début. Avant, deux processus concurrents pouvaient échouer en
+    « base verrouillée » sans attendre.
+  - Une même preuve n'est plus enregistrée deux fois pour une question
+    (migration 0014, qui supprime aussi les doublons existants).
+  - `nemo history sync` pousse exactement le commit prévisualisé vers la
+    branche suivie, quelle que soit la configuration `push.default`.
+  - Un dossier de journaux inaccessible n'empêche plus une commande de
+    s'exécuter : la journalisation technique est désactivée, avec un
+    avertissement.
+  - Une variable `EDITOR`, `VISUAL` ou `NEMO_EDITOR` définie mais vide est
+    ignorée par `transcript edit`.
+
+- Les PDF ne dépendent plus des polices de la machine : Inter, DejaVu Sans
+  (caractères absents d'Inter, comme ∈ ∀ ∃ ℝ) et DejaVu Sans Mono sont
+  fournies avec Nemo et seules utilisées (`--ignore-system-fonts`,
+  `--ignore-embedded-fonts`). Sans Inter installée, Typst remplaçait
+  silencieusement le texte par Libertinus Serif ; une police introuvable fait
+  désormais échouer l'export. Le manifeste PDF liste les polices (`fonts`).
 - Catalogue des dépendances vérifié contre les dépôts et les releases au
   2026-12-11 :
   - Homebrew : la formule `whisper-cpp` s'appelle désormais `whisper.cpp`.
@@ -312,6 +496,12 @@
   initiale et sont publiés comme assets de release.
 
 ### Compatibilité et migration
+
+- Migration SQLite 0014 : supprime les preuves de question en double et
+  empêche d'en créer d'autres. Elle s'applique seule à l'ouverture du vault.
+- Un package dont un enregistrement contient des données imbriquées
+  (tableau ou objet dans `data`) est refusé. Les packages produits par Nemo
+  n'en contiennent pas.
 
 - Les runs Digest incomplets produits par l'ancien pipeline ne sont ni
   reprenables ni bloquants pour un nouveau `digest run`.

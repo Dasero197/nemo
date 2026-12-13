@@ -34,6 +34,9 @@ pub struct RetryPolicy {
     pub jitter_percent: u8,
 }
 
+/// Tranche d'attente entre deux contrôles d'annulation pendant un retry.
+const RETRY_SLEEP_SLICE: Duration = Duration::from_secs(1);
+
 impl Default for RetryPolicy {
     fn default() -> Self {
         let defaults = &nemo_config::defaults().ai.retry;
@@ -128,28 +131,38 @@ impl<'a> RetryingProvider<'a> {
         retry_number: u8,
         retry_after: Option<Duration>,
     ) -> Option<Duration> {
-        if retry_after
-            .is_some_and(|delay| delay > Duration::from_secs(self.policy.max_retry_after_seconds))
-        {
-            // Ne pas violer Retry-After en réessayant trop tôt. Le caller pourra
-            // relancer plus tard ou, dans la prochaine couche, passer au fallback.
-            return None;
-        }
-
-        let multiplier =
-            1_u64.checked_shl(u32::from(retry_number.saturating_sub(1))).unwrap_or(u64::MAX);
-        let ceiling_ms =
-            self.policy.base_delay_ms.saturating_mul(multiplier).min(self.policy.max_delay_ms);
-        let jitter_ms = ceiling_ms.saturating_mul(u64::from(self.policy.jitter_percent)) / 100;
-        let minimum_ms = ceiling_ms.saturating_sub(jitter_ms);
-        let local_delay_ms = if minimum_ms == ceiling_ms {
-            ceiling_ms
-        } else {
-            rand::thread_rng().gen_range(minimum_ms..=ceiling_ms)
-        };
-        let local_delay = Duration::from_millis(local_delay_ms);
-        Some(retry_after.map_or(local_delay, |server_delay| server_delay.max(local_delay)))
+        retry_delay(&self.policy, retry_number, retry_after)
     }
+}
+
+/// Délai avant le retry numéro `retry_number` (à partir de 1) : backoff
+/// exponentiel borné avec jitter négatif, jamais inférieur à `Retry-After`.
+/// `None` si le délai demandé par le serveur dépasse la politique : le retry
+/// dans le même fournisseur est alors abandonné.
+pub(crate) fn retry_delay(
+    policy: &RetryPolicy,
+    retry_number: u8,
+    retry_after: Option<Duration>,
+) -> Option<Duration> {
+    if retry_after.is_some_and(|delay| delay > Duration::from_secs(policy.max_retry_after_seconds))
+    {
+        // Ne pas violer Retry-After en réessayant trop tôt. Le caller pourra
+        // relancer plus tard ou, dans la prochaine couche, passer au fallback.
+        return None;
+    }
+
+    let multiplier =
+        1_u64.checked_shl(u32::from(retry_number.saturating_sub(1))).unwrap_or(u64::MAX);
+    let ceiling_ms = policy.base_delay_ms.saturating_mul(multiplier).min(policy.max_delay_ms);
+    let jitter_ms = ceiling_ms.saturating_mul(u64::from(policy.jitter_percent)) / 100;
+    let minimum_ms = ceiling_ms.saturating_sub(jitter_ms);
+    let local_delay_ms = if minimum_ms == ceiling_ms {
+        ceiling_ms
+    } else {
+        rand::thread_rng().gen_range(minimum_ms..=ceiling_ms)
+    };
+    let local_delay = Duration::from_millis(local_delay_ms);
+    Some(retry_after.map_or(local_delay, |server_delay| server_delay.max(local_delay)))
 }
 
 impl LlmProvider for RetryingProvider<'_> {
@@ -228,7 +241,17 @@ impl LlmProvider for RetryingProvider<'_> {
                         delay,
                         failure_code: error.safe_failure_code(),
                     });
-                    self.sleeper.sleep(delay);
+                    // Attente par tranches : une annulation n'attend pas la fin
+                    // d'un long `Retry-After`.
+                    let mut remaining = delay;
+                    while !remaining.is_zero() {
+                        if observer.is_cancelled() {
+                            return Err(LlmError::Cancelled);
+                        }
+                        let slice = remaining.min(RETRY_SLEEP_SLICE);
+                        self.sleeper.sleep(slice);
+                        remaining = remaining.saturating_sub(slice);
+                    }
                 }
             }
         }
@@ -395,9 +418,10 @@ mod tests {
 
         assert!(provider.generate_structured(&request()).is_ok());
         assert_eq!(inner.calls(), 2);
+        // L'attente est découpée en tranches annulables ; leur somme fait foi.
         assert_eq!(
-            sleeper.0.lock().map_or_else(|_| Vec::new(), |values| values.as_slice().to_vec()),
-            vec![Duration::from_secs(2)],
+            sleeper.0.lock().map_or(Duration::ZERO, |values| values.iter().sum::<Duration>()),
+            Duration::from_secs(2),
         );
         Ok(())
     }

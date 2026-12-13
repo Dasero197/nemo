@@ -71,6 +71,12 @@ fn detect(bytes: &[u8], extension: &str) -> FileInspection {
         return result(FileKind::Image, "image/tiff", "tiff", "tiff");
     }
 
+    // Un BOM UTF-16 (`FF FE` ou `FE FF`) ressemble à une synchro de trame MP3 :
+    // il est reconnu avant les signatures audio. Nemo ne lit que l'UTF-8, le
+    // texte n'est donc pas traité comme tel, mais il n'est plus pris pour un son.
+    if is(b"\xff\xfe") || is(b"\xfe\xff") {
+        return result(FileKind::Other, "text/plain; charset=utf-16", "txt", "utf16-text");
+    }
     if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
         return result(FileKind::Audio, "audio/wav", "wav", "wav");
     }
@@ -186,6 +192,13 @@ mod tests {
         let text = dir.path().join("notes.unknown");
         fs::write(&text, "Régression linéaire\nRégularisation L2".as_bytes())?;
         assert_eq!(Vault::inspect_file(text)?.kind, FileKind::Text);
+
+        let utf16 = dir.path().join("notes-unicode.txt");
+        fs::write(&utf16, b"\xff\xfeN\0o\0t\0e\0")?;
+        assert_eq!(Vault::inspect_file(utf16)?.kind, FileKind::Other);
+        let mp3 = dir.path().join("frame.mp3");
+        fs::write(&mp3, b"\xff\xfb\x90\x64\0\0")?;
+        assert_eq!(Vault::inspect_file(mp3)?.kind, FileKind::Audio);
         Ok(())
     }
 

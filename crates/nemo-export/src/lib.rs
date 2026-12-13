@@ -9,6 +9,7 @@
 mod catalog;
 mod document;
 mod error;
+mod fonts;
 mod selection;
 mod theme;
 mod typst;
@@ -24,6 +25,10 @@ pub use document::{
     ApprovedDigestDocument, DocumentEvidence, DocumentItem, DocumentMetadata, DocumentSection,
 };
 pub use error::ExportError;
+pub use fonts::{
+    BODY_FONT_FAMILY, BUNDLED_FONT_FAMILIES, BUNDLED_FONTS, BundledFont,
+    GLYPH_COMPLEMENT_FONT_FAMILY, MONOSPACE_FONT_FAMILY,
+};
 pub use selection::SelectionOptions;
 pub use theme::{
     ElementLayout, ElementTheme, MAX_THEME_TOML_BYTES, PageOrientation, PageTheme, PaperSize,

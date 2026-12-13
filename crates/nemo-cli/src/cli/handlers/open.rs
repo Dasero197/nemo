@@ -44,13 +44,58 @@ pub(crate) fn open_in_system_app(path: &Path) -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     run_system_opener("open", &path, "l'application système")?;
     #[cfg(target_os = "windows")]
-    run_system_opener("explorer.exe", &path, "l'explorateur de fichiers")?;
+    {
+        // explorer.exe ne comprend pas le préfixe `\\?\` de `canonicalize` et renvoie 1 même
+        // quand l'ouverture réussit : seul l'échec du lancement est une erreur. Aucun
+        // interpréteur (`cmd /C start`) n'est utilisé, le nom du fichier n'est jamais analysé.
+        let display_path = without_verbatim_prefix(&path);
+        ProcessCommand::new("explorer.exe")
+            .arg(&display_path)
+            .status()
+            .context("impossible de lancer l'explorateur de fichiers")?;
+    }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     bail!("l'ouverture par application système n'est pas prise en charge sur cette plateforme");
     Ok(path)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+/// Ouverture facultative d'un fichier que la commande vient de produire : un échec est
+/// signalé comme avertissement, sans annuler la commande ni masquer le chemin du fichier.
+pub(crate) fn try_open_created_file(path: &Path, json: bool) -> bool {
+    match open_in_system_app(path) {
+        Ok(_) => true,
+        Err(error) => {
+            let message = format!(
+                "ouverture impossible ({error:#}) ; le fichier est disponible : {}",
+                path.display()
+            );
+            if let Err(emit_error) = crate::cli::output::emit_notice_to_stderr(
+                json,
+                crate::cli::output::PresentationEventClass::Warning,
+                &message,
+                "Ouverture",
+                presentation::BadgeTone::Warning,
+            ) {
+                tracing::warn!(%emit_error, "avertissement d'ouverture non affiché");
+            }
+            false
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn without_verbatim_prefix(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => path.to_path_buf(),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_system_opener(program: &str, path: &Path, label: &str) -> Result<()> {
     let output = ProcessCommand::new(program)
         .arg(path)

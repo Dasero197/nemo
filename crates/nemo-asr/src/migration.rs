@@ -175,14 +175,27 @@ fn migrate_locked(
 
     if let Some(language) = next_values.remove("transcription.language") {
         if !next_values.contains_key("asr.language") {
-            validate_language(&language).map_err(|error| {
-                AsrMigrationError::Invalid(format!(
-                    "l'ancienne langue `{language}` ne peut pas être migrée automatiquement : {error}. Corrige-la dans defaults.toml ou avec `nemo config asr` avant de relancer"
-                ))
-            })?;
-            next_values.insert("asr.language".to_owned(), language);
+            // La 0.4 acceptait `pt-br`, `fr-FR` ou `french` : une valeur historique
+            // ne bloque jamais le chargement. Le sous-tag primaire est gardé s'il
+            // est valide, sinon la détection automatique s'applique.
+            let primary =
+                language.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
+            if validate_language(&language).is_ok() {
+                next_values.insert("asr.language".to_owned(), language);
+                report.migrated_fields.push("transcription.language → asr.language".to_owned());
+            } else if validate_language(&primary).is_ok() {
+                next_values.insert("asr.language".to_owned(), primary.clone());
+                report.migrated_fields.push(format!(
+                    "transcription.language `{language}` → asr.language `{primary}`"
+                ));
+            } else {
+                report.migrated_fields.push(format!(
+                    "transcription.language `{language}` ignorée : langue non reconnue, `auto` appliqué"
+                ));
+            }
+        } else {
+            report.migrated_fields.push("transcription.language → asr.language".to_owned());
         }
-        report.migrated_fields.push("transcription.language → asr.language".to_owned());
     }
 
     if let Some(timeout) = next_values.remove("transcription.timeout_seconds") {

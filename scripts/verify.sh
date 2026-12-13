@@ -15,7 +15,7 @@ Sans tâche, exécute la suite CI locale. Plusieurs tâches peuvent être combin
 
 Tâches:
   bootstrap        Vérifie les outils Rust et les prérequis locaux
-  contracts        Vérifie les contrats CLI, observabilité et architecture IA
+  contracts        Vérifie les contrats CLI, observabilité, niveaux des crates et architecture IA
   ai-architecture  Vérifie l'autonomie architecturale de nemo-ai
   lab              Teste le bundle local et l’orchestration du laboratoire Docker (Docker simulé)
   format           Vérifie rustfmt
@@ -143,6 +143,8 @@ for task in "${TASKS[@]}"; do
       ./scripts/check-cli-renderer.sh
       section "Contrat d'observabilité applicative"
       ./scripts/check-observability.sh
+      section "Niveaux des crates"
+      ./scripts/check-crate-levels.sh
       section "Autonomie architecturale de nemo-ai"
       ./scripts/check-nemo-ai-architecture.sh
       section "Développement local du worker faster-whisper"

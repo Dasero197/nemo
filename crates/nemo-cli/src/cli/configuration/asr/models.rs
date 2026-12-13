@@ -1,0 +1,369 @@
+//! Commandes `config asr model` : catalogue, téléchargement, vérification et suppression des modèles locaux.
+use super::*;
+
+pub(super) fn artifact_path(
+    descriptor: nemo_asr::ModelArtifactDescriptor,
+    cache_root: &Path,
+) -> PathBuf {
+    match descriptor.resolve_path(cache_root) {
+        nemo_core::ResolvedModelArtifact::File { path, .. }
+        | nemo_core::ResolvedModelArtifact::Directory { path, .. } => path,
+    }
+}
+
+pub(super) fn artifact_is_structurally_installed(
+    descriptor: nemo_asr::ModelArtifactDescriptor,
+    cache_root: &Path,
+) -> bool {
+    descriptor.validate_local_structure(cache_root).is_ok()
+}
+
+pub(super) fn run_asr_model_command(
+    command: AsrModelCommand,
+    json: bool,
+    no_interactive: bool,
+    yes: bool,
+) -> Result<()> {
+    match command {
+        AsrModelCommand::List { engine } => {
+            let defaults = defaults_registry()?;
+            let preferences = resolved_preferences(&defaults)?;
+            let engine = selected_engine(engine.as_deref(), &defaults)?;
+            let cache_root = asr_cache_root()?;
+            let mut models = Vec::new();
+            for model in logical_models() {
+                let descriptor = descriptor_for(engine, model)?;
+                let path = artifact_path(descriptor, &cache_root);
+                models.push(serde_json::json!({
+                    "engine":engine,
+                    "model":model,
+                    "format":descriptor.format,
+                    "quantization":descriptor.quantization,
+                    "license":descriptor.license,
+                    "repository":descriptor.repository,
+                    "repository_url":descriptor.repository_url,
+                    "qualification":descriptor.qualification,
+                    "installed":artifact_is_structurally_installed(descriptor, &cache_root),
+                    "default":engine == preferences.default_engine && model == preferences.default_model,
+                    "path":path,
+                }));
+            }
+            emit(json, &serde_json::json!({"engine":engine,"models":models}))
+        }
+        AsrModelCommand::Show { model, engine } => {
+            let defaults = defaults_registry()?;
+            let preferences = resolved_preferences(&defaults)?;
+            let engine = selected_engine(engine.as_deref(), &defaults)?;
+            let model = parse_model(&model)?;
+            let descriptor = descriptor_for(engine, model)?;
+            let cache_root = asr_cache_root()?;
+            let path = artifact_path(descriptor, &cache_root);
+            let installed = artifact_is_structurally_installed(descriptor, &cache_root);
+            emit(
+                json,
+                &serde_json::json!({
+                    "descriptor":descriptor,
+                    "path":path,
+                    "installed":installed,
+                    "is_default":engine == preferences.default_engine && model == preferences.default_model,
+                    "integrity_verification":"not_available_without_qualified_manifest",
+                }),
+            )
+        }
+        AsrModelCommand::Download { model, engine } => {
+            let defaults = defaults_registry()?;
+            let engine = selected_engine(engine.as_deref(), &defaults)?;
+            let model = parse_model(&model)?;
+            let descriptor = descriptor_for(engine, model)?;
+            descriptor.require_download_ready().with_context(|| {
+                format!(
+                    "téléchargement refusé pour {engine} / {model} : aucune révision Hugging Face immuable et qualifiée"
+                )
+            })?;
+            let cache_root = asr_cache_root()?;
+            let mut progress_tick = 0_usize;
+            let stderr_is_terminal = io::stderr().is_terminal();
+            // Suit le focus pendant le téléchargement : la notification de fin
+            // ne part pas si la fenêtre est restée au premier plan.
+            let _focus = (stderr_is_terminal && !json).then(nemo_notify::focus::monitor);
+            let download_result =
+                nemo_asr::download_model_with_progress(descriptor, &cache_root, &mut |event| {
+                    super::super::support::render_progress_event(
+                        event,
+                        &mut progress_tick,
+                        json,
+                        stderr_is_terminal,
+                    );
+                });
+            if download_result.is_err() {
+                super::super::support::finish_progress_line(stderr_is_terminal, json);
+            }
+            let report = download_result
+                .with_context(|| format!("téléchargement et vérification de {engine} / {model}"))?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status":report.status,
+                    "engine":report.engine,
+                    "model":report.model,
+                    "repository":report.repository,
+                    "revision":report.revision,
+                    "path":report.path,
+                    "size_bytes":report.total_size_bytes,
+                    "manifest_sha256":report.manifest_sha256,
+                    "files":report.files,
+                    "integrity_verified":report.integrity_verified,
+                }),
+            )
+        }
+        AsrModelCommand::Verify { model, engine } => {
+            let defaults = defaults_registry()?;
+            let preferences = resolved_preferences(&defaults)?;
+            let engine = selected_engine(engine.as_deref(), &defaults)?;
+            let model = parse_model(&model)?;
+            let descriptor = descriptor_for(engine, model)?;
+            let cache_root = asr_cache_root()?;
+            let report = nemo_asr::verify_model(descriptor, &cache_root).with_context(|| {
+                format!("vérification d'intégrité du modèle {engine} / {model}")
+            })?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status":"integrity_valid",
+                    "engine":engine,
+                    "model":model,
+                    "path":report.path,
+                    "is_default":engine == preferences.default_engine && model == preferences.default_model,
+                    "integrity_verified":report.integrity_verified,
+                    "manifest_sha256":report.manifest_sha256,
+                    "repository":report.repository,
+                    "revision":report.revision,
+                    "size_bytes":report.total_size_bytes,
+                    "files":report.files,
+                }),
+            )
+        }
+        AsrModelCommand::Remove { model, engine } => {
+            let defaults = defaults_registry()?;
+            let preferences = resolved_preferences(&defaults)?;
+            let engine = selected_engine(engine.as_deref(), &defaults)?;
+            let model = parse_model(&model)?;
+            let descriptor = descriptor_for(engine, model)?;
+            let cache_root = asr_cache_root()?;
+            let path = artifact_path(descriptor, &cache_root);
+            let exists = model_artifact_exists(&cache_root, &path)?;
+            if !exists {
+                return emit(
+                    json,
+                    &serde_json::json!({
+                        "status":"not_installed","engine":engine,"model":model,"path":path,
+                    }),
+                );
+            }
+            let is_default =
+                engine == preferences.default_engine && model == preferences.default_model;
+            confirm_model_removal(&path, is_default, json, no_interactive, yes)?;
+            // Le verrou exclusif échoue immédiatement si une transcription utilise encore ce modèle.
+            let _model_lock = AsrModelLock::try_lock_exclusive(&cache_root, engine, model)?;
+            // Un modèle publié dans le magasin est retiré avec son reçu ; un
+            // modèle antérieur au magasin est supprimé fichier par fichier.
+            let removed = nemo_asr::remove_model(descriptor, &cache_root)?
+                || remove_model_artifact_safely(&cache_root, &path)?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status":if removed {"removed"} else {"not_installed"},
+                    "engine":engine,
+                    "model":model,
+                    "was_default":is_default,
+                    "path":path,
+                    "warning":if is_default {Some("le modèle par défaut a été retiré ; sélectionne un autre modèle ou restaure son artefact avant une transcription")} else {None},
+                }),
+            )
+        }
+        AsrModelCommand::SetDefault { model } => {
+            let defaults_path = defaults_config_path()?;
+            let mut defaults = load_defaults(&defaults_path)?;
+            let preferences = resolved_preferences(&defaults)?;
+            let model = parse_model(&model)?;
+            // Avec le moteur distant, le modèle choisi prépare le retour au local : il est
+            // enregistré sans vérification de cache (`installed` vaut alors null).
+            let installed = if preferences.default_engine.uses_local_model() {
+                let descriptor = descriptor_for(preferences.default_engine, model)?;
+                Some(artifact_is_structurally_installed(descriptor, &asr_cache_root()?))
+            } else {
+                None
+            };
+            defaults.values.insert("asr.default_model".to_owned(), model.to_string());
+            defaults.values.remove("asr.legacy_model_reference");
+            let updated = resolved_preferences(&defaults)?;
+            save_defaults(&defaults_path, &defaults)?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status":"updated",
+                    "default_engine":updated.default_engine,
+                    "default_model":updated.default_model,
+                    "installed":installed,
+                    "warning":if installed == Some(false) {Some("le modèle n'est pas présent dans le cache ; le préflight de transcription le signalera")} else {None},
+                }),
+            )
+        }
+    }
+}
+
+pub(super) fn model_artifact_exists(cache_root: &Path, target: &Path) -> Result<bool> {
+    if !target.starts_with(cache_root) || target == cache_root {
+        bail!(
+            "le chemin cible doit être un artefact strictement situé sous le dossier des modèles ASR"
+        );
+    }
+    match fs::symlink_metadata(cache_root) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            bail!(
+                "le dossier des modèles ASR doit être un répertoire réel, non symbolique : {}",
+                cache_root.display()
+            );
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("inspection du dossier des modèles ASR {}", cache_root.display())
+            });
+        }
+    }
+    let relative = target.strip_prefix(cache_root).context("chemin d'artefact invalide")?;
+    let mut current = cache_root.to_path_buf();
+    for component in relative.components() {
+        if !matches!(component, Component::Normal(_)) {
+            bail!("composant de chemin d'artefact non autorisé");
+        }
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                bail!(
+                    "refus de suivre un lien symbolique dans le dossier des modèles ASR : {}",
+                    current.display()
+                );
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => {
+                return Err(error).with_context(|| format!("inspection de {}", current.display()));
+            }
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn confirm_model_removal(
+    path: &Path,
+    is_default: bool,
+    json: bool,
+    no_interactive: bool,
+    yes: bool,
+) -> Result<()> {
+    if yes {
+        return Ok(());
+    }
+    if !can_ask(json, no_interactive) {
+        bail!(
+            "suppression du modèle confirmée uniquement avec un terminal interactif ou --yes ; vérifie le chemin puis relance avec --yes : {}",
+            path.display()
+        );
+    }
+    let default_warning = if is_default {
+        " Attention : il s'agit du modèle par défaut et les transcriptions échoueront jusqu'à sa restauration ou son remplacement."
+    } else {
+        ""
+    };
+    let question =
+        format!("Supprimer définitivement l'artefact ASR {} ?{}", path.display(), default_warning,);
+    if prompt_yes_no(&question)? {
+        Ok(())
+    } else {
+        bail!("suppression annulée ; aucun fichier n'a été modifié")
+    }
+}
+
+pub(super) fn remove_model_artifact_safely(cache_root: &Path, target: &Path) -> Result<bool> {
+    if !model_artifact_exists(cache_root, target)? {
+        return Ok(false);
+    }
+    let metadata = fs::symlink_metadata(target)
+        .with_context(|| format!("inspection de l'artefact {}", target.display()))?;
+    if metadata.file_type().is_symlink() {
+        bail!("refus de supprimer un lien symbolique comme artefact ASR : {}", target.display());
+    }
+    if metadata.is_dir() {
+        fs::remove_dir_all(target)
+            .with_context(|| format!("suppression du répertoire de modèle {}", target.display()))?;
+    } else if metadata.is_file() {
+        // Le reçu appartient au répertoire de révision GGML. Le valider avant
+        // de toucher au poids évite une suppression partielle si le reçu est suspect.
+        let receipt = target.parent().map(|parent| parent.join(".nemo-model-manifest.json"));
+        let receipt_exists = if let Some(receipt_path) = receipt.as_deref() {
+            match fs::symlink_metadata(receipt_path) {
+                Ok(receipt_metadata)
+                    if receipt_metadata.is_file() && !receipt_metadata.file_type().is_symlink() =>
+                {
+                    true
+                }
+                Ok(_) => {
+                    bail!("reçu ASR non régulier ou symbolique refusé : {}", receipt_path.display())
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("inspection du reçu {}", receipt_path.display()));
+                }
+            }
+        } else {
+            false
+        };
+        fs::remove_file(target)
+            .with_context(|| format!("suppression du fichier de modèle {}", target.display()))?;
+        if receipt_exists {
+            if let Some(receipt_path) = receipt {
+                fs::remove_file(&receipt_path).with_context(|| {
+                    format!("suppression du reçu de modèle {}", receipt_path.display())
+                })?;
+            }
+        }
+    } else {
+        bail!(
+            "l'artefact ASR n'est ni un fichier ni un répertoire régulier : {}",
+            target.display()
+        );
+    }
+
+    // Nettoie uniquement les répertoires parents devenus vides, sans jamais retirer la racine.
+    let mut parent = target.parent();
+    while let Some(directory) = parent {
+        if directory == cache_root || !directory.starts_with(cache_root) {
+            break;
+        }
+        match fs::read_dir(directory) {
+            Ok(entries) => {
+                // Inspecte seulement la première entrée : un répertoire n'est supprimé
+                // que si l'itérateur est réellement vide. `take(1)` évite un emprunt
+                // mutable dans un garde de pattern, interdit par Rust.
+                if entries.take(1).next().is_none() {
+                    fs::remove_dir(directory).with_context(|| {
+                        format!("nettoyage du répertoire ASR vide {}", directory.display())
+                    })?;
+                } else {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("inspection de {}", directory.display()));
+            }
+        }
+        parent = directory.parent();
+    }
+    Ok(true)
+}

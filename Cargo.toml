@@ -12,6 +12,7 @@ members = [
   "crates/nemo-search",
   "crates/nemo-shutdown",
   "crates/nemo-notify",
+  "crates/nemo-redact",
   "crates/nemo-package",
   "crates/nemo-media",
   "crates/nemo-asr",
@@ -23,7 +24,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.85"
 authors = ["Nemo contributors"]
@@ -38,6 +39,7 @@ nemo-deps = { path = "crates/nemo-deps" }
 nemo-search = { path = "crates/nemo-search" }
 nemo-shutdown = { path = "crates/nemo-shutdown" }
 nemo-notify = { path = "crates/nemo-notify" }
+nemo-redact = { path = "crates/nemo-redact" }
 nemo-package = { path = "crates/nemo-package" }
 cpal = "=0.18.2"
 hound = "=3.5.1"
@@ -68,6 +70,7 @@ anyhow = "1.0.100"
 tempfile = "3.23.0"
 aho-corasick = "1.1.3"
 age = { version = "0.12.1", default-features = false }
+zeroize = "1.9.2"
 tar = { version = "0.4.46", default-features = false }
 zstd = { version = "0.14.3", default-features = false, features = ["zstdmt"] }
 tokenizers = { version = "=0.21.4", default-features = false, features = ["fancy-regex"] }

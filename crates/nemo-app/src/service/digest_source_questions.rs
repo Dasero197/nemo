@@ -18,10 +18,9 @@ pub(super) struct SourceQuestionPersistenceSummary {
     pub duplicate_count: usize,
 }
 
-struct ValidatedSourceQuestion {
-    proposal: SourceQuestionProposal,
-    source_revision_id: Option<String>,
-}
+/// Nombre maximal de preuves et de runs sources d'une question (limite de
+/// `QuestionPayload::validate`).
+const MAX_SOURCE_QUESTION_LINKS: usize = 16;
 
 impl NemoApp {
     /// Extrait les questions déjà présentes dans les sources via le moteur
@@ -53,8 +52,8 @@ impl NemoApp {
         };
         let input_value = input.to_value()?;
         let strategy = SourceQuestionsStrategy::new(input, route.profile.temperature);
-        let (outcome, _) = super::digest_run::execute_on_engine(
-            super::digest_run::EngineCall {
+        let (outcome, _) = super::ai_engine_call::execute_on_engine(
+            super::ai_engine_call::EngineCall {
                 vault: &self.vault,
                 route,
                 strategy: &strategy,
@@ -81,17 +80,6 @@ impl NemoApp {
                     .map(|revision| (chunk.source_id.clone(), revision.clone()))
             })
             .collect::<BTreeMap<_, _>>();
-        let validated_questions = batch
-            .questions
-            .into_iter()
-            .map(|proposal| ValidatedSourceQuestion {
-                source_revision_id: proposal
-                    .evidence
-                    .iter()
-                    .find_map(|evidence| revisions.get(&evidence.resource_id).cloned()),
-                proposal,
-            })
-            .collect::<Vec<_>>();
 
         let mut existing_by_fingerprint = BTreeMap::new();
         let course_id = self.resolve_session(&packet.session_id)?.course_id;
@@ -124,10 +112,10 @@ impl NemoApp {
         }
 
         let mut summary = SourceQuestionPersistenceSummary::default();
-        let mut question_references = Vec::with_capacity(validated_questions.len());
-        for validated in validated_questions {
-            let fingerprint = source_question_fingerprint(&validated.proposal);
-            let payload = source_question_payload(validated, run_id, &fingerprint)?;
+        let mut question_references = Vec::with_capacity(batch.questions.len());
+        for proposal in batch.questions {
+            let fingerprint = source_question_fingerprint(&proposal);
+            let payload = source_question_payload(proposal, &revisions, run_id, &fingerprint)?;
             let (question, version, action) = if let Some((question, existing_version)) =
                 existing_by_fingerprint.get(&fingerprint).cloned()
             {
@@ -143,7 +131,12 @@ impl NemoApp {
                     &payload,
                     &fingerprint,
                 );
-                if merged == existing_version.payload {
+                // Un run de plus qui retrouve la même question n'est pas une
+                // révision : seuls l'énoncé, les réponses et les preuves comptent.
+                // Une fusion invalide ne doit jamais faire échouer le run.
+                if same_question_content(&merged, &existing_version.payload)
+                    || merged.validate().is_err()
+                {
                     summary.duplicate_count = summary.duplicate_count.saturating_add(1);
                     question_references.push(serde_json::json!({
                         "question_id": question.id.to_string(),
@@ -153,7 +146,6 @@ impl NemoApp {
                     }));
                     continue;
                 }
-                merged.validate()?;
                 let version = self.repository.create_question_revision(question.id, &merged)?;
                 summary.revised_count = summary.revised_count.saturating_add(1);
                 existing_by_fingerprint
@@ -240,18 +232,23 @@ fn question_payload_fingerprint(payload: &QuestionPayload) -> String {
 }
 
 fn normalize_source_question_text(text: &str) -> String {
-    text.chars()
-        .flat_map(char::to_lowercase)
-        .filter(|character| character.is_alphanumeric())
-        .collect()
+    super::normalize_question_prompt(text)
+}
+
+/// Même question, au suivi des runs et à l'empreinte près.
+fn same_question_content(left: &QuestionPayload, right: &QuestionPayload) -> bool {
+    let mut left = left.clone();
+    left.source_run_ids.clone_from(&right.source_run_ids);
+    left.source_fingerprint.clone_from(&right.source_fingerprint);
+    left == *right
 }
 
 fn source_question_payload(
-    validated: ValidatedSourceQuestion,
+    proposal: SourceQuestionProposal,
+    revisions: &BTreeMap<String, String>,
     run_id: &str,
     fingerprint: &str,
 ) -> Result<QuestionPayload, AppError> {
-    let proposal = validated.proposal;
     let question_type = proposal.question_type.parse::<QuestionType>()?;
     let answer_status = match proposal.answer_status {
         ExtractedAnswerStatus::PresentInSource => QuestionAnswerStatus::Available,
@@ -277,7 +274,7 @@ fn source_question_payload(
                 proof.start_ms,
                 proof.end_ms,
                 proof.quote_or_excerpt,
-                validated.source_revision_id.clone(),
+                revisions.get(&proof.resource_id).cloned(),
             )
             .map_err(AppError::from)
         })
@@ -312,14 +309,90 @@ fn merge_question_source_metadata(
                     || candidate.start_ms.is_some()
                     || candidate.quote_or_excerpt == evidence.quote_or_excerpt)
         });
-        if !is_present {
+        if !is_present && target.evidence.len() < MAX_SOURCE_QUESTION_LINKS {
             target.evidence.push(evidence.clone());
         }
     }
+    // Runs du plus ancien au plus récent ; seuls les derniers sont gardés.
+    let mut source_run_ids: Vec<String> = Vec::new();
     for source_run_id in existing.source_run_ids.iter().chain(&incoming.source_run_ids) {
-        if !target.source_run_ids.contains(source_run_id) {
-            target.source_run_ids.push(source_run_id.clone());
+        if !source_run_ids.contains(source_run_id) {
+            source_run_ids.push(source_run_id.clone());
         }
     }
+    let excess = source_run_ids.len().saturating_sub(MAX_SOURCE_QUESTION_LINKS);
+    source_run_ids.drain(..excess);
+    target.source_run_ids = source_run_ids;
     target.source_fingerprint = Some(fingerprint.to_owned());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn payload(
+        material: MaterialId,
+        page: u32,
+        run_id: &str,
+    ) -> Result<QuestionPayload, Box<dyn std::error::Error>> {
+        let evidence = QuestionEvidence::source_extracted(
+            material,
+            Some(page),
+            None,
+            None,
+            Some("Calculer 2+3".to_owned()),
+            None,
+        )?;
+        Ok(QuestionPayload::source_extracted(
+            QuestionType::OpenQuestion,
+            "Calculer 2+3",
+            Vec::new(),
+            QuestionAnswerStatus::NotInSource,
+            None,
+            None,
+            Vec::new(),
+            vec![evidence],
+            run_id,
+            "fingerprint",
+        )?)
+    }
+
+    #[test]
+    fn operators_keep_two_exercises_apart_but_punctuation_does_not() {
+        assert_ne!(
+            normalize_source_question_text("Calculer 2+3"),
+            normalize_source_question_text("Calculer 2×3")
+        );
+        assert_ne!(
+            normalize_source_question_text("x > 0 ?"),
+            normalize_source_question_text("x < 0 ?")
+        );
+        assert_eq!(
+            normalize_source_question_text("  Qu'est-ce qu'un TLB ?"),
+            normalize_source_question_text("Qu’est-ce qu’un TLB !")
+        );
+    }
+
+    #[test]
+    fn a_question_found_by_many_runs_stays_valid_and_is_not_revised()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let material = MaterialId::new();
+        let mut existing = payload(material, 1, "run-0")?;
+        for index in 1..=40_u32 {
+            let incoming = payload(material, 1, &format!("run-{index}"))?;
+            let mut merged = incoming.clone();
+            merge_question_source_metadata(&mut merged, &existing, &incoming, "fingerprint");
+            merged.validate()?;
+            assert!(same_question_content(&merged, &existing));
+            // Une preuve nouvelle à chaque run : la liste reste bornée.
+            let cited_elsewhere = payload(material, index.saturating_add(1), "run-x")?;
+            let mut widened = cited_elsewhere.clone();
+            merge_question_source_metadata(&mut widened, &existing, &cited_elsewhere, "f");
+            widened.validate()?;
+            assert!(merged.source_run_ids.len() <= MAX_SOURCE_QUESTION_LINKS);
+            assert_eq!(merged.source_run_ids.last(), Some(&format!("run-{index}")));
+            existing = merged;
+        }
+        Ok(())
+    }
 }

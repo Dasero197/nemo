@@ -47,7 +47,7 @@ pub(crate) struct TranscriptShowArgs {
     pub(crate) reference: String,
     /// Référence courte ou complète du run Whisper (ancienne syntaxe job run).
     pub(crate) legacy_run_reference: Option<String>,
-    /// Format d'affichage ou d'export.
+    /// Format du fichier exporté (avec --output).
     #[arg(long, value_enum, default_value = nemo_config::defaults().cli.transcript_format.as_str())]
     pub(crate) format: TranscriptFormat,
     /// Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé.

@@ -1,6 +1,6 @@
 //! Lecture sûre d'un package non fiable : inspection, vérification et extraction.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -26,6 +26,15 @@ pub struct ReadLimits {
     pub max_entry_bytes: u64,
     pub max_total_bytes: u64,
 }
+
+/// Choix des contenus à extraire, fait une fois tous les enregistrements lus (ils
+/// précèdent les contenus dans l'archive) : renvoie les SHA-256 à écrire. Les autres
+/// contenus sont lus et vérifiés sans être écrits.
+pub type BlobSelector<'a> =
+    &'a mut dyn FnMut(&PackageManifest, &[PackageRecord]) -> PackageResult<BTreeSet<String>>;
+
+/// Remplissage nul admis après la fin tar (les outils tar en ajoutent quelques blocs).
+const MAX_TRAILING_PADDING_BYTES: usize = 1024 * 1024;
 
 impl Default for ReadLimits {
     fn default() -> Self {
@@ -144,8 +153,53 @@ impl PackageReader {
             let mut decoder = zstd::stream::read::Decoder::new(plain)?;
             decoder.window_log_max(LONG_WINDOW_LOG)?;
             let mut archive = tar::Archive::new(decoder);
-            let mut entries = archive.entries()?;
+            let mut entries = archive.entries()?.raw(true);
             self.read_manifest(&mut entries)
+        };
+        read().map_err(|error| tampered(error, encrypted))
+    }
+
+    /// Lit le manifeste et les enregistrements, qui précèdent les contenus dans
+    /// l'archive : la lecture s'arrête avant le premier contenu. Rapide même pour un
+    /// gros package ; les contenus ne sont ni lus ni vérifiés.
+    pub fn records(&self) -> PackageResult<(PackageManifest, Vec<PackageRecord>)> {
+        let encrypted = self.is_encrypted()?;
+        let read = || {
+            let input = BufReader::new(File::open(&self.path)?);
+            let plain = plaintext(input, encrypted, self.passphrase.as_ref())?;
+            let mut decoder = zstd::stream::read::Decoder::new(plain)?;
+            decoder.window_log_max(LONG_WINDOW_LOG)?;
+            let mut archive = tar::Archive::new(decoder);
+            let mut entries = archive.entries()?.raw(true);
+            let manifest = self.read_manifest(&mut entries)?;
+            let mut expected = manifest
+                .record_sets
+                .iter()
+                .map(|set| (set.path(), set))
+                .collect::<BTreeMap<_, _>>();
+            let mut records = Vec::new();
+            while !expected.is_empty() {
+                let mut entry = entries.next().ok_or_else(|| {
+                    PackageError::integrity("enregistrements absents de l'archive")
+                })??;
+                let path = String::from_utf8(entry.path_bytes().into_owned())
+                    .map_err(|_| PackageError::invalid("nom d'entrée non UTF-8"))?;
+                let set = expected.remove(&path).ok_or_else(|| {
+                    PackageError::invalid("les enregistrements doivent précéder les contenus")
+                })?;
+                check_entry(&entry, &path)?;
+                if entry.header().size()? != set.size || entry.size() != set.size {
+                    return Err(PackageError::integrity("taille d'entrée différente du manifeste"));
+                }
+                let mut bytes = Vec::with_capacity(usize::try_from(set.size).unwrap_or(0));
+                (&mut entry).take(set.size).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 != set.size || sha256_bytes(&bytes) != set.sha256 {
+                    return Err(PackageError::integrity("enregistrements altérés"));
+                }
+                records.extend(parse_record_set(&bytes, &set.entity_type)?);
+            }
+            validate_records(&manifest, &records)?;
+            Ok((manifest, records))
         };
         read().map_err(|error| tampered(error, encrypted))
     }
@@ -153,7 +207,7 @@ impl PackageReader {
     /// Lit toute l'archive et vérifie chaque entrée, sans rien écrire.
     pub fn verify(&self, progress: ProgressFn<'_>) -> PackageResult<VerifiedPackage> {
         let encrypted = self.is_encrypted()?;
-        self.scan(None, progress, encrypted).map_err(|error| tampered(error, encrypted))
+        self.scan(None, None, progress, encrypted).map_err(|error| tampered(error, encrypted))
     }
 
     /// Vérifie et extrait dans `staging`, répertoire existant et vide. En cas d'échec, ce
@@ -163,12 +217,33 @@ impl PackageReader {
         staging: &Path,
         progress: ProgressFn<'_>,
     ) -> PackageResult<ExtractedPackage> {
+        self.extract_with(staging, None, progress)
+    }
+
+    /// Comme [`Self::extract`], mais n'écrit que les contenus choisis par `select` ;
+    /// toute l'archive reste lue et vérifiée. Les contenus non choisis sont absents de
+    /// `staging` : seul l'appelant sait qu'il n'en aura pas besoin.
+    pub fn extract_selected(
+        &self,
+        staging: &Path,
+        select: BlobSelector<'_>,
+        progress: ProgressFn<'_>,
+    ) -> PackageResult<ExtractedPackage> {
+        self.extract_with(staging, Some(select), progress)
+    }
+
+    fn extract_with(
+        &self,
+        staging: &Path,
+        select: Option<BlobSelector<'_>>,
+        progress: ProgressFn<'_>,
+    ) -> PackageResult<ExtractedPackage> {
         if fs::read_dir(staging)?.next().is_some() {
             return Err(PackageError::invalid("le répertoire d'extraction doit être vide"));
         }
         let encrypted = self.is_encrypted()?;
         match self
-            .scan(Some(staging), progress, encrypted)
+            .scan(Some(staging), select, progress, encrypted)
             .map_err(|error| tampered(error, encrypted))
         {
             Ok(package) => Ok(ExtractedPackage { root: staging.to_path_buf(), package }),
@@ -226,6 +301,7 @@ impl PackageReader {
     fn scan(
         &self,
         staging: Option<&Path>,
+        mut select: Option<BlobSelector<'_>>,
         progress: ProgressFn<'_>,
         encrypted: bool,
     ) -> PackageResult<VerifiedPackage> {
@@ -237,7 +313,7 @@ impl PackageReader {
         let mut decoder = zstd::stream::read::Decoder::new(plain)?;
         decoder.window_log_max(LONG_WINDOW_LOG)?;
         let mut archive = tar::Archive::new(decoder);
-        let mut entries = archive.entries()?;
+        let mut entries = archive.entries()?.raw(true);
         let manifest = self.read_manifest(&mut entries)?;
         if let Some(root) = staging {
             write_new(&root.join(MANIFEST_PATH), &serde_json::to_vec_pretty(&manifest)?)?;
@@ -263,6 +339,8 @@ impl PackageReader {
         let total = manifest.uncompressed_bytes();
         let mut done = 0_u64;
         let mut records = Vec::new();
+        // Contenus à écrire : tous, sauf sélection (calculée au premier contenu).
+        let mut wanted: Option<BTreeSet<String>> = None;
         for entry in entries {
             let mut entry = entry?;
             let path = String::from_utf8(entry.path_bytes().into_owned())
@@ -291,10 +369,25 @@ impl PackageReader {
                     done = done.saturating_add(size);
                 }
                 Expected::Blob { sha256, size } => {
+                    if wanted.is_none() {
+                        if let Some(select) = select.as_mut() {
+                            if expected
+                                .values()
+                                .any(|item| matches!(item, Expected::RecordSet { .. }))
+                            {
+                                return Err(PackageError::invalid(
+                                    "les enregistrements doivent précéder les contenus",
+                                ));
+                            }
+                            wanted = Some(select(&manifest, &records)?);
+                        }
+                    }
+                    let write_to = staging
+                        .filter(|_| wanted.as_ref().is_none_or(|wanted| wanted.contains(&sha256)));
                     let mut reader = HashingReader::new((&mut entry).take(size));
                     let mut tracker =
                         Tracker { progress: &mut *progress, phase, done, total, cancelled: false };
-                    let copied = match staging {
+                    let copied = match write_to {
                         Some(root) => {
                             let target = root.join(&path);
                             if let Some(parent) = target.parent() {
@@ -327,9 +420,11 @@ impl PackageReader {
                 "des entrées du manifeste manquent dans l'archive",
             ));
         }
-        // Après la fin tar, seuls des octets de remplissage nuls sont admis.
+        // Après la fin tar, seuls des octets de remplissage nuls sont admis, et
+        // en quantité bornée : un bourrage géant ne doit pas tourner sans fin.
         let mut decoder = archive.into_inner();
         let mut trailing = [0_u8; 8192];
+        let mut padding = 0_usize;
         loop {
             let read = decoder.read(&mut trailing)?;
             if read == 0 {
@@ -337,6 +432,12 @@ impl PackageReader {
             }
             if trailing[..read].iter().any(|byte| *byte != 0) {
                 return Err(PackageError::invalid("données inattendues après la fin de l'archive"));
+            }
+            padding = padding.saturating_add(read);
+            if padding > MAX_TRAILING_PADDING_BYTES {
+                return Err(PackageError::Limit(
+                    "remplissage anormalement long après la fin de l'archive".to_owned(),
+                ));
             }
         }
         drop(decoder);

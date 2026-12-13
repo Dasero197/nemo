@@ -20,75 +20,10 @@ pub fn resource_key(id: ResourceId) -> ResourceKey {
     ResourceKey::from_catalog(id.as_str())
 }
 
-/// Faits sur la machine, capturés une fois.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Environment {
-    pub target: Target,
-    pub os_release: Option<String>,
-    pub home: Option<PathBuf>,
-    pub current_exe_dir: Option<PathBuf>,
-    pub path_dirs: Vec<PathBuf>,
-    /// Variables utiles : surcharges déclarées, DEVELOPER_DIR, ProgramFiles et
-    /// ProgramFiles(x86).
-    pub vars: HashMap<String, OsString>,
-}
+mod environment;
+mod toolchain;
 
-impl Environment {
-    /// Capture l'environnement du processus courant.
-    pub fn detect() -> Result<Self, UnsupportedTarget> {
-        let target = Target::current()?;
-        let mut names = vec![
-            "DEVELOPER_DIR".to_owned(),
-            "ProgramFiles".to_owned(),
-            "ProgramFiles(x86)".to_owned(),
-        ];
-        names.extend(
-            RESOURCE_CATALOG.iter().filter_map(|spec| spec.locate.override_env).map(str::to_owned),
-        );
-        let vars = names
-            .into_iter()
-            .filter_map(|name| {
-                std::env::var_os(&name).filter(|value| !value.is_empty()).map(|value| (name, value))
-            })
-            .collect();
-        Ok(Self {
-            target,
-            os_release: (target.os == Os::Linux)
-                .then(|| std::fs::read_to_string("/etc/os-release").ok())
-                .flatten(),
-            home: std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .filter(|home| !home.is_empty())
-                .map(PathBuf::from),
-            current_exe_dir: std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(Path::to_path_buf)),
-            path_dirs: std::env::var_os("PATH")
-                .map(|path| std::env::split_paths(&path).collect())
-                .unwrap_or_default(),
-            vars,
-        })
-    }
-
-    /// Environnement vide pour une cible donnée (tests, simulations).
-    #[must_use]
-    pub fn bare(target: Target) -> Self {
-        Self {
-            target,
-            os_release: None,
-            home: None,
-            current_exe_dir: None,
-            path_dirs: Vec::new(),
-            vars: HashMap::new(),
-        }
-    }
-
-    /// Gestionnaire attendu d'après la distribution Linux.
-    #[must_use]
-    pub fn distribution_manager(&self) -> Option<PackageManager> {
-        self.os_release.as_deref().and_then(PackageManager::from_linux_os_release)
-    }
-}
+pub use environment::Environment;
 
 /// Provenance d'une ressource trouvée.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -428,85 +363,6 @@ impl<'a> Inspector<'a> {
             }
         } else {
             ResourceState::Missing
-        }
-    }
-
-    fn xcode_tool(&self, tool: &str) -> Option<PathBuf> {
-        let developer = self.env.vars.get("DEVELOPER_DIR").map(PathBuf::from).or_else(|| {
-            let output = self.runner.probe(&CommandSpec::new("xcode-select").arg("-p"))?;
-            output.success.then(|| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
-        })?;
-        let candidate = developer.join("usr").join("bin").join(tool);
-        candidate.is_file().then_some(candidate)
-    }
-
-    fn visual_studio_cpp(&self) -> bool {
-        let Some(program_files) = self.env.vars.get("ProgramFiles(x86)") else {
-            return false;
-        };
-        let vswhere = PathBuf::from(program_files)
-            .join("Microsoft Visual Studio")
-            .join("Installer")
-            .join("vswhere.exe");
-        self.runner
-            .probe(&CommandSpec::new(vswhere).args([
-                "-latest",
-                "-products",
-                "*",
-                "-requires",
-                "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-                "-property",
-                "installationPath",
-            ]))
-            .is_some_and(|output| output.success && !output.stdout.is_empty())
-    }
-
-    fn toolchain(&self, present: bool, detail: &str) -> ResourceState {
-        if present {
-            ResourceState::Present {
-                origin: Origin::Toolchain,
-                program: None,
-                detail: detail.to_owned(),
-            }
-        } else {
-            ResourceState::Missing
-        }
-    }
-
-    fn observe_cpp(&self) -> ResourceState {
-        match self.env.target.os {
-            Os::Linux => {
-                let found = ["c++", "g++", "clang++"]
-                    .into_iter()
-                    .find(|name| self.probe_ok(*name, &["--version"]));
-                self.toolchain(found.is_some(), found.unwrap_or_default())
-            }
-            Os::Macos => {
-                let present = self
-                    .xcode_tool("clang++")
-                    .is_some_and(|tool| self.probe_ok(tool, &["--version"]));
-                self.toolchain(present, "Xcode Command Line Tools")
-            }
-            Os::Windows => {
-                self.toolchain(self.visual_studio_cpp(), "Visual Studio Build Tools (C++ x64)")
-            }
-        }
-    }
-
-    fn observe_build_tools(&self) -> ResourceState {
-        match self.env.target.os {
-            Os::Linux => self.toolchain(self.probe_ok("make", &["--version"]), "make"),
-            Os::Macos => {
-                // BSD make des Xcode Command Line Tools ne connaît pas --version.
-                let present = self.xcode_tool("make").is_some_and(|tool| {
-                    self.probe_ok(tool.clone(), &["--version"])
-                        || self.probe_ok(tool, &["-V", ".MAKE.VERSION"])
-                });
-                self.toolchain(present, "make (Xcode)")
-            }
-            Os::Windows => {
-                self.toolchain(self.visual_studio_cpp(), "MSBuild (Visual Studio Build Tools)")
-            }
         }
     }
 }

@@ -65,7 +65,7 @@ impl AiCheckpointStore {
         request_fingerprint: &str,
     ) -> Result<Option<AiCheckpoint>, AiStorageError> {
         validate_operation_id(operation_id)?;
-        validate_component(stage, "étape")?;
+        validate_stage(stage)?;
         validate_component(checkpoint_key, "clé de checkpoint")?;
         let paths = [
             self.checkpoint_path(
@@ -167,7 +167,7 @@ impl AiCheckpointStore {
 
     pub fn save(&self, checkpoint: &AiCheckpoint) -> Result<(), AiStorageError> {
         validate_operation_id(&checkpoint.operation_id)?;
-        validate_component(&checkpoint.stage, "étape")?;
+        validate_stage(&checkpoint.stage)?;
         validate_component(&checkpoint.checkpoint_key, "clé de checkpoint")?;
         for (label, value) in [
             ("empreinte d'entrée", checkpoint.input_fingerprint.as_str()),
@@ -201,34 +201,50 @@ impl AiCheckpointStore {
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_CHECKPOINT_BYTES {
             return Err(AiStorageError::Conflict("checkpoint IA trop volumineux".to_owned()));
         }
-        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                use std::io::Write;
-                file.write_all(&bytes)
-                    .map_err(|error| persist_error("écriture du checkpoint", error))?;
-                file.sync_all()
-                    .map_err(|error| persist_error("synchronisation du checkpoint", error))?;
-                if let Some(directory) = path.parent() {
-                    if let Ok(handle) = fs::File::open(directory) {
-                        let _ = handle.sync_all();
-                    }
-                }
-                Ok(())
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let existing = fs::read(&path).map_err(|read_error| {
-                    persist_error("lecture du checkpoint existant", read_error)
-                })?;
-                if existing == bytes {
-                    Ok(())
-                } else {
-                    Err(AiStorageError::Conflict(
-                        "un checkpoint immuable existe déjà avec un contenu différent".to_owned(),
-                    ))
-                }
-            }
-            Err(error) => Err(persist_error("création du checkpoint", error)),
+        // Écriture complète dans un temporaire, puis publication : un arrêt en
+        // cours d'écriture ne laisse jamais un checkpoint partiel au nom final.
+        let temporary = parent.join(format!(".{}.tmp", Uuid::now_v7()));
+        let written = (|| {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+            file.write_all(&bytes)?;
+            file.sync_all()
+        })();
+        if let Err(error) = written {
+            let _removed = fs::remove_file(&temporary);
+            return Err(persist_error("écriture du checkpoint", error));
         }
+        let existing = match fs::read(&path) {
+            Ok(existing) => Some(existing),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                let _removed = fs::remove_file(&temporary);
+                return Err(persist_error("lecture du checkpoint existant", error));
+            }
+        };
+        match existing {
+            Some(existing) if existing == bytes => {
+                let _removed = fs::remove_file(&temporary);
+                return Ok(());
+            }
+            // Un checkpoint valide et différent reste immuable ; un fichier
+            // illisible (écriture interrompue d'une ancienne version) est remplacé.
+            Some(existing) if serde_json::from_slice::<AiCheckpoint>(&existing).is_ok() => {
+                let _removed = fs::remove_file(&temporary);
+                return Err(AiStorageError::Conflict(
+                    "un checkpoint immuable existe déjà avec un contenu différent".to_owned(),
+                ));
+            }
+            _ => {}
+        }
+        if let Err(error) = fs::rename(&temporary, &path) {
+            let _removed = fs::remove_file(&temporary);
+            return Err(persist_error("publication du checkpoint", error));
+        }
+        if let Ok(handle) = fs::File::open(parent) {
+            let _synced = handle.sync_all();
+        }
+        Ok(())
     }
 
     fn checkpoint_path(
@@ -312,9 +328,15 @@ fn read_checkpoint(
         Ok(_) => {}
     }
     let bytes = fs::read(path).map_err(|error| persist_error("lecture du checkpoint", error))?;
-    let checkpoint: AiCheckpoint = serde_json::from_slice(&bytes).map_err(|error| {
-        AiStorageError::Persistence(format!("checkpoint IA illisible : {error}"))
-    })?;
+    // Un checkpoint illisible est traité comme absent : l'unité est recalculée
+    // et le fichier remplacé, au lieu de bloquer toute reprise.
+    let checkpoint: AiCheckpoint = match serde_json::from_slice(&bytes) {
+        Ok(checkpoint) => checkpoint,
+        Err(error) => {
+            tracing::warn!(%error, "checkpoint IA illisible ignoré");
+            return Ok(None);
+        }
+    };
     if checkpoint.schema_version != CHECKPOINT_SCHEMA_VERSION
         || checkpoint.operation_id != operation_id
         || checkpoint.stage != stage
@@ -340,6 +362,15 @@ fn validate_operation_id(value: &str) -> Result<(), AiStorageError> {
         .map_err(|_| AiStorageError::Conflict("identifiant d'opération IA invalide".to_owned()))?;
     if parsed.to_string() != value {
         return Err(AiStorageError::Conflict("identifiant d'opération IA invalide".to_owned()));
+    }
+    Ok(())
+}
+
+/// L'étape sert de nom de dossier : aucun séparateur ni remontée de chemin.
+fn validate_stage(value: &str) -> Result<(), AiStorageError> {
+    validate_component(value, "étape")?;
+    if value == "." || value == ".." || value.contains(['/', '\\']) {
+        return Err(AiStorageError::Conflict("étape IA invalide".to_owned()));
     }
     Ok(())
 }

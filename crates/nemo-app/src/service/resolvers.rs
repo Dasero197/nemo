@@ -113,8 +113,7 @@ impl NemoApp {
             }
         }
         let matches = self
-            .repository
-            .list_questions(Some(course_id), None, 500)?
+            .all_course_questions(course_id, None)?
             .into_iter()
             .filter(|question| id_matches(&question.id.to_string(), query))
             .collect::<Vec<_>>();

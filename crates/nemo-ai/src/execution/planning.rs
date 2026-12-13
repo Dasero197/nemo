@@ -175,8 +175,9 @@ impl AiExecutionEngine {
         let mut tokenizer = LocalTokenizer::new();
 
         let one_shot_template = strategy.build_one_shot(input)?;
-        let expected_one_shot_output = estimate_output_by_compression(
+        let expected_one_shot_output = estimate_one_shot_output(
             profile,
+            strategy,
             output_estimation_input(&one_shot_template),
             &mut tokenizer,
         )?;

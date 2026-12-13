@@ -12,7 +12,8 @@ fn main() -> ExitCode {
     match cli::run() {
         Ok(code) => code,
         Err(error) => {
-            crate::nemo_eprintln!("erreur: {error:#}");
+            // Une cause tierce (corps HTTP, en-tête) peut contenir un jeton.
+            crate::nemo_eprintln!("erreur: {}", nemo_core::redact_secrets(&format!("{error:#}")));
             if let Some(hint) = cli::missing_credential_hint(&error) {
                 crate::nemo_eprintln!("{hint}");
             }

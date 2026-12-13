@@ -168,10 +168,12 @@ Hors de `nemo-ai`, aucune crate ne construit d'adaptateur, de route ni de runtim
 fournisseur ; l'application refuse un fournisseur qui n'est pas une route `nemo-ai`.
 Les consommateurs exécutent leurs opérations via `AiStructuredRoute::as_route`
 puis `AiRoute::execute`, et `AiExecutionEngine::plan` fournit un plan à blanc
-(mode, budgets, unités Map) sans appel fournisseur. La présence d'un
-contrat de capacité `transcription` ou `embeddings` ne signifie pas que les adaptateurs
-spécialisés correspondants sont déjà implémentés : les adaptateurs de génération
-structurée sont le premier chemin pris en charge.
+(mode, budgets, unités Map) sans appel fournisseur. La capacité
+`transcription` a son propre contrat (`AudioTranscriber`,
+`AudioTranscriptionRequest`, `AudioTranscriptionResponse`) et son point d'entrée
+`AiEngine::transcribe` / `AiExecutionEngine::transcribe` (runtime, retries,
+annulation et usage partagés) ; seul l'adaptateur Gemini (API Interactions) la
+prend en charge. Aucun adaptateur `embeddings` n'est encore implémenté.
 
 ## Exécution budgétée et Reduce adaptatif
 
@@ -293,7 +295,7 @@ d'usage (elle n'est jamais comptée deux fois).
 La frontière architecturale est contrôlée automatiquement par
 `scripts/check-nemo-ai-architecture.sh`. Le contrôle parcourt le graphe Cargo
 avec toutes les features, tous les types de dépendances et toutes les cibles,
-n'autorise que `nemo-config` et `nemo-vault` comme dépendances internes Nemo,
+n'autorise que les primitives `nemo-config`, `nemo-redact` et `nemo-vault` comme dépendances internes Nemo,
 vérifie les sources Rust puis compile `nemo-ai` seul avec tous ses targets et
 features. Toute nouvelle crate Nemo reste donc interdite par défaut.
 

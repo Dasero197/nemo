@@ -165,18 +165,22 @@ fn material_filter_is_inclusive_persisted_and_backward_compatible()
 }
 
 #[test]
-fn rejects_approved_versions_with_future_or_inconsistent_timestamps()
+fn excludes_approved_versions_with_future_or_inconsistent_timestamps_without_blocking_the_quiz()
 -> Result<(), Box<dyn std::error::Error>> {
     let course = course_id();
     let mut item = candidate(course, vec![topic_id()], &["a"], QuestionType::SingleChoice)?;
     item.version.approved_at = Some(Utc::now() + Duration::days(1));
-    let error = build_deterministic_plan(
+    let skewed = item.question.id;
+    let valid = candidate(course, vec![topic_id()], &["b"], QuestionType::SingleChoice)?;
+    let plan = build_deterministic_plan(
         &request(course, 1, vec![])?,
-        &[item],
+        &[item, valid],
         &QuizHistorySnapshot::default(),
         Utc::now(),
-    );
-    assert!(matches!(error, Err(QuizError::InvalidCandidate(_))));
+    )?;
+    assert!(plan.excluded_questions.iter().any(|excluded| {
+        excluded.question_id == skewed && excluded.reason == ExclusionReason::InvalidCandidate
+    }));
     Ok(())
 }
 

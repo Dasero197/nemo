@@ -1,10 +1,10 @@
 //! Factory unique des adaptateurs ASR supportés par Nemo.
 
-use std::{ffi::OsString, sync::Arc, time::Duration};
+use std::{ffi::OsString, path::Path, sync::Arc, time::Duration};
 
-use nemo_core::{AsrEngineId, TranscriptionEngine};
+use nemo_core::{AsrEngineId, AsrPreferences, TranscriptionEngine};
 
-use crate::{FasterWhisperEngine, WhisperCliEngine};
+use crate::{FasterWhisperEngine, NemoAiTranscriptionService, RemoteAsrEngine, WhisperCliEngine};
 
 /// Construit un moteur à partir de l'identifiant canonique résolu par la configuration.
 ///
@@ -13,13 +13,16 @@ use crate::{FasterWhisperEngine, WhisperCliEngine};
 pub struct AsrEngineFactory;
 
 impl AsrEngineFactory {
+    /// `remote_work_root` reçoit les morceaux déjà transcrits du moteur
+    /// `remote`, pour reprendre une transcription interrompue.
     #[must_use]
     pub fn create(
-        engine: AsrEngineId,
-        timeout: Duration,
-        whisper_cpp_program: &str,
+        preferences: &AsrPreferences,
+        remote_work_root: &Path,
     ) -> Arc<dyn TranscriptionEngine> {
-        match engine {
+        let timeout = Duration::from_secs(preferences.timeout_seconds);
+        let whisper_cpp_program = preferences.whisper_cpp_program.as_str();
+        match preferences.default_engine {
             AsrEngineId::FasterWhisper => Arc::new(FasterWhisperEngine::with_timeout(timeout)),
             AsrEngineId::WhisperCpp => {
                 let configured = std::env::var_os("NEMO_WHISPER_CLI_BIN");
@@ -34,6 +37,11 @@ impl AsrEngineFactory {
                 };
                 Arc::new(engine)
             }
+            AsrEngineId::Remote => Arc::new(RemoteAsrEngine::new(
+                Arc::new(NemoAiTranscriptionService::new(preferences.remote_provider.clone())),
+                preferences.remote_segment_seconds,
+                remote_work_root.to_path_buf(),
+            )),
         }
     }
 }

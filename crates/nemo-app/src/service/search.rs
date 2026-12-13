@@ -289,6 +289,103 @@ fn item(
 }
 
 impl NemoApp {
+    /// Interroge directement l'index plein texte, pour vérifier l'indexation dans les tests.
+    #[cfg(test)]
+    pub(crate) fn find(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, AppError> {
+        Ok(self.search_repository.search_documents(query, limit)?)
+    }
+
+    /// Réindexe les ressources présentes dans le vault, puis reconstruit la projection FTS5.
+    /// Cette commande permet aussi d'ajouter à l'index les ressources importées avant la Phase 1.
+    pub fn rebuild_search_index(&self) -> Result<usize, AppError> {
+        let mut no_progress = |_event: ExecutionProgress| {};
+        self.rebuild_search_index_with_progress(&mut no_progress)
+    }
+
+    /// Reconstruit l'index en signalant l'avancement sans modifier la sémantique de l'indexation.
+    pub fn rebuild_search_index_with_progress(
+        &self,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<usize, AppError> {
+        let _activity = nemo_shutdown::activity("reconstruction de l'index de recherche");
+        let shutdown = nemo_shutdown::token();
+        let materials = self.repository.list_materials(None)?;
+        let total = materials.len();
+        for (index, material) in materials.iter().enumerate() {
+            if shutdown.is_requested() {
+                // Chaque document est indexé dans sa propre transaction : l'index
+                // reste cohérent et `nemo index rebuild` le complète plus tard.
+                return Err(CoreError::Conflict(
+                    "arrêt demandé : reconstruction de l'index interrompue".to_owned(),
+                )
+                .into());
+            }
+            let stored_path = self.vault.resolve_relative(&material.stored_path)?;
+            self.index_material(material, &stored_path)?;
+            let percent = u8::try_from(
+                (index + 1).saturating_mul(90).checked_div(total).unwrap_or(90).min(90),
+            )
+            .unwrap_or(90);
+            progress(ExecutionProgress::percentage(
+                percent,
+                format!("Indexation de {} ({}/{})", material.original_name, index + 1, total),
+            ));
+        }
+        let indexed = self.search_repository.rebuild_search_index()?;
+        progress(ExecutionProgress::percentage(100, "Index de recherche reconstruit"));
+        Ok(indexed)
+    }
+
+    /// Cas d'usage typé de reconstruction complète de l'index local.
+    #[tracing::instrument(skip_all, fields(operation = "search.rebuild"))]
+    pub fn rebuild_search_index_use_case(
+        &self,
+        _input: &crate::RebuildSearchIndexInput,
+    ) -> Result<ApplicationResult<usize>, AppError> {
+        self.rebuild_search_index().map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de reconstruction avec événements de progression.
+    #[tracing::instrument(skip_all, fields(operation = "search.rebuild"))]
+    pub fn rebuild_search_index_use_case_with_progress(
+        &self,
+        _input: &crate::RebuildSearchIndexInput,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<ApplicationResult<usize>, AppError> {
+        progress(ExecutionProgress::activity("Préparation de l'index de recherche"));
+        self.rebuild_search_index_with_progress(progress).map(ApplicationResult::ok)
+    }
+
+    pub(super) fn index_material(
+        &self,
+        material: &Material,
+        stored_path: &Path,
+    ) -> Result<(), AppError> {
+        const MAX_INDEXED_TEXT_BYTES: u64 = 2 * 1024 * 1024;
+        let mut content = format!(
+            "{}\n{}\n{}",
+            material.original_name,
+            material.source_kind.as_str(),
+            material.media_kind.as_str(),
+        );
+        if material.media_kind == MediaKind::Text && material.size_bytes <= MAX_INDEXED_TEXT_BYTES {
+            let bytes = std::fs::read(stored_path).map_err(|error| {
+                CoreError::Persistence(format!("lecture du texte à indexer : {error}"))
+            })?;
+            if let Ok(text) = std::str::from_utf8(&bytes) {
+                content.push('\n');
+                content.push_str(text);
+            }
+        }
+        self.search_repository.index_document(
+            "material",
+            &material.id.to_string(),
+            &material.original_name,
+            &content,
+        )?;
+        Ok(())
+    }
+
     /// Cas d'usage typé de recherche unifiée.
     #[tracing::instrument(skip_all, fields(operation = "search.search"))]
     pub fn search_use_case(

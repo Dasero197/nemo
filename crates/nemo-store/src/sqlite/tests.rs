@@ -178,7 +178,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 13);
+    assert_eq!(store.migration_version()?, 14);
     let connection = rusqlite::Connection::open(&path)?;
     let attempt_count: i64 = connection.query_row(
         "SELECT attempt_count FROM processing_jobs WHERE id='legacy-job'",
@@ -217,7 +217,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
 fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
-    assert_eq!(store.migration_version()?, 13);
+    assert_eq!(store.migration_version()?, 14);
     assert_eq!(store.integrity_check()?, "ok");
     assert_eq!(store.foreign_key_violations()?, 0);
     assert!(store.fts5_available()?);
@@ -299,17 +299,26 @@ fn migration_v12_preserves_question_rows_and_restores_guards()
                FROM quiz_options;
              DROP TABLE quiz_options;
              ALTER TABLE quiz_options_v11 RENAME TO quiz_options;
+             DROP INDEX idx_question_evidence_unique;
              ALTER TABLE question_evidence DROP COLUMN source_revision_id;
              ALTER TABLE question_evidence DROP COLUMN quote_or_excerpt;
              DROP TABLE import_entity_origins;
              DROP TABLE imported_packages;
-             DELETE FROM schema_migrations WHERE version IN (12, 13);",
+             DELETE FROM schema_migrations WHERE version IN (12, 13, 14);",
+        )?;
+        // Avant la migration 14, une preuve sans plage temporelle pouvait être
+        // enregistrée deux fois : les NULL de la clé primaire sont distincts.
+        connection.execute(
+            "INSERT INTO question_evidence(question_id,material_id,page_number)
+             SELECT question_id,material_id,page_number FROM question_evidence
+             WHERE question_id=?1",
+            rusqlite::params![question.id.to_string()],
         )?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
     }
 
     let migrated = SqliteStore::open(&path)?;
-    assert_eq!(migrated.migration_version()?, 13);
+    assert_eq!(migrated.migration_version()?, 14);
     assert_eq!(migrated.foreign_key_violations()?, 0);
     assert_eq!(migrated.get_question(question.id)?.as_ref(), Some(&question));
     assert_eq!(migrated.get_question_version(version.id)?.as_ref(), Some(&version));
@@ -320,6 +329,12 @@ fn migration_v12_preserves_question_rows_and_restores_guards()
         |row| row.get(0),
     )?;
     assert_eq!(option_count, 2);
+    let evidence_count: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM question_evidence WHERE question_id=?1",
+        rusqlite::params![question.id.to_string()],
+        |row| row.get(0),
+    )?;
+    assert_eq!(evidence_count, 1, "la migration 14 supprime les preuves en double");
     let guard_count: i64 = connection.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN (
            'trg_quiz_question_active_version_guard',
@@ -387,7 +402,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
         )?;
         connection.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (14, 'future')",
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (15, 'future')",
             [],
         )?;
     }
@@ -396,7 +411,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
         Ok(_) => return Err("une version de migration future a été acceptée".into()),
         Err(error) => error,
     };
-    assert!(error.to_string().contains("ne prend en charge que jusqu'à 13"));
+    assert!(error.to_string().contains("ne prend en charge que jusqu'à 14"));
 
     let connection = rusqlite::Connection::open(&path)?;
     let academic_schema_exists: i64 = connection.query_row(
@@ -410,7 +425,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
             connection.prepare("SELECT version FROM schema_migrations ORDER BY version")?;
         statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?
     };
-    assert_eq!(versions, vec![14]);
+    assert_eq!(versions, vec![15]);
     Ok(())
 }
 
@@ -456,7 +471,7 @@ fn migration_v2_backfills_existing_material_titles() -> Result<(), Box<dyn std::
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 13);
+    assert_eq!(store.migration_version()?, 14);
     let hits = store.search_documents("regularisation", 10)?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].title, "legacy-support.pdf");
@@ -511,7 +526,7 @@ fn lab_report_migration_preserves_existing_materials_and_session_links()
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 13);
+    assert_eq!(store.migration_version()?, 14);
     assert_eq!(store.foreign_key_violations()?, 0);
     let connection = store.lock_store().map_err(std::io::Error::other)?;
     let (source_kind, original_name): (String, String) = connection.query_row(
@@ -655,7 +670,7 @@ fn migration_v1_rebuilds_existing_search_documents() -> Result<(), Box<dyn std::
         )?;
     }
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 13);
+    assert_eq!(store.migration_version()?, 14);
     assert_eq!(store.search_documents("reseaux regularisation", 10)?.len(), 1);
     Ok(())
 }
@@ -1546,6 +1561,16 @@ fn question_drafts_and_versions_are_persisted_immutably() -> Result<(), Box<dyn 
     assert!(
         connection
             .execute(
+                "INSERT INTO question_evidence(question_id,material_id,page_number)
+                 VALUES (?1,?2,4)",
+                rusqlite::params![question.id.to_string(), material.id.to_string()],
+            )
+            .is_err(),
+        "une preuve identique ne peut pas être enregistrée deux fois"
+    );
+    assert!(
+        connection
+            .execute(
                 "UPDATE question_versions SET payload_json='{}' WHERE id=?1",
                 rusqlite::params![first_version.id.to_string()],
             )
@@ -1930,7 +1955,7 @@ fn quiz_persistence_migration_keeps_legacy_sessions_unresumable()
         )?;
     }
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 13);
+    assert_eq!(store.migration_version()?, 14);
     let connection = rusqlite::Connection::open(&path)?;
     let state: String = connection.query_row(
         "SELECT state FROM quiz_sessions WHERE id=?1",
@@ -2251,5 +2276,33 @@ fn sqlite_backup_is_consistent_and_never_overwrites_existing_files()
     let original_bytes = fs::read(&backup_path)?;
     assert!(store.backup_to(&backup_path).is_err());
     assert_eq!(fs::read(&backup_path)?, original_bytes);
+    Ok(())
+}
+
+#[test]
+fn concurrent_processes_migrate_the_same_database_without_failing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let database = directory.path().join("nemo.sqlite");
+    let workers = (0..4)
+        .map(|_| {
+            let database = database.clone();
+            std::thread::spawn(move || -> Result<(), String> {
+                let connection =
+                    rusqlite::Connection::open(&database).map_err(|error| error.to_string())?;
+                connection
+                    .busy_timeout(std::time::Duration::from_secs(10))
+                    .map_err(|error| error.to_string())?;
+                super::migrations::migrate(&connection).map_err(|error| error.to_string())
+            })
+        })
+        .collect::<Vec<_>>();
+    for worker in workers {
+        worker.join().map_err(|_| "migration concurrente interrompue")??;
+    }
+    let connection = rusqlite::Connection::open(&database)?;
+    let versions: i64 =
+        connection.query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))?;
+    assert_eq!(versions, 14);
     Ok(())
 }

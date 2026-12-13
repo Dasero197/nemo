@@ -40,10 +40,22 @@ struct UpdateCache {
 #[derive(Debug, Deserialize)]
 struct LatestRelease {
     tag_name: String,
+    #[serde(default)]
+    assets: Vec<LatestReleaseAsset>,
 }
 
+#[derive(Debug, Deserialize)]
+struct LatestReleaseAsset {
+    name: String,
+}
+
+/// Dernier asset joint par le workflow de release : tant qu'il manque, la release est
+/// publiée mais pas encore installable.
+const RELEASE_COMPLETE_ASSET: &str = "SHA256SUMS.txt";
+
 pub(super) fn notify_if_available(json: bool) -> Result<()> {
-    if !automatic_check_enabled() {
+    // En JSON, l'avis n'est jamais affiché : la requête réseau serait un délai sans effet.
+    if json || !automatic_check_enabled() {
         return Ok(());
     }
 
@@ -57,7 +69,7 @@ pub(super) fn notify_if_available(json: bool) -> Result<()> {
     };
     let current =
         Version::parse(env!("CARGO_PKG_VERSION")).context("version courante de Nemo invalide")?;
-    if latest <= current || json {
+    if latest <= current {
         return Ok(());
     }
 
@@ -152,8 +164,31 @@ fn latest_version_from(
             return Err(error);
         }
     };
-    let version = parse_version_tag(&release.tag_name)
-        .with_context(|| format!("tag de release Nemo invalide : {}", release.tag_name))?;
+    let version = match parse_version_tag(&release.tag_name) {
+        Ok(version) => version,
+        Err(error) => {
+            // Un tag non semver est mis en cache comme un échec : pas de requête à chaque
+            // commande jusqu'à l'expiration du cache.
+            if let Some(path) = cache_path {
+                if let Err(cache_error) = write_cache(path, now, None) {
+                    tracing::debug!(%cache_error, "impossible de mettre en cache l'échec de vérification");
+                }
+            }
+            return Err(error)
+                .with_context(|| format!("tag de release Nemo invalide : {}", release.tag_name));
+        }
+    };
+
+    if !release.assets.iter().any(|asset| asset.name == RELEASE_COMPLETE_ASSET) {
+        // Release en cours de construction : ne rien annoncer que `nemo upgrade` ne
+        // pourrait pas installer. Mis en cache comme un échec, donc revérifié plus tôt.
+        if let Some(path) = cache_path {
+            if let Err(cache_error) = write_cache(path, now, None) {
+                tracing::debug!(%cache_error, "impossible de mettre en cache la vérification");
+            }
+        }
+        return Ok(None);
+    }
 
     if let Some(path) = cache_path {
         if let Err(error) = write_cache(path, now, Some(&release.tag_name)) {
@@ -461,7 +496,8 @@ mod tests {
         let checked_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         write_cache(&cache_path, checked_at, Some("v9.9.9"))?;
 
-        let (base_url, server) = serve_once(r#"{"tag_name":"v0.4.0"}"#)?;
+        let (base_url, server) =
+            serve_once(r#"{"tag_name":"v0.4.0","assets":[{"name":"SHA256SUMS.txt"}]}"#)?;
         let client = local_http_client()?;
         let latest = latest_version_from(
             true,
@@ -475,6 +511,26 @@ mod tests {
             read_cache(&cache_path).and_then(|cache| cache.latest_version),
             Some("v0.4.0".to_owned())
         );
+        join_server(server)?;
+        Ok(())
+    }
+
+    #[test]
+    fn release_without_its_checksums_asset_is_not_announced()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let cache_path = directory.path().join("update-check.json");
+        let (base_url, server) = serve_once(r#"{"tag_name":"v9.0.0","assets":[]}"#)?;
+        let client = local_http_client()?;
+        let latest = latest_version_from(
+            true,
+            Some(&cache_path),
+            &format!("{base_url}/releases/latest"),
+            &client,
+        )?;
+
+        assert_eq!(latest, None);
+        assert_eq!(read_cache(&cache_path).and_then(|cache| cache.latest_version), None);
         join_server(server)?;
         Ok(())
     }

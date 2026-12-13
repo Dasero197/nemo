@@ -195,7 +195,6 @@ fn input_reminder_fires_only_while_the_question_waits() {
 #[test]
 fn system_command_escaping_keeps_quotes_literal() {
     assert_eq!(system::applescript_escape(r#"a "b" \c"#), r#"a \"b\" \\c"#);
-    assert_eq!(system::powershell_escape("l'été"), "l''été");
 }
 
 #[test]

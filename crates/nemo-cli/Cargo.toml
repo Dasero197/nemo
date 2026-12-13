@@ -28,6 +28,7 @@ nemo-export = { path = "../nemo-export" }
 nemo-ai.workspace = true
 nemo-web = { path = "../nemo-web" }
 rpassword.workspace = true
+zeroize.workspace = true
 reqwest.workspace = true
 semver.workspace = true
 serde.workspace = true

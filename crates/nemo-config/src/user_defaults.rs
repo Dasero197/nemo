@@ -49,6 +49,10 @@ impl DefaultsRegistry {
         "digest.temperature",
         "digest.max_output_tokens",
         "digest.timeout_seconds",
+        "digest.compaction",
+        "compaction.provider",
+        "compaction.nettoyage.provider",
+        "compaction.condensation.provider",
         "question_generation.max_questions",
         "quiz.count",
         "quiz.repeat_after_days",
@@ -59,6 +63,8 @@ impl DefaultsRegistry {
         "asr.timeout_seconds",
         "asr.whisper_cpp_program",
         "asr.legacy_model_reference",
+        "asr.remote.provider",
+        "asr.remote.segment_seconds",
         "extract.ocr",
         "extract.ocr_languages",
         "update.check",
@@ -98,6 +104,17 @@ impl DefaultsRegistry {
                 "extract.ocr" if !matches!(value.as_str(), "true" | "false") => {
                     return Err(UserDefaultsError::Invalid(
                         "extract.ocr doit valoir true ou false".to_owned(),
+                    ));
+                }
+                "digest.compaction"
+                    if !matches!(
+                        value.as_str(),
+                        "auto" | "normalisation" | "nettoyage" | "condensation"
+                    ) =>
+                {
+                    return Err(UserDefaultsError::Invalid(
+                        "digest.compaction doit valoir auto, normalisation, nettoyage ou condensation"
+                            .to_owned(),
                     ));
                 }
                 "digest.enrichment" if !matches!(value.as_str(), "true" | "false") => {
@@ -237,11 +254,25 @@ impl DefaultsRegistry {
                     })?;
                 }
                 "asr.default_engine"
-                    if !matches!(value.as_str(), "faster-whisper" | "whisper.cpp") =>
+                    if !matches!(value.as_str(), "faster-whisper" | "whisper.cpp" | "remote") =>
                 {
                     return Err(UserDefaultsError::Invalid(
-                        "asr.default_engine doit valoir faster-whisper ou whisper.cpp".to_owned(),
+                        "asr.default_engine doit valoir faster-whisper, whisper.cpp ou remote"
+                            .to_owned(),
                     ));
+                }
+                "asr.remote.segment_seconds" => {
+                    let seconds = value.trim().parse::<u64>().map_err(|_| {
+                        UserDefaultsError::Invalid(
+                            "asr.remote.segment_seconds doit être un entier".to_owned(),
+                        )
+                    })?;
+                    if !(60..=1_800).contains(&seconds) {
+                        return Err(UserDefaultsError::Invalid(
+                            "asr.remote.segment_seconds doit être compris entre 60 et 1800"
+                                .to_owned(),
+                        ));
+                    }
                 }
                 "asr.default_model"
                     if !matches!(

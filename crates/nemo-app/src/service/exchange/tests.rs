@@ -85,6 +85,7 @@ fn target(year: Option<&str>, course: Option<&str>) -> ImportTargetInput {
         into_year: year.map(str::to_owned),
         into_course: course.map(str::to_owned),
         into_session: None,
+        only: Vec::new(),
     }
 }
 
@@ -911,4 +912,165 @@ fn a_resource_removed_from_the_catalogue_is_left_out_of_the_package() -> TestRes
         assert!(report.exclusions.iter().any(|value| value == "archived_materials"));
     }
     Ok(())
+}
+
+#[test]
+fn export_refuses_files_that_the_import_would_refuse_and_names_them() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let material_directory = source.app.vault().resolve_relative(
+        Path::new(&source.material_path).parent().ok_or_else(|| invalid("parent"))?,
+    )?;
+    let unportable = material_directory.join("notes: v2.md");
+    std::fs::write(&unportable, "notes")?;
+    let refused = export(
+        &source.app,
+        ExchangeScope::Course,
+        &source.course_ref,
+        &directory.path().join("course.nemo"),
+    );
+    assert!(refused.is_err_and(|error| error.to_string().contains("notes: v2.md")));
+    std::fs::remove_file(&unportable)?;
+
+    let program = material_directory.join("tp.bin");
+    std::fs::write(&program, b"\x7fELF\x02\x01\x01\0")?;
+    let refused = export(
+        &source.app,
+        ExchangeScope::Course,
+        &source.course_ref,
+        &directory.path().join("course-2.nemo"),
+    );
+    assert!(refused.is_err_and(|error| error.to_string().contains("tp.bin")));
+    Ok(())
+}
+
+#[test]
+fn paths_that_differ_only_by_case_or_nest_in_a_file_are_refused() {
+    use super::portable::refuse_path_collisions;
+    assert!(refuse_path_collisions(["a/Notes.md", "a/b.md"].into_iter()).is_ok());
+    assert!(refuse_path_collisions(["a/Notes.md", "a/notes.md"].into_iter()).is_err());
+    assert!(refuse_path_collisions(["a/b", "a/b/c.md"].into_iter()).is_err());
+    assert!(refuse_path_collisions(["a/b", "a/b.md", "a/bc/d.md"].into_iter()).is_ok());
+}
+
+#[test]
+fn operation_files_must_be_cited_by_the_package_digests() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let package = directory.path().join("annee.nemo-pack");
+    export(&source.app, ExchangeScope::AcademicYear, &source.year_label, &package)?;
+    let forged = directory.path().join("forge.nemo-pack");
+    repack(&package, &forged, &|records, builder| {
+        let file = builder.add_bytes(
+            b"{}".to_vec(),
+            "operation",
+            Some("ai/runs/0190f0a0-0000-7000-8000-0000000000aa/result.json"),
+        );
+        if let Some(session) = record_of(records, "session") {
+            session.files.push(file);
+        }
+    })?;
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    match destination.plan_import(&forged, &target(None, None), &options(), &mut |_| {}) {
+        Ok(_) => Err(invalid("une opération non citée aurait dû être refusée").into()),
+        Err(error) => {
+            assert!(error.to_string().contains("ne citent pas"), "{error}");
+            Ok(())
+        }
+    }
+}
+
+/// Références d'un niveau de l'arborescence d'un package, par type.
+fn outline_references(nodes: &[PackageOutlineNode], kind: ExchangeScope) -> Vec<String> {
+    let mut found = Vec::new();
+    for node in nodes {
+        if node.kind == kind {
+            found.push(node.reference.clone());
+        }
+        found.extend(outline_references(&node.children, kind));
+    }
+    found
+}
+
+#[test]
+fn a_part_of_a_package_can_be_listed_then_imported_alone() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let date = NaiveDate::from_ymd_opt(2026, 11, 13).ok_or_else(|| invalid("date invalide"))?;
+    let second = source.app.create_session(&source.course_ref, Some(date), None)?;
+    let text = directory.path().join("exercices.txt");
+    std::fs::write(&text, "Exercices sur la validation croisée.")?;
+    let exercises = source.app.ingest_add(
+        &text,
+        "professor_material",
+        Some(&source.course_ref),
+        Some(&second.id.short_ref()),
+    )?;
+    let package = directory.path().join("annee.nemo-pack");
+    export(&source.app, ExchangeScope::AcademicYear, &source.year_label, &package)?;
+
+    // L'arborescence se lit sans extraire le package.
+    let inspection = source.app.inspect_package(
+        &package,
+        false,
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    assert!(!inspection.verified);
+    assert_eq!(outline_references(&inspection.contents, ExchangeScope::AcademicYear).len(), 1);
+    assert_eq!(outline_references(&inspection.contents, ExchangeScope::Course).len(), 1);
+    let sessions = outline_references(&inspection.contents, ExchangeScope::Session);
+    assert_eq!(sessions.len(), 2);
+    assert!(sessions.contains(&second.id.short_ref()));
+    assert_eq!(outline_references(&inspection.contents, ExchangeScope::Document).len(), 2);
+
+    // Une séance seule rejoint un cours local existant.
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let year = destination.create_year("2026-2027", None, None, None)?;
+    destination.use_year(&year.label)?;
+    let course = destination.create_course("Statistiques", None)?;
+    let mut only_second = target(None, Some(&course.id.short_ref()));
+    only_second.only = vec![second.id.short_ref()];
+    let plan = destination.plan_import(
+        &package,
+        &only_second,
+        &ImportPackageOptions::default(),
+        &mut |_| {},
+    )?;
+    assert_eq!(plan.scope, ExchangeScope::Session);
+    assert_eq!(plan.selection.len(), 1);
+    assert_eq!(plan.creates.get("session"), Some(&1));
+    assert_eq!(plan.creates.get("material"), Some(&1));
+    destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    assert_eq!(count(&destination, "courses")?, 1);
+    assert_eq!(count(&destination, "sessions")?, 1);
+    assert_eq!(count(&destination, "materials")?, 1);
+    assert_eq!(
+        query_strings(&destination, "SELECT id FROM materials")?,
+        vec![exercises.material.id.to_string()]
+    );
+    assert!(!destination.vault().root().join(&source.material_path).exists());
+
+    // Plusieurs séances d'un même cours gardent ce cours pour racine.
+    let mut both = target(Some(&year.label), None);
+    both.only = sessions.clone();
+    let other = NemoApp::initialize(directory.path().join("autre"), None)?;
+    let other_year = other.create_year("2026-2027 bis", None, None, None)?;
+    both.into_year = Some(other_year.label.clone());
+    let plan = other.plan_import(&package, &both, &ImportPackageOptions::default(), &mut |_| {})?;
+    assert_eq!(plan.scope, ExchangeScope::Course);
+    assert_eq!(plan.creates.get("session"), Some(&2));
+    assert_eq!(plan.creates.get("academic_year"), None);
+
+    // Une référence inconnue est refusée avant toute extraction.
+    let mut unknown = target(None, Some(&course.id.short_ref()));
+    unknown.only = vec!["zzzz000000000000".to_owned()];
+    match destination.plan_import(&package, &unknown, &ImportPackageOptions::default(), &mut |_| {})
+    {
+        Ok(_) => Err(invalid("une référence inconnue aurait dû être refusée").into()),
+        Err(error) => {
+            assert!(error.to_string().contains("ne désigne aucune"), "{error}");
+            Ok(())
+        }
+    }
 }

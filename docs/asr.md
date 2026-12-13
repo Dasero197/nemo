@@ -1,6 +1,8 @@
-# Transcription ASR locale
+# Transcription ASR
 
-Nemo expose une interface de transcription commune à deux moteurs. Le moteur,
+Nemo expose une interface de transcription commune à trois moteurs : deux
+moteurs locaux (faster-whisper, whisper.cpp) et un moteur distant (`remote`) qui
+passe par un profil fournisseur de `nemo-ai`. Le moteur,
 le modèle logique et le profil technique sont trois préférences distinctes. Le
 workflow applicatif conserve le même parcours de prévalidation, normalisation,
 transcription, persistance et révision, quel que soit le backend sélectionné.
@@ -91,6 +93,65 @@ Pour whisper.cpp, `NEMO_WHISPER_CLI_BIN` peut désigner un exécutable
 du catalogue, les binaires voisins de l'installation et les emplacements
 utilisateurs déclarés.
 
+## Moteur distant
+
+Le moteur `remote` transcrit l'audio par un profil fournisseur déclarant la
+capacité `transcription`. Seul Gemini est pris en charge aujourd'hui ; un profil
+d'un autre protocole est refusé dès sa déclaration.
+
+```bash
+# 1. Déclarer un profil Gemini de transcription et en faire le défaut de la capacité
+nemo config providers add gemini-audio --kind gemini --model <modèle> \
+  --capability transcription --default
+nemo config providers set-credential gemini-audio
+# 2. Optionnel : épingler ce profil pour l'ASR, régler la durée des morceaux
+nemo config defaults set asr.remote.provider gemini-audio
+nemo config defaults set asr.remote.segment_seconds 420
+# 3. Sélectionner le moteur, puis vérifier
+nemo config asr engine set remote
+nemo doctor
+```
+
+`engine set remote` refuse la sélection si aucun profil de transcription n'est
+résolu. Le profil retenu est `asr.remote.provider`, sinon le défaut de la
+capacité `transcription` (`nemo config providers use <id> --capability
+transcription`).
+
+**Confidentialité.** Avec ce moteur, l'audio quitte la machine : chaque morceau
+de l'audio normalisé est envoyé au fournisseur du profil. La CLI le rappelle
+avant la normalisation. Les moteurs locaux restent le choix par défaut.
+
+Fonctionnement :
+
+- L'audio normalisé (WAV PCM 16 bits, 16 kHz, mono) est découpé en Rust, sans
+  FFmpeg ni réencodage, en morceaux de `asr.remote.segment_seconds` (60 à 1800 s,
+  420 par défaut) avec 2 s de recouvrement. Un morceau de 420 s pèse environ
+  13 Mo, soit 18 Mo une fois encodé pour l'envoi. Nemo refuse un envoi de plus
+  de 100 Mo ; la limite réellement appliquée par le fournisseur n'a pas encore
+  été confirmée par un essai, et le défaut reste sous 20 Mo par prudence. Un
+  refus « requête trop volumineuse » se corrige en réduisant cette durée.
+- Un morceau est envoyé puis traité dans le délai du profil
+  (`--timeout-seconds`, 120 s par défaut) : sur une connexion lente, déclare
+  le profil de transcription avec un délai plus long, par exemple 600 s.
+- Les morceaux sont envoyés en `audio/wav` avec horodatage par mot. Les mots
+  sont recalés sur la chronologie de l'audio entier ; la frontière entre deux
+  morceaux est placée au milieu du recouvrement, ce qui évite les doublons.
+- Les mots sont regroupés en segments à chaque fin de phrase, à chaque pause de
+  plus de 800 ms et au plus tous les 30 s. La sortie brute suit le format JSON
+  de whisper.cpp, de sorte que la récupération et la révision restent communes.
+- Chaque morceau reçu est enregistré dans `.nemo/asr-remote/` du vault. Une
+  transcription interrompue (arrêt, quota, coupure réseau) reprend au premier
+  morceau manquant ; le dossier de reprise est supprimé après succès.
+- La langue (`asr.language` ou `--language`) et le lexique (`--lexicon`) sont
+  transmis au fournisseur ; `auto` laisse le fournisseur détecter la langue.
+- Les quotas, nouvelles tentatives, cooldowns et l'usage (octets et durée audio)
+  sont ceux de `nemo-ai`, comme pour les autres opérations IA.
+
+Le moteur distant n'a pas de modèle local : `--model` est refusé à la
+transcription et les commandes `nemo config asr model` ne s'y appliquent pas. La
+provenance enregistrée avec le transcript est le profil, le protocole et le
+modèle du fournisseur (`remote_model`) ; `model_sha256` vaut alors `null`.
+
 ## Catalogue logique des modèles
 
 Les cinq IDs logiques reconnus par Nemo sont `tiny`, `base`, `small`, `medium` et
@@ -134,8 +195,8 @@ les petits fichiers stockés comme blobs Git sont vérifiés avec le SHA-1 Git,
 qui inclut l'en-tête `blob <taille>\0`. Une révision upstream différente de celle
 épinglée dans le catalogue fait échouer le téléchargement et la vérification.
 
-La suppression passe par `model remove`, demande une confirmation et utilise un
-verrou exclusif. Elle échoue si une transcription utilise déjà l'artefact.
+La suppression passe par `model remove`, demande une confirmation (ou `--yes`
+hors terminal, avec `--json` ou `--no-interactive`) et utilise un verrou exclusif. Elle échoue si une transcription utilise déjà l'artefact.
 
 ## Transcribe Sets
 

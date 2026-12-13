@@ -424,3 +424,16 @@ fn every_built_in_default_enum_value_parses_without_fallback() -> Result<(), Pro
     ProviderContextAccounting::from_str(&defaults.model_contract.context_accounting)?;
     Ok(())
 }
+
+#[test]
+fn anthropic_profiles_refuse_a_temperature_above_one() -> Result<(), Box<dyn std::error::Error>> {
+    let mut anthropic = profile("claude-main", ProviderKind::Anthropic);
+    anthropic.temperature = 1.0;
+    anthropic.validate()?;
+    anthropic.temperature = 1.5;
+    assert!(anthropic.validate().is_err());
+    let mut openai = profile("openai-main", ProviderKind::OpenAi);
+    openai.temperature = 1.5;
+    openai.validate()?;
+    Ok(())
+}

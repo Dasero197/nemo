@@ -102,6 +102,11 @@ pub(crate) struct ImportTargetArgs {
     /// Séance locale à laquelle rattacher un document importé.
     #[arg(long)]
     pub(crate) into_session: Option<String>,
+    /// Importe seulement cette année, ce cours, cette séance ou ce document du package
+    /// (référence affichée par `nemo import inspect`), avec ses dépendances. Répétable ;
+    /// sans cette option, tout le package est importé.
+    #[arg(long, value_name = "REF")]
+    pub(crate) only: Vec<String>,
 }
 
 impl ImportTargetArgs {
@@ -110,6 +115,7 @@ impl ImportTargetArgs {
             into_year: self.into_year.clone(),
             into_course: self.into_course.clone(),
             into_session: self.into_session.clone(),
+            only: self.only.clone(),
         }
     }
 }
@@ -135,7 +141,8 @@ pub(crate) struct ImportArgs {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum ImportCommand {
-    /// Affiche le manifeste d'un package sans l'extraire.
+    /// Affiche le contenu d'un package (années, cours, séances, documents et leurs
+    /// références) sans l'extraire.
     Inspect {
         /// Fichier package.
         package: PathBuf,
