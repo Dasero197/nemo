@@ -259,6 +259,7 @@ impl NemoApp {
         course.status = CourseStatus::Archived;
         course.updated_at = Utc::now();
         self.repository.update_course(&course)?;
+        self.leave_archived_context(SelectedReference::Course(course.id))?;
         Ok(course)
     }
 }

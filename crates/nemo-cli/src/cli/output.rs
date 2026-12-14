@@ -159,12 +159,46 @@ fn write_rendered<W: Write>(writer: &mut W, mut rendered: String, newline: bool)
 
 /// Émet un modèle complet vers stdout. Le choix Pretty/JSON ne change pas le modèle métier.
 pub(crate) fn emit_model(json: bool, model: &PresentationModel) -> Result<()> {
+    if json && capture_json(model)? {
+        return Ok(());
+    }
     if !should_render(event_class_for_model(model)) {
         return Ok(());
     }
     let stdout = io::stdout();
     let mut lock = stdout.lock();
     render_model_to(&mut lock, json, model, stdout.is_terminal())
+}
+
+thread_local! {
+    /// Documents JSON retenus pendant une exécution par lots, au lieu d'être écrits.
+    static JSON_CAPTURE: std::cell::RefCell<Option<Vec<serde_json::Value>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Retient un document JSON si une capture est en cours ; `true` s'il l'a été.
+fn capture_json(model: &PresentationModel) -> Result<bool> {
+    let capturing = JSON_CAPTURE.with(|capture| capture.borrow().is_some());
+    if !capturing {
+        return Ok(false);
+    }
+    let rendered = JsonRenderer::new(true).render(model)?;
+    let value: serde_json::Value = serde_json::from_str(&rendered)?;
+    JSON_CAPTURE.with(|capture| {
+        if let Some(documents) = capture.borrow_mut().as_mut() {
+            documents.push(value);
+        }
+    });
+    Ok(true)
+}
+
+/// Exécute `run` en retenant les documents JSON qu'il émet sur la sortie
+/// standard : une commande par lots les réunit en un seul document.
+pub(crate) fn with_json_capture<T>(run: impl FnOnce() -> T) -> (T, Vec<serde_json::Value>) {
+    let previous = JSON_CAPTURE.with(|capture| capture.replace(Some(Vec::new())));
+    let result = run();
+    let documents = JSON_CAPTURE.with(|capture| capture.replace(previous)).unwrap_or_default();
+    (result, documents)
 }
 
 /// Émet un événement ou un modèle de diagnostic vers stderr.

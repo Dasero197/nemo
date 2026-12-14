@@ -1342,10 +1342,10 @@ Arguments:
 ```text
 Retire une année de la sélection active sans supprimer ses ressources
 
-Usage: nemo year archive [OPTIONS] <REFERENCE>
+Usage: nemo year archive [OPTIONS] <YEAR>...
 
 Arguments:
-  <REFERENCE>  Année : libellé, identifiant complet ou court
+  <YEAR>...  Années : libellé, identifiant complet ou court ; plusieurs références archivent chacune
 ```
 
 ## `nemo course`
@@ -1446,12 +1446,12 @@ Arguments:
 ## `nemo course archive`
 
 ```text
-Archive un cours sans supprimer son historique
+Archive un ou plusieurs cours sans supprimer leur historique
 
-Usage: nemo course archive [OPTIONS] <REFERENCE>
+Usage: nemo course archive [OPTIONS] <COURSE>...
 
 Arguments:
-  <REFERENCE>  Cours : nom, identifiant complet ou court
+  <COURSE>...  Cours : nom, identifiant complet ou court ; plusieurs références archivent chacune
 ```
 
 ## `nemo session`
@@ -1519,12 +1519,12 @@ Arguments:
 ## `nemo session archive`
 
 ```text
-Archive une séance
+Archive une ou plusieurs séances
 
-Usage: nemo session archive [OPTIONS] <REFERENCE>
+Usage: nemo session archive [OPTIONS] <SESSION>...
 
 Arguments:
-  <REFERENCE>  Séance : titre, identifiant complet ou court
+  <SESSION>...  Séances : titre, identifiant complet ou court ; plusieurs références archivent chacune
 ```
 
 ## `nemo context`
@@ -1666,12 +1666,12 @@ Options:
 ## `nemo ingest discard`
 
 ```text
-Supprime une capture récupérable encore présente en staging
+Supprime une ou plusieurs captures récupérables encore présentes en staging
 
-Usage: nemo ingest discard [OPTIONS] <CAPTURE_ID>
+Usage: nemo ingest discard [OPTIONS] <CAPTURE_ID>...
 
 Arguments:
-  <CAPTURE_ID>  Identifiant UUID exact de la capture (voir `nemo ingest recover`)
+  <CAPTURE_ID>...  Identifiants UUID exacts des captures (voir `nemo ingest recover`)
 ```
 
 ## `nemo doc`
@@ -1749,24 +1749,26 @@ Arguments:
 ## `nemo doc link`
 
 ```text
-Lie une ressource à une ou plusieurs séances du même cours
+Lie une ou plusieurs ressources à une ou plusieurs séances de leur cours
 
-Usage: nemo doc link [OPTIONS] <RESOURCE> [SESSION]...
+Usage: nemo doc link [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <RESOURCE>    Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
-  [SESSION]...  Séances cibles ; défaut : séance active
+  <RESOURCE>...  Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+
+Options:
+      --session <SESSION>  Séance cible, répétable ; défaut : séance active
 ```
 
 ## `nemo doc unlink`
 
 ```text
-Retire une association sans supprimer le fichier
+Retire l'association d'une ou plusieurs ressources à une séance, sans supprimer de fichier
 
-Usage: nemo doc unlink [OPTIONS] <RESOURCE>
+Usage: nemo doc unlink [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <RESOURCE>  Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+  <RESOURCE>...  Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 
 Options:
       --session <SESSION>  Séance cible ; défaut : séance active
@@ -1775,12 +1777,12 @@ Options:
 ## `nemo doc remove`
 
 ```text
-Retire une ressource du catalogue et supprime son fichier source ; preuves et runs sont conservés
+Retire une ou plusieurs ressources du catalogue et supprime leur fichier source ; preuves et runs sont conservés
 
-Usage: nemo doc remove [OPTIONS] <REFERENCE>
+Usage: nemo doc remove [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <REFERENCE>  Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+  <RESOURCE>...  Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
 ## `nemo audio`
@@ -1839,12 +1841,12 @@ Options:
 ## `nemo audio inspect`
 
 ```text
-Inspecte les flux et métadonnées audio d'une ressource importée
+Inspecte les flux et métadonnées audio d'une ou plusieurs ressources importées
 
-Usage: nemo audio inspect [OPTIONS] <REFERENCE>
+Usage: nemo audio inspect [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <REFERENCE>  Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+  <RESOURCE>...  Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
 ## `nemo audio play`
@@ -1864,12 +1866,12 @@ Options:
 ## `nemo audio normalize`
 
 ```text
-Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR sans modifier l'original
+Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR (une ou plusieurs ressources) sans modifier l'original
 
-Usage: nemo audio normalize [OPTIONS] <REFERENCE>
+Usage: nemo audio normalize [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <REFERENCE>  Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+  <RESOURCE>...  Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 
 Options:
       --enhance <ENHANCE>               Chaîne déterministe appliquée avant la conversion mono 16 kHz [default: speech] [possible values: minimal, speech, lecture-room]
@@ -1880,12 +1882,12 @@ Options:
 ## `nemo transcribe`
 
 ```text
-Transcrit une ressource audio importée avec le moteur ASR configuré (local ou distant)
+Transcrit une ou plusieurs ressources audio importées avec le moteur ASR configuré (local ou distant)
 
-Usage: nemo transcribe [OPTIONS] <REFERENCE>
+Usage: nemo transcribe [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <REFERENCE>  Référence de la ressource audio importée
+  <RESOURCE>...  Ressources audio importées ; plusieurs références sont transcrites l'une après l'autre
 
 Options:
       --model <MODEL_ID>                ID logique d'un modèle du catalogue pour cette exécution ; à défaut, modèle configuré
@@ -2006,14 +2008,13 @@ manuellement dans n'importe quel éditeur compatible.
 ```text
 Valide explicitement le brouillon et crée une nouvelle révision approuvée
 
-Usage: nemo transcript validate [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
+Usage: nemo transcript validate [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <REFERENCE>             Référence du matériau audio ; pour compatibilité, le job peut précéder le run
-  [LEGACY_RUN_REFERENCE]  Référence courte ou complète du run Whisper (ancienne syntaxe job run)
+  <RESOURCE>...  Ressources audio dont la transcription est validée, l'une après l'autre ; pour compatibilité, `<job> <run>` reste accepté
 
 Options:
-      --document <DOCUMENT>  Document édité ; par défaut, le brouillon Nemo associé au run
+      --document <DOCUMENT>  Document édité ; par défaut, le brouillon Nemo associé au run (une seule ressource)
 ```
 
 La commande relit le document depuis le disque, vérifie sa provenance et les
@@ -2042,16 +2043,16 @@ résultat principal.
 ```text
 Extrait le texte natif d'un PDF, avec OCR facultatif
 
-Usage: nemo extract [OPTIONS] <REFERENCE>
+Usage: nemo extract [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <REFERENCE>  Référence d'une ressource PDF importée
+  <RESOURCE>...  Ressources PDF importées ; plusieurs références sont extraites l'une après l'autre
 
 Options:
       --ocr                            Active l'OCR complémentaire des images intégrées et des pages à texte natif très faible
       --no-ocr                         Désactive l'OCR même si un default l'active
       --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json
-      --output <OUTPUT>                Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé
+      --output <OUTPUT>                Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé (une seule ressource)
       --open                           Ouvre l'extraction dans l'application système
 ```
 
@@ -2571,23 +2572,23 @@ Options:
 ## `nemo topics accept`
 
 ```text
-Accepte une suggestion et crée/associe le topic si nécessaire
+Accepte une ou plusieurs suggestions et crée/associe le topic si nécessaire
 
-Usage: nemo topics accept [OPTIONS] <REFERENCE>
+Usage: nemo topics accept [OPTIONS] <SUGGESTION>...
 
 Arguments:
-  <REFERENCE>  Suggestion : identifiant complet ou court
+  <SUGGESTION>...  Suggestions : identifiant complet ou court
 ```
 
 ## `nemo topics reject`
 
 ```text
-Rejette une suggestion sans modifier la taxonomie
+Rejette une ou plusieurs suggestions sans modifier la taxonomie
 
-Usage: nemo topics reject [OPTIONS] <REFERENCE>
+Usage: nemo topics reject [OPTIONS] <SUGGESTION>...
 
 Arguments:
-  <REFERENCE>  Suggestion : identifiant complet ou court
+  <SUGGESTION>...  Suggestions : identifiant complet ou court
 ```
 
 ## `nemo questions`
@@ -2723,12 +2724,12 @@ Options:
 ## `nemo questions archive`
 
 ```text
-Archive une question et toutes ses versions sans les supprimer
+Archive une ou plusieurs questions et toutes leurs versions sans les supprimer
 
-Usage: nemo questions archive [OPTIONS] <REFERENCE>
+Usage: nemo questions archive [OPTIONS] <QUESTION>...
 
 Arguments:
-  <REFERENCE>  Question : identifiant complet ou court
+  <QUESTION>...  Questions : identifiant complet ou court
 
 Options:
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
@@ -2935,12 +2936,12 @@ Options:
 ## `nemo quiz abandon`
 
 ```text
-Abandonne explicitement une session en cours
+Abandonne explicitement une ou plusieurs sessions en cours
 
-Usage: nemo quiz abandon [OPTIONS] <REFERENCE>
+Usage: nemo quiz abandon [OPTIONS] <QUIZ_SESSION>...
 
 Arguments:
-  <REFERENCE>  Session de quiz : identifiant complet ou court
+  <QUIZ_SESSION>...  Sessions de quiz : identifiant complet ou court
 
 Options:
       --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
@@ -3342,23 +3343,23 @@ Arguments:
 ## `nemo jobs retry`
 
 ```text
-Remet en file un job échoué ou interrompu
+Remet en file un ou plusieurs jobs échoués ou interrompus
 
-Usage: nemo jobs retry [OPTIONS] <REFERENCE>
+Usage: nemo jobs retry [OPTIONS] <JOB>...
 
 Arguments:
-  <REFERENCE>  Job : identifiant complet ou préfixe
+  <JOB>...  Jobs : identifiant complet ou préfixe
 ```
 
 ## `nemo jobs cancel`
 
 ```text
-Annule un job en attente ou en cours
+Annule un ou plusieurs jobs en attente ou en cours
 
-Usage: nemo jobs cancel [OPTIONS] <REFERENCE>
+Usage: nemo jobs cancel [OPTIONS] <JOB>...
 
 Arguments:
-  <REFERENCE>  Job : identifiant complet ou préfixe
+  <JOB>...  Jobs : identifiant complet ou préfixe
 ```
 
 ## `nemo backup`

@@ -204,14 +204,16 @@ pub(crate) enum JobsCommand {
         /// Job : identifiant complet ou préfixe
         reference: String,
     },
-    /// Remet en file un job échoué ou interrompu.
+    /// Remet en file un ou plusieurs jobs échoués ou interrompus.
     Retry {
-        /// Job : identifiant complet ou préfixe
-        reference: String,
+        /// Jobs : identifiant complet ou préfixe
+        #[arg(value_name = "JOB", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
-    /// Annule un job en attente ou en cours.
+    /// Annule un ou plusieurs jobs en attente ou en cours.
     Cancel {
-        /// Job : identifiant complet ou préfixe
-        reference: String,
+        /// Jobs : identifiant complet ou préfixe
+        #[arg(value_name = "JOB", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
 }

@@ -105,10 +105,11 @@ pub(crate) enum IngestCommand {
     Record(IngestRecordCommandArgs),
     /// Liste les captures récupérables ; l'import nécessite une sélection explicite.
     Recover(IngestRecoverArgs),
-    /// Supprime une capture récupérable encore présente en staging.
+    /// Supprime une ou plusieurs captures récupérables encore présentes en staging.
     Discard {
-        /// Identifiant UUID exact de la capture (voir `nemo ingest recover`)
-        capture_id: String,
+        /// Identifiants UUID exacts des captures (voir `nemo ingest recover`)
+        #[arg(value_name = "CAPTURE_ID", required = true, num_args = 1..)]
+        capture_ids: Vec<String>,
     },
 }
 
@@ -172,25 +173,28 @@ pub(crate) enum DocCommand {
         /// Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
         reference: String,
     },
-    /// Lie une ressource à une ou plusieurs séances du même cours.
+    /// Lie une ou plusieurs ressources à une ou plusieurs séances de leur cours.
     Link {
-        /// Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
-        resource: String,
-        /// Séances cibles ; défaut : séance active.
-        #[arg(value_name = "SESSION", num_args = 0..)]
+        /// Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté).
+        #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
+        resources: Vec<String>,
+        /// Séance cible, répétable ; défaut : séance active.
+        #[arg(long = "session", value_name = "SESSION")]
         sessions: Vec<String>,
     },
-    /// Retire une association sans supprimer le fichier.
+    /// Retire l'association d'une ou plusieurs ressources à une séance, sans supprimer de fichier.
     Unlink {
-        /// Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
-        resource: String,
+        /// Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté).
+        #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
+        resources: Vec<String>,
         /// Séance cible ; défaut : séance active.
         #[arg(long)]
         session: Option<String>,
     },
-    /// Retire une ressource du catalogue et supprime son fichier source ; preuves et runs sont conservés.
+    /// Retire une ou plusieurs ressources du catalogue et supprime leur fichier source ; preuves et runs sont conservés.
     Remove {
-        /// Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
-        reference: String,
+        /// Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté).
+        #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
 }

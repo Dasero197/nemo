@@ -67,6 +67,9 @@ impl NemoApp {
             Some(reference) => Some(self.resolve_session(reference)?),
             None if course_reference.is_none() => {
                 let context = self.repository.current_context()?;
+                if context.session_id.is_some() {
+                    self.note_context_used()?;
+                }
                 context.session_id.map(|id| self.repository.get_session(id)).transpose()?.flatten()
             }
             None => None,
@@ -93,6 +96,9 @@ impl NemoApp {
             }
             (None, None) => {
                 let context = self.repository.current_context()?;
+                if context.course_id.is_some() {
+                    self.note_context_used()?;
+                }
                 let course_id = context.course_id.ok_or_else(|| CoreError::NotFound {
                     entity: "cours cible",
                     reference: "précise --course <ref> ou --session <ref> pour importer".to_owned(),

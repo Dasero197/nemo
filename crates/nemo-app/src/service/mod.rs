@@ -149,7 +149,7 @@ pub use audio_types::{
     AudioCaptureStarted, AudioInspectOutcome, AudioNormalizationOutcome, AudioResourceSummary,
 };
 use audio_types::{AudioCaptureManifest, RecoveryWavInfo};
-pub use context_targets::ContextTarget;
+pub use context_targets::{ContextNotice, ContextTarget};
 #[cfg(test)]
 use digest_types::TranscriptContextChunk;
 use digest_types::{
@@ -245,6 +245,10 @@ pub struct NemoApp {
     transcribe_set_store: TranscribeSetStore,
     /// Empêche le rejeu ou la fabrication d'un snapshot ASR depuis une autre instance.
     asr_preflight_token: Uuid,
+    /// Emplois du contexte annoncés et cible déduite pendant la commande.
+    context_usage: std::sync::Mutex<context_targets::ContextUsage>,
+    /// Observateur des emplois du contexte (ligne « Contexte : … » du CLI).
+    context_observer: std::sync::Mutex<Option<context_targets::ContextObserver>>,
 }
 
 /// Préférences, moteur et racine des modèles ASR d'une instance.

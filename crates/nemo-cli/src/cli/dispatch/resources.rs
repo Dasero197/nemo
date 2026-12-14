@@ -28,23 +28,26 @@ pub(super) fn dispatch(
             };
             Ok(None)
         }
-        Command::Ingest { command: IngestCommand::Discard { capture_id } } => {
-            {
-                if !cli.yes {
-                    if cli.json || cli.no_interactive || !io::stdin().is_terminal() {
-                        bail!(
-                            "la suppression de capture exige --yes en mode --json ou non interactif"
-                        );
-                    }
-                    if !prompt_yes_no(&format!(
-                        "Supprimer définitivement le staging de capture `{capture_id}` ?"
-                    ))? {
-                        bail!("suppression de capture annulée");
-                    }
-                }
+        Command::Ingest { command: IngestCommand::Discard { capture_ids } } => {
+            let capture_ids = batch::distinct(&capture_ids);
+            let question = match capture_ids.as_slice() {
+                [only] => format!("Supprimer définitivement le staging de capture `{only}` ?"),
+                ids => format!(
+                    "Supprimer définitivement le staging de {} captures ({}) ?",
+                    ids.len(),
+                    batch::listed(ids)
+                ),
+            };
+            batch::confirm(
+                cli,
+                &question,
+                "la suppression de capture exige --yes en mode --json ou non interactif",
+                "suppression de capture annulée",
+            )?;
+            batch::for_each(cli, "Suppression de capture", &capture_ids, |capture_id| {
                 let discarded = app
                     .discard_audio_capture_use_case(&DiscardAudioCaptureInput {
-                        capture_id: capture_id.clone(),
+                        capture_id: capture_id.to_owned(),
                     })?
                     .data;
                 emit(
@@ -53,8 +56,8 @@ pub(super) fn dispatch(
                         "status": if discarded { "discarded" } else { "not_found" },
                         "capture_id": capture_id,
                     }),
-                )?;
-            };
+                )
+            })?;
             Ok(None)
         }
         Command::Ingest { command: IngestCommand::Recover(args) } => {
@@ -197,7 +200,8 @@ pub(super) fn dispatch(
                         }),
                     )?;
                 }
-                DocCommand::Link { resource, sessions } => {
+                DocCommand::Link { resources, sessions } => {
+                    // Les séances sont résolues une fois pour toutes les ressources.
                     let sessions = if sessions.is_empty() {
                         vec![
                             app.resolve_session_for_context_use_case(
@@ -210,68 +214,81 @@ pub(super) fn dispatch(
                     } else {
                         sessions
                     };
-                    let linked = app
-                        .link_material_use_case(&LinkMaterialInput {
-                            material_reference: resource.clone(),
-                            session_references: sessions.clone(),
-                        })?
-                        .data;
-                    if sessions.len() == 1 {
-                        if let Some(session_reference) = sessions.first() {
-                            app.use_reference_use_case(&UseReferenceInput {
-                                reference: session_reference.to_owned(),
-                            })?;
-                        }
+                    batch::for_each(cli, "Liaison de ressource", &resources, |resource| {
+                        let linked = app
+                            .link_material_use_case(&LinkMaterialInput {
+                                material_reference: resource.to_owned(),
+                                session_references: sessions.clone(),
+                            })?
+                            .data;
+                        emit(
+                            cli.json,
+                            &serde_json::json!({
+                                "resource": resource,
+                                "new_links": linked,
+                                "requested_sessions": sessions.len(),
+                            }),
+                        )
+                    })?;
+                    if let [session_reference] = sessions.as_slice() {
+                        app.use_reference_use_case(&UseReferenceInput {
+                            reference: session_reference.to_owned(),
+                        })?;
                     }
-                    emit(
-                        cli.json,
-                        &serde_json::json!({"new_links": linked, "requested_sessions": sessions.len()}),
-                    )?;
                 }
-                DocCommand::Unlink { resource, session } => {
+                DocCommand::Unlink { resources, session } => {
                     let session = app
                         .resolve_session_for_context_use_case(&ResolveSessionForContextInput {
                             session_reference: session.clone(),
                         })?
                         .data;
-                    app.unlink_material_use_case(&UnlinkMaterialInput {
-                        material_reference: resource.clone(),
-                        session_reference: session.id.to_string(),
+                    batch::for_each(cli, "Retrait d'association", &resources, |resource| {
+                        app.unlink_material_use_case(&UnlinkMaterialInput {
+                            material_reference: resource.to_owned(),
+                            session_reference: session.id.to_string(),
+                        })?;
+                        emit(
+                            cli.json,
+                            &serde_json::json!({"status":"unlinked", "resource":resource, "session":session.id}),
+                        )
                     })?;
-                    emit(
-                        cli.json,
-                        &serde_json::json!({"status":"unlinked", "resource":resource, "session":session.id}),
-                    )?;
                 }
-                DocCommand::Remove { reference } => {
-                    if !cli.yes {
-                        if cli.json || cli.no_interactive || !io::stdin().is_terminal() {
-                            bail!(
-                                "le retrait de ressource exige --yes en mode --json ou non interactif"
-                            );
-                        }
-                        if !prompt_yes_no(&format!(
-                            "Retirer `{reference}` du catalogue et supprimer son fichier source ? Les preuves et runs seront conservés."
-                        ))? {
-                            bail!("retrait de ressource annulé");
-                        }
-                    }
-                    let material = app
-                        .remove_material_use_case(&RemoveMaterialInput {
-                            material_reference: reference,
-                        })?
-                        .data;
-                    emit(
-                        cli.json,
-                        &serde_json::json!({
-                            "status": "archived",
-                            "resource": material.id,
-                            "original_name": material.original_name,
-                            "stored_path": material.stored_path,
-                            "archived_at": material.archived_at,
-                            "history_preserved": true,
-                        }),
+                DocCommand::Remove { references } => {
+                    let references = batch::distinct(&references);
+                    let question = match references.as_slice() {
+                        [only] => format!(
+                            "Retirer `{only}` du catalogue et supprimer son fichier source ? Les preuves et runs seront conservés."
+                        ),
+                        many => format!(
+                            "Retirer {} ressources ({}) du catalogue et supprimer leurs fichiers sources ? Les preuves et runs seront conservés.",
+                            many.len(),
+                            batch::listed(many)
+                        ),
+                    };
+                    batch::confirm(
+                        cli,
+                        &question,
+                        "le retrait de ressource exige --yes en mode --json ou non interactif",
+                        "retrait de ressource annulé",
                     )?;
+                    batch::for_each(cli, "Retrait de ressource", &references, |reference| {
+                        let material = app
+                            .remove_material_use_case(&RemoveMaterialInput {
+                                material_reference: reference.to_owned(),
+                            })?
+                            .data;
+                        emit(
+                            cli.json,
+                            &serde_json::json!({
+                                "status": "archived",
+                                "resource": material.id,
+                                "original_name": material.original_name,
+                                "stored_path": material.stored_path,
+                                "archived_at": material.archived_at,
+                                "history_preserved": true,
+                            }),
+                        )
+                    })?;
                 }
             };
             Ok(None)

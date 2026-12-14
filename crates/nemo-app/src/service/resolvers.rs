@@ -37,6 +37,7 @@ impl NemoApp {
         }
         let context = self.repository.current_context()?;
         if let Some(course_id) = context.course_id {
+            self.note_context_used()?;
             return self.repository.get_course(course_id)?.ok_or_else(|| {
                 CoreError::NotFound { entity: "cours courant", reference: course_id.to_string() }
                     .into()
@@ -59,7 +60,14 @@ impl NemoApp {
                     .to_owned(),
             }
             .into()),
-            1 => take_one(courses, "cours courant", "cours").map_err(Into::into),
+            1 => {
+                let course = take_one(courses, "cours courant", "cours")?;
+                self.note_context_deduced(
+                    SelectedReference::Course(course.id),
+                    "seul cours actif de l'année",
+                )?;
+                Ok(course)
+            }
             _ => Err(CoreError::AmbiguousReference {
                 reference: "cours courant".to_owned(),
                 matches: courses

@@ -44,11 +44,17 @@ pub(super) fn dispatch(
                     })?
                     .data,
                 )?,
-                YearCommand::Archive { reference } => emit(
-                    cli.json,
-                    &app.archive_year_use_case(&ArchiveYearInput { year_reference: reference })?
-                        .data,
-                )?,
+                YearCommand::Archive { references } => {
+                    batch::for_each(cli, "Archivage d'année", &references, |reference| {
+                        emit(
+                            cli.json,
+                            &app.archive_year_use_case(&ArchiveYearInput {
+                                year_reference: reference.to_owned(),
+                            })?
+                            .data,
+                        )
+                    })?;
+                }
             };
             Ok(None)
         }
@@ -149,13 +155,17 @@ pub(super) fn dispatch(
                         .data;
                     emit(cli.json, &course)?;
                 }
-                CourseCommand::Archive { reference } => emit(
-                    cli.json,
-                    &app.archive_course_use_case(&ArchiveCourseInput {
-                        course_reference: reference,
-                    })?
-                    .data,
-                )?,
+                CourseCommand::Archive { references } => {
+                    batch::for_each(cli, "Archivage de cours", &references, |reference| {
+                        emit(
+                            cli.json,
+                            &app.archive_course_use_case(&ArchiveCourseInput {
+                                course_reference: reference.to_owned(),
+                            })?
+                            .data,
+                        )
+                    })?;
+                }
             };
             Ok(None)
         }
@@ -193,13 +203,17 @@ pub(super) fn dispatch(
                     })?
                     .data,
                 )?,
-                SessionCommand::Archive { reference } => emit(
-                    cli.json,
-                    &app.archive_session_use_case(&ArchiveSessionInput {
-                        session_reference: reference,
-                    })?
-                    .data,
-                )?,
+                SessionCommand::Archive { references } => {
+                    batch::for_each(cli, "Archivage de séance", &references, |reference| {
+                        emit(
+                            cli.json,
+                            &app.archive_session_use_case(&ArchiveSessionInput {
+                                session_reference: reference.to_owned(),
+                            })?
+                            .data,
+                        )
+                    })?;
+                }
             };
             Ok(None)
         }

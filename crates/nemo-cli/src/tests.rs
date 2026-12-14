@@ -1951,8 +1951,8 @@ fn ingest_record_and_recover_parse_explicit_contract_options()
     ));
     let discard = Cli::try_parse_from(["nemo", "ingest", "discard", "01a1b163fd385b85"])?;
     assert!(matches!(discard.command, super::Command::Ingest {
-            command: super::IngestCommand::Discard { capture_id }
-        } if capture_id == "01a1b163fd385b85"));
+            command: super::IngestCommand::Discard { capture_ids }
+        } if capture_ids == ["01a1b163fd385b85"]));
     let archived_list =
         Cli::try_parse_from(["nemo", "doc", "list", "--archived", "--session", "session-1"])?;
     assert!(matches!(
@@ -1969,8 +1969,28 @@ fn ingest_record_and_recover_parse_explicit_contract_options()
     let remove = Cli::try_parse_from(["nemo", "--yes", "doc", "remove", "01a1b163fd385b85"])?;
     assert!(remove.yes);
     assert!(matches!(remove.command, super::Command::Doc {
-            command: super::DocCommand::Remove { reference }
-        } if reference == "01a1b163fd385b85"));
+            command: super::DocCommand::Remove { references }
+        } if references == ["01a1b163fd385b85"]));
+    // Forme par lots : plusieurs ressources en une commande.
+    let remove = Cli::try_parse_from(["nemo", "--yes", "doc", "remove", "a.pdf", "b.pdf"])?;
+    assert!(matches!(remove.command, super::Command::Doc {
+            command: super::DocCommand::Remove { references }
+        } if references == ["a.pdf", "b.pdf"]));
+    let link = Cli::try_parse_from([
+        "nemo",
+        "doc",
+        "link",
+        "a.pdf",
+        "b.pdf",
+        "--session",
+        "s1",
+        "--session",
+        "s2",
+    ])?;
+    assert!(matches!(link.command, super::Command::Doc {
+            command: super::DocCommand::Link { resources, sessions }
+        } if resources == ["a.pdf", "b.pdf"] && sessions == ["s1", "s2"]));
+    assert!(Cli::try_parse_from(["nemo", "doc", "remove"]).is_err());
     Ok(())
 }
 
@@ -2765,8 +2785,8 @@ fn question_commands_parse_crud_and_version_workflow() -> Result<(), Box<dyn std
 
     let archive = Cli::try_parse_from(["nemo", "questions", "archive", "question-ref", "--yes"])?;
     assert!(matches!(archive.command, super::Command::Questions {
-            command: super::QuestionsCommand::Archive { reference, .. }
-        } if reference == "question-ref"));
+            command: super::QuestionsCommand::Archive { references, .. }
+        } if references == ["question-ref"]));
     Ok(())
 }
 

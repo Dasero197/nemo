@@ -128,23 +128,27 @@ pub(super) fn dispatch(
                         run_quiz_flow(&app, details, &args.answers, interactive, cli.json)?;
                     }
                 }
-                Some(QuizCommand::Abandon { reference }) => {
+                Some(QuizCommand::Abandon { references }) => {
                     if !args.resources.is_empty() {
                         bail!("--resource ne s'utilise qu'au démarrage d'un quiz");
                     }
-                    let session = app
-                        .abandon_quiz_use_case(&AbandonQuizInput { session_reference: reference })?
-                        .data;
-                    let mut model = presentation_from_data(
-                        format!("Session {} abandonnée", session.id.short_ref()),
-                        &session,
-                    )?
-                    .with_badge(PresentationBadge::warning("ABANDONNÉE"));
-                    model.add_paragraph(format!(
-                        "Session {} abandonnée ; ses réponses ne seront pas comptées dans les statistiques.",
-                        session.id.short_ref()
-                    ));
-                    emit_presentation(cli.json, &model)?;
+                    batch::for_each(cli, "Abandon de quiz", &references, |reference| {
+                        let session = app
+                            .abandon_quiz_use_case(&AbandonQuizInput {
+                                session_reference: reference.to_owned(),
+                            })?
+                            .data;
+                        let mut model = presentation_from_data(
+                            format!("Session {} abandonnée", session.id.short_ref()),
+                            &session,
+                        )?
+                        .with_badge(PresentationBadge::warning("ABANDONNÉE"));
+                        model.add_paragraph(format!(
+                            "Session {} abandonnée ; ses réponses ne seront pas comptées dans les statistiques.",
+                            session.id.short_ref()
+                        ));
+                        emit_presentation(cli.json, &model)
+                    })?;
                 }
                 Some(QuizCommand::Show { reference }) => {
                     if !args.resources.is_empty() {

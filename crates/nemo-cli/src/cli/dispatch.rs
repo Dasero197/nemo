@@ -4,6 +4,7 @@ use super::*;
 mod academic;
 mod ai;
 mod audio;
+mod batch;
 mod compaction;
 mod context_target;
 mod digest;
@@ -281,15 +282,16 @@ fn dispatch_vault_command(app: NemoApp, cli: &DispatchOptions, command: Command)
     ];
     // Le contexte suit la dernière commande terminée avec succès sur un objet
     // désigné explicitement ; la cible est lue avant que la commande soit consommée.
-    let context_target = context_target::explicit_context_target(&command);
+    let context_targets = context_target::explicit_context_targets(&command);
+    let manages_context = matches!(command, Command::Year { .. } | Command::Context { .. });
+    let context_before = app.current_context().ok();
+    install_context_breadcrumb(&app, cli);
     let mut command = command;
     for dispatch in DISPATCHERS {
         match dispatch(&app, cli, command)? {
             Some(unrouted) => command = unrouted,
             None => {
-                if let Some(target) = context_target {
-                    apply_context_target(&app, cli, &target);
-                }
+                finish_context(&app, cli, &context_targets, context_before, manages_context);
                 return Ok(());
             }
         }
@@ -302,13 +304,68 @@ fn dispatch_vault_command(app: NemoApp, cli: &DispatchOptions, command: Command)
     Ok(())
 }
 
-/// Sélectionne la cible d'une commande réussie. Un échec ne transforme pas
-/// l'opération en échec : il est seulement signalé.
-fn apply_context_target(app: &NemoApp, cli: &DispatchOptions, target: &nemo_app::ContextTarget) {
-    if let Err(error) = app.select_context_target(target) {
-        tracing::warn!(%error, ?target, "contexte non mis à jour après la commande");
+/// Annonce, au début de toute commande qui s'appuie sur le contexte, où l'on
+/// se situe : « Contexte : 2026-2027 › anglais › Séance du … ». L'annonce part
+/// des résolveurs de l'application : aucune commande n'a à l'émettre elle-même.
+fn install_context_breadcrumb(app: &NemoApp, cli: &DispatchOptions) {
+    if cli.json {
+        return;
+    }
+    app.set_context_observer(|notice| {
+        let message = match notice.deduced {
+            Some(reason) => format!("{} (déduit : {reason})", notice.path),
+            None => notice.path.clone(),
+        };
+        let _shown = output::emit_notice_to_stderr(
+            false,
+            output::PresentationEventClass::Notification,
+            &message,
+            "Contexte",
+            nemo_core::BadgeTone::Muted,
+        );
+    });
+}
+
+/// Fin d'une commande réussie : sélectionne sa cible explicite, sinon la cible
+/// déduite au-delà du contexte, puis signale le nouveau contexte s'il a changé.
+/// Un échec ne transforme pas l'opération en échec : il est seulement signalé.
+fn finish_context(
+    app: &NemoApp,
+    cli: &DispatchOptions,
+    targets: &[nemo_app::ContextTarget],
+    before: Option<nemo_core::CurrentContext>,
+    manages_context: bool,
+) {
+    let implicit = app.take_implicit_context_selection();
+    let applied = match (targets, implicit) {
+        ([], Some(selected)) => app.apply_context_selection(selected),
+        ([], None) => Ok(()),
+        (targets, _) => app.select_common_context_target(targets).map(drop),
+    };
+    if let Err(error) = applied {
+        tracing::warn!(%error, ?targets, "contexte non mis à jour après la commande");
         if !cli.json {
             crate::nemo_eprintln!("Contexte non mis à jour : {error}");
         }
+        return;
+    }
+    // `year` et `context` affichent eux-mêmes le contexte qu'ils posent.
+    if cli.json || manages_context {
+        return;
+    }
+    let Ok(after) = app.current_context() else {
+        return;
+    };
+    if before == Some(after) {
+        return;
+    }
+    if let Ok(path) = app.context_path(&after) {
+        let _shown = output::emit_notice_to_stderr(
+            false,
+            output::PresentationEventClass::Notification,
+            &path,
+            "Contexte mis à jour",
+            nemo_core::BadgeTone::Muted,
+        );
     }
 }

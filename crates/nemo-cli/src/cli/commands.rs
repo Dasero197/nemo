@@ -87,7 +87,7 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: AudioCommand,
     },
-    /// Transcrit une ressource audio importée avec le moteur ASR configuré (local ou distant).
+    /// Transcrit une ou plusieurs ressources audio importées avec le moteur ASR configuré (local ou distant).
     Transcribe(TranscribeArgs),
     /// Consulte, récupère et corrige les transcriptions.
     Transcript {

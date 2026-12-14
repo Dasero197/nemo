@@ -41,10 +41,11 @@ pub(crate) enum QuizCommand {
         /// Session de quiz : identifiant complet ou court
         reference: String,
     },
-    /// Abandonne explicitement une session en cours.
+    /// Abandonne explicitement une ou plusieurs sessions en cours.
     Abandon {
-        /// Session de quiz : identifiant complet ou court
-        reference: String,
+        /// Sessions de quiz : identifiant complet ou court
+        #[arg(value_name = "QUIZ_SESSION", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
     /// Affiche une session et ses réponses enregistrées sans la modifier.
     Show {

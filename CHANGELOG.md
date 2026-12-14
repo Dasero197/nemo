@@ -20,8 +20,31 @@
   `set-language`, le groupe `local` (`show`, `model`, `transcribe-set`,
   `set-timeout`, `set-whisper-cpp-program`) et le groupe `remote` (`show`,
   `set-provider`, `set-segment-seconds`).
+- Ligne de contexte : toute commande qui s'appuie sur le contexte courant
+  annonce au début où elle se situe (« Contexte  2026-2027 › Anglais ›
+  Séance du … »), avec la mention « déduit » quand la cible a été trouvée au-delà
+  du contexte. « Contexte mis à jour » signale tout changement en fin de
+  commande. Omis en `--json` et `--quiet`.
+- Plusieurs références en une commande : `doc link`, `doc unlink`,
+  `doc remove`, `ingest discard`, `year|course|session archive`,
+  `audio inspect|normalize`, `transcribe`, `transcript validate`, `extract`,
+  `topics accept|reject`, `questions archive`, `quiz abandon` et
+  `jobs retry|cancel` acceptent une liste. Chaque élément est traité dans
+  l'ordre, un échec n'arrête pas les suivants, un bilan termine la commande
+  (en erreur si un élément a échoué) ; `--json` rend un seul document par lot ;
+  une opération destructive demande une seule confirmation.
 
 ### Modifié
+
+- `nemo doc link` prend ses séances avec `--session` (répétable) au lieu
+  d'arguments positionnels : `nemo doc link <ressource>... --session <séance>`.
+  L'ancienne forme `nemo doc link <ressource> <séance>...` n'est plus acceptée.
+
+- Une cible trouvée au-delà du contexte (seule séance du cours, de l'année ou du
+  vault ; seul cours actif de l'année) est sélectionnée après le succès de la
+  commande.
+- Archiver la séance courante fait remonter le contexte à son cours ; archiver
+  le cours courant, à son année. Le contexte ne désigne plus un objet archivé.
 
 - Chaque fonctionnalité IA reçoit le profil par défaut de la capacité qu'elle
   déclare : `--provider`, sinon ce défaut, sinon l'unique profil compatible.

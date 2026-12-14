@@ -128,9 +128,22 @@ nemo context clear
 | Run Digest (`digest resume`, `digest runs show`, `runs diff`, `questions generate --run`…) | la séance propriétaire du run |
 | Job (`jobs show/retry`, `transcript recover`) | la séance ou la ressource ciblée par le job |
 
-Quand une commande désigne une séance et un cours, la séance l'emporte. Une ressource liée à plusieurs séances ne fait pas choisir une séance au hasard : le cours est sélectionné, sauf si la séance courante est l'une d'elles. Certaines commandes sélectionnent leur cible d'après le résultat de l'opération : `ingest add`, `doc add`, la capture et sa récupération, `review <run-ref>` (séance du run) ; `doc link` ne change le contexte que lorsqu'une seule séance est ciblée.
+Quand une commande désigne une séance et un cours, la séance l'emporte. Une ressource liée à plusieurs séances ne fait pas choisir une séance au hasard : le cours est sélectionné, sauf si la séance courante est l'une d'elles. Certaines commandes sélectionnent leur cible d'après le résultat de l'opération : `ingest add`, `doc add`, la capture et sa récupération, `review <run-ref>` (séance du run) ; `doc link` ne change le contexte que lorsqu'une seule séance est ciblée. Une commande qui reçoit plusieurs références suit la règle des lots (section 4).
 
-Ne changent jamais le contexte : un échec, une résolution implicite (contexte courant, séance unique), les archivages, suppressions, abandons et annulations, les exports, imports, sauvegardes et la configuration.
+Quand une commande sans référence explicite trouve sa cible au-delà du contexte (la seule séance du cours courant, de l'année ou du vault ; le seul cours actif de l'année), cette cible est sélectionnée après le succès. Elle est par construction à l'intérieur du contexte courant : la sélection ne fait que le préciser.
+
+Archiver la séance courante fait remonter le contexte à son cours ; archiver le cours courant le fait remonter à son année. Archiver un autre objet ne change rien.
+
+Ne changent jamais le contexte : un échec, l'emploi du contexte tel quel, les suppressions, abandons et annulations, les exports, imports, sauvegardes et la configuration.
+
+**Ligne de contexte.** Toute commande qui s'appuie sur le contexte courant l'annonce au début de son exécution, sur la sortie d'erreur et avec des noms lisibles :
+
+```text
+Contexte  2026-2027 › Anglais › Séance du 2026-12-03
+Contexte  2026-2027 › Anglais › Séance du 2026-12-03 (déduit : seule séance du cours courant)
+```
+
+L'annonce part des résolveurs de Nemo : chaque commande qui lit le contexte l'émet sans code particulier, une seule fois par commande. Une commande dont toutes les cibles sont explicites ne l'affiche pas. Quand le contexte change en fin de commande (cible explicite, cible déduite, archivage), Nemo affiche « Contexte mis à jour » avec le nouveau chemin. Ces lignes sont omises en `--json` et `--quiet`.
 
 Une commande qui attend une séance résout sa cible selon cet ordre :
 
@@ -140,7 +153,7 @@ Une commande qui attend une séance résout sa cible selon cet ordre :
 4. à défaut, séance unique dans l'année active ou dans le vault ;
 5. en cas d'absence ou d'ambiguïté, Nemo s'arrête et demande une référence explicite ou une sélection avec `nemo context use`.
 
-Une résolution implicite n'altère pas le contexte. Cela évite qu'une commande de lecture ou de génération change silencieusement ce sur quoi l'utilisateur travaille.
+Aux étapes 3 et 4, la séance trouvée est sélectionnée après le succès et la ligne de contexte indique qu'elle a été déduite : rien ne change à l'insu de l'utilisateur.
 
 ## 3. Exemples de CLI sans références répétées
 
@@ -155,3 +168,28 @@ nemo review <run-ref>
 ```
 
 Les références explicites restent toujours prioritaires et disponibles pour les scripts, les traitements ciblés ou les contextes ambigus. `nemo config defaults show` décrit les choix de configuration effectifs ; `nemo context show` décrit uniquement l'objet académique courant. Changer un default ne change jamais le contexte, et sélectionner un cours/séance ne modifie jamais les defaults.
+
+## 4. Plusieurs références en une commande
+
+Les commandes qui agissent sur un objet désigné par référence acceptent aussi une liste et répètent l'opération sur chaque élément :
+
+```bash
+nemo doc link support.pdf exercices.pdf corrige.pdf --session <session-ref>
+nemo doc unlink a.pdf b.pdf --session <session-ref>
+nemo --yes doc remove a.pdf b.pdf
+nemo transcribe cours-1.m4a cours-2.m4a
+nemo transcript validate cours-1.m4a cours-2.m4a
+```
+
+Commandes concernées : `doc link`, `doc unlink`, `doc remove`, `ingest discard`, `year archive`, `course archive`, `session archive`, `audio inspect`, `audio normalize`, `transcribe`, `transcript validate`, `extract`, `topics accept`, `topics reject`, `questions archive`, `quiz abandon`, `jobs retry` et `jobs cancel`.
+
+- Avec une seule référence, la commande se comporte et répond exactement comme avant.
+- Les éléments sont traités dans l'ordre donné ; une référence répétée n'est traitée qu'une fois.
+- Un élément en échec n'arrête pas les suivants. Un bilan termine la commande (« 2 sur 3 réussi(s) »), qui se termine en erreur si au moins un élément a échoué, en nommant ceux-ci.
+- En `--json`, un seul document réunit le lot : `action`, `total`, `succeeded`, `failed` et `items`, un élément par référence avec son `status` (`succeeded` ou `failed`) et ses `results` ou son `error`.
+- Une opération destructive (`doc remove`, `ingest discard`, `questions archive`) demande une seule confirmation pour toute la liste ; `--yes` la passe.
+- Les réglages de la commande valent pour chaque élément (`--session` de `doc link`, `--model` de `transcribe`…). Les options qui désignent un seul fichier (`extract --output`, `transcript validate --document`) n'acceptent qu'une référence.
+- `transcribe` garde sa protection par élément : une ressource déjà transcrite n'est pas retranscrite sans `--recompute`.
+- Le contexte suit la cible commune du lot : la même séance pour tous les éléments la sélectionne ; des séances différentes d'un même cours sélectionnent ce cours ; sinon le contexte ne change pas. Un lot en échec ne change pas le contexte.
+
+`doc link` prend désormais les séances avec `--session` (répétable) : `nemo doc link <ressource>... [--session <séance>]...`. Sans `--session`, la séance active est utilisée.

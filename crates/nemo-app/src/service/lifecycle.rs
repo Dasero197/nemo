@@ -193,6 +193,8 @@ impl NemoApp {
             user_cache_directory,
             transcribe_set_store,
             asr_preflight_token,
+            context_usage: std::sync::Mutex::default(),
+            context_observer: std::sync::Mutex::new(None),
         };
         if let Some((preferences, engine)) = injected {
             let runtime = app.build_asr_runtime(preferences, Some(engine))?;

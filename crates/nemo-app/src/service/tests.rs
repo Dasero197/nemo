@@ -2915,3 +2915,64 @@ fn search_finds_entities_by_metadata_and_documents_by_content()
     assert!(search(" -- ", Vec::new(), 1, 10).is_err());
     Ok(())
 }
+
+#[test]
+fn implicit_context_is_announced_deduced_targets_are_retained_and_archiving_moves_up()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::ContextNotice;
+    use nemo_core::SelectedReference;
+    use std::sync::{Arc, Mutex};
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let notices: Arc<Mutex<Vec<ContextNotice>>> = Arc::default();
+    let sink = Arc::clone(&notices);
+    app.set_context_observer(move |notice| {
+        if let Ok(mut notices) = sink.lock() {
+            notices.push(notice.clone());
+        }
+    });
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Anglais", None)?;
+    let session = app.create_session(&course.id.short_ref(), None, Some("Séance 1".to_owned()))?;
+    app.clear_current_context()?;
+    app.use_year(&year.label)?;
+    let _ = app.take_implicit_context_selection();
+    notices.lock().map_err(|_| "verrou")?.clear();
+
+    // Une résolution explicite n'annonce rien et ne retient rien.
+    app.resolve_session_for_context(Some(&session.id.short_ref()))?;
+    assert!(notices.lock().map_err(|_| "verrou")?.is_empty());
+    assert_eq!(app.take_implicit_context_selection(), None);
+
+    // Année seule, une séance : elle est déduite, annoncée et retenue.
+    assert_eq!(app.resolve_session_for_context(None)?.id, session.id);
+    let announced = notices.lock().map_err(|_| "verrou")?.clone();
+    assert_eq!(announced.len(), 1);
+    assert_eq!(announced[0].path, "2026-2027 › Anglais › Séance 1");
+    assert_eq!(announced[0].deduced, Some("seule séance de l'année courante"));
+    assert_eq!(app.take_implicit_context_selection(), Some(SelectedReference::Session(session.id)));
+
+    // Une même annonce n'est faite qu'une fois par commande.
+    app.resolve_session_for_context(None)?;
+    assert_eq!(notices.lock().map_err(|_| "verrou")?.len(), 1);
+    let _ = app.take_implicit_context_selection();
+
+    // Contexte employé tel quel : annoncé sans déduction.
+    app.apply_context_selection(SelectedReference::Session(session.id))?;
+    app.resolve_session_for_context(None)?;
+    let last = notices.lock().map_err(|_| "verrou")?.last().cloned();
+    assert_eq!(last.map(|notice| notice.deduced), Some(None));
+    assert_eq!(app.take_implicit_context_selection(), None);
+
+    // Archiver la séance courante remonte au cours, puis le cours à l'année.
+    app.archive_session(&session.id.short_ref())?;
+    let context = app.current_context()?;
+    assert_eq!(context.course_id, Some(course.id));
+    assert_eq!(context.session_id, None);
+    app.archive_course(&course.id.short_ref())?;
+    let context = app.current_context()?;
+    assert_eq!(context.academic_year_id, Some(year.id));
+    assert_eq!(context.course_id, None);
+    Ok(())
+}

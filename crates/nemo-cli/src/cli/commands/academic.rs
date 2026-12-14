@@ -38,8 +38,9 @@ pub(crate) enum YearCommand {
     },
     /// Retire une année de la sélection active sans supprimer ses ressources.
     Archive {
-        /// Année : libellé, identifiant complet ou court
-        reference: String,
+        /// Années : libellé, identifiant complet ou court ; plusieurs références archivent chacune.
+        #[arg(value_name = "YEAR", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
 }
 
@@ -99,10 +100,11 @@ pub(crate) enum CourseCommand {
         /// Cours cible ; à défaut, cours courant ou cours unique de l'année active.
         reference: Option<String>,
     },
-    /// Archive un cours sans supprimer son historique.
+    /// Archive un ou plusieurs cours sans supprimer leur historique.
     Archive {
-        /// Cours : nom, identifiant complet ou court
-        reference: String,
+        /// Cours : nom, identifiant complet ou court ; plusieurs références archivent chacune.
+        #[arg(value_name = "COURSE", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
 }
 
@@ -138,9 +140,10 @@ pub(crate) enum SessionCommand {
         /// Nouveau titre
         title: String,
     },
-    /// Archive une séance.
+    /// Archive une ou plusieurs séances.
     Archive {
-        /// Séance : titre, identifiant complet ou court
-        reference: String,
+        /// Séances : titre, identifiant complet ou court ; plusieurs références archivent chacune.
+        #[arg(value_name = "SESSION", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
 }

@@ -125,35 +125,38 @@ pub(super) fn dispatch(
                         .data;
                     emit_question_revised(cli.json, &version)?;
                 }
-                QuestionsCommand::Archive { reference, course } => {
+                QuestionsCommand::Archive { references, course } => {
+                    let references = batch::distinct(&references);
                     if !cli.yes {
                         if cli.json || cli.no_interactive || !io::stdin().is_terminal() {
                             bail!("l'archivage exige une confirmation interactive ou --yes");
                         }
-                        if !prompt_yes_no("Archiver cette question et toutes ses versions ?")? {
+                        let question = match references.as_slice() {
+                            [_] => "Archiver cette question et toutes ses versions ?".to_owned(),
+                            many => format!(
+                                "Archiver {} questions ({}) et toutes leurs versions ?",
+                                many.len(),
+                                batch::listed(many)
+                            ),
+                        };
+                        if !prompt_yes_no(&question)? {
                             let mut model = PresentationModel::with_title("Archivage annulé")
                                 .with_badge(PresentationBadge::muted("ANNULÉ"));
                             model
                                 .add_paragraph("Archivage annulé ; aucune modification effectuée.");
                             emit_presentation(false, &model)?;
-                        } else {
-                            let question = app
-                                .archive_question_use_case(&ArchiveQuestionInput {
-                                    question_reference: reference,
-                                    course_reference: course,
-                                })?
-                                .data;
-                            emit(false, &question)?;
+                            return Ok(None);
                         }
-                    } else {
+                    }
+                    batch::for_each(cli, "Archivage de question", &references, |reference| {
                         let question = app
                             .archive_question_use_case(&ArchiveQuestionInput {
-                                question_reference: reference,
-                                course_reference: course,
+                                question_reference: reference.to_owned(),
+                                course_reference: course.clone(),
                             })?
                             .data;
-                        emit(cli.json, &question)?;
-                    }
+                        emit(cli.json, &question)
+                    })?;
                 }
             };
             Ok(None)

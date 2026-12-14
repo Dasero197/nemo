@@ -14,7 +14,17 @@ fn list_materials(
 }
 
 pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<DocListEntry>> {
-    let context = app.current_context_use_case(&CurrentContextInput {})?.data;
+    // `doc list` lit le contexte sans filtre, ou avec un filtre vide
+    // (`--session`, `--course` sans valeur) : cet emploi est annoncé.
+    let empty_flag = |flag: Option<&str>| flag.is_some_and(|value| value.trim().is_empty());
+    let uses_context = empty_flag(args.course.as_deref())
+        || empty_flag(args.session.as_deref())
+        || (!args.archived && !args.all && args.course.is_none() && args.session.is_none());
+    let context = if uses_context {
+        app.context_for_resolution()?
+    } else {
+        app.current_context_use_case(&CurrentContextInput {})?.data
+    };
     let current_session = context.session_id.map(|id| id.to_string());
     let current_course = match context.course_id {
         Some(id) => Some(id.to_string()),

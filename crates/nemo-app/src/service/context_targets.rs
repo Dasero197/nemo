@@ -1,9 +1,15 @@
-//! Mise à jour du contexte courant après une commande explicitement ciblée.
+//! Contexte courant au fil des commandes.
 //!
-//! Règle : une commande qui se termine avec succès sur un objet académique
-//! désigné explicitement (séance, cours, ressource, run, job) sélectionne cet
-//! objet ; la dernière commande terminée l'emporte. Une résolution implicite
-//! (contexte, séance unique) ne change jamais le contexte.
+//! - Une commande qui se termine avec succès sur un objet académique désigné
+//!   explicitement (séance, cours, ressource, run, job) sélectionne cet objet ;
+//!   la dernière commande terminée l'emporte.
+//! - Une commande qui s'appuie sur le contexte passe par les résolveurs
+//!   `*_for_context` ou par [`NemoApp::context_for_resolution`] : l'emploi est
+//!   signalé à l'observateur (la ligne « Contexte : … » du CLI). Quand la
+//!   résolution va au-delà du contexte (séance ou cours unique), la cible
+//!   trouvée est retenue et sélectionnée après le succès : elle est, par
+//!   construction, à l'intérieur du contexte courant.
+//! - Archiver la séance ou le cours courant fait remonter le contexte d'un niveau.
 
 use super::*;
 
@@ -20,11 +26,152 @@ pub enum ContextTarget {
     ProcessingJob(String),
 }
 
+/// Emploi du contexte par une commande, tel qu'annoncé à l'utilisateur.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextNotice {
+    /// Chemin lisible : « 2026-2027 › anglais › Séance du 2026-12-03 ».
+    pub path: String,
+    /// Raison d'une cible déduite au-delà du contexte (« seule séance du cours ») ;
+    /// `None` quand le contexte a été utilisé tel quel.
+    pub deduced: Option<&'static str>,
+}
+
+pub(super) type ContextObserver = Arc<dyn Fn(&ContextNotice) + Send + Sync>;
+
+/// État par instance : annonces déjà faites et cible déduite à sélectionner.
+#[derive(Default)]
+pub(super) struct ContextUsage {
+    announced: Vec<ContextNotice>,
+    deduced: Option<SelectedReference>,
+}
+
 /// Nombre maximal de jobs examinés pour retrouver le propriétaire d'un run
 /// incomplet (sans artefact Digest).
 const MAX_CONTEXT_RUN_SCAN_JOBS: usize = 500;
 
 impl NemoApp {
+    /// Installe l'observateur prévenu à chaque emploi du contexte (une fois par
+    /// chemin distinct).
+    pub fn set_context_observer(&self, observer: impl Fn(&ContextNotice) + Send + Sync + 'static) {
+        if let Ok(mut slot) = self.context_observer.lock() {
+            *slot = Some(Arc::new(observer));
+        }
+    }
+
+    /// Cible trouvée implicitement au-delà du contexte pendant la commande ;
+    /// l'appelant la sélectionne après un succès.
+    pub fn take_implicit_context_selection(&self) -> Option<SelectedReference> {
+        self.context_usage.lock().ok().and_then(|mut usage| usage.deduced.take())
+    }
+
+    /// Contexte courant lu pour résoudre une cible implicite : l'emploi est
+    /// signalé. Les lectures d'affichage passent par `current_context`.
+    pub fn context_for_resolution(&self) -> Result<CurrentContext, AppError> {
+        let context = self.repository.current_context()?;
+        self.announce_context(&context, None)?;
+        Ok(context)
+    }
+
+    /// Chemin lisible d'un contexte : année › cours › séance (niveaux présents).
+    pub fn context_path(&self, context: &CurrentContext) -> Result<String, AppError> {
+        let mut parts = Vec::new();
+        let course =
+            context.course_id.map(|id| self.repository.get_course(id)).transpose()?.flatten();
+        let year_id =
+            context.academic_year_id.or(course.as_ref().map(|course| course.academic_year_id));
+        if let Some(year) = year_id.map(|id| self.repository.get_year(id)).transpose()?.flatten() {
+            parts.push(year.label);
+        }
+        if let Some(course) = course {
+            parts.push(course.name);
+        }
+        if let Some(session) =
+            context.session_id.map(|id| self.repository.get_session(id)).transpose()?.flatten()
+        {
+            parts.push(session.title);
+        }
+        Ok(if parts.is_empty() { "aucun".to_owned() } else { parts.join(" › ") })
+    }
+
+    /// Signale l'emploi du contexte tel quel.
+    pub(super) fn note_context_used(&self) -> Result<(), AppError> {
+        let context = self.repository.current_context()?;
+        self.announce_context(&context, None)
+    }
+
+    /// Signale une cible déduite au-delà du contexte et la retient pour la
+    /// sélection de fin de commande.
+    pub(super) fn note_context_deduced(
+        &self,
+        selected: SelectedReference,
+        reason: &'static str,
+    ) -> Result<(), AppError> {
+        if let Ok(mut usage) = self.context_usage.lock() {
+            usage.deduced = Some(selected);
+        }
+        let context = match selected {
+            SelectedReference::Session(id) => {
+                let session = self.repository.get_session(id)?;
+                CurrentContext {
+                    academic_year_id: None,
+                    course_id: session.map(|session| session.course_id),
+                    session_id: Some(id),
+                }
+            }
+            SelectedReference::Course(id) => {
+                CurrentContext { academic_year_id: None, course_id: Some(id), session_id: None }
+            }
+        };
+        self.announce_context(&context, Some(reason))
+    }
+
+    fn announce_context(
+        &self,
+        context: &CurrentContext,
+        deduced: Option<&'static str>,
+    ) -> Result<(), AppError> {
+        let observer = self.context_observer.lock().ok().and_then(|slot| slot.clone());
+        let Some(observer) = observer else {
+            return Ok(());
+        };
+        let notice = ContextNotice { path: self.context_path(context)?, deduced };
+        let fresh = self.context_usage.lock().is_ok_and(|mut usage| {
+            if usage.announced.contains(&notice) {
+                false
+            } else {
+                usage.announced.push(notice.clone());
+                true
+            }
+        });
+        if fresh {
+            observer(&notice);
+        }
+        Ok(())
+    }
+
+    /// Archiver l'objet courant fait remonter le contexte d'un niveau : séance
+    /// → son cours, cours → son année.
+    pub(super) fn leave_archived_context(
+        &self,
+        archived: SelectedReference,
+    ) -> Result<(), AppError> {
+        let context = self.repository.current_context()?;
+        match archived {
+            SelectedReference::Session(id) if context.session_id == Some(id) => {
+                if let Some(course) = context.course_id {
+                    self.repository.set_current_course(course)?;
+                }
+            }
+            SelectedReference::Course(id) if context.course_id == Some(id) => {
+                if let Some(course) = self.repository.get_course(id)? {
+                    self.repository.set_active_year(course.academic_year_id)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Sélectionne l'objet académique d'une commande terminée et l'inscrit dans
     /// l'historique des sélections. Retourne la sélection appliquée.
     pub fn select_context_target(
@@ -32,12 +179,62 @@ impl NemoApp {
         target: &ContextTarget,
     ) -> Result<SelectedReference, AppError> {
         let selected = self.context_selection_for(target)?;
+        self.apply_context_selection(selected)?;
+        Ok(selected)
+    }
+
+    /// Sélection de fin d'une commande par lots : la cible commune à tous les
+    /// éléments, sinon leur cours commun, sinon rien (pas de choix arbitraire).
+    pub fn select_common_context_target(
+        &self,
+        targets: &[ContextTarget],
+    ) -> Result<Option<SelectedReference>, AppError> {
+        if let [only] = targets {
+            return self.select_context_target(only).map(Some);
+        }
+        // Une cible qui ne se résout plus (objet retiré par la commande, ancienne
+        // forme `<job> <run>`) n'entre pas dans le calcul.
+        let selections = targets
+            .iter()
+            .filter_map(|target| self.context_selection_for(target).ok())
+            .collect::<Vec<_>>();
+        let Some(first) = selections.first().copied() else {
+            return Ok(None);
+        };
+        let common = if selections.iter().all(|selection| *selection == first) {
+            Some(first)
+        } else {
+            let mut courses = Vec::with_capacity(selections.len());
+            for selection in &selections {
+                courses.push(match selection {
+                    SelectedReference::Course(id) => Some(*id),
+                    SelectedReference::Session(id) => {
+                        self.repository.get_session(*id)?.map(|session| session.course_id)
+                    }
+                });
+            }
+            match courses.first().copied().flatten() {
+                Some(course) if courses.iter().all(|id| *id == Some(course)) => {
+                    Some(SelectedReference::Course(course))
+                }
+                _ => None,
+            }
+        };
+        if let Some(selected) = common {
+            self.apply_context_selection(selected)?;
+        }
+        Ok(common)
+    }
+
+    /// Sélectionne un cours ou une séance déjà résolus (cible déduite d'une
+    /// commande terminée) et l'inscrit dans l'historique des sélections.
+    pub fn apply_context_selection(&self, selected: SelectedReference) -> Result<(), AppError> {
         match selected {
             SelectedReference::Course(id) => self.repository.set_current_course(id)?,
             SelectedReference::Session(id) => self.repository.set_current_session(id)?,
         }
         self.repository.record_selection(selected)?;
-        Ok(selected)
+        Ok(())
     }
 
     /// Sélection qu'appliquerait [`Self::select_context_target`], sans écrire.

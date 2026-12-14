@@ -98,6 +98,7 @@ impl NemoApp {
         }
         let context = self.repository.current_context()?;
         if let Some(course_id) = context.course_id {
+            self.note_context_used()?;
             let course = self.repository.get_course(course_id)?.ok_or_else(|| {
                 CoreError::NotFound { entity: "cours courant", reference: course_id.to_string() }
             })?;
@@ -163,6 +164,7 @@ impl NemoApp {
         }
         let context = self.repository.current_context()?;
         if let Some(session_id) = context.session_id {
+            self.note_context_used()?;
             return self.repository.get_session(session_id)?.ok_or_else(|| {
                 CoreError::NotFound {
                     entity: "séance courante", reference: session_id.to_string()
@@ -171,6 +173,13 @@ impl NemoApp {
             });
         }
 
+        let scope = if context.course_id.is_some() {
+            "seule séance du cours courant"
+        } else if context.academic_year_id.is_some() {
+            "seule séance de l'année courante"
+        } else {
+            "seule séance du vault"
+        };
         let sessions = if let Some(course_id) = context.course_id {
             self.repository.list_sessions(Some(course_id))?
         } else if let Some(year_id) = context.academic_year_id {
@@ -189,9 +198,11 @@ impl NemoApp {
             .filter(|session| session.status != SessionStatus::Archived)
             .collect::<Vec<_>>();
         if sessions.len() == 1 {
-            return sessions.into_iter().next().ok_or_else(|| {
-                CoreError::Persistence("la séance unique du contexte a disparu".to_owned()).into()
-            });
+            let session = sessions.into_iter().next().ok_or_else(|| {
+                CoreError::Persistence("la séance unique du contexte a disparu".to_owned())
+            })?;
+            self.note_context_deduced(SelectedReference::Session(session.id), scope)?;
+            return Ok(session);
         }
         match sessions.len() {
             0 => Err(CoreError::NotFound {
@@ -215,7 +226,13 @@ impl NemoApp {
     pub fn list_sessions(&self, course_reference: Option<&str>) -> Result<Vec<Session>, AppError> {
         let course_id = match course_reference {
             Some(reference) => Some(self.resolve_course(reference)?.id),
-            None => self.repository.current_context()?.course_id,
+            None => {
+                let course_id = self.repository.current_context()?.course_id;
+                if course_id.is_some() {
+                    self.note_context_used()?;
+                }
+                course_id
+            }
         };
         Ok(self.repository.list_sessions(course_id)?)
     }
@@ -257,6 +274,7 @@ impl NemoApp {
         session.status = SessionStatus::Archived;
         session.updated_at = Utc::now();
         self.repository.update_session(&session)?;
+        self.leave_archived_context(SelectedReference::Session(session.id))?;
         Ok(session)
     }
 

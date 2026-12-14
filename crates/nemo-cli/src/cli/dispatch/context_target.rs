@@ -57,7 +57,37 @@ fn transcript_target(reference: &str, legacy_run: Option<&String>) -> ContextTar
     }
 }
 
-pub(super) fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
+/// Cibles de contexte d'une commande ; une commande par lots en a une par
+/// élément, et la sélection finale est leur cible ou leur cours commun.
+pub(super) fn explicit_context_targets(command: &Command) -> Vec<ContextTarget> {
+    let materials =
+        |references: &[String]| references.iter().map(|value| material(value)).collect();
+    match command {
+        Command::Doc { command: DocCommand::Unlink { resources, session: session_ref } } => {
+            session_ref
+                .as_deref()
+                .map_or_else(|| materials(resources), |value| vec![session(value)])
+        }
+        Command::Audio {
+            command:
+                AudioCommand::Inspect { references } | AudioCommand::Normalize { references, .. },
+        } => materials(references),
+        Command::Transcribe(args) => materials(&args.references),
+        Command::Extract(args) => materials(&args.references),
+        // L'ancienne forme `<job> <run>` ne désigne pas de ressource : ses cibles
+        // ne se résolvent pas et le contexte reste inchangé.
+        Command::Transcript { command: TranscriptCommand::Validate(args) } => {
+            materials(&args.references)
+        }
+        Command::Jobs { command: JobsCommand::Retry { references } } => references
+            .iter()
+            .map(|reference| ContextTarget::ProcessingJob(reference.clone()))
+            .collect(),
+        _ => explicit_context_target(command).into_iter().collect(),
+    }
+}
+
+fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
     match command {
         Command::Course { command } => match command {
             CourseCommand::Show { reference } | CourseCommand::Rename { reference, .. } => {
@@ -87,22 +117,23 @@ pub(super) fn explicit_context_target(command: &Command) -> Option<ContextTarget
             DocCommand::Show { reference } | DocCommand::Open { reference } => {
                 Some(material(reference))
             }
-            DocCommand::Unlink { resource, session: session_ref } => {
-                Some(session_ref.as_deref().map_or_else(|| material(resource), session))
-            }
-            DocCommand::Add(_) | DocCommand::Link { .. } | DocCommand::Remove { .. } => None,
+            // `doc unlink` : voir `explicit_context_targets`.
+            DocCommand::Unlink { .. }
+            | DocCommand::Add(_)
+            | DocCommand::Link { .. }
+            | DocCommand::Remove { .. } => None,
         },
         Command::Audio { command } => match command {
             AudioCommand::List { session: session_ref, course: course_ref, .. } => {
                 session_or_course(session_ref.as_ref(), course_ref.as_ref())
             }
             AudioCommand::Show { audio_id, .. } => Some(material(audio_id)),
-            AudioCommand::Inspect { reference }
-            | AudioCommand::Play { reference, .. }
-            | AudioCommand::Normalize { reference, .. } => Some(material(reference)),
-            AudioCommand::Devices => None,
+            AudioCommand::Play { reference, .. } => Some(material(reference)),
+            // Listes : voir `explicit_context_targets`.
+            AudioCommand::Inspect { .. }
+            | AudioCommand::Normalize { .. }
+            | AudioCommand::Devices => None,
         },
-        Command::Transcribe(args) => Some(material(&args.reference)),
         Command::Transcript { command } => Some(match command {
             TranscriptCommand::Recover(args) => {
                 ContextTarget::ProcessingJob(args.job_reference.clone())
@@ -116,14 +147,12 @@ pub(super) fn explicit_context_target(command: &Command) -> Option<ContextTarget
             TranscriptCommand::Path(args) => {
                 transcript_target(&args.reference, args.legacy_run_reference.as_ref())
             }
-            TranscriptCommand::Validate(args) => {
-                transcript_target(&args.reference, args.legacy_run_reference.as_ref())
-            }
+            // Liste : voir `explicit_context_targets`.
+            TranscriptCommand::Validate(_) => return None,
             TranscriptCommand::Reconcile(args) => {
                 transcript_target(&args.reference, args.legacy_run_reference.as_ref())
             }
         }),
-        Command::Extract(args) => Some(material(&args.reference)),
         Command::Compact { command } => match command {
             CompactCommand::Run(args) => args.source.session.as_deref().map(session),
             CompactCommand::Show(args) => args.source.session.as_deref().map(session),
@@ -206,9 +235,9 @@ pub(super) fn explicit_context_target(command: &Command) -> Option<ContextTarget
                 session_ref.as_deref().map(session).or_else(|| run.as_deref().map(digest_run))
             }
         },
-        Command::Jobs {
-            command: JobsCommand::Show { reference } | JobsCommand::Retry { reference, .. },
-        } => Some(ContextTarget::ProcessingJob(reference.clone())),
+        Command::Jobs { command: JobsCommand::Show { reference } } => {
+            Some(ContextTarget::ProcessingJob(reference.clone()))
+        }
         _ => None,
     }
 }

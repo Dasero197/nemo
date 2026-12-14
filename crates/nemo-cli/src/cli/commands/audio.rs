@@ -61,10 +61,11 @@ pub(crate) enum AudioCommand {
         #[arg(long)]
         year: Option<String>,
     },
-    /// Inspecte les flux et métadonnées audio d'une ressource importée.
+    /// Inspecte les flux et métadonnées audio d'une ou plusieurs ressources importées.
     Inspect {
-        /// Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
-        reference: String,
+        /// Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté).
+        #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
     /// Ouvre l'original ou la dernière dérivation normalisée dans l'application système.
     Play {
@@ -74,10 +75,11 @@ pub(crate) enum AudioCommand {
         #[arg(long)]
         normalized: bool,
     },
-    /// Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR sans modifier l'original.
+    /// Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR (une ou plusieurs ressources) sans modifier l'original.
     Normalize {
-        /// Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
-        reference: String,
+        /// Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté).
+        #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
+        references: Vec<String>,
         /// Chaîne déterministe appliquée avant la conversion mono 16 kHz.
         #[arg(long, value_enum, default_value = nemo_config::defaults().cli.audio_enhancement.as_str())]
         enhance: AudioEnhancementArg,
@@ -92,8 +94,9 @@ pub(crate) enum AudioCommand {
 
 #[derive(Debug, Args)]
 pub(crate) struct TranscribeArgs {
-    /// Référence de la ressource audio importée.
-    pub(crate) reference: String,
+    /// Ressources audio importées ; plusieurs références sont transcrites l'une après l'autre.
+    #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
+    pub(crate) references: Vec<String>,
     /// ID logique d'un modèle du catalogue pour cette exécution ; à défaut, modèle configuré.
     #[arg(long, value_name = "MODEL_ID")]
     pub(crate) model: Option<String>,
