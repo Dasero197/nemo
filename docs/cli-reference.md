@@ -278,7 +278,7 @@ Commands:
   ingest      Importe des fichiers sources (PDF, texte, audio) dans la bibliothèque d'un cours
   doc         Gère les ressources importées et leurs associations aux séances
   audio       Inspecte et prépare les ressources audio locales
-  transcribe  Transcrit une ressource audio importée avec Whisper local
+  transcribe  Transcrit une ressource audio importée avec le moteur ASR configuré (local ou distant)
   transcript  Consulte, récupère et corrige les transcriptions
   extract     Extrait le texte natif d'un PDF, avec OCR facultatif
   compact     Compacte les extraits d'une séance par l'IA avant le Digest (nettoyage, condensation)
@@ -1880,7 +1880,7 @@ Options:
 ## `nemo transcribe`
 
 ```text
-Transcrit une ressource audio importée avec Whisper local
+Transcrit une ressource audio importée avec le moteur ASR configuré (local ou distant)
 
 Usage: nemo transcribe [OPTIONS] <REFERENCE>
 
@@ -1897,6 +1897,7 @@ Options:
       --noise-sample-seconds <SECONDS>  Remplace le préambule de bruit associé à la ressource (5, 10, 15 ou 20 secondes)
       --replace-prompt                  Remplace le prompt permanent du cours au lieu de le compléter
       --replace-lexicon                 Remplace le lexique permanent du cours au lieu de le compléter
+      --recompute                       Retranscrit même si une transcription réussie existe déjà (en attente de validation ou approuvée) ; sans cette option, Nemo demande confirmation en terminal et refuse sinon
 ```
 
 ## `nemo transcript`

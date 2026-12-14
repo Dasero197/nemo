@@ -74,16 +74,7 @@ impl NemoApp {
         }
 
         let versions: AudioToolchainVersion = self.audio_engine.versions_with_progress(progress)?;
-        let options = if options.noise_sample_duration_ms.is_none() {
-            let inherited_sample = material
-                .metadata
-                .get("noise_sample_duration_ms")
-                .and_then(serde_json::Value::as_u64);
-            AudioNormalizationOptions { noise_sample_duration_ms: inherited_sample, ..options }
-        } else {
-            options
-        }
-        .validate()?;
+        let options = effective_normalization_options(&material, options)?;
         let material_directory = Path::new(&material.stored_path)
             .parent()
             .ok_or_else(|| CoreError::Conflict("chemin de ressource audio invalide".to_owned()))?;
@@ -267,6 +258,63 @@ impl NemoApp {
 
     /// Recharge et vérifie intégralement un run FFmpeg appartenant à la ressource.
     /// Les chemins, manifestes et empreintes sont revalidés avant toute réutilisation.
+    /// Normalisation déjà réussie de cette ressource avec exactement les mêmes
+    /// réglages effectifs, le même original et la même version de FFmpeg. Son
+    /// WAV et son manifeste sont revérifiés contre leurs empreintes ; une
+    /// dérivation altérée ou supprimée est ignorée. `None` : il faut normaliser.
+    ///
+    /// La sortie de FFmpeg est déterministe à réglages et version égaux : relancer
+    /// la normalisation produirait le même fichier, sans rien apporter.
+    pub fn find_reusable_audio_normalization(
+        &self,
+        reference: &str,
+        options: AudioNormalizationOptions,
+        progress: &mut ProgressCallback<'_>,
+    ) -> Result<Option<AudioNormalizationOutcome>, AppError> {
+        let material = self.resolve_audio_material(reference)?;
+        let options = effective_normalization_options(&material, options)?;
+        let versions: AudioToolchainVersion = self.audio_engine.versions_with_progress(progress)?;
+        let expected = serde_json::json!({
+            "output_container": "wav",
+            "output_codec": "pcm_s16le",
+            "sample_rate_hz": options.sample_rate_hz,
+            "channels": options.channels,
+            "enhancement": options.enhancement,
+            "noise_sample_duration_ms": options.noise_sample_duration_ms,
+            "source_sha256": material.sha256.clone(),
+            "ffprobe_version": versions.ffprobe.clone(),
+        });
+        let jobs = self.repository.list_processing_jobs_for_target(
+            ProcessingTarget::Material(material.id),
+            ProcessingJobType::Transcription,
+            100,
+        )?;
+        let mut candidates = Vec::new();
+        for job in jobs {
+            for run in self.repository.list_processing_runs(job.id)? {
+                if run.state == ProcessingRunState::Succeeded
+                    && run.engine.eq_ignore_ascii_case("ffmpeg")
+                    && run.engine_version.as_deref() == Some(versions.ffmpeg.as_str())
+                    && run.options == expected
+                {
+                    candidates.push(run);
+                }
+            }
+        }
+        candidates.sort_by_key(|run| std::cmp::Reverse(run.created_at));
+        for run in candidates {
+            match self.load_audio_normalization_outcome(&material, &run.id.short_ref()) {
+                Ok(outcome) => return Ok(Some(outcome)),
+                Err(error) => tracing::debug!(
+                    run_id = %run.id,
+                    %error,
+                    "normalisation existante non réutilisable"
+                ),
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn load_audio_normalization_outcome(
         &self,
         material: &Material,
@@ -408,4 +456,20 @@ impl NemoApp {
             audio,
         })
     }
+}
+
+/// Réglages réellement appliqués : le préambule de bruit hérite de la ressource
+/// quand l'appel n'en précise pas.
+fn effective_normalization_options(
+    material: &Material,
+    options: AudioNormalizationOptions,
+) -> Result<AudioNormalizationOptions, AppError> {
+    let options = if options.noise_sample_duration_ms.is_none() {
+        let inherited_sample =
+            material.metadata.get("noise_sample_duration_ms").and_then(serde_json::Value::as_u64);
+        AudioNormalizationOptions { noise_sample_duration_ms: inherited_sample, ..options }
+    } else {
+        options
+    };
+    Ok(options.validate()?)
 }

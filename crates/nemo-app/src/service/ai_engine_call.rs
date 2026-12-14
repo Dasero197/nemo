@@ -203,13 +203,23 @@ impl AiProgressRelay {
                 self.with_counter(format!("{stage} : appel au fournisseur{unit}"))
             }
             AiEventKind::QuotaWait => {
-                let wait = event.retry_after_ms.unwrap_or_default();
-                let resume =
-                    Self::resume_clock(wait).map(|clock| format!(", {clock}")).unwrap_or_default();
+                let quota = event.quota.as_deref().unwrap_or("fournisseur");
+                // Une attente de concurrence n'a pas de durée connue : la place
+                // se libère quand l'appel en cours (autre commande Nemo) se termine.
+                let detail = event.retry_after_ms.map_or_else(
+                    || {
+                        "un autre appel Nemo occupe le profil ; reprise dès qu'il se termine"
+                            .to_owned()
+                    },
+                    |wait| {
+                        let resume = Self::resume_clock(wait)
+                            .map(|clock| format!(", {clock}"))
+                            .unwrap_or_default();
+                        format!("{}{resume}", human_wait(wait))
+                    },
+                );
                 ExecutionProgress::informational(format!(
-                    "{stage} : attente imposée par la limite `{}` ({}{resume})",
-                    event.quota.as_deref().unwrap_or("fournisseur"),
-                    human_wait(wait)
+                    "{stage} : attente imposée par la limite `{quota}` ({detail})"
                 ))
             }
             AiEventKind::RetryScheduled => ExecutionProgress::warning(format!(

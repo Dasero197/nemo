@@ -36,6 +36,41 @@ impl NemoApp {
         Ok((job.id.short_ref(), run.id.short_ref()))
     }
 
+    /// Transcription la plus récente déjà réussie pour la ressource, s'il y en a
+    /// une, et si une révision en a été approuvée. Sert à prévenir avant de tout
+    /// recalculer (temps de calcul local, requêtes et quota du moteur distant).
+    pub fn existing_transcription_for_material(
+        &self,
+        material_reference: &str,
+    ) -> Result<Option<ExistingTranscription>, AppError> {
+        let (job_reference, run_reference) =
+            match self.resolve_transcription_for_material(material_reference) {
+                Ok(found) => found,
+                Err(AppError::Core(CoreError::NotFound { entity: "transcription", .. })) => {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+        let details = self.show_processing_job(&job_reference)?;
+        let Some(run) = details.runs.into_iter().find(|run| run.id.short_ref() == run_reference)
+        else {
+            return Ok(None);
+        };
+        // Un artefact illisible n'empêche pas l'avertissement : il compte comme
+        // non approuvé.
+        let approved = self
+            .load_transcription_edit_draft(&job_reference, &run_reference)
+            .is_ok_and(|draft| draft.parent_revision_id.is_some());
+        Ok(Some(ExistingTranscription {
+            job_reference,
+            run_reference,
+            engine: run.engine,
+            model: run.model_id,
+            created_at: run.created_at,
+            approved,
+        }))
+    }
+
     /// Charge un run de transcription réussi et sa dernière révision approuvée éventuelle.
     pub fn load_transcription_edit_draft(
         &self,

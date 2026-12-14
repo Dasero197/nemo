@@ -1597,6 +1597,74 @@ fn failed_whisper_json_is_automatically_recovered_without_running_the_engine_aga
 }
 
 #[test]
+fn identical_normalization_is_reused_and_existing_transcription_is_reported()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nemo_core::{AudioEnhancementPreset, AudioNormalizationOptions};
+    let dir = tempfile::tempdir()?;
+    let vault = Vault::initialize(dir.path().join("vault"), super::default_timezone())?;
+    let app = NemoApp::from_vault_with_engines(
+        vault,
+        Arc::new(FakeAudioEngine),
+        Arc::new(FakeTranscriptionEngine),
+    )?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Réutilisation", None)?;
+    let source = dir.path().join("cours.m4a");
+    std::fs::write(&source, b"\0\0\0\x18ftypM4A reusable source")?;
+    let imported =
+        app.ingest_add(&source, "professor_lecture", Some(&course.id.short_ref()), None)?;
+    let reference = imported.material.id.short_ref();
+    let mut no_progress = |_event| {};
+    let defaults = AudioNormalizationOptions::default();
+
+    assert!(
+        app.find_reusable_audio_normalization(&reference, defaults, &mut no_progress)?.is_none()
+    );
+    assert!(app.existing_transcription_for_material(&reference)?.is_none());
+
+    let first = app.normalize_audio(&reference)?;
+    let reused = app
+        .find_reusable_audio_normalization(&reference, defaults, &mut no_progress)?
+        .ok_or("la normalisation identique doit être réutilisée")?;
+    assert_eq!(reused.run.id, first.run.id);
+    assert_eq!(reused.output_sha256, first.output_sha256);
+
+    // Un autre profil audio exige une nouvelle passe.
+    let other_preset = if defaults.enhancement == AudioEnhancementPreset::Minimal {
+        AudioEnhancementPreset::Speech
+    } else {
+        AudioEnhancementPreset::Minimal
+    };
+    let other = AudioNormalizationOptions { enhancement: other_preset, ..defaults };
+    assert!(app.find_reusable_audio_normalization(&reference, other, &mut no_progress)?.is_none());
+
+    // Le run de transcription d'une normalisation réutilisée est bien rattaché.
+    let model = dir.path().join("ggml-test.bin");
+    std::fs::write(&model, b"test model bytes")?;
+    let outcome = app.transcribe_audio_with_prepared_normalization(
+        &reference,
+        &model,
+        TranscriptionOptions::default(),
+        &reused.run.id.short_ref(),
+        &mut no_progress,
+    )?;
+    let existing = app
+        .existing_transcription_for_material(&reference)?
+        .ok_or("la transcription réussie doit être signalée")?;
+    assert_eq!(existing.run_reference, outcome.run.id.short_ref());
+    assert_eq!(existing.engine, "whisper.cpp");
+    assert!(!existing.approved, "aucune révision n'a encore été approuvée");
+
+    // Un WAV altéré n'est jamais réutilisé.
+    std::fs::write(app.vault().resolve_relative(&first.output_path)?, b"altered")?;
+    assert!(
+        app.find_reusable_audio_normalization(&reference, defaults, &mut no_progress)?.is_none()
+    );
+    Ok(())
+}
+
+#[test]
 fn transcription_is_traced_and_keeps_original_and_normalized_sources()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;

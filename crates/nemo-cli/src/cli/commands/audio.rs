@@ -121,4 +121,9 @@ pub(crate) struct TranscribeArgs {
     /// Remplace le lexique permanent du cours au lieu de le compléter.
     #[arg(long)]
     pub(crate) replace_lexicon: bool,
+    /// Retranscrit même si une transcription réussie existe déjà (en attente de
+    /// validation ou approuvée) ; sans cette option, Nemo demande confirmation
+    /// en terminal et refuse sinon.
+    #[arg(long)]
+    pub(crate) recompute: bool,
 }

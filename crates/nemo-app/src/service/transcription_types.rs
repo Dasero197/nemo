@@ -122,6 +122,20 @@ pub struct TranscriptionSegmentEdit {
     pub confidence: Option<f32>,
 }
 
+/// Transcription déjà produite pour une ressource audio : la plus récente
+/// terminée avec succès. Relancer `transcribe` la recalculerait entièrement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExistingTranscription {
+    pub job_reference: String,
+    pub run_reference: String,
+    pub engine: String,
+    pub model: Option<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    /// Une révision de cette transcription a été approuvée ; sinon elle attend
+    /// sa validation.
+    pub approved: bool,
+}
+
 /// Brouillon chargé depuis le run brut ou sa dernière révision approuvée.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptionEditDraft {

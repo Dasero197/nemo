@@ -2483,6 +2483,7 @@ version = "0.5.0"
 dependencies = [
  "chrono",
  "chrono-tz",
+ "fs2",
  "hex",
  "keyring",
  "nemo-config",

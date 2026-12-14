@@ -275,6 +275,12 @@ pub(super) fn dispatch(
                     packet.session_id, packet.packet_id
                 );
                 emit_digest_prepared(cli.json, &preparation, &path)?;
+                if !cli.json
+                    && let Some(notice) =
+                        compaction_fallback_notice(packet, compaction, &session.id.short_ref())
+                {
+                    crate::nemo_eprintln!("{notice}");
+                }
             };
             Ok(None)
         }

@@ -270,11 +270,19 @@ fn provider_presentation_contains_calculated_budgets_and_unavailable_capacities(
         "model-x".to_owned(),
     );
 
+    let mut transcription = ProviderProfile::new(
+        "gemini-transcribe".to_owned(),
+        ProviderKind::Gemini,
+        "gemini-transcribe-1".to_owned(),
+    );
+    transcription.capabilities = vec![AiCapability::Transcription];
+
     let defaults = std::collections::BTreeMap::from([(
         AiCapability::TextGeneration,
         "gemini-main".to_owned(),
     )]);
-    let model = provider_summary_presentation(&[configured, unconfigured], &defaults);
+    let model =
+        provider_summary_presentation(&[configured, unconfigured, transcription], &defaults);
     let rendered =
         nemo_core::PresentationRenderer::render(&nemo_core::JsonRenderer::new(true), &model)
             .unwrap_or_default();
@@ -288,6 +296,11 @@ fn provider_presentation_contains_calculated_budgets_and_unavailable_capacities(
     assert!(rendered.contains("Profils et capacités"));
     assert!(rendered.contains("Défaut pour"));
     assert!(rendered.contains("text_generation"));
+    // Le profil de transcription seule est signalé « sans objet » et n'entre dans
+    // aucun tableau de budgets : seule l'erreur du profil texte incomplet subsiste.
+    assert!(rendered.contains("sans objet pour gemini-transcribe"));
+    assert!(!rendered.contains("`gemini-transcribe` doit déclarer"));
+    assert_eq!(rendered.matches("max_context_tokens requis").count(), 1);
 }
 
 #[test]

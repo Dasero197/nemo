@@ -712,7 +712,7 @@ fn validate_request(
             strategy.capability()
         )));
     }
-    if !matches!(strategy.capability(), AiCapability::TextGeneration | AiCapability::Decision) {
+    if !strategy.capability().uses_generation_budgets() {
         return Err(AiError::Configuration(format!(
             "la capacité `{}` n'utilise pas encore le contrat de génération JSON",
             strategy.capability()

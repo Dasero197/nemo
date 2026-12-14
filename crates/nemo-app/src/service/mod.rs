@@ -177,8 +177,8 @@ pub use question_types::{
 };
 pub use topic_types::{AccumulatedTopicEntry, AccumulatedTopicsOutcome, TopicSuggestionRunOutcome};
 pub use transcription_types::{
-    AsrModelRequirement, AsrPreflight, TranscriptionAutomaticRepair, TranscriptionEditDraft,
-    TranscriptionOutcome, TranscriptionQuarantineReconciliationOutcome,
+    AsrModelRequirement, AsrPreflight, ExistingTranscription, TranscriptionAutomaticRepair,
+    TranscriptionEditDraft, TranscriptionOutcome, TranscriptionQuarantineReconciliationOutcome,
     TranscriptionRecoveryReport, TranscriptionRevisionOutcome, TranscriptionSegmentEdit,
 };
 use transcription_types::{

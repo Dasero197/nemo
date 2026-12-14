@@ -11,6 +11,7 @@ nemo-config.workspace = true
 nemo-vault = { path = "../nemo-vault" }
 chrono.workspace = true
 chrono-tz.workspace = true
+fs2.workspace = true
 hex.workspace = true
 keyring.workspace = true
 rand.workspace = true

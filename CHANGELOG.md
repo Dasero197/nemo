@@ -3,6 +3,10 @@
 ## [Non publié]
 ### Ajouté
 
+- `nemo transcribe --recompute`. Sans cette option, une ressource qui a déjà
+  une transcription réussie (en attente de validation ou approuvée) n'est pas
+  retranscrite en silence : Nemo demande confirmation en terminal et refuse
+  sinon. La reprise d'une transcription incomplète n'est pas concernée.
 - `nemo config providers defaults show|set|clear` : un profil par défaut par
   capacité (`text_generation`, `decision`, `transcription`, `embeddings`).
   `show` indique pour chaque capacité le profil retenu, l'origine du choix et
@@ -31,6 +35,26 @@
   les préférences ASR (voir `nemo config asr show`).
 - `nemo setup --default-provider` et `providers add --default` font du profil
   le défaut de chacune de ses capacités, sans écrire `digest.provider`.
+- `nemo config providers list` et `inspect` ne mettent plus les profils sans
+  `text_generation` ni `decision` (transcription seule) dans les tableaux de
+  limites, budgets et tokenizer : une ligne les signale « sans objet » au lieu
+  d'une fausse erreur `max_context_tokens requis`.
+
+### Corrigé
+
+- Une commande Nemo arrêtée de force (Ctrl+C après le délai d'arrêt, crash)
+  pendant un appel IA ne bloque plus le profil : sa place de concurrence
+  restait active jusqu'à l'échéance du bail (35 minutes) et les commandes
+  suivantes attendaient sans rien afficher d'utile. Chaque processus tient
+  désormais un verrou de propriétaire ; une place dont le propriétaire a
+  disparu est rendue immédiatement.
+- L'attente d'une limite de concurrence n'affiche plus « (0 ms) » : Nemo
+  indique qu'un autre appel occupe le profil.
+- `nemo transcribe` réutilise une normalisation déjà réussie aux mêmes
+  réglages (même original, même profil audio, même FFmpeg) au lieu de la
+  refaire à chaque relance.
+- `nemo digest prepare` affiche la compaction réellement appliquée et signale
+  les extraits retombés sur la normalisation faute de `nemo compact run`.
 
 ### Supprimé
 

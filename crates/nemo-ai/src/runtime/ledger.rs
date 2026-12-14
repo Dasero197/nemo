@@ -1,10 +1,12 @@
 //! Registre SQLite du runtime : schéma, réservations, cooldowns et permis de concurrence.
 use std::{
-    path::Path,
+    fs::File,
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use fs2::FileExt;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::windows::{QuotaDay, WindowRecord, millis, window_wait};
@@ -31,6 +33,10 @@ pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) const CONCURRENCY_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(super) const MAX_COOLDOWN_SECONDS: u64 = 86_400;
+
+/// Âge minimal d'un fichier de propriétaire sans verrou avant de le supprimer :
+/// un processus qui vient de créer le sien ne l'a peut-être pas encore verrouillé.
+const OWNER_FILE_SWEEP_AGE: Duration = Duration::from_secs(60);
 
 pub(super) fn now_ms() -> i64 {
     SystemTime::now()
@@ -82,6 +88,85 @@ pub(super) struct RuntimeInner {
     /// appel échoue alors explicitement au lieu de contourner les limites.
     pub(super) connection: Mutex<Option<Connection>>,
     pub(super) changed: Condvar,
+    /// Propriétaire des réservations de ce processus (registre persistant
+    /// seulement) ; absent, seules les échéances de bail libèrent une place.
+    pub(super) owner: Option<RuntimeOwner>,
+}
+
+/// Processus propriétaire des réservations d'un registre partagé.
+///
+/// Le processus garde un verrou exclusif sur `runtime-owners/<id>.lock` pendant
+/// toute sa vie ; le système le relâche à sa mort, quelle qu'en soit la cause
+/// (arrêt forcé, crash, `SIGKILL`). Une réservation active dont le verrou du
+/// propriétaire est libre appartient donc à un processus disparu : sa place de
+/// concurrence est rendue tout de suite, sans attendre l'échéance du bail.
+pub(super) struct RuntimeOwner {
+    pub(super) id: String,
+    directory: PathBuf,
+    _lock: File,
+}
+
+impl RuntimeOwner {
+    fn acquire(directory: PathBuf) -> std::io::Result<Self> {
+        std::fs::create_dir_all(&directory)?;
+        let id = uuid::Uuid::now_v7().simple().to_string();
+        let file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(directory.join(format!("{id}.lock")))?;
+        file.try_lock_exclusive()?;
+        Ok(Self { id, directory, _lock: file })
+    }
+
+    /// Indique si le processus `owner` a disparu : son fichier manque, ou son
+    /// verrou peut être pris. Un identifiant mal formé n'est jamais touché.
+    fn is_gone(&self, owner: &str) -> bool {
+        if owner == self.id || !is_owner_id(owner) {
+            return false;
+        }
+        let path = self.directory.join(format!("{owner}.lock"));
+        match File::open(&path) {
+            Ok(file) => {
+                if file.try_lock_exclusive().is_err() {
+                    return false;
+                }
+                drop(file);
+                let _ = std::fs::remove_file(&path);
+                true
+            }
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    }
+
+    /// Supprime les fichiers de propriétaires disparus (un par processus passé).
+    fn sweep_stale_files(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(owner) = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(".lock"))
+            else {
+                continue;
+            };
+            let old_enough = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age >= OWNER_FILE_SWEEP_AGE);
+            if old_enough {
+                self.is_gone(owner);
+            }
+        }
+    }
+}
+
+fn is_owner_id(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// État runtime partagé entre tous les appels qui utilisent le même compte.
@@ -105,7 +190,7 @@ impl ProviderRuntimeManager {
             Ok(manager) => manager,
             Err(error) => {
                 tracing::error!(%error, "registre runtime IA en mémoire indisponible");
-                Self::with_connection(None)
+                Self::with_connection(None, None)
             }
         }
     }
@@ -120,7 +205,20 @@ impl ProviderRuntimeManager {
         let connection = Connection::open(path).map_err(ledger_error)?;
         connection.busy_timeout(Duration::from_secs(10)).map_err(ledger_error)?;
         connection.pragma_update(None, "journal_mode", "WAL").map_err(ledger_error)?;
-        Self::from_connection(connection).map_err(ledger_error)
+        let owners = path.parent().unwrap_or_else(|| Path::new(".")).join("runtime-owners");
+        let owner = match RuntimeOwner::acquire(owners) {
+            Ok(owner) => {
+                owner.sweep_stale_files();
+                Some(owner)
+            }
+            Err(error) => {
+                // Sans verrou de processus, les places d'un processus disparu ne se
+                // libèrent qu'à l'échéance du bail : c'est le comportement antérieur.
+                tracing::warn!(%error, "propriétaire du registre runtime IA indisponible");
+                None
+            }
+        };
+        Self::with_schema(connection, owner).map_err(ledger_error)
     }
 
     /// Gestionnaire partagé à l'échelle de l'utilisateur, persisté dans
@@ -139,6 +237,13 @@ impl ProviderRuntimeManager {
     }
 
     pub(super) fn from_connection(connection: Connection) -> Result<Self, rusqlite::Error> {
+        Self::with_schema(connection, None)
+    }
+
+    fn with_schema(
+        connection: Connection,
+        owner: Option<RuntimeOwner>,
+    ) -> Result<Self, rusqlite::Error> {
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS ai_runtime_reservations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -156,14 +261,28 @@ impl ProviderRuntimeManager {
                 consecutive_failures INTEGER NOT NULL
             );",
         )?;
-        Ok(Self::with_connection(Some(connection)))
+        // Ajout de 0.5.x : processus propriétaire d'une réservation (NULL pour
+        // les lignes antérieures, qui ne se libèrent qu'à l'échéance du bail).
+        let has_owner = connection
+            .prepare(
+                "SELECT 1 FROM pragma_table_info('ai_runtime_reservations') WHERE name = 'owner'",
+            )?
+            .exists([])?;
+        if !has_owner {
+            connection.execute("ALTER TABLE ai_runtime_reservations ADD COLUMN owner TEXT", [])?;
+        }
+        Ok(Self::with_connection(Some(connection), owner))
     }
 
-    pub(super) fn with_connection(connection: Option<Connection>) -> Self {
+    pub(super) fn with_connection(
+        connection: Option<Connection>,
+        owner: Option<RuntimeOwner>,
+    ) -> Self {
         Self {
             inner: Arc::new(RuntimeInner {
                 connection: Mutex::new(connection),
                 changed: Condvar::new(),
+                owner,
             }),
         }
     }
@@ -284,7 +403,9 @@ impl ProviderRuntimeManager {
             let Some(connection) = guard.as_mut() else {
                 return Err(LlmError::Provider("registre runtime IA indisponible".to_owned()));
             };
-            match try_reserve(connection, &quota_key, config, tokens).map_err(ledger_error)? {
+            match try_reserve(connection, &quota_key, config, tokens, self.inner.owner.as_ref())
+                .map_err(ledger_error)?
+            {
                 Reservation::Granted(id) => {
                     drop(guard);
                     return Ok(RuntimePermit {
@@ -439,6 +560,7 @@ pub(super) fn try_reserve(
     quota_key: &str,
     config: &ProviderRuntimeConfig,
     tokens: i64,
+    owner: Option<&RuntimeOwner>,
 ) -> Result<Reservation, rusqlite::Error> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now = now_ms();
@@ -447,6 +569,9 @@ pub(super) fn try_reserve(
          WHERE active = 1 AND lease_expires_at_ms <= ?1",
         params![now],
     )?;
+    if let Some(owner) = owner {
+        release_gone_owners(&transaction, owner)?;
+    }
     // Deux jours : une journée calendaire de changement d'heure dure 25 heures.
     transaction.execute(
         "DELETE FROM ai_runtime_reservations
@@ -517,13 +642,49 @@ pub(super) fn try_reserve(
     }
 
     transaction.execute(
-        "INSERT INTO ai_runtime_reservations(quota_key, started_at_ms, tokens, active, lease_expires_at_ms)
-         VALUES (?1, ?2, ?3, 1, ?4)",
-        params![quota_key, now, tokens, now.saturating_add(RESERVATION_LEASE_MS)],
+        "INSERT INTO ai_runtime_reservations(quota_key, started_at_ms, tokens, active, lease_expires_at_ms, owner)
+         VALUES (?1, ?2, ?3, 1, ?4, ?5)",
+        params![
+            quota_key,
+            now,
+            tokens,
+            now.saturating_add(RESERVATION_LEASE_MS),
+            owner.map(|owner| owner.id.as_str())
+        ],
     )?;
     let id = transaction.last_insert_rowid();
     transaction.commit()?;
     Ok(Reservation::Granted(id))
+}
+
+/// Rend les places de concurrence des processus disparus (arrêt forcé, crash) :
+/// sans cela, une réservation orpheline bloquerait le profil jusqu'à l'échéance
+/// de son bail, soit 35 minutes.
+fn release_gone_owners(
+    transaction: &rusqlite::Transaction<'_>,
+    owner: &RuntimeOwner,
+) -> Result<(), rusqlite::Error> {
+    let owners = {
+        let mut statement = transaction.prepare(
+            "SELECT DISTINCT owner FROM ai_runtime_reservations
+             WHERE active = 1 AND owner IS NOT NULL AND owner != ?1",
+        )?;
+        statement
+            .query_map(params![owner.id], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for gone in owners.iter().filter(|candidate| owner.is_gone(candidate)) {
+        let released = transaction.execute(
+            "UPDATE ai_runtime_reservations SET active = 0 WHERE active = 1 AND owner = ?1",
+            params![gone],
+        )?;
+        tracing::info!(
+            owner = %gone,
+            released,
+            "places de concurrence d'un processus Nemo disparu libérées"
+        );
+    }
+    Ok(())
 }
 
 /// Erreurs transitoires qui justifient de mettre un profil en pause.

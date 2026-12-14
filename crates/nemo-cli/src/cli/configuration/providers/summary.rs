@@ -54,8 +54,14 @@ pub(crate) fn provider_summary_presentation(
             ]
         })
         .collect::<Vec<_>>();
-    let capacity_rows = profiles
+    // Limites, budgets et tokenizer ne servent qu'à la génération JSON (texte,
+    // décision) : un profil de transcription seule n'y figure pas, sinon il
+    // afficherait une erreur « max_context_tokens requis » qui n'en est pas une.
+    let (budgeted, unbudgeted): (Vec<&ProviderProfile>, Vec<&ProviderProfile>) =
+        profiles.iter().partition(|profile| profile.uses_generation_budgets());
+    let capacity_rows = budgeted
         .iter()
+        .copied()
         .map(|profile| {
             vec![
                 profile.id.clone(),
@@ -75,8 +81,9 @@ pub(crate) fn provider_summary_presentation(
             ]
         })
         .collect::<Vec<_>>();
-    let safety_rows = profiles
+    let safety_rows = budgeted
         .iter()
+        .copied()
         .map(|profile| {
             let usable = BudgetEngine::usable(profile);
             vec![
@@ -109,8 +116,9 @@ pub(crate) fn provider_summary_presentation(
             ]
         })
         .collect::<Vec<_>>();
-    let digest_rows = profiles
+    let digest_rows = budgeted
         .iter()
+        .copied()
         .map(|profile| {
             let budgets = profile.token_budgets();
             vec![
@@ -155,8 +163,9 @@ pub(crate) fn provider_summary_presentation(
             ]
         })
         .collect::<Vec<_>>();
-    let tokenizer_rows = profiles
+    let tokenizer_rows = budgeted
         .iter()
+        .copied()
         .map(|profile| {
             let tokenizer = &profile.model_contract.tokenizer;
             vec![
@@ -258,6 +267,13 @@ pub(crate) fn provider_summary_presentation(
         &["Profil", "Fournisseur", "Modèle", "Capacités", "Défaut pour"],
         &role_rows,
     );
+    if !unbudgeted.is_empty() {
+        let names = unbudgeted.iter().map(|profile| profile.id.as_str()).collect::<Vec<_>>();
+        model.add_paragraph(format!(
+            "Limites, budgets et tokenizer : sans objet pour {} (ni text_generation ni decision).",
+            names.join(", ")
+        ));
+    }
     add_provider_summary_table(
         &mut model,
         "Limites des modèles",
@@ -317,6 +333,9 @@ fn add_provider_summary_table(
     headers: &[&str],
     rows: &[Vec<String>],
 ) {
+    if rows.is_empty() {
+        return;
+    }
     model.add_heading(title);
     let mut table = nemo_core::PresentationTable::new(headers.iter().copied());
     for row in rows {

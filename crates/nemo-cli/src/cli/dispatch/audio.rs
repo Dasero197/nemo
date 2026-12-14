@@ -88,6 +88,21 @@ pub(super) fn dispatch(
         }
         Command::Transcribe(args) => {
             {
+                let interactive = !cli.json
+                    && !cli.no_interactive
+                    && io::stdin().is_terminal()
+                    && io::stdout().is_terminal();
+                // Une transcription réussie existe déjà : tout recalculer coûte du
+                // temps (local) ou des requêtes du quota (distant). L'utilisateur le
+                // décide explicitement. Un run incomplet n'est pas concerné : sa
+                // reprise réutilise les morceaux déjà reçus.
+                if !args.recompute
+                    && let Some(existing) =
+                        app.existing_transcription_for_material(&args.reference)?
+                    && !confirm_transcription_recompute(&args.reference, &existing, interactive)?
+                {
+                    return Ok(None);
+                }
                 // Le moteur, son runtime, le modèle et le Transcribe Set sont vérifiés
                 // avant toute normalisation ou autre dérivation coûteuse de l'audio.
                 let preflight = run_with_cli_operation_events(
@@ -138,17 +153,29 @@ pub(super) fn dispatch(
                 let mut enhancement: nemo_core::AudioEnhancementPreset = args.enhance.into();
                 let noise_sample_duration_ms =
                     args.noise_sample_seconds.map(|seconds| seconds * 1_000);
-                let interactive_preview = !cli.json
-                    && !cli.no_interactive
-                    && io::stdin().is_terminal()
-                    && io::stdout().is_terminal();
+                let interactive_preview = interactive;
                 let normalized = loop {
                     let audio_options = AudioNormalizationOptions {
                         enhancement,
                         noise_sample_duration_ms,
                         ..AudioNormalizationOptions::default()
                     };
-                    let normalized =
+                    // FFmpeg est déterministe : une normalisation réussie aux mêmes
+                    // réglages, sur le même original, est réutilisée telle quelle.
+                    let reusable = app.find_reusable_audio_normalization(
+                        &args.reference,
+                        audio_options,
+                        &mut |_event| {},
+                    )?;
+                    let normalized = if let Some(existing) = reusable {
+                        if !cli.json {
+                            crate::nemo_eprintln!(
+                                "Normalisation déjà faite avec ce profil (run {}) : réutilisée sans repasser FFmpeg.",
+                                existing.run.id.short_ref()
+                            );
+                        }
+                        existing
+                    } else {
                         run_with_cli_operation_events("audio.normalize", cli.json, |progress| {
                             app.normalize_audio_use_case(
                                 &NormalizeAudioInput {
@@ -158,7 +185,8 @@ pub(super) fn dispatch(
                                 progress,
                             )
                             .map(|result| result.data)
-                        })?;
+                        })?
+                    };
                     if !interactive_preview {
                         break normalized;
                     }
@@ -220,4 +248,33 @@ pub(super) fn dispatch(
         }
         other => Ok(Some(other)),
     }
+}
+
+/// Une transcription réussie existe déjà. En terminal, demande s'il faut la
+/// recalculer ; sinon refuse et indique `--recompute`. `false` : ne rien faire.
+fn confirm_transcription_recompute(
+    reference: &str,
+    existing: &nemo_app::ExistingTranscription,
+    interactive: bool,
+) -> Result<bool> {
+    let state = if existing.approved { "approuvée" } else { "en attente de validation" };
+    let model = existing.model.as_deref().map(|model| format!(" · {model}")).unwrap_or_default();
+    let summary = format!(
+        "Une transcription existe déjà pour {reference} : run {} ({}{model}) du {}, {state}.",
+        existing.run_reference,
+        existing.engine,
+        existing.created_at.format("%Y-%m-%d %H:%M UTC"),
+    );
+    if !interactive {
+        bail!(
+            "{summary} Relance avec `--recompute` pour tout retranscrire ; pour la consulter : `nemo transcript show {reference}`."
+        );
+    }
+    crate::nemo_eprintln!("{summary}");
+    let options = [
+        format!("Garder la transcription existante (consulter : nemo transcript show {reference})"),
+        "Tout retranscrire : nouveau calcul complet (en distant, de nouvelles requêtes sur le quota)"
+            .to_owned(),
+    ];
+    Ok(prompt_function_key_choice("Retranscrire cette ressource ?", &options)? == 1)
 }
