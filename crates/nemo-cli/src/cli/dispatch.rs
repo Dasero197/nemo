@@ -5,6 +5,7 @@ mod academic;
 mod ai;
 mod audio;
 mod compaction;
+mod context_target;
 mod digest;
 mod doctor;
 mod exchange;
@@ -262,59 +263,52 @@ struct DispatchOptions {
 }
 
 fn dispatch_vault_command(app: NemoApp, cli: &DispatchOptions, command: Command) -> Result<()> {
-    let command = match academic::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match resources::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match ai::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match audio::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match pdf::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match compaction::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match digest::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match topics::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match questions::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match transcript::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match exchange::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match operations::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match quiz::dispatch(app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
+    type Dispatcher = fn(&NemoApp, &DispatchOptions, Command) -> Result<Option<Command>>;
+    const DISPATCHERS: [Dispatcher; 13] = [
+        academic::dispatch,
+        resources::dispatch,
+        ai::dispatch,
+        audio::dispatch,
+        pdf::dispatch,
+        compaction::dispatch,
+        digest::dispatch,
+        topics::dispatch,
+        questions::dispatch,
+        transcript::dispatch,
+        exchange::dispatch,
+        operations::dispatch,
+        quiz::dispatch_stats_and_iterations,
+    ];
+    // Le contexte suit la dernière commande terminée avec succès sur un objet
+    // désigné explicitement ; la cible est lue avant que la commande soit consommée.
+    let context_target = context_target::explicit_context_target(&command);
+    let mut command = command;
+    for dispatch in DISPATCHERS {
+        match dispatch(&app, cli, command)? {
+            Some(unrouted) => command = unrouted,
+            None => {
+                if let Some(target) = context_target {
+                    apply_context_target(&app, cli, &target);
+                }
+                return Ok(());
+            }
+        }
+    }
+    // `quiz` (dont `quiz web`, qui remet l'application au serveur) ne désigne
+    // pas d'objet de contexte : il passe en dernier.
+    if quiz::dispatch(app, cli, command)?.is_some() {
+        bail!("commande interne non routée");
+    }
+    Ok(())
+}
 
-    let _unrouted_command = command;
-    bail!("commande interne non routée")
+/// Sélectionne la cible d'une commande réussie. Un échec ne transforme pas
+/// l'opération en échec : il est seulement signalé.
+fn apply_context_target(app: &NemoApp, cli: &DispatchOptions, target: &nemo_app::ContextTarget) {
+    if let Err(error) = app.select_context_target(target) {
+        tracing::warn!(%error, ?target, "contexte non mis à jour après la commande");
+        if !cli.json {
+            crate::nemo_eprintln!("Contexte non mis à jour : {error}");
+        }
+    }
 }

@@ -77,6 +77,7 @@ pub use search::{SearchContext, SearchKind, SearchResultItem, SearchResults, Sea
 mod audio;
 mod audio_capture;
 mod compaction;
+mod context_targets;
 pub use compaction::{
     ChunkCompaction, CompactionChecks, CompactionMode, CompactionRecord, CompactionRejection,
     CompactionSelection, SourceCompactionEntry, SourceCompactionOutcome, SourceCompactionStatus,
@@ -148,6 +149,7 @@ pub use audio_types::{
     AudioCaptureStarted, AudioInspectOutcome, AudioNormalizationOutcome, AudioResourceSummary,
 };
 use audio_types::{AudioCaptureManifest, RecoveryWavInfo};
+pub use context_targets::ContextTarget;
 #[cfg(test)]
 use digest_types::TranscriptContextChunk;
 use digest_types::{

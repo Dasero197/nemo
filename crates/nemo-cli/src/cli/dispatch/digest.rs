@@ -264,11 +264,6 @@ pub(super) fn dispatch(
                         app.prepare_digest_context_use_case(&input, progress)
                             .map(|result| result.data)
                     })?;
-                if args.session.is_some() {
-                    app.use_reference_use_case(&UseReferenceInput {
-                        reference: session_reference.to_owned(),
-                    })?;
-                }
                 let packet = &preparation.packet;
                 let path = format!(
                     ".nemo/digests/prepared/{}/{}.json",
@@ -402,11 +397,6 @@ pub(super) fn dispatch(
                         return Err(error.into());
                     }
                 };
-                if args.session.is_some() {
-                    app.use_reference_use_case(&UseReferenceInput {
-                        reference: session_reference.to_owned(),
-                    })?;
-                }
                 emit_digest_run_outcome(
                     cli.json,
                     digest_run_outcome_title(outcome.disposition),

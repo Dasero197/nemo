@@ -418,8 +418,11 @@ fn append_transcription_next_actions(
     material_id: &nemo_domain::MaterialId,
     model: &mut PresentationModel,
 ) -> Result<()> {
-    let context = app.current_context_use_case(&CurrentContextInput {})?.data;
-    let Some(session_id) = context.session_id else {
+    // La séance de la ressource transcrite, pas celle du contexte : une autre
+    // commande (autre terminal) peut l'avoir changé entre-temps.
+    let nemo_core::SelectedReference::Session(session_id) =
+        app.context_selection_for(&nemo_app::ContextTarget::Material(material_id.to_string()))?
+    else {
         return Ok(());
     };
     let remaining = app

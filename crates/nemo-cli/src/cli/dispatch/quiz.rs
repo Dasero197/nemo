@@ -1,6 +1,7 @@
 //! Dispatch des commandes quiz de Nemo.
 use super::*;
 
+/// Quiz : `quiz web` remet l'application au serveur, d'où le passage par valeur.
 pub(super) fn dispatch(
     app: NemoApp,
     cli: &DispatchOptions,
@@ -196,6 +197,18 @@ pub(super) fn dispatch(
             };
             Ok(None)
         }
+        other => Ok(Some(other)),
+    }
+}
+
+/// Statistiques et revue itérative : elles empruntent l'application, comme les
+/// autres familles, pour que le contexte puisse suivre la commande terminée.
+pub(super) fn dispatch_stats_and_iterations(
+    app: &NemoApp,
+    cli: &DispatchOptions,
+    command: Command,
+) -> Result<Option<Command>> {
+    match command {
         Command::Stats(args) => {
             {
                 let statistics = app
@@ -227,7 +240,7 @@ pub(super) fn dispatch(
                     {
                         emit_review_iteration(cli.json, &iteration)?;
                     } else {
-                        run_review_iteration_interactive(&app)?;
+                        run_review_iteration_interactive(app)?;
                     }
                 }
                 Some(IterCommand::Start { kind, session, course, run }) => {
@@ -280,7 +293,7 @@ pub(super) fn dispatch(
                     {
                         emit_review_iteration(cli.json, &iteration)?;
                     } else {
-                        run_review_iteration_interactive(&app)?;
+                        run_review_iteration_interactive(app)?;
                     }
                 }
                 Some(IterCommand::Show) => {
@@ -315,7 +328,7 @@ pub(super) fn dispatch(
                     {
                         emit_review_iteration(cli.json, &iteration)?;
                     } else {
-                        run_review_iteration_interactive(&app)?;
+                        run_review_iteration_interactive(app)?;
                     }
                 }
                 Some(IterCommand::Pause) => {

@@ -116,7 +116,21 @@ nemo context show
 nemo context clear
 ```
 
-`nemo year new` et `nemo year use` activent l'année choisie et effacent les niveaux cours/séance précédents. `nemo course new` et `nemo session new` sélectionnent l'objet créé. Les opérations réussies explicitement ciblées (`ingest add`, `doc add`, capture/récupération, `digest prepare/run`, `review <run-ref>`) sélectionnent leur séance ou cours cible ; une revue de run sélectionne la séance propriétaire du run. `doc link` ne change le contexte que lorsqu'une seule séance est ciblée ; un lot ne choisit pas arbitrairement. Une résolution implicite n'altère jamais le contexte. `nemo context clear` efface l'année, le cours et la séance actifs mais conserve l'historique des sélections récentes.
+`nemo year new` et `nemo year use` activent l'année choisie et effacent les niveaux cours/séance précédents. `nemo course new` et `nemo session new` sélectionnent l'objet créé. `nemo context clear` efface l'année, le cours et la séance actifs mais conserve l'historique des sélections récentes.
+
+**Le contexte suit la dernière commande terminée.** Toute commande qui se termine avec succès sur un objet académique désigné explicitement sélectionne cet objet à la fin de son exécution. Avec deux terminaux, c'est la commande qui finit en dernier qui fixe le contexte. L'objet désigné détermine la sélection :
+
+| Désignation explicite | Sélection |
+|---|---|
+| Séance (`--session`, argument `[SESSION]`, `session show/rename`) | cette séance |
+| Cours (`--course`, `course show/rename`, `session list --course`…) sans séance | ce cours ; la séance courante est gardée si elle appartient à ce cours |
+| Ressource (`doc show/open`, `audio inspect/play/normalize`, `transcribe`, `transcript …`, `extract`) | la séance courante si la ressource y est liée, sinon son unique séance liée, sinon son cours |
+| Run Digest (`digest resume`, `digest runs show`, `runs diff`, `questions generate --run`…) | la séance propriétaire du run |
+| Job (`jobs show/retry`, `transcript recover`) | la séance ou la ressource ciblée par le job |
+
+Quand une commande désigne une séance et un cours, la séance l'emporte. Une ressource liée à plusieurs séances ne fait pas choisir une séance au hasard : le cours est sélectionné, sauf si la séance courante est l'une d'elles. Certaines commandes sélectionnent leur cible d'après le résultat de l'opération : `ingest add`, `doc add`, la capture et sa récupération, `review <run-ref>` (séance du run) ; `doc link` ne change le contexte que lorsqu'une seule séance est ciblée.
+
+Ne changent jamais le contexte : un échec, une résolution implicite (contexte courant, séance unique), les archivages, suppressions, abandons et annulations, les exports, imports, sauvegardes et la configuration.
 
 Une commande qui attend une séance résout sa cible selon cet ordre :
 

@@ -1597,6 +1597,65 @@ fn failed_whisper_json_is_automatically_recovered_without_running_the_engine_aga
 }
 
 #[test]
+fn context_selection_of_a_resource_never_picks_a_session_arbitrarily()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::ContextTarget;
+    use nemo_core::SelectedReference;
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Audit", None)?;
+    let first = app.create_session(&course.id.short_ref(), None, Some("Séance 1".to_owned()))?;
+    let second = app.create_session(&course.id.short_ref(), None, Some("Séance 2".to_owned()))?;
+    let other = app.create_session(&course.id.short_ref(), None, Some("Séance 3".to_owned()))?;
+    let source = dir.path().join("support.txt");
+    std::fs::write(&source, "Gouvernance et management opérationnel.")?;
+    let imported = app.ingest_add(
+        &source,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        Some(&first.id.short_ref()),
+    )?;
+    let material = ContextTarget::Material(imported.material.id.short_ref());
+
+    // Une seule séance liée : c'est elle.
+    assert_eq!(app.context_selection_for(&material)?, SelectedReference::Session(first.id));
+
+    // Deux séances liées et un contexte ailleurs : le cours, sans choix arbitraire.
+    app.link_material(&imported.material.id.short_ref(), &[second.id.short_ref()])?;
+    app.use_reference(&other.id.short_ref())?;
+    assert_eq!(app.context_selection_for(&material)?, SelectedReference::Course(course.id));
+
+    // Le contexte est déjà sur l'une des séances liées : il y reste.
+    app.use_reference(&second.id.short_ref())?;
+    assert_eq!(app.select_context_target(&material)?, SelectedReference::Session(second.id));
+    assert_eq!(app.current_context()?.session_id, Some(second.id));
+
+    // Un job de transcription désigne sa ressource, donc la même règle.
+    let normalized = {
+        let app = NemoApp::from_vault_with_audio_engine(
+            Vault::open(dir.path().join("vault"))?,
+            Arc::new(FakeAudioEngine),
+        )?;
+        let audio = dir.path().join("cours.m4a");
+        std::fs::write(&audio, b"\0\0\0\x18ftypM4A context source")?;
+        let imported_audio = app.ingest_add(
+            &audio,
+            "professor_lecture",
+            Some(&course.id.short_ref()),
+            Some(&other.id.short_ref()),
+        )?;
+        app.normalize_audio(&imported_audio.material.id.short_ref())?
+    };
+    assert_eq!(
+        app.context_selection_for(&ContextTarget::ProcessingJob(normalized.job.id.short_ref()))?,
+        SelectedReference::Session(other.id)
+    );
+    Ok(())
+}
+
+#[test]
 fn identical_normalization_is_reused_and_existing_transcription_is_reported()
 -> Result<(), Box<dyn std::error::Error>> {
     use nemo_core::{AudioEnhancementPreset, AudioNormalizationOptions};

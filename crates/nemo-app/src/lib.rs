@@ -43,7 +43,7 @@ pub use service::{
     AudioCaptureRecoveryReport, AudioCaptureStarted, AudioInspectOutcome,
     AudioNormalizationOutcome, AudioResourceSummary, CheckStatus, ChunkCompaction,
     CompactionChecks, CompactionMode, CompactionRecord, CompactionRejection, CompactionSelection,
-    CourseDetails, DigestContextChunk, DigestEvidenceCountDelta, DigestExistingRun,
+    ContextTarget, CourseDetails, DigestContextChunk, DigestEvidenceCountDelta, DigestExistingRun,
     DigestExportCatalog, DigestItemChange, DigestNotesAdoptionOutcome, DigestOmittedMaterial,
     DigestPlanningReport, DigestPreparation, DigestPreparedPacket, DigestResumableRunSummary,
     DigestReviewDecision, DigestReviewDraft, DigestReviewItem, DigestReviewOutcome,

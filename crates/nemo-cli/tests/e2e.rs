@@ -945,3 +945,75 @@ fn cli_e2e_exports_a_course_and_imports_it_into_another_vault() -> Result<()> {
     );
     Ok(())
 }
+
+/// Le contexte suit la dernière commande terminée avec succès sur un objet
+/// désigné explicitement, quel que soit le contexte d'avant ; une résolution
+/// implicite ou un échec ne le change pas.
+#[test]
+fn context_follows_the_last_successful_explicitly_targeted_command() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+
+    // Deux cours, une séance et une ressource chacun (anglais / audit).
+    let mut created = Vec::new();
+    for (course_name, date) in [("Anglais", "2026-12-03"), ("Audit", "2026-12-05")] {
+        let course = run_nemo(&vault, &config_home, string_args(&["course", "new", course_name]))?;
+        let course_id = required_string(&course, "id")?.to_owned();
+        let session = run_nemo(
+            &vault,
+            &config_home,
+            string_args(&["session", "new", "--course", &course_id, "--date", date]),
+        )?;
+        let session_id = required_string(&session, "id")?.to_owned();
+        let source = workspace.path().join(format!("{course_name}.txt"));
+        fs::write(&source, format!("Support du cours {course_name}."))?;
+        let mut ingest = string_args(&["ingest", "add"]);
+        ingest.push(source.as_os_str().to_owned());
+        ingest.extend(string_args(&["--source", "professor_material", "--session", &session_id]));
+        let ingested = run_nemo(&vault, &config_home, ingest)?;
+        let material_id = required_string(&ingested["material"], "id")?.to_owned();
+        created.push((course_id, session_id, material_id));
+    }
+    let (english_course, english_session, english_material) = &created[0];
+    let (_audit_course, audit_session, audit_material) = &created[1];
+    let context = |vault: &Path| -> Result<Value> {
+        Ok(run_nemo(vault, &config_home, string_args(&["context", "show"]))?["current_context"]
+            .clone())
+    };
+
+    run_nemo(&vault, &config_home, string_args(&["context", "use", english_session]))?;
+    assert_eq!(context(&vault)?["session_id"], english_session.as_str());
+
+    // Une commande sur une ressource de l'autre cours bascule sur sa séance.
+    run_nemo(&vault, &config_home, string_args(&["doc", "show", audit_material]))?;
+    assert_eq!(context(&vault)?["session_id"], audit_session.as_str());
+
+    // Une résolution implicite ne change rien.
+    run_nemo(&vault, &config_home, string_args(&["doc", "list"]))?;
+    assert_eq!(context(&vault)?["session_id"], audit_session.as_str());
+
+    // Un échec ne change rien.
+    assert!(
+        run_nemo(&vault, &config_home, string_args(&["doc", "show", "ressource-inexistante"]))
+            .is_err()
+    );
+    assert_eq!(context(&vault)?["session_id"], audit_session.as_str());
+
+    // Un filtre de cours sélectionne le cours, sans séance arbitraire.
+    run_nemo(&vault, &config_home, string_args(&["doc", "list", "--course", english_course]))?;
+    let current = context(&vault)?;
+    assert_eq!(current["course_id"], english_course.as_str());
+    assert!(current["session_id"].is_null(), "{current}");
+
+    // Une ressource liée à une seule séance sélectionne cette séance.
+    run_nemo(&vault, &config_home, string_args(&["doc", "show", english_material]))?;
+    assert_eq!(context(&vault)?["session_id"], english_session.as_str());
+
+    // Désigner le cours de la séance courante garde cette séance.
+    run_nemo(&vault, &config_home, string_args(&["doc", "list", "--course", english_course]))?;
+    assert_eq!(context(&vault)?["session_id"], english_session.as_str());
+    Ok(())
+}

@@ -42,6 +42,16 @@
 
 ### Corrigé
 
+- Le contexte suit la dernière commande terminée avec succès sur un objet
+  désigné explicitement, pour toutes les commandes et non plus une liste
+  restreinte : `transcribe`, `transcript`, `audio`, `doc show/open`, `extract`,
+  `compact`, `topics`, `questions`, `iter start`, `jobs`, etc. Une ressource
+  sélectionne sa séance (ou son cours si elle en a plusieurs). Avant, une
+  transcription d'un autre cours laissait le contexte sur le cours précédent.
+- Les suggestions affichées après `transcribe` (autres audios, `digest prepare`)
+  portent sur la séance de la ressource transcrite et non sur le contexte, qui
+  pouvait désigner un autre cours.
+
 - Une commande Nemo arrêtée de force (Ctrl+C après le délai d'arrêt, crash)
   pendant un appel IA ne bloque plus le profil : sa place de concurrence
   restait active jusqu'à l'échéance du bail (35 minutes) et les commandes
