@@ -2976,3 +2976,34 @@ fn implicit_context_is_announced_deduced_targets_are_retained_and_archiving_move
     assert_eq!(context.course_id, None);
     Ok(())
 }
+
+#[test]
+fn a_transcription_engine_can_be_chosen_for_one_run_only() -> Result<(), Box<dyn std::error::Error>>
+{
+    use nemo_core::{AsrEngineId, AsrEngineRequest};
+    let dir = tempfile::tempdir()?;
+
+    // Configuration intégrée : faster-whisper. `remote` est retenu pour cette
+    // instance seulement, et toutes ses vérifications portent sur lui.
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    assert_eq!(app.use_asr_engine_for_this_run(AsrEngineRequest::Remote)?, AsrEngineId::Remote);
+    assert_eq!(app.asr_preferences()?.default_engine, AsrEngineId::Remote);
+    // Le moteur local préféré reste celui de la configuration.
+    assert_eq!(app.asr_preferences()?.local_engine, AsrEngineId::FasterWhisper);
+    // Une fois le runtime construit, un autre moteur est refusé ; le même passe.
+    assert!(app.use_asr_engine_for_this_run(AsrEngineRequest::Local).is_err());
+    assert_eq!(app.use_asr_engine_for_this_run(AsrEngineRequest::Remote)?, AsrEngineId::Remote);
+
+    // Une nouvelle instance repart de la configuration.
+    let next = NemoApp::open(dir.path().join("vault"))?;
+    assert_eq!(next.asr_preferences()?.default_engine, AsrEngineId::FasterWhisper);
+    assert!(next.use_asr_engine_for_this_run(AsrEngineRequest::Remote).is_err());
+
+    let local = NemoApp::open(dir.path().join("vault"))?;
+    assert_eq!(
+        local.use_asr_engine_for_this_run(AsrEngineRequest::Engine(AsrEngineId::WhisperCpp))?,
+        AsrEngineId::WhisperCpp
+    );
+    assert_eq!(local.asr_preferences()?.default_engine, AsrEngineId::WhisperCpp);
+    Ok(())
+}

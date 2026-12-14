@@ -41,7 +41,7 @@ Toute la configuration de la transcription se trouve sous `nemo config asr` ;
 | Groupe | Commandes | Rôle |
 | --- | --- | --- |
 | Commun à tous les moteurs | `show`, `engine show\|set`, `set-language <auto\|code>` | Vue d'ensemble, moteur actif, langue parlée |
-| `local` (faster-whisper, whisper.cpp) | `local show`, `local model …`, `local transcribe-set …`, `local set-timeout <s>`, `local set-whisper-cpp-program <programme>` | Modèles, profils techniques (threads, décodage), délai, exécutable |
+| `local` (faster-whisper, whisper.cpp) | `local show`, `local set-engine <moteur>`, `local model …`, `local transcribe-set …`, `local set-timeout <s>`, `local set-whisper-cpp-program <programme>` | Moteur local préféré, modèles, profils techniques (threads, décodage), délai, exécutable |
 | `remote` | `remote show`, `remote set-provider <profil>`, `remote set-segment-seconds <s>` | Profil fournisseur de transcription, découpage de l'audio |
 
 ## Diagnostic de départ
@@ -71,7 +71,38 @@ nemo deps list
 ```
 
 Le changement valide la compatibilité du Transcribe Set par défaut, mais ne
-procède ni à l'installation du worker ni au téléchargement du modèle. Pour
+procède ni à l'installation du worker ni au téléchargement du modèle.
+
+### Changer de moteur pour une seule transcription
+
+`nemo transcribe --engine <moteur>` utilise un autre moteur pour cette commande
+seulement ; la configuration n'est pas modifiée et la commande suivante revient
+au moteur par défaut.
+
+```bash
+# Moteur par défaut distant, mais un audio très long à traiter en local :
+nemo transcribe cours-long.m4a --engine local
+# Moteur par défaut local, mais ce cours-ci en distant :
+nemo transcribe seance.m4a --engine remote
+# Un moteur local précis :
+nemo transcribe seance.m4a --engine whisper.cpp
+```
+
+- `local` désigne le moteur local préféré : le moteur par défaut s'il est local,
+  sinon celui de `nemo config asr local set-engine <faster-whisper|whisper.cpp>`
+  (faster-whisper si rien n'est réglé). Quand le moteur par défaut est local,
+  `local set-engine` le change aussi : les deux réglages ne se contredisent
+  jamais, et `nemo config asr engine set <moteur local>` les règle ensemble.
+- Le moteur choisi passe le même préflight qu'un moteur par défaut, avant toute
+  normalisation : profil de transcription résolu pour `remote` (sinon
+  `nemo config asr remote set-provider`), modèle installé pour un moteur local
+  (sinon `nemo config asr local model download <modèle>`), section du moteur
+  présente dans le Transcribe Set par défaut.
+- `--model` ne s'applique qu'à un moteur local. La protection contre la
+  retranscription (`--recompute`) et la réutilisation de la normalisation sont
+  inchangées. Le run enregistre le moteur réellement utilisé ; une transcription
+  distante incomplète n'est pas reprise par un run local, qui est un run distinct.
+- Avec plusieurs ressources, le moteur choisi vaut pour toutes. Pour
 faster-whisper, la résolution du programme suit cet ordre :
 
 1. `NEMO_FASTER_WHISPER_WORKER_BIN`, lorsqu'il est défini explicitement ;

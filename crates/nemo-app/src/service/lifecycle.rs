@@ -228,6 +228,38 @@ impl NemoApp {
         Ok(self.asr_runtime.get_or_init(|| runtime))
     }
 
+    /// Utilise un autre moteur ASR pour cette instance seulement (une commande),
+    /// sans toucher à la configuration. À appeler avant tout autre emploi de
+    /// l'ASR : le runtime est alors construit avec ce moteur, et toutes les
+    /// vérifications (préflight, verrous de modèle, Transcribe Set) portent
+    /// sur lui. Retourne le moteur retenu.
+    pub fn use_asr_engine_for_this_run(
+        &self,
+        request: nemo_core::AsrEngineRequest,
+    ) -> Result<AsrEngineId, AppError> {
+        if let Some(runtime) = self.asr_runtime.get() {
+            let engine = runtime.preferences.engine_for(request);
+            if engine == runtime.preferences.default_engine {
+                return Ok(engine);
+            }
+            return Err(CoreError::Conflict(format!(
+                "le moteur ASR de cette commande est déjà initialisé ({}) ; {engine} ne peut plus être choisi",
+                runtime.preferences.default_engine
+            ))
+            .into());
+        }
+        let configured = resolved_asr_preferences()?;
+        let engine = configured.engine_for(request);
+        let runtime = self.build_asr_runtime(configured.with_engine(engine), None)?;
+        if self.asr_runtime.set(runtime).is_err() {
+            return Err(CoreError::Conflict(
+                "le moteur ASR de cette commande a été initialisé en parallèle".to_owned(),
+            )
+            .into());
+        }
+        Ok(engine)
+    }
+
     /// Préférences ASR effectivement chargées pour cette instance de NemoApp.
     pub fn asr_preferences(&self) -> Result<&AsrPreferences, AppError> {
         Ok(&self.asr()?.preferences)

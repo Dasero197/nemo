@@ -1155,3 +1155,42 @@ fn reference_commands_accept_a_list_and_report_each_item() -> Result<()> {
     assert_eq!(archived["total"], 2, "{archived}");
     Ok(())
 }
+
+#[test]
+fn the_local_engine_is_configurable_without_leaving_the_remote_default() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+
+    // Moteur par défaut local : il suit le moteur local choisi.
+    let updated = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["config", "asr", "local", "set-engine", "whisper.cpp"]),
+    )?;
+    assert_eq!(updated["local_engine"], "whisper.cpp", "{updated}");
+    assert_eq!(updated["default_engine"], "whisper.cpp", "{updated}");
+    let shown = run_nemo(&vault, &config_home, string_args(&["config", "asr", "local", "show"]))?;
+    assert_eq!(shown["engine"], "whisper.cpp", "{shown}");
+
+    // `remote` n'est pas un moteur local.
+    assert!(
+        run_nemo(
+            &vault,
+            &config_home,
+            string_args(&["config", "asr", "local", "set-engine", "remote"]),
+        )
+        .is_err()
+    );
+    // La clé ne se règle pas par `config defaults set`.
+    let refused = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["config", "defaults", "set", "asr.local.engine", "faster-whisper"]),
+    )
+    .err()
+    .context("asr.local.engine doit être refusée par config defaults")?;
+    assert!(refused.to_string().contains("set-engine"), "{refused}");
+    Ok(())
+}

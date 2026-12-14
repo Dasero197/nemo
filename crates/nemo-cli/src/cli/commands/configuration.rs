@@ -80,6 +80,11 @@ pub(crate) enum AsrLocalCommand {
         #[command(subcommand)]
         command: TranscribeSetCommand,
     },
+    /// Choisit le moteur local (celui de `transcribe --engine local` quand le moteur par défaut est distant).
+    SetEngine {
+        /// Moteur local : faster-whisper ou whisper.cpp
+        engine: String,
+    },
     /// Définit le délai maximal d'une transcription locale.
     SetTimeout {
         /// Délai en secondes (1 à 86400)

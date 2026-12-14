@@ -525,6 +525,7 @@ Commands:
   show                     Affiche la configuration des moteurs locaux et l'état du modèle par défaut
   model                    Consulte et gère les modèles ASR du catalogue
   transcribe-set           Gère les profils techniques versionnés de transcription (threads, décodage)
+  set-engine               Choisit le moteur local (celui de `transcribe --engine local` quand le moteur par défaut est distant)
   set-timeout              Définit le délai maximal d'une transcription locale
   set-whisper-cpp-program  Définit l'exécutable whisper.cpp à lancer
 ```
@@ -726,6 +727,20 @@ Usage: nemo config asr local transcribe-set import [OPTIONS] <INPUT>
 Arguments:
   <INPUT>  Fichier TOML du profil à importer
 ```
+
+## `nemo config asr local set-engine`
+
+```text
+Choisit le moteur local (celui de `transcribe --engine local` quand le moteur par défaut est distant)
+
+Usage: nemo config asr local set-engine [OPTIONS] <ENGINE>
+
+Arguments:
+  <ENGINE>  Moteur local : faster-whisper ou whisper.cpp
+```
+
+Quand le moteur par défaut est local, il devient ce moteur ; quand il est
+distant, ce réglage désigne le moteur de `nemo transcribe --engine local`.
 
 ## `nemo config asr local set-timeout`
 
@@ -1890,6 +1905,7 @@ Arguments:
   <RESOURCE>...  Ressources audio importées ; plusieurs références sont transcrites l'une après l'autre
 
 Options:
+      --engine <ENGINE>                 Moteur ASR pour cette commande seulement, sans changer la configuration : local (moteur local préféré), remote, faster-whisper ou whisper.cpp [possible values: local, remote, faster-whisper, whisper.cpp]
       --model <MODEL_ID>                ID logique d'un modèle du catalogue pour cette exécution ; à défaut, modèle configuré
       --threads <THREADS>               Override ponctuel des threads CPU (1 à 64), non persistant ; sinon valeur du Transcribe Set
       --language <LANGUAGE>             Langue prioritaire de cette exécution ; remplace celle du cours

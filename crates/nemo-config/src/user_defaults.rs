@@ -58,6 +58,7 @@ impl DefaultsRegistry {
         "asr.language",
         "asr.timeout_seconds",
         "asr.whisper_cpp_program",
+        "asr.local.engine",
         "asr.legacy_model_reference",
         "asr.remote.segment_seconds",
         "extract.ocr",
@@ -280,6 +281,13 @@ impl DefaultsRegistry {
                     return Err(UserDefaultsError::Invalid(
                         "asr.default_engine doit valoir faster-whisper, whisper.cpp ou remote"
                             .to_owned(),
+                    ));
+                }
+                "asr.local.engine"
+                    if !matches!(value.as_str(), "faster-whisper" | "whisper.cpp") =>
+                {
+                    return Err(UserDefaultsError::Invalid(
+                        "asr.local.engine doit valoir faster-whisper ou whisper.cpp".to_owned(),
                     ));
                 }
                 "asr.remote.segment_seconds" => {

@@ -22,8 +22,9 @@ pub use application::{
     OperationProgressSnapshot, OperationProgressStatus, OperationSnapshotError,
 };
 pub use asr::{
-    AsrEngineId, AsrIdentifierError, AsrModelId, AsrPreferences, ModelArtifactFormat,
-    REMOTE_SEGMENT_SECONDS_RANGE, ResolvedModelArtifact, validate_language, validate_profile_id,
+    AsrEngineId, AsrEngineRequest, AsrIdentifierError, AsrModelId, AsrPreferences,
+    ModelArtifactFormat, REMOTE_SEGMENT_SECONDS_RANGE, ResolvedModelArtifact, validate_language,
+    validate_profile_id,
 };
 pub use audio::{
     AudioEngine, AudioEnhancementPreset, AudioInspection, AudioNormalizationOptions,

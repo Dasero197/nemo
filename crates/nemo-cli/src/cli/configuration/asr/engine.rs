@@ -98,6 +98,10 @@ pub(super) fn run_asr_engine_command(command: AsrEngineCommand, json: bool) -> R
             }
             // La configuration n'est remplacée qu'après validation complète de la nouvelle combinaison.
             defaults.values.insert("asr.default_engine".to_owned(), engine.to_string());
+            // Un moteur local par défaut est aussi le moteur local préféré.
+            if engine.uses_local_model() {
+                defaults.values.insert("asr.local.engine".to_owned(), engine.to_string());
+            }
             save_defaults(&path, &defaults)?;
             emit(
                 json,

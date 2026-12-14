@@ -34,6 +34,14 @@
   (en erreur si un élément a échoué) ; `--json` rend un seul document par lot ;
   une opération destructive demande une seule confirmation.
 
+- `nemo transcribe --engine <local|remote|faster-whisper|whisper.cpp>` choisit
+  le moteur ASR pour cette commande seulement, sans modifier la configuration ;
+  le moteur choisi passe le même préflight que le moteur par défaut.
+- `nemo config asr local set-engine <faster-whisper|whisper.cpp>`
+  (`asr.local.engine`) : moteur local préféré, celui de `--engine local` quand
+  le moteur par défaut est distant. Quand le moteur par défaut est local, il le
+  suit ; `config asr engine set <moteur local>` règle les deux.
+
 ### Modifié
 
 - `nemo doc link` prend ses séances avec `--session` (répétable) au lieu

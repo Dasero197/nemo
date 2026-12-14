@@ -99,6 +99,20 @@ pub(super) fn dispatch(
             Ok(None)
         }
         Command::Transcribe(args) => {
+            // Moteur ponctuel : le runtime ASR de cette commande est construit
+            // avec lui ; la configuration n'est pas modifiée.
+            if let Some(requested) = args.engine {
+                let engine = app.use_asr_engine_for_this_run(requested.into())?;
+                if !cli.json {
+                    let _shown = output::emit_notice_to_stderr(
+                        false,
+                        output::PresentationEventClass::Notification,
+                        &format!("{engine} pour cette commande (configuration inchangée)"),
+                        "Moteur ASR",
+                        nemo_core::BadgeTone::Info,
+                    );
+                }
+            }
             batch::for_each(cli, "Transcription", &args.references, |reference| {
                 transcribe_material(app, cli, &args, reference)
             })?;

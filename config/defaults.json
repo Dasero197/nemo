@@ -30,6 +30,7 @@
     "asr.language": "auto",
     "asr.timeout_seconds": "21600",
     "asr.whisper_cpp_program": "whisper-cli",
+    "asr.local.engine": "faster-whisper",
     "asr.remote.segment_seconds": "420",
     "notifications.enabled": "true",
     "notifications.events": "task_completed,task_failed,input_required",

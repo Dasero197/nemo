@@ -120,6 +120,7 @@ fn asr_command_for(key: &str) -> &'static str {
         "asr.default_transcribe_set" => "`nemo config asr local transcribe-set set-default <id>`",
         "asr.timeout_seconds" => "`nemo config asr local set-timeout <secondes>`",
         "asr.whisper_cpp_program" => "`nemo config asr local set-whisper-cpp-program <programme>`",
+        "asr.local.engine" => "`nemo config asr local set-engine <faster-whisper|whisper.cpp>`",
         "asr.remote.segment_seconds" => "`nemo config asr remote set-segment-seconds <secondes>`",
         "asr.legacy_model_reference" => {
             "réservée à la migration ; choisis un modèle du catalogue avec `nemo config asr local model set-default`"

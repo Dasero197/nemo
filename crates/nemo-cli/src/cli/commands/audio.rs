@@ -12,6 +12,30 @@ fn parse_audio_noise_sample_seconds(value: &str) -> Result<u64, String> {
     Ok(seconds)
 }
 
+/// Moteur ASR demandé pour une seule commande.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum AsrEngineArg {
+    // Moteur local préféré (`nemo config asr local set-engine`).
+    Local,
+    // Moteur distant : profil par défaut de la capacité `transcription`.
+    Remote,
+    #[value(name = "faster-whisper")]
+    FasterWhisper,
+    #[value(name = "whisper.cpp")]
+    WhisperCpp,
+}
+
+impl From<AsrEngineArg> for nemo_core::AsrEngineRequest {
+    fn from(value: AsrEngineArg) -> Self {
+        match value {
+            AsrEngineArg::Local => Self::Local,
+            AsrEngineArg::Remote => Self::Remote,
+            AsrEngineArg::FasterWhisper => Self::Engine(nemo_core::AsrEngineId::FasterWhisper),
+            AsrEngineArg::WhisperCpp => Self::Engine(nemo_core::AsrEngineId::WhisperCpp),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(crate) enum AudioEnhancementArg {
     #[value(name = "minimal", alias = "passthrough")]
@@ -97,6 +121,10 @@ pub(crate) struct TranscribeArgs {
     /// Ressources audio importées ; plusieurs références sont transcrites l'une après l'autre.
     #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
     pub(crate) references: Vec<String>,
+    /// Moteur ASR pour cette commande seulement, sans changer la configuration :
+    /// local (moteur local préféré), remote, faster-whisper ou whisper.cpp.
+    #[arg(long, value_enum, value_name = "ENGINE")]
+    pub(crate) engine: Option<AsrEngineArg>,
     /// ID logique d'un modèle du catalogue pour cette exécution ; à défaut, modèle configuré.
     #[arg(long, value_name = "MODEL_ID")]
     pub(crate) model: Option<String>,

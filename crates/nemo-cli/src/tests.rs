@@ -3260,6 +3260,20 @@ fn jobs_subcommands_parse_contract_options() -> Result<(), Box<dyn std::error::E
         return Err("commande transcribe attendue".into());
     };
     assert_eq!(args.model.as_deref(), Some("small"));
+    assert_eq!(args.engine, None);
+    for (value, expected) in [
+        ("local", super::AsrEngineArg::Local),
+        ("remote", super::AsrEngineArg::Remote),
+        ("faster-whisper", super::AsrEngineArg::FasterWhisper),
+        ("whisper.cpp", super::AsrEngineArg::WhisperCpp),
+    ] {
+        let parsed = Cli::try_parse_from(["nemo", "transcribe", "a.m4a", "--engine", value])?;
+        let super::Command::Transcribe(args) = parsed.command else {
+            return Err("commande transcribe attendue".into());
+        };
+        assert_eq!(args.engine, Some(expected));
+    }
+    assert!(Cli::try_parse_from(["nemo", "transcribe", "a.m4a", "--engine", "gpu"]).is_err());
     assert_eq!(args.prompt.as_deref(), Some("Cours de sécurité réseau"));
     assert_eq!(args.lexicon, Some(std::path::PathBuf::from("/tmp/nemo-lexicon.txt")));
 
