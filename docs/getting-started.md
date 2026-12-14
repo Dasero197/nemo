@@ -65,7 +65,7 @@ Les dépendances clés :
 |-----------|-------|-------------|
 | FFmpeg | Inspection, lecture et normalisation audio | `nemo deps install --needed` |
 | Worker faster-whisper ou `whisper-cli` | Moteur ASR sélectionné dans `nemo config asr` | Dépend de `asr.default_engine` ; le worker faster-whisper est actuellement fourni manuellement |
-| Modèle logique ASR | Poids du moteur sélectionné | `nemo config asr model download <modèle>` (révisions Hugging Face épinglées, vérifiées avant installation) |
+| Modèle logique ASR | Poids du moteur sélectionné | `nemo config asr local model download <modèle>` (révisions Hugging Face épinglées, vérifiées avant installation) |
 | Poppler | Extraction PDF | `nemo deps install --needed` |
 | Tesseract | OCR (optionnel) | `nemo deps install --all` |
 | Typst | Export PDF (optionnel) | `nemo deps install --all` |
@@ -76,7 +76,7 @@ installation donnée. `nemo doctor` est en lecture seule : il n'installe rien et
 ne télécharge aucun modèle ASR. Le worker faster-whisper n'a pas encore de source
 de release officielle déclarée dans le catalogue : il doit être fourni
 manuellement. Les modèles se téléchargent explicitement avec
-`nemo config asr model download` ; consulte le [guide ASR](./asr.md) pour les
+`nemo config asr local model download` ; consulte le [guide ASR](./asr.md) pour les
 moteurs, les modèles et les contrôles disponibles.
 
 ```bash

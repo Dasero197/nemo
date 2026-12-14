@@ -123,6 +123,9 @@ pub enum ResolvedModelArtifact {
 ///
 /// Les paramètres de décodage et les threads ne figurent volontairement pas
 /// ici : ils ont leur source persistante unique dans un Transcribe Set.
+///
+/// Le moteur `remote` n'a pas de profil propre ici : il utilise le profil
+/// fournisseur par défaut de la capacité `transcription`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AsrPreferences {
@@ -133,10 +136,6 @@ pub struct AsrPreferences {
     pub timeout_seconds: u64,
     /// Exécutable whisper.cpp conservé pour les installations ayant un override historique.
     pub whisper_cpp_program: String,
-    /// Profil `nemo-ai` du moteur `remote` ; à défaut, le profil par défaut de
-    /// la capacité `transcription`.
-    #[serde(default)]
-    pub remote_provider: Option<String>,
     /// Durée des morceaux d'audio envoyés au fournisseur distant.
     #[serde(default = "default_remote_segment_seconds")]
     pub remote_segment_seconds: u64,
@@ -200,10 +199,6 @@ impl AsrPreferences {
             )?
             .trim()
             .to_owned(),
-            remote_provider: user_overrides
-                .get("asr.remote.provider")
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty()),
             remote_segment_seconds: required_asr_value(
                 user_overrides,
                 builtin_defaults,
@@ -237,17 +232,6 @@ impl AsrPreferences {
             return Err(AsrIdentifierError::InvalidPreferences(
                 "asr.remote.segment_seconds doit être compris entre 60 et 1800".to_owned(),
             ));
-        }
-        if let Some(provider) = &self.remote_provider {
-            if provider.trim().is_empty()
-                || provider.chars().count() > 128
-                || provider.chars().any(char::is_control)
-            {
-                return Err(AsrIdentifierError::InvalidPreferences(
-                    "asr.remote.provider doit être l'identifiant d'un profil fournisseur"
-                        .to_owned(),
-                ));
-            }
         }
         if !(1..=86_400).contains(&self.timeout_seconds) {
             return Err(AsrIdentifierError::InvalidPreferences(

@@ -29,7 +29,4 @@ pub use model::{
 pub use paths::{
     user_cache_directory, user_config_directory, user_data_directory, user_resources_directory,
 };
-pub use user_defaults::{
-    DefaultSource, DefaultsRegistry, MAX_QUESTION_GENERATION_COUNT, ResolvedDefault,
-    UserDefaultsError,
-};
+pub use user_defaults::{DefaultsRegistry, MAX_QUESTION_GENERATION_COUNT, UserDefaultsError};

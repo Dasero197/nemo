@@ -67,7 +67,10 @@ nemo config providers add <id> --kind <type> --model <model-id> [--base-url <url
   [--max-context-tokens <tokens>] [--max-supported-output-tokens <tokens>] [--default]
 nemo config providers list
 nemo config providers inspect <id>
-nemo config providers use <id>
+nemo config providers set-capabilities <id> --capability <capacité> [--capability …]
+nemo config providers defaults show
+nemo config providers defaults set <capacité> <id>
+nemo config providers defaults clear <capacité>
 nemo config providers remove <id>
 ```
 
@@ -83,27 +86,57 @@ nemo config providers add local --kind ollama --model gemma4:e2b
 nemo config providers add llama --kind llama-cpp --model local-model --base-url http://127.0.0.1:8080/v1
 ```
 
-### Choix du profil par fonctionnalité
+### Capacités et profil par défaut
 
-Chaque fonctionnalité textuelle demande la capacité `text_generation` à
-`nemo-ai`, la transcription distante la capacité `transcription` ; la CLI ne
-construit aucun adaptateur. Le profil est choisi dans cet ordre :
-`--provider` de la commande, préférence propre à la fonctionnalité, puis profil
-par défaut de la capacité (ou l'unique profil compatible).
+Un profil déclare les capacités qu'il sait remplir : `text_generation`,
+`decision`, `transcription`, `embeddings`. `providers add --capability
+<capacité>` (option répétable) les fixe à la création, `providers
+set-capabilities <id> --capability …` les remplace ensuite. La capacité
+`transcription` n'est acceptée que pour un protocole qui transcrit l'audio
+(Gemini). La colonne « Capacités » de `nemo config providers list` affiche les
+capacités de chaque profil, « Défaut pour » celles dont il est le défaut.
 
-| Fonctionnalité | Préférence | Réglages appliqués à toutes les routes |
+Le profil par défaut se choisit **par capacité**, jamais par fonctionnalité :
+
+```bash
+nemo config providers defaults show                         # capacité → profil, origine, profils compatibles
+nemo config providers defaults set text_generation gemini-main
+nemo config providers defaults set transcription gemini-audio
+nemo config providers defaults clear decision
+```
+
+`providers add --default` fait du profil le défaut de chacune de ses capacités.
+Chaque fonctionnalité déclare la capacité dont elle a besoin et reçoit son
+défaut ; la CLI ne construit aucun adaptateur. Le profil est choisi dans cet
+ordre :
+
+1. `--provider` de la commande, refusé s'il ne déclare pas la capacité ;
+2. le profil par défaut de la capacité ;
+3. l'unique profil qui déclare la capacité, s'il n'y en a qu'un ;
+4. sinon une erreur demande de choisir un défaut.
+
+| Fonctionnalité | Capacité | Réglages appliqués à toutes les routes |
 |---|---|---|
-| `nemo digest plan`, `estimate`, `run` | default `digest.provider` | `digest.temperature`, `digest.timeout_seconds` (fallbacks compris) |
-| `nemo questions generate` | aucune | ceux de chaque profil |
-| `nemo topics suggest` | aucune | ceux de chaque profil |
-| `nemo compact run` | `compaction.<mode>.provider`, puis `compaction.provider` | ceux de chaque profil |
-| `nemo transcribe` (moteur `remote`) | `asr.remote.provider` (capacité `transcription`) | ceux du profil ; voir [asr.md](asr.md#moteur-distant) |
+| `nemo digest plan`, `estimate`, `run` | `text_generation` | `digest.temperature`, `digest.timeout_seconds` (fallbacks compris) |
+| `nemo questions generate` | `text_generation` | ceux de chaque profil |
+| `nemo topics suggest` | `text_generation` | ceux de chaque profil |
+| `nemo compact run` | `text_generation` | ceux de chaque profil |
+| `nemo transcribe` (moteur `remote`) | `transcription` | ceux du profil ; voir [asr.md](asr.md#moteur-distant) |
 
-Un profil déclare ses capacités avec `providers add --capability <capacité>`
-(option répétable ; `text_generation` sans elle). `providers add --default` en
-fait le défaut de chacune de ses capacités ; `providers use <id> --capability
-<capacité>` change le défaut d'une seule capacité. La capacité `transcription`
-n'est acceptée que pour un protocole qui transcrit l'audio (Gemini).
+`nemo config asr remote set-provider <id>` est le raccourci de `defaults set
+transcription <id>`. Les profils de secours restent propres à chaque profil
+(`set-fallbacks`) : une chaîne ne garde que les profils qui déclarent la
+capacité demandée.
+
+Avant cette organisation, un profil sans capacité déclarée ne faisait que de la
+génération de texte, et un défaut unique valait pour tout. À l'ouverture, Nemo
+migre une seule fois l'ancienne configuration : chaque profil sans capacité
+reçoit `text_generation`, l'ancien défaut unique devient le défaut de
+`text_generation`, et les anciens choix par fonctionnalité de `defaults.toml`
+(`digest.provider`, `asr.remote.provider`, `compaction.*.provider`) sont retirés
+— `digest.provider` et `asr.remote.provider` deviennent les défauts de
+`text_generation` et de `transcription` quand ces capacités n'en avaient pas.
+Un message indique chaque changement.
 
 `--model` n'est accepté que s'il est identique au modèle du profil sélectionné :
 un modèle, son endpoint, ses capacités et ses ratios forment une seule
@@ -147,8 +180,8 @@ Sous Linux, le backend D-Bus Secret Service de `keyring` entraîne une dépendan
 ### Format de `ai/providers.toml`
 
 Le fichier porte sa propre version (`schema_version = 1`) et contient le
-registre des profils dans la table `providers` (registre en schéma v3 ; les
-registres v1 et v2 sont migrés durablement à l'ouverture). Les commandes
+registre des profils dans la table `providers` (registre en schéma v4 ; les
+registres v1 à v3 sont migrés durablement à l'ouverture). Les commandes
 `nemo config providers …` écrivent ce fichier ; une édition manuelle doit
 respecter cette structure :
 
@@ -156,8 +189,7 @@ respecter cette structure :
 schema_version = 1
 
 [providers]
-schema_version = 3
-default_provider = "gemini-main"
+schema_version = 4
 
 [providers.default_providers]
 text_generation = "gemini-main"
@@ -201,7 +233,7 @@ nemo config providers set-model-limits openai-main --max-context-tokens 128000 -
 nemo config providers set-model-limits gemini-backup --max-context-tokens 32768 --max-output-capacity-tokens 4096
 nemo config providers set-model-limits ollama-local --max-context-tokens 16384 --max-output-capacity-tokens 4096
 nemo config providers set-fallbacks openai-main --fallback gemini-backup --fallback ollama-local
-nemo config providers use openai-main
+nemo config providers defaults set text_generation openai-main
 ```
 
 Sans option `--fallback`, `set-fallbacks` efface la chaîne. Une référence absente, un cycle, un doublon, une capacité non déclarée ou des budgets fallback insuffisants invalident la modification. Les identifiants des profils secondaires sont résolus indépendamment ; un profil sans identifiant est ignoré et n'empêche pas le profil suivant d'être essayé.

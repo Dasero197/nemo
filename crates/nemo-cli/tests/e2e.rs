@@ -502,13 +502,19 @@ fn cli_setup_creates_and_reopens_a_vault_and_configures_a_local_provider() -> Re
         ]),
     )?;
     assert_eq!(required_string(&configured["provider"], "id")?, "ollama-main");
-    assert_eq!(required_string(&configured, "default_provider")?, "ollama-main");
+    assert_eq!(configured["default_providers"]["text_generation"], "ollama-main");
 
     let providers = run_nemo(&vault, &config_home, string_args(&["config", "providers", "list"]))?;
-    assert_eq!(required_string(&providers, "default_provider")?, "ollama-main");
+    assert_eq!(providers["default_providers"]["text_generation"], "ollama-main");
+    assert!(providers.get("default_provider").is_none());
     assert_eq!(providers["providers"][0]["model"], "setup-smoke-model");
+    assert_eq!(providers["providers"][0]["capabilities"][0], "text_generation");
+    let capability_defaults =
+        run_nemo(&vault, &config_home, string_args(&["config", "providers", "defaults", "show"]))?;
+    assert!(capability_defaults.to_string().contains("ollama-main"));
     let defaults = run_nemo(&vault, &config_home, string_args(&["config", "defaults", "show"]))?;
-    assert_eq!(defaults["configured"]["digest.provider"], "ollama-main");
+    assert!(defaults["configured"].get("digest.provider").is_none());
+    assert_eq!(defaults["effective"]["text_generation.provider"]["value"], "ollama-main");
 
     let doctor = run_nemo(&vault, &config_home, string_args(&["doctor"]))?;
     assert!(

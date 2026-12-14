@@ -142,8 +142,8 @@ transmis au modèle et un énoncé déjà présent n'est pas recréé. Approuver
 élément de digest supplémentaire ou accepter un nouveau topic change les
 entrées : la commande suivante calcule une nouvelle génération.
 
-**Fournisseur.** Le profil est `--provider`, sinon le profil `text_generation`
-par défaut ; la préférence `digest.provider` ne s'applique pas. La génération
+**Fournisseur.** Le profil est `--provider`, sinon le profil par défaut de la
+capacité `text_generation`. La génération
 suit les retries et la chaîne fallback du profil (`--no-fallback` pour s'en
 tenir au profil principal). Si tous les profils renvoient une erreur
 temporaire telle que HTTP 503, attends la fin de la surcharge ou sélectionne

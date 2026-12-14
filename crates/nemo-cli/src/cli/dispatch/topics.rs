@@ -166,14 +166,13 @@ pub(super) fn dispatch(
                         .data;
                     let session_reference = session.id.to_string();
                     // Les suggestions passent par le runtime partagé (quotas, retries,
-                    // fallbacks) et demandent `text_generation` sans réutiliser la
-                    // préférence du Digest.
+                    // fallbacks) et déclarent `text_generation`.
                     let route = resolve_ai_route(
                         &provider_config_store()?,
                         &AiRouteChoice {
+                            capability: AiCapability::TextGeneration,
                             explicit_provider: provider.as_deref(),
                             explicit_model: model.as_deref(),
-                            preference: None,
                             every_route: AiRouteOverrides::default(),
                             no_fallback: false,
                         },

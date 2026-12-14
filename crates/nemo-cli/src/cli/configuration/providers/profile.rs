@@ -1,77 +1,197 @@
-//! Commandes de profil fournisseur : suppression, sélection du défaut et lecture des capacités.
+//! Commandes de profil fournisseur : suppression, capacités déclarées et défaut par capacité.
 use super::*;
 
-/// Supprime un profil et les valeurs par défaut qui le référencent.
+/// Toutes les capacités, dans l'ordre d'affichage.
+pub(crate) const ALL_CAPABILITIES: [AiCapability; 4] = [
+    AiCapability::TextGeneration,
+    AiCapability::Decision,
+    AiCapability::Transcription,
+    AiCapability::Embeddings,
+];
+
+/// Supprime un profil ; les défauts de capacité qui le désignaient sont retirés.
 pub(crate) fn remove_provider(
     registry: &mut ProviderRegistry,
-    defaults: &mut DefaultsRegistry,
     store: &AiConfigStore,
-    defaults_path: &Path,
     json: bool,
     id: String,
 ) -> Result<()> {
+    let cleared = registry.default_capabilities_of(&id);
     registry.remove(&id)?;
-    for key in [
-        "digest.provider",
-        "asr.remote.provider",
-        "compaction.provider",
-        "compaction.nettoyage.provider",
-        "compaction.condensation.provider",
-    ] {
-        defaults.remove_value(key, &id);
-    }
     save_provider_registry(store, registry)?;
-    save_defaults(defaults_path, defaults)?;
     emit(
         json,
-        &serde_json::json!({"status":"removed", "id":id, "registry":registry, "defaults":defaults.values}),
+        &serde_json::json!({"status":"removed", "id":id, "cleared_defaults":cleared, "registry":registry}),
     )?;
     Ok(())
 }
 
-/// Sélectionne le fournisseur par défaut d'une capacité.
-pub(crate) fn use_provider(
+/// Remplace les capacités déclarées d'un profil. Une capacité retirée alors que le
+/// profil en est le défaut est refusée : il faut d'abord choisir un autre défaut.
+pub(crate) fn set_provider_capabilities(
     registry: &mut ProviderRegistry,
-    defaults: &mut DefaultsRegistry,
     store: &AiConfigStore,
-    defaults_path: &Path,
     json: bool,
     id: String,
-    capability: Option<String>,
+    capabilities: Vec<String>,
 ) -> Result<()> {
-    let capability = capability
-        .as_deref()
-        .map(parse_capability)
-        .transpose()?
-        .unwrap_or(AiCapability::TextGeneration);
-    if capability == AiCapability::TextGeneration {
-        registry.set_default(&id)?;
-        defaults.set("digest.provider", &id)?;
-    } else {
-        registry.set_default_for(capability, &id)?;
+    let mut declared = Vec::with_capacity(capabilities.len());
+    for value in &capabilities {
+        let capability = parse_capability(value)?;
+        if !declared.contains(&capability) {
+            declared.push(capability);
+        }
     }
+    let mut profile = registry
+        .get(&id)
+        .cloned()
+        .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+    if let Some(lost) =
+        registry.default_capabilities_of(&id).into_iter().find(|cap| !declared.contains(cap))
+    {
+        bail!(
+            "`{id}` est le profil par défaut de `{lost}` : choisis d'abord un autre défaut avec `nemo config providers defaults set {lost} <profil>` ou retire-le avec `nemo config providers defaults clear {lost}`"
+        );
+    }
+    profile.capabilities = declared;
+    registry.upsert(profile)?;
     save_provider_registry(store, registry)?;
-    save_defaults(defaults_path, defaults)?;
+    let profile = registry.get(&id).context("profil fournisseur disparu")?;
     emit(
         json,
-        &serde_json::json!({"status":"selected", "default_provider":id, "capability":capability, "registry":registry, "defaults":defaults.values}),
-    )?;
-    Ok(())
+        &serde_json::json!({"status":"updated", "id":id, "capabilities":profile.capabilities}),
+    )
+}
+
+/// `nemo config providers defaults` : un défaut par capacité.
+pub(crate) fn run_provider_defaults(
+    registry: &mut ProviderRegistry,
+    store: &AiConfigStore,
+    json: bool,
+    command: ProviderDefaultsCommand,
+) -> Result<()> {
+    match command {
+        ProviderDefaultsCommand::Show => show_capability_defaults(registry, json),
+        ProviderDefaultsCommand::Set { capability, id } => {
+            let capability = parse_capability(&capability)?;
+            set_capability_default(registry, store, capability, &id)?;
+            emit(
+                json,
+                &serde_json::json!({"status":"selected", "capability":capability, "provider":id}),
+            )
+        }
+        ProviderDefaultsCommand::Clear { capability } => {
+            let capability = parse_capability(&capability)?;
+            let previous = registry.clear_default_for(capability);
+            save_provider_registry(store, registry)?;
+            emit(
+                json,
+                &serde_json::json!({"status":"cleared", "capability":capability, "previous":previous}),
+            )
+        }
+    }
+}
+
+/// Fait d'un profil le défaut d'une capacité et l'enregistre. Partagé avec les
+/// raccourcis des modules qui consomment une capacité (`config asr remote`).
+pub(crate) fn set_capability_default(
+    registry: &mut ProviderRegistry,
+    store: &AiConfigStore,
+    capability: AiCapability,
+    id: &str,
+) -> Result<()> {
+    let profile =
+        registry.get(id).with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+    if !profile.supports(capability) {
+        bail!(
+            "le profil `{id}` ne déclare pas la capacité `{capability}` ; ajoute-la avec `nemo config providers set-capabilities {id} --capability {capability} …`"
+        );
+    }
+    registry.set_default_for(capability, id)?;
+    save_provider_registry(store, registry)
+}
+
+/// Lignes « capacité → défaut » : défaut choisi, sinon profil compatible unique
+/// (que Nemo prendrait automatiquement), sinon non résolu.
+pub(crate) fn capability_default_rows(registry: &ProviderRegistry) -> Vec<serde_json::Value> {
+    ALL_CAPABILITIES
+        .iter()
+        .map(|capability| {
+            let compatible = registry
+                .providers
+                .iter()
+                .filter(|profile| profile.supports(*capability))
+                .map(|profile| profile.id.clone())
+                .collect::<Vec<_>>();
+            let (provider, source) = match registry.resolve_for(*capability, None) {
+                Ok(resolved) => (
+                    Some(resolved.profile.id.clone()),
+                    match resolved.source {
+                        nemo_ai::DefaultSource::CapabilityDefault => "configured",
+                        _ => "unique_compatible_profile",
+                    },
+                ),
+                Err(_) if compatible.is_empty() => (None, "no_compatible_profile"),
+                Err(_) => (None, "ambiguous"),
+            };
+            serde_json::json!({
+                "capability": capability,
+                "provider": provider,
+                "source": source,
+                "compatible_profiles": compatible,
+            })
+        })
+        .collect()
+}
+
+fn show_capability_defaults(registry: &ProviderRegistry, json: bool) -> Result<()> {
+    let rows = capability_default_rows(registry);
+    if json {
+        return emit(true, &serde_json::json!({"defaults": rows}));
+    }
+    let mut model = nemo_core::PresentationModel::with_title("Profils par défaut par capacité");
+    let mut table = nemo_core::PresentationTable::new([
+        "Capacité",
+        "Profil par défaut",
+        "Origine",
+        "Profils compatibles",
+    ]);
+    for row in &rows {
+        let compatible = row["compatible_profiles"]
+            .as_array()
+            .map(|ids| ids.iter().filter_map(|id| id.as_str()).collect::<Vec<_>>().join(", "))
+            .filter(|ids| !ids.is_empty())
+            .unwrap_or_else(|| "—".to_owned());
+        table.add_row(vec![
+            row["capability"].as_str().unwrap_or_default().to_owned(),
+            row["provider"].as_str().unwrap_or("—").to_owned(),
+            match row["source"].as_str() {
+                Some("configured") => "choisi",
+                Some("unique_compatible_profile") => "seul profil compatible",
+                Some("ambiguous") => "à choisir (plusieurs profils)",
+                _ => "aucun profil compatible",
+            }
+            .to_owned(),
+            compatible,
+        ]);
+    }
+    model.add_table(table);
+    model.add_paragraph(
+        "Chaque fonctionnalité utilise le défaut de la capacité qu'elle déclare ; `--provider` le remplace pour une commande. Choisis un défaut avec `nemo config providers defaults set <capacité> <profil>`.".to_owned(),
+    );
+    emit_presentation(false, &model)
 }
 
 /// Lit une capacité fournisseur telle que l'affiche `providers inspect`.
 pub(crate) fn parse_capability(value: &str) -> Result<AiCapability> {
-    [
-        AiCapability::TextGeneration,
-        AiCapability::Decision,
-        AiCapability::Transcription,
-        AiCapability::Embeddings,
-    ]
-    .into_iter()
-    .find(|capability| capability.as_str() == value.trim().to_ascii_lowercase().replace('-', "_"))
-    .with_context(|| {
-        format!(
-            "capacité `{value}` inconnue ; valeurs admises : text_generation, decision, transcription, embeddings"
-        )
-    })
+    ALL_CAPABILITIES
+        .into_iter()
+        .find(|capability| {
+            capability.as_str() == value.trim().to_ascii_lowercase().replace('-', "_")
+        })
+        .with_context(|| {
+            format!(
+                "capacité `{value}` inconnue ; valeurs admises : text_generation, decision, transcription, embeddings"
+            )
+        })
 }

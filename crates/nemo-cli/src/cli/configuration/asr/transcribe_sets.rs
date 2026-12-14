@@ -1,4 +1,4 @@
-//! Commande `config asr transcribe-set` : profils techniques de transcription.
+//! Commande `config asr local transcribe-set` : profils techniques de transcription.
 use super::*;
 
 pub(super) fn run_transcribe_set_command(command: TranscribeSetCommand, json: bool) -> Result<()> {

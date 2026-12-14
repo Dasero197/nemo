@@ -6,7 +6,7 @@ use std::path::PathBuf;
 pub(crate) enum ConfigCommand {
     /// Affiche la configuration du vault courant (`nemo-vault.toml`).
     Show,
-    /// Configure le moteur local, le modèle et les profils techniques de transcription.
+    /// Configure toute la transcription : moteur, langue, moteurs locaux et moteur distant.
     Asr {
         #[command(subcommand)]
         command: AsrConfigCommand,
@@ -23,25 +23,33 @@ pub(crate) enum ConfigCommand {
     },
 }
 
+/// `nemo config asr` regroupe toute la configuration de la transcription : les
+/// réglages communs à tous les moteurs, puis `local` (faster-whisper,
+/// whisper.cpp) et `remote` (transcription par un profil fournisseur).
 #[derive(Debug, Subcommand)]
 #[command(rename_all = "kebab-case")]
 pub(crate) enum AsrConfigCommand {
-    /// Affiche la configuration ASR effective et l'état des ressources locales.
+    /// Affiche toute la configuration ASR effective : moteur, langue, moteurs locaux et distant.
     Show,
     /// Choisit le moteur de transcription par défaut.
     Engine {
         #[command(subcommand)]
         command: AsrEngineCommand,
     },
-    /// Consulte et gère les modèles ASR du catalogue.
-    Model {
-        #[command(subcommand)]
-        command: AsrModelCommand,
+    /// Définit la langue parlée, commune à tous les moteurs.
+    SetLanguage {
+        /// auto (détection) ou code de langue ISO de deux ou trois lettres (fr, en…)
+        language: String,
     },
-    /// Gère les profils techniques versionnés de transcription.
-    TranscribeSet {
+    /// Configure les moteurs locaux : modèles, profils techniques, délai et exécutable.
+    Local {
         #[command(subcommand)]
-        command: TranscribeSetCommand,
+        command: AsrLocalCommand,
+    },
+    /// Configure le moteur distant : profil fournisseur et découpage de l'audio.
+    Remote {
+        #[command(subcommand)]
+        command: AsrRemoteCommand,
     },
 }
 
@@ -54,6 +62,50 @@ pub(crate) enum AsrEngineCommand {
     Set {
         /// Moteur : faster-whisper, whisper.cpp ou remote (transcription par un profil fournisseur)
         engine: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+#[command(rename_all = "kebab-case")]
+pub(crate) enum AsrLocalCommand {
+    /// Affiche la configuration des moteurs locaux et l'état du modèle par défaut.
+    Show,
+    /// Consulte et gère les modèles ASR du catalogue.
+    Model {
+        #[command(subcommand)]
+        command: AsrModelCommand,
+    },
+    /// Gère les profils techniques versionnés de transcription (threads, décodage).
+    TranscribeSet {
+        #[command(subcommand)]
+        command: TranscribeSetCommand,
+    },
+    /// Définit le délai maximal d'une transcription locale.
+    SetTimeout {
+        /// Délai en secondes (1 à 86400)
+        seconds: u64,
+    },
+    /// Définit l'exécutable whisper.cpp à lancer.
+    SetWhisperCppProgram {
+        /// Nom ou chemin de l'exécutable (whisper-cli par défaut)
+        program: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+#[command(rename_all = "kebab-case")]
+pub(crate) enum AsrRemoteCommand {
+    /// Affiche le profil de transcription résolu, son modèle et la durée des morceaux.
+    Show,
+    /// Choisit le profil fournisseur de transcription (défaut de la capacité `transcription`).
+    SetProvider {
+        /// Identifiant d'un profil qui déclare la capacité transcription
+        id: String,
+    },
+    /// Définit la durée des morceaux d'audio envoyés au fournisseur.
+    SetSegmentSeconds {
+        /// Durée en secondes (60 à 1800)
+        seconds: u64,
     },
 }
 
@@ -155,7 +207,7 @@ pub(crate) enum DefaultsCommand {
     Show,
     /// Liste les clés prises en charge, leurs types et leurs contraintes.
     List,
-    /// Définit un default ; pour digest.provider, VALUE est un identifiant de profil.
+    /// Définit un default (voir `nemo config defaults list`).
     Set {
         /// Clé à définir (voir `nemo config defaults list`)
         key: String,
@@ -195,6 +247,26 @@ pub(crate) struct ContextSetArgs {
     /// Séance à sélectionner.
     #[arg(long)]
     pub(crate) session: Option<String>,
+}
+
+/// Un profil par défaut est attaché à une capacité, jamais à une fonctionnalité :
+/// chaque fonctionnalité déclare la capacité dont elle a besoin et reçoit son défaut.
+#[derive(Debug, Subcommand)]
+pub(crate) enum ProviderDefaultsCommand {
+    /// Affiche, pour chaque capacité, le profil par défaut et l'origine du choix.
+    Show,
+    /// Fait d'un profil le défaut d'une capacité qu'il déclare.
+    Set {
+        /// Capacité : text_generation, decision, transcription ou embeddings
+        capability: String,
+        /// Identifiant du profil fournisseur
+        id: String,
+    },
+    /// Retire le défaut d'une capacité.
+    Clear {
+        /// Capacité : text_generation, decision, transcription ou embeddings
+        capability: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -252,13 +324,18 @@ pub(crate) enum ProviderConfigCommand {
         /// Identifiant du profil fournisseur
         id: String,
     },
-    /// Sélectionne le fournisseur utilisé par défaut.
-    Use {
+    /// Consulte et choisit le profil par défaut de chaque capacité.
+    Defaults {
+        #[command(subcommand)]
+        command: ProviderDefaultsCommand,
+    },
+    /// Remplace les capacités déclarées d'un profil.
+    SetCapabilities {
         /// Identifiant du profil fournisseur
         id: String,
-        /// Capacité pour laquelle le profil devient le défaut (text_generation par défaut).
-        #[arg(long)]
-        capability: Option<String>,
+        /// Capacité : text_generation, decision, transcription ou embeddings ; option répétable
+        #[arg(long = "capability", action = clap::ArgAction::Append, required = true)]
+        capabilities: Vec<String>,
     },
     /// Définit les profils alternatifs dans l'ordre ; sans --fallback, efface la chaîne.
     SetFallbacks {

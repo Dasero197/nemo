@@ -27,7 +27,7 @@ Bienvenue ! Ce guide t'aide à configurer ton environnement et à contribuer eff
 | ALSA (Linux) | En-têtes requis pour compiler la capture audio CPAL | Paquet de développement de la distribution (par ex. `libasound2-dev` sur Debian/Ubuntu ou `alsa-lib-devel` sur Fedora) |
 | FFmpeg / FFprobe | Runtime audio | Après compilation, `cargo run --bin nemo -- deps install --needed` ou `nemo deps install --needed` |
 | Poppler | Extraction PDF | Même commande `nemo deps install --needed` |
-| Worker faster-whisper ou `whisper-cli` et modèle ASR local | Tests réels ASR | Voir [`asr.md`](./asr.md) ; le worker faster-whisper est fourni manuellement, les modèles se téléchargent avec `nemo config asr model download` |
+| Worker faster-whisper ou `whisper-cli` et modèle ASR local | Tests réels ASR | Voir [`asr.md`](./asr.md) ; le worker faster-whisper est fourni manuellement, les modèles se téléchargent avec `nemo config asr local model download` |
 | Tesseract / Typst / runtimes LLM locaux | Fonctionnalités optionnelles | `nemo deps install --all` |
 | Git, CMake, Make et compilateur C++ | Construction de whisper.cpp | Prérequis conditionnels décrits par `nemo-deps` ; Windows utilise les composants C++ x64 de Visual Studio Build Tools, pas GNU Make |
 

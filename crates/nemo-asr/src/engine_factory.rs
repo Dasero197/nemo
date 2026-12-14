@@ -38,7 +38,7 @@ impl AsrEngineFactory {
                 Arc::new(engine)
             }
             AsrEngineId::Remote => Arc::new(RemoteAsrEngine::new(
-                Arc::new(NemoAiTranscriptionService::new(preferences.remote_provider.clone())),
+                Arc::new(NemoAiTranscriptionService::new()),
                 preferences.remote_segment_seconds,
                 remote_work_root.to_path_buf(),
             )),

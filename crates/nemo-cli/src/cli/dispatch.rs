@@ -51,6 +51,21 @@ pub(super) fn run() -> Result<ExitCode> {
     };
     super::output::initialize(super::output::RendererOptions { quiet: cli.quiet });
     nemo_config::initialize().context("chargement des valeurs par défaut de Nemo")?;
+    // Les anciens profils par fonctionnalité deviennent des défauts par capacité
+    // avant toute commande ; un échec n'empêche pas la commande de s'exécuter.
+    match nemo_config::user_config_directory()
+        .map_err(anyhow::Error::from)
+        .and_then(|directory| super::configuration::migrate_retired_provider_defaults(&directory))
+    {
+        Ok(notes) => {
+            for note in notes {
+                crate::nemo_eprintln!("{note}");
+            }
+        }
+        Err(error) => crate::nemo_eprintln!(
+            "Avertissement : migration des profils par défaut impossible ({error:#})."
+        ),
+    }
     // `doctor` doit rester utilisable avant l'initialisation du premier vault.
     // Une erreur de résolution du chemin ne doit donc pas empêcher les contrôles
     // système issus de `nemo-deps` ; elle sera ajoutée au rapport de diagnostic.

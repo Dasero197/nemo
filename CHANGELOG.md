@@ -1,5 +1,54 @@
 # Changelog
 
+## [Non publié]
+### Ajouté
+
+- `nemo config providers defaults show|set|clear` : un profil par défaut par
+  capacité (`text_generation`, `decision`, `transcription`, `embeddings`).
+  `show` indique pour chaque capacité le profil retenu, l'origine du choix et
+  les profils compatibles.
+- `nemo config providers set-capabilities <id> --capability …` remplace les
+  capacités d'un profil existant ; retirer une capacité dont le profil est le
+  défaut est refusé.
+- `nemo config providers list` affiche les colonnes « Capacités » et
+  « Défaut pour ».
+- `nemo config asr` regroupe toute la configuration de la transcription :
+  `set-language`, le groupe `local` (`show`, `model`, `transcribe-set`,
+  `set-timeout`, `set-whisper-cpp-program`) et le groupe `remote` (`show`,
+  `set-provider`, `set-segment-seconds`).
+
+### Modifié
+
+- Chaque fonctionnalité IA reçoit le profil par défaut de la capacité qu'elle
+  déclare : `--provider`, sinon ce défaut, sinon l'unique profil compatible.
+  Il n'existe plus de défaut global ni de défaut par fonctionnalité.
+- Le moteur ASR distant utilise le profil par défaut de `transcription` ;
+  `nemo config asr remote set-provider` en est le raccourci.
+- `nemo config asr model` et `nemo config asr transcribe-set` deviennent
+  `nemo config asr local model` et `nemo config asr local transcribe-set`.
+- `nemo config defaults set asr.*` est refusé et indique la commande
+  `nemo config asr` correspondante. `nemo config defaults show` n'affiche plus
+  les préférences ASR (voir `nemo config asr show`).
+- `nemo setup --default-provider` et `providers add --default` font du profil
+  le défaut de chacune de ses capacités, sans écrire `digest.provider`.
+
+### Supprimé
+
+- `nemo config providers use` (remplacé par `providers defaults set`).
+- Defaults `digest.provider`, `compaction.provider`,
+  `compaction.nettoyage.provider`, `compaction.condensation.provider` et
+  `asr.remote.provider`.
+
+### Compatibilité et migration
+
+- Le registre des profils passe en schéma v4, migré à l'ouverture : un profil
+  sans capacité déclarée reçoit `text_generation`, et l'ancien défaut unique
+  devient le défaut de `text_generation` si cette capacité n'en a pas.
+- Les clés retirées de `defaults.toml` sont migrées une fois au démarrage :
+  `digest.provider` et `asr.remote.provider` deviennent les défauts de
+  `text_generation` et `transcription` quand ces capacités n'en ont pas ; les
+  clés de compaction sont retirées. Un message décrit chaque changement.
+
 ## [0.5.0] — 2026-12-13
 ### Ajouté
 

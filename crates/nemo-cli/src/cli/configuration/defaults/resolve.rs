@@ -64,8 +64,8 @@ pub(crate) fn resolve_quiz_settings(
     Ok((count, repeat_after_days))
 }
 
-/// Route `text_generation` du Digest : `--provider`, puis `digest.provider`,
-/// puis le provider par défaut de la capacité. `digest.temperature` et
+/// Route `text_generation` du Digest : `--provider`, sinon le profil par défaut
+/// de la capacité. `digest.temperature` et
 /// `digest.timeout_seconds` s'appliquent à toutes les routes, sans jamais
 /// remplacer le modèle propre d'un fallback.
 pub(crate) fn resolve_digest_ai_route(
@@ -77,9 +77,9 @@ pub(crate) fn resolve_digest_ai_route(
     let route = resolve_ai_route(
         &provider_config_store()?,
         &AiRouteChoice {
+            capability: AiCapability::TextGeneration,
             explicit_provider,
             explicit_model,
-            preference: defaults.values.get("digest.provider").map(String::as_str),
             every_route: digest_route_overrides(defaults)?,
             no_fallback,
         },

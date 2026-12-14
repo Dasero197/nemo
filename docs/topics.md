@@ -109,8 +109,8 @@ taxonomie. Les topics et leurs suggestions restent limités au cours ciblé.
   [Moteur IA `nemo-ai`](./nemo-ai-engine.md)). Chaque proposition vise soit un
   topic existant du cours, soit un nouveau libellé, et cite des preuves issues
   des ressources liées à la séance.
-- **Fournisseur.** `--provider`, sinon le profil `text_generation` par défaut ;
-  la préférence `digest.provider` ne s'applique pas. `--model` doit
+- **Fournisseur.** `--provider`, sinon le profil par défaut de la capacité
+  `text_generation`. `--model` doit
   correspondre au modèle du profil.
 - **Persistance.** Chaque calcul écrit
   `.nemo/assistance/topic-suggestions/<run-id>/` (`input.json`,

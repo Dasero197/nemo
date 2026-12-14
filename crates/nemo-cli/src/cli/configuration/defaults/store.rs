@@ -96,3 +96,56 @@ pub(crate) fn save_defaults(path: &Path, defaults: &DefaultsRegistry) -> Result<
     }
     result
 }
+
+/// Migre une seule fois les anciens choix de profil par fonctionnalité vers les
+/// défauts par capacité du registre `nemo-ai`, puis les retire de `defaults.toml`.
+///
+/// `digest.provider` devient le défaut de `text_generation` et `asr.remote.provider`
+/// celui de `transcription`, sauf si la capacité a déjà un défaut. Les choix propres
+/// à la compaction disparaissent : elle utilise le défaut de `text_generation`.
+/// Renvoie les messages à afficher ; un fichier qui ne valide pas n'est pas touché.
+pub(crate) fn migrate_retired_provider_defaults(config_directory: &Path) -> Result<Vec<String>> {
+    let defaults_path = config_directory.join("defaults.toml");
+    let mut defaults = read_defaults_unvalidated(&defaults_path)?;
+    let retired = defaults.take_retired_keys();
+    if retired.is_empty() || defaults.validate().is_err() {
+        return Ok(Vec::new());
+    }
+    let store = provider_config_store_in(config_directory);
+    let mut registry = load_provider_registry(&store)?;
+    let mut notes = Vec::new();
+    let mut registry_changed = false;
+    for (key, capability) in [
+        ("digest.provider", AiCapability::TextGeneration),
+        ("asr.remote.provider", AiCapability::Transcription),
+    ] {
+        let Some(id) = retired.get(key) else { continue };
+        match registry.default_for(capability) {
+            Some(current) if current.id == *id => {}
+            Some(current) => notes.push(format!(
+                "`{key}` = `{id}` retiré : la capacité {capability} garde son défaut `{}` (changer : `nemo config providers defaults set {capability} {id}`).",
+                current.id
+            )),
+            None if registry.get(id).is_some_and(|profile| profile.supports(capability)) => {
+                registry.set_default_for(capability, id)?;
+                registry_changed = true;
+                notes.push(format!(
+                    "`{key}` migré : `{id}` est désormais le profil par défaut de la capacité {capability}."
+                ));
+            }
+            None => notes.push(format!(
+                "`{key}` = `{id}` retiré : ce profil n'existe plus ou ne déclare pas la capacité {capability}."
+            )),
+        }
+    }
+    for key in retired.keys().filter(|key| key.starts_with("compaction.")) {
+        notes.push(format!(
+            "`{key}` retiré : la compaction utilise le profil par défaut de text_generation, ou `--provider`."
+        ));
+    }
+    if registry_changed {
+        save_provider_registry(&store, &registry)?;
+    }
+    save_defaults(&defaults_path, &defaults)?;
+    Ok(notes)
+}

@@ -16,14 +16,14 @@ pub(super) fn dispatch(
                             .parse::<usize>()
                             .context("question_generation.max_questions invalide")?,
                     );
-                    // Les questions demandent `text_generation` ; elles ne partagent
-                    // plus implicitement la préférence ni les réglages du Digest.
+                    // Les questions déclarent `text_generation` : sans `--provider`,
+                    // elles reçoivent le défaut de cette capacité.
                     let route = resolve_ai_route(
                         &provider_config_store()?,
                         &AiRouteChoice {
+                            capability: AiCapability::TextGeneration,
                             explicit_provider: args.provider.as_deref(),
                             explicit_model: args.model.as_deref(),
-                            preference: None,
                             every_route: AiRouteOverrides::default(),
                             no_fallback: args.no_fallback,
                         },

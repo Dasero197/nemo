@@ -64,17 +64,14 @@ pub(super) fn dispatch(
         CompactCommand::Run(args) => {
             let mode = CompactionMode::parse(&args.mode)
                 .ok_or_else(|| anyhow::anyhow!("mode de compaction inconnu `{}`", args.mode))?;
-            let mode_preference = format!("compaction.{}.provider", mode.as_str());
+            // Les modes IA déclarent `text_generation` : sans `--provider`, ils
+            // reçoivent le défaut de cette capacité.
             let route = resolve_ai_route(
                 &provider_config_store()?,
                 &AiRouteChoice {
+                    capability: AiCapability::TextGeneration,
                     explicit_provider: args.provider.as_deref(),
                     explicit_model: args.model.as_deref(),
-                    preference: defaults
-                        .values
-                        .get(&mode_preference)
-                        .or_else(|| defaults.values.get("compaction.provider"))
-                        .map(String::as_str),
                     every_route: AiRouteOverrides::default(),
                     no_fallback: false,
                 },

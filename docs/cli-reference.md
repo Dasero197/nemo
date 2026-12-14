@@ -174,18 +174,21 @@ nemo search audit fin --type course --use 1  # sélectionne le cours trouvé
 
 ## Configuration ASR
 
-L'administration du moteur, des modèles et des profils techniques est centralisée sous `nemo config asr`. `nemo transcribe <ressource>` reste la commande d'exécution ; elle ne sert pas à administrer le catalogue.
+Toute la configuration de la transcription est centralisée sous `nemo config asr` : les commandes communes à tous les moteurs, puis les groupes `local` (faster-whisper, whisper.cpp) et `remote`. `nemo config defaults set asr.*` est refusé et indique la commande à utiliser. `nemo transcribe <ressource>` reste la commande d'exécution ; elle ne sert pas à administrer le catalogue.
 
-- `nemo config asr show` affiche les préférences effectives, le modèle actif, le chemin de cache et la validité du Transcribe Set sélectionné.
-- `nemo config asr engine show` affiche le moteur actif ; `nemo config asr engine set faster-whisper|whisper.cpp|remote` change le moteur après validation de la compatibilité du Transcribe Set par défaut. Pour `remote`, un profil fournisseur de capacité `transcription` (Gemini) doit être résolu : `asr.remote.provider`, sinon le défaut de la capacité. Le moteur distant n'a pas de modèle local : les commandes `model` le refusent et `--model` est refusé à la transcription (voir [asr.md](asr.md#moteur-distant)).
-- `nemo config asr model list [--engine <engine>]` et `show <model> [--engine <engine>]` exposent le catalogue logique, le format physique, la quantification, le chemin et l'état local.
-- `nemo config asr model verify <model> [--engine <engine>]` interroge en ligne la révision Hugging Face épinglée, compare la taille et le SHA-256 de chaque fichier installé, puis contrôle la structure du fichier GGML ou du répertoire CTranslate2. Elle nécessite une connexion à Hugging Face et ne modifie aucun fichier.
-- `nemo config asr model set-default <model>` met à jour l'ID logique global. Le modèle peut être sélectionné avant son installation ; le préflight de transcription signalera alors son absence.
-- `nemo config asr model remove <model> [--engine <engine>]` demande une confirmation et refuse la suppression si une transcription détient le verrou d'utilisation du modèle. En non-interactif ou avec `--json`, passe `--yes` après avoir vérifié le chemin.
-- `nemo config asr model download <model> [--engine <engine>]` télécharge un modèle du catalogue depuis sa révision Hugging Face épinglée (`Systran/faster-whisper-*`, `ggerganov/whisper.cpp`) : les objets LFS sont vérifiés en SHA-256 et les blobs Git en SHA-1 Git, puis le modèle est publié par renommage atomique. Un téléchargement interrompu reprend depuis ses fichiers `.partial`. Un artefact sans révision immuable qualifiée est refusé ; aucun téléchargement n'est tenté depuis une branche ou une URL mutable.
-- `nemo config asr transcribe-set list|show <id>` consulte les profils intégrés et personnalisés ; `clone <source> <id>` crée une copie éditable.
-- `nemo config asr transcribe-set validate <id> [--engine <engine>]` vérifie le schéma et les capacités du moteur actif (ou explicitement choisi) ; `set-default <id>` refuse un profil incompatible.
-- `nemo config asr transcribe-set import <fichier.toml>` importe sans écraser un profil existant ; `export <id> <fichier.toml>` exporte vers un nouveau fichier.
+- `nemo config asr show` affiche le moteur actif, la langue, l'état des moteurs locaux (modèle, chemin de cache, Transcribe Set, délai, exécutable whisper.cpp) et celui du moteur distant (profil résolu, modèle, durée des morceaux).
+- `nemo config asr engine show` affiche le moteur actif ; `nemo config asr engine set faster-whisper|whisper.cpp|remote` change le moteur après validation de la compatibilité du Transcribe Set par défaut. Pour `remote`, un profil de capacité `transcription` (Gemini) doit être résolu. Le moteur distant n'a pas de modèle local : les commandes `local model` le refusent et `--model` est refusé à la transcription (voir [asr.md](asr.md#moteur-distant)).
+- `nemo config asr set-language auto|<code>` définit la langue parlée, commune à tous les moteurs.
+- `nemo config asr local show` résume les moteurs locaux ; `local set-timeout <secondes>` (1 à 86400) et `local set-whisper-cpp-program <programme>` règlent le délai d'exécution et l'exécutable whisper.cpp.
+- `nemo config asr remote show` affiche le profil de transcription résolu ; `remote set-provider <profil>` en fait le profil par défaut de la capacité `transcription` (même réglage que `nemo config providers defaults set transcription <profil>`) ; `remote set-segment-seconds <secondes>` (60 à 1800) règle la durée des morceaux.
+- `nemo config asr local model list [--engine <engine>]` et `show <model> [--engine <engine>]` exposent le catalogue logique, le format physique, la quantification, le chemin et l'état local.
+- `nemo config asr local model verify <model> [--engine <engine>]` interroge en ligne la révision Hugging Face épinglée, compare la taille et le SHA-256 de chaque fichier installé, puis contrôle la structure du fichier GGML ou du répertoire CTranslate2. Elle nécessite une connexion à Hugging Face et ne modifie aucun fichier.
+- `nemo config asr local model set-default <model>` met à jour l'ID logique global. Le modèle peut être sélectionné avant son installation ; le préflight de transcription signalera alors son absence.
+- `nemo config asr local model remove <model> [--engine <engine>]` demande une confirmation et refuse la suppression si une transcription détient le verrou d'utilisation du modèle. En non-interactif ou avec `--json`, passe `--yes` après avoir vérifié le chemin.
+- `nemo config asr local model download <model> [--engine <engine>]` télécharge un modèle du catalogue depuis sa révision Hugging Face épinglée (`Systran/faster-whisper-*`, `ggerganov/whisper.cpp`) : les objets LFS sont vérifiés en SHA-256 et les blobs Git en SHA-1 Git, puis le modèle est publié par renommage atomique. Un téléchargement interrompu reprend depuis ses fichiers `.partial`. Un artefact sans révision immuable qualifiée est refusé ; aucun téléchargement n'est tenté depuis une branche ou une URL mutable.
+- `nemo config asr local transcribe-set list|show <id>` consulte les profils intégrés et personnalisés ; `clone <source> <id>` crée une copie éditable.
+- `nemo config asr local transcribe-set validate <id> [--engine <engine>]` vérifie le schéma et les capacités du moteur actif (ou explicitement choisi) ; `set-default <id>` refuse un profil incompatible.
+- `nemo config asr local transcribe-set import <fichier.toml>` importe sans écraser un profil existant ; `export <id> <fichier.toml>` exporte vers un nouveau fichier.
 
 Les préférences `asr.*` sont persistées dans `defaults.toml`, les Transcribe Sets personnalisés dans le répertoire utilisateur `transcribe-sets/` et les modèles dans le magasin de ressources `resources/asr-models/` du répertoire de données. La sortie `--json` et `nemo discover --command config.asr` décrivent les mêmes commandes réellement exposées par Clap.
 
@@ -240,7 +243,7 @@ résolution sur la plateforme courante. Il reste en lecture seule.
   est nécessaire lorsque le mode interactif n'est pas disponible ou est
   désactivé.
 - `nemo doctor` et `nemo deps list` sont en lecture seule. Les modèles sont
-  administrés sous `nemo config asr model` et non par `nemo deps install`.
+  administrés sous `nemo config asr local model` et non par `nemo deps install`.
   `model download` télécharge depuis une révision Hugging Face épinglée et
   vérifie chaque fichier ; `model verify` compare en ligne les empreintes des
   fichiers installés à cette même révision.
@@ -433,7 +436,7 @@ Usage: nemo config [OPTIONS] <COMMAND>
 
 Commands:
   show       Affiche la configuration du vault courant (`nemo-vault.toml`)
-  asr        Configure le moteur local, le modèle et les profils techniques de transcription
+  asr        Configure toute la transcription : moteur, langue, moteurs locaux et moteur distant
   defaults   Consulte et modifie les choix par défaut, séparés du contexte courant
   providers  Gère les profils LLM dans la configuration utilisateur, hors du vault
 ```
@@ -449,21 +452,22 @@ Usage: nemo config show [OPTIONS]
 ## `nemo config asr`
 
 ```text
-Configure le moteur local, le modèle et les profils techniques de transcription
+Configure toute la transcription : moteur, langue, moteurs locaux et moteur distant
 
 Usage: nemo config asr [OPTIONS] <COMMAND>
 
 Commands:
-  show            Affiche la configuration ASR effective et l'état des ressources locales
-  engine          Choisit le moteur de transcription par défaut
-  model           Consulte et gère les modèles ASR du catalogue
-  transcribe-set  Gère les profils techniques versionnés de transcription
+  show          Affiche toute la configuration ASR effective : moteur, langue, moteurs locaux et distant
+  engine        Choisit le moteur de transcription par défaut
+  set-language  Définit la langue parlée, commune à tous les moteurs
+  local         Configure les moteurs locaux : modèles, profils techniques, délai et exécutable
+  remote        Configure le moteur distant : profil fournisseur et découpage de l'audio
 ```
 
 ## `nemo config asr show`
 
 ```text
-Affiche la configuration ASR effective et l'état des ressources locales
+Affiche toute la configuration ASR effective : moteur, langue, moteurs locaux et distant
 
 Usage: nemo config asr show [OPTIONS]
 ```
@@ -477,7 +481,7 @@ Usage: nemo config asr engine [OPTIONS] <COMMAND>
 
 Commands:
   show  Affiche le moteur par défaut et sa compatibilité avec le set actif
-  set   Sélectionne faster-whisper ou whisper.cpp
+  set   Sélectionne faster-whisper, whisper.cpp ou remote
 ```
 
 ## `nemo config asr engine show`
@@ -499,12 +503,46 @@ Arguments:
   <ENGINE>  Moteur : faster-whisper, whisper.cpp ou remote (transcription par un profil fournisseur)
 ```
 
-## `nemo config asr model`
+## `nemo config asr set-language`
+
+```text
+Définit la langue parlée, commune à tous les moteurs
+
+Usage: nemo config asr set-language [OPTIONS] <LANGUAGE>
+
+Arguments:
+  <LANGUAGE>  auto (détection) ou code de langue ISO de deux ou trois lettres (fr, en…)
+```
+
+## `nemo config asr local`
+
+```text
+Configure les moteurs locaux : modèles, profils techniques, délai et exécutable
+
+Usage: nemo config asr local [OPTIONS] <COMMAND>
+
+Commands:
+  show                     Affiche la configuration des moteurs locaux et l'état du modèle par défaut
+  model                    Consulte et gère les modèles ASR du catalogue
+  transcribe-set           Gère les profils techniques versionnés de transcription (threads, décodage)
+  set-timeout              Définit le délai maximal d'une transcription locale
+  set-whisper-cpp-program  Définit l'exécutable whisper.cpp à lancer
+```
+
+## `nemo config asr local show`
+
+```text
+Affiche la configuration des moteurs locaux et l'état du modèle par défaut
+
+Usage: nemo config asr local show [OPTIONS]
+```
+
+## `nemo config asr local model`
 
 ```text
 Consulte et gère les modèles ASR du catalogue
 
-Usage: nemo config asr model [OPTIONS] <COMMAND>
+Usage: nemo config asr local model [OPTIONS] <COMMAND>
 
 Commands:
   list         Liste les modèles logiques et l'état de leurs artefacts pour un moteur
@@ -515,23 +553,23 @@ Commands:
   set-default  Définit l'identifiant logique du modèle par défaut
 ```
 
-## `nemo config asr model list`
+## `nemo config asr local model list`
 
 ```text
 Liste les modèles logiques et l'état de leurs artefacts pour un moteur
 
-Usage: nemo config asr model list [OPTIONS]
+Usage: nemo config asr local model list [OPTIONS]
 
 Options:
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
-## `nemo config asr model show`
+## `nemo config asr local model show`
 
 ```text
 Affiche les métadonnées et le chemin résolu d'un modèle
 
-Usage: nemo config asr model show [OPTIONS] <MODEL>
+Usage: nemo config asr local model show [OPTIONS] <MODEL>
 
 Arguments:
   <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
@@ -540,12 +578,12 @@ Options:
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
-## `nemo config asr model download`
+## `nemo config asr local model download`
 
 ```text
 Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier
 
-Usage: nemo config asr model download [OPTIONS] <MODEL>
+Usage: nemo config asr local model download [OPTIONS] <MODEL>
 
 Arguments:
   <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
@@ -554,12 +592,12 @@ Options:
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
-## `nemo config asr model verify`
+## `nemo config asr local model verify`
 
 ```text
 Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure
 
-Usage: nemo config asr model verify [OPTIONS] <MODEL>
+Usage: nemo config asr local model verify [OPTIONS] <MODEL>
 
 Arguments:
   <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
@@ -568,12 +606,12 @@ Options:
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
-## `nemo config asr model remove`
+## `nemo config asr local model remove`
 
 ```text
 Supprime un modèle ASR installé, après confirmation
 
-Usage: nemo config asr model remove [OPTIONS] <MODEL>
+Usage: nemo config asr local model remove [OPTIONS] <MODEL>
 
 Arguments:
   <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
@@ -582,23 +620,23 @@ Options:
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
-## `nemo config asr model set-default`
+## `nemo config asr local model set-default`
 
 ```text
 Définit l'identifiant logique du modèle par défaut
 
-Usage: nemo config asr model set-default [OPTIONS] <MODEL>
+Usage: nemo config asr local model set-default [OPTIONS] <MODEL>
 
 Arguments:
   <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3 (pour le moteur par défaut)
 ```
 
-## `nemo config asr transcribe-set`
+## `nemo config asr local transcribe-set`
 
 ```text
-Gère les profils techniques versionnés de transcription
+Gère les profils techniques versionnés de transcription (threads, décodage)
 
-Usage: nemo config asr transcribe-set [OPTIONS] <COMMAND>
+Usage: nemo config asr local transcribe-set [OPTIONS] <COMMAND>
 
 Commands:
   list         Liste le profil intégré et les profils personnalisés
@@ -610,43 +648,43 @@ Commands:
   import       Importe un profil TOML sans écraser un profil existant
 ```
 
-## `nemo config asr transcribe-set list`
+## `nemo config asr local transcribe-set list`
 
 ```text
 Liste le profil intégré et les profils personnalisés
 
-Usage: nemo config asr transcribe-set list [OPTIONS]
+Usage: nemo config asr local transcribe-set list [OPTIONS]
 ```
 
-## `nemo config asr transcribe-set show`
+## `nemo config asr local transcribe-set show`
 
 ```text
 Affiche un profil complet
 
-Usage: nemo config asr transcribe-set show [OPTIONS] <ID>
+Usage: nemo config asr local transcribe-set show [OPTIONS] <ID>
 
 Arguments:
   <ID>  Identifiant du profil de transcription
 ```
 
-## `nemo config asr transcribe-set clone`
+## `nemo config asr local transcribe-set clone`
 
 ```text
 Clone un profil existant vers un nouvel identifiant utilisateur
 
-Usage: nemo config asr transcribe-set clone [OPTIONS] <SOURCE> <ID>
+Usage: nemo config asr local transcribe-set clone [OPTIONS] <SOURCE> <ID>
 
 Arguments:
   <SOURCE>  Identifiant du profil à copier
   <ID>      Identifiant du nouveau profil
 ```
 
-## `nemo config asr transcribe-set validate`
+## `nemo config asr local transcribe-set validate`
 
 ```text
 Valide un profil et sa compatibilité avec le moteur demandé ou actif
 
-Usage: nemo config asr transcribe-set validate [OPTIONS] <ID>
+Usage: nemo config asr local transcribe-set validate [OPTIONS] <ID>
 
 Arguments:
   <ID>  Identifiant du profil de transcription
@@ -655,38 +693,103 @@ Options:
       --engine <ENGINE>  Moteur à vérifier : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
-## `nemo config asr transcribe-set set-default`
+## `nemo config asr local transcribe-set set-default`
 
 ```text
 Sélectionne le profil technique par défaut
 
-Usage: nemo config asr transcribe-set set-default [OPTIONS] <ID>
+Usage: nemo config asr local transcribe-set set-default [OPTIONS] <ID>
 
 Arguments:
   <ID>  Identifiant du profil, compatible avec le moteur par défaut
 ```
 
-## `nemo config asr transcribe-set export`
+## `nemo config asr local transcribe-set export`
 
 ```text
 Exporte un profil vers un nouveau fichier TOML
 
-Usage: nemo config asr transcribe-set export [OPTIONS] <ID> <OUTPUT>
+Usage: nemo config asr local transcribe-set export [OPTIONS] <ID> <OUTPUT>
 
 Arguments:
   <ID>      Identifiant du profil à exporter
   <OUTPUT>  Chemin du fichier TOML à créer
 ```
 
-## `nemo config asr transcribe-set import`
+## `nemo config asr local transcribe-set import`
 
 ```text
 Importe un profil TOML sans écraser un profil existant
 
-Usage: nemo config asr transcribe-set import [OPTIONS] <INPUT>
+Usage: nemo config asr local transcribe-set import [OPTIONS] <INPUT>
 
 Arguments:
   <INPUT>  Fichier TOML du profil à importer
+```
+
+## `nemo config asr local set-timeout`
+
+```text
+Définit le délai maximal d'une transcription locale
+
+Usage: nemo config asr local set-timeout [OPTIONS] <SECONDS>
+
+Arguments:
+  <SECONDS>  Délai en secondes (1 à 86400)
+```
+
+## `nemo config asr local set-whisper-cpp-program`
+
+```text
+Définit l'exécutable whisper.cpp à lancer
+
+Usage: nemo config asr local set-whisper-cpp-program [OPTIONS] <PROGRAM>
+
+Arguments:
+  <PROGRAM>  Nom ou chemin de l'exécutable (whisper-cli par défaut)
+```
+
+## `nemo config asr remote`
+
+```text
+Configure le moteur distant : profil fournisseur et découpage de l'audio
+
+Usage: nemo config asr remote [OPTIONS] <COMMAND>
+
+Commands:
+  show                 Affiche le profil de transcription résolu, son modèle et la durée des morceaux
+  set-provider         Choisit le profil fournisseur de transcription (défaut de la capacité `transcription`)
+  set-segment-seconds  Définit la durée des morceaux d'audio envoyés au fournisseur
+```
+
+## `nemo config asr remote show`
+
+```text
+Affiche le profil de transcription résolu, son modèle et la durée des morceaux
+
+Usage: nemo config asr remote show [OPTIONS]
+```
+
+## `nemo config asr remote set-provider`
+
+```text
+Choisit le profil fournisseur de transcription (défaut de la capacité `transcription`)
+
+Usage: nemo config asr remote set-provider [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant d'un profil qui déclare la capacité transcription
+```
+
+## `nemo config asr remote set-segment-seconds`
+
+```text
+Définit la durée des morceaux d'audio envoyés au fournisseur
+
+Usage: nemo config asr remote set-segment-seconds [OPTIONS] <SECONDS>
+
+Arguments:
+  <SECONDS>  Durée en secondes (60 à 1800)
 ```
 
 ## `nemo config defaults`
@@ -699,7 +802,7 @@ Usage: nemo config defaults [OPTIONS] <COMMAND>
 Commands:
   show   Affiche les valeurs configurées et le fournisseur effectif (ou l'ambiguïté)
   list   Liste les clés prises en charge, leurs types et leurs contraintes
-  set    Définit un default ; pour digest.provider, VALUE est un identifiant de profil
+  set    Définit un default (voir `nemo config defaults list`)
   reset  Efface un default ; sans clé, efface toute la table
 ```
 
@@ -726,7 +829,7 @@ et `digest.max_output_tokens` y sont signalées comme obsolètes et non modifiab
 ## `nemo config defaults set`
 
 ```text
-Définit un default ; pour digest.provider, VALUE est un identifiant de profil
+Définit un default (voir `nemo config defaults list`)
 
 Usage: nemo config defaults set [OPTIONS] <KEY> <VALUE>
 
@@ -758,7 +861,8 @@ Commands:
   inspect                 Inspecte le contrat de capacités complet d'un profil
   add                     Ajoute ou met à jour un profil fournisseur
   remove                  Supprime un profil ; les identifiants conservés dans le trousseau ne sont pas supprimés
-  use                     Sélectionne le fournisseur utilisé par défaut
+  defaults                Consulte et choisit le profil par défaut de chaque capacité
+  set-capabilities        Remplace les capacités déclarées d'un profil
   set-fallbacks           Définit les profils alternatifs dans l'ordre ; sans --fallback, efface la chaîne
   set-context-limit       Modifie la limite de contexte déclarée sans remplacer les autres réglages du profil
   set-model-limits        Déclare les capacités techniques du modèle associé au profil
@@ -814,13 +918,13 @@ Options:
       --api-key-env <API_KEY_ENV>
           Nom de variable d'environnement contenant la clé API, jamais la clé elle-même
       --timeout-seconds <TIMEOUT_SECONDS>
-          Délai maximal en secondes (1 à 600) [default: 120]
+          Délai maximal en secondes (1 à 600) ; sans elle, celui du profil existant, sinon le défaut de Nemo
       --max-context-tokens <MAX_CONTEXT_TOKENS>
           Taille de contexte maximale déclarée pour ce modèle
       --max-supported-output-tokens <MAX_SUPPORTED_OUTPUT_TOKENS>
           Capacité maximale de sortie déclarée par le fournisseur pour ce modèle
       --temperature <TEMPERATURE>
-          Température (0 à 2) [default: 0.2]
+          Température (0 à 2) ; sans elle, celle du profil existant, sinon le défaut de Nemo
       --capability <CAPABILITIES>
           Capacité déclarée : text_generation, decision, transcription ou embeddings ; option répétable. Sans elle, les capacités d'un profil existant de même modèle sont conservées, sinon text_generation
       --default
@@ -838,18 +942,62 @@ Arguments:
   <ID>  Identifiant du profil fournisseur
 ```
 
-## `nemo config providers use`
+## `nemo config providers defaults`
 
 ```text
-Sélectionne le fournisseur utilisé par défaut
+Consulte et choisit le profil par défaut de chaque capacité
 
-Usage: nemo config providers use [OPTIONS] <ID>
+Usage: nemo config providers defaults [OPTIONS] <COMMAND>
+
+Commands:
+  show   Affiche, pour chaque capacité, le profil par défaut et l'origine du choix
+  set    Fait d'un profil le défaut d'une capacité qu'il déclare
+  clear  Retire le défaut d'une capacité
+```
+
+## `nemo config providers defaults show`
+
+```text
+Affiche, pour chaque capacité, le profil par défaut et l'origine du choix
+
+Usage: nemo config providers defaults show [OPTIONS]
+```
+
+## `nemo config providers defaults set`
+
+```text
+Fait d'un profil le défaut d'une capacité qu'il déclare
+
+Usage: nemo config providers defaults set [OPTIONS] <CAPABILITY> <ID>
+
+Arguments:
+  <CAPABILITY>  Capacité : text_generation, decision, transcription ou embeddings
+  <ID>          Identifiant du profil fournisseur
+```
+
+## `nemo config providers defaults clear`
+
+```text
+Retire le défaut d'une capacité
+
+Usage: nemo config providers defaults clear [OPTIONS] <CAPABILITY>
+
+Arguments:
+  <CAPABILITY>  Capacité : text_generation, decision, transcription ou embeddings
+```
+
+## `nemo config providers set-capabilities`
+
+```text
+Remplace les capacités déclarées d'un profil
+
+Usage: nemo config providers set-capabilities [OPTIONS] --capability <CAPABILITIES> <ID>
 
 Arguments:
   <ID>  Identifiant du profil fournisseur
 
 Options:
-      --capability <CAPABILITY>  Capacité pour laquelle le profil devient le défaut (text_generation par défaut)
+      --capability <CAPABILITIES>  Capacité : text_generation, decision, transcription ou embeddings ; option répétable
 ```
 
 ## `nemo config providers set-fallbacks`
@@ -1936,7 +2084,7 @@ Options:
       --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json
       --exclude <RESSOURCE>            Exclut une ressource liée à la séance ; option répétable
       --mode <MODE>                    nettoyage : retire le bruit, garde tout le contenu ; condensation : retire aussi la redondance, garde tous les faits [possible values: nettoyage, condensation]
-      --provider <PROVIDER>            Profil fournisseur ; défaut : préférence `compaction.<mode>.provider`, puis `compaction.provider`, puis fournisseur `text_generation` sélectionné
+      --provider <PROVIDER>            Profil fournisseur ; défaut : profil par défaut de la capacité `text_generation`
       --model <MODEL>                  Modèle attendu ; doit correspondre à celui du profil
       --recompute                      Recompacte aussi les extraits qui ont déjà une compaction dans ce mode
 ```

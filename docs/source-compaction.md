@@ -80,14 +80,15 @@ temporelle. Les preuves du Digest citent ces plages.
 
 ## Fournisseur
 
-`--provider` l'emporte, puis le default `compaction.<mode>.provider`
-(`compaction.nettoyage.provider`, `compaction.condensation.provider`), puis
-`compaction.provider`, puis le fournisseur `text_generation` par défaut. Un
-modèle rapide et peu coûteux suffit souvent pour le nettoyage :
+Les modes IA déclarent la capacité `text_generation` : sans `--provider`, ils
+utilisent le profil par défaut de cette capacité
+(`nemo config providers defaults set text_generation <profil>`). Un modèle
+rapide et peu coûteux suffit souvent pour le nettoyage ; choisis-le pour une
+exécution avec `--provider` :
 
 ```bash
-nemo config defaults set compaction.nettoyage.provider ollama-local
-nemo config defaults set compaction.condensation.provider gemini-main
+nemo compact run --mode nettoyage --provider ollama-local
+nemo compact run --mode condensation            # profil par défaut de text_generation
 ```
 
 ## Contrôles

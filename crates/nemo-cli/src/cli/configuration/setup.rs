@@ -112,12 +112,15 @@ pub(crate) fn run_setup_with_config_directory(
     if interactive && !registry.providers.is_empty() {
         crate::nemo_println!("Profils IA déjà configurés (ils seront conservés) :");
         for profile in &registry.providers {
-            let marker = if registry.default_provider.as_deref() == Some(profile.id.as_str())
-                || defaults.values.get("digest.provider").is_some_and(|value| value == &profile.id)
-            {
-                " [défaut]"
+            let default_for = registry
+                .default_capabilities_of(&profile.id)
+                .iter()
+                .map(|capability| capability.as_str())
+                .collect::<Vec<_>>();
+            let marker = if default_for.is_empty() {
+                String::new()
             } else {
-                ""
+                format!(" [défaut : {}]", default_for.join(", "))
             };
             crate::nemo_println!(
                 "  {} — {} — {}{}",
@@ -159,11 +162,10 @@ pub(crate) fn run_setup_with_config_directory(
 
     let make_default = if let Some(options) = provider_options.as_ref() {
         args.default_provider
-            || (registry.default_provider.is_none()
-                && !defaults.values.contains_key("digest.provider"))
+            || registry.default_for(AiCapability::TextGeneration).is_none()
             || (interactive
                 && prompt_yes_no(&format!(
-                    "Définir `{}` comme fournisseur par défaut des digests ?",
+                    "Définir `{}` comme profil par défaut de la génération de texte ?",
                     options.id
                 ))?)
     } else {
@@ -172,14 +174,8 @@ pub(crate) fn run_setup_with_config_directory(
 
     if let Some(options) = provider_options.as_ref() {
         let mut validation_registry = registry.clone();
-        let mut validation_defaults = defaults.clone();
-        configure_setup_provider(
-            &mut validation_registry,
-            &mut validation_defaults,
-            options.clone(),
-            make_default,
-        )
-        .context("prévalidation du fournisseur avant initialisation du vault")?;
+        configure_setup_provider(&mut validation_registry, options.clone(), make_default)
+            .context("prévalidation du fournisseur avant initialisation du vault")?;
     }
 
     let app = ensure_setup_vault(
@@ -195,12 +191,8 @@ pub(crate) fn run_setup_with_config_directory(
 
     let mut configured_profile: Option<ProviderProfile> = None;
     if let Some(options) = provider_options {
-        let profile =
-            configure_setup_provider(&mut registry, &mut defaults, options, make_default)?;
+        let profile = configure_setup_provider(&mut registry, options, make_default)?;
         save_provider_registry(&providers_store, &registry)?;
-        if make_default {
-            save_defaults(&defaults_path, &defaults)?;
-        }
         if setup_should_offer_credential_prompt(interactive, &profile)
             && prompt_yes_no(&format!(
                 "Saisir et enregistrer le secret du profil `{}` dans le trousseau maintenant ?",
@@ -236,7 +228,7 @@ pub(crate) fn run_setup_with_config_directory(
                 "provider": configured_profile,
                 "environment_credential_available": environment_credential_available,
                 "credential_stored_in_keyring": credential_stored_in_keyring,
-                "default_provider": registry.default_provider,
+                "default_providers": registry.default_providers,
                 "doctor": doctor,
             }),
         )?;
@@ -547,7 +539,6 @@ pub(crate) fn prompt_required_line_from<R: BufRead, W: Write>(
 
 pub(crate) fn configure_setup_provider(
     registry: &mut ProviderRegistry,
-    defaults: &mut DefaultsRegistry,
     options: SetupProviderOptions,
     make_default: bool,
 ) -> Result<ProviderProfile> {
@@ -582,13 +573,13 @@ pub(crate) fn configure_setup_provider(
         .validate()
         .context("profil fournisseur invalide ; aucune configuration n'a été écrite")?;
     registry.upsert(profile.clone()).context("impossible d'ajouter le profil fournisseur")?;
+    // Le profil devient le défaut de chacune des capacités qu'il déclare.
     if make_default {
-        registry
-            .set_default(&profile.id)
-            .context("impossible de sélectionner le fournisseur par défaut")?;
-        defaults
-            .set("digest.provider", &profile.id)
-            .context("impossible de définir le fournisseur par défaut des digests")?;
+        for capability in profile.capabilities.clone() {
+            registry
+                .set_default_for(capability, &profile.id)
+                .context("impossible de sélectionner le profil par défaut")?;
+        }
     }
     Ok(profile)
 }

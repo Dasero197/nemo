@@ -1,4 +1,4 @@
-//! Commandes `config asr model` : catalogue, téléchargement, vérification et suppression des modèles locaux.
+//! Commandes `config asr local model` : catalogue, téléchargement, vérification et suppression des modèles locaux.
 use super::*;
 
 pub(super) fn artifact_path(
