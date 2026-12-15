@@ -213,6 +213,12 @@ for task in "${TASKS[@]}"; do
       section "Vérification diff"
       if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         git diff --check || fail "git diff --check a échoué"
+        # Un fichier source ignoré par Git compile en local mais manque à tout clone
+        # (CI, release) : aucune source du workspace ne doit être ignorée.
+        ignored_sources="$(git ls-files --others --ignored --exclude-standard -- \
+          'crates/**/*.rs' 'crates/**/Cargo.toml' 'crates/**/*.sql' 'crates/**/*.json' \
+          'crates/**/*.typ' 'crates/**/*.md' 'Cargo.toml' 'Cargo.lock' 'scripts/*' 'config/*' 'assets/**')"
+        [[ -z "$ignored_sources" ]] || fail "sources ignorées par Git (absentes de tout clone) : ${ignored_sources//$'\n'/, }"
       else
         fail "dépôt Git introuvable ; le contrôle du diff ne peut pas être exécuté"
       fi

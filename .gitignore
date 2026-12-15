@@ -18,10 +18,12 @@ Cargo.lock.bak
 .nemo/
 nemo-vault/
 **/nemo-vault/
-!crates/nemo-vault/
-!crates/nemo-vault/**
 vault/
 **/vault/
+# Les sources du crate nemo-vault ne sont pas des vaults : ces exceptions
+# doivent rester après les règles ci-dessus (`**/vault/` ignorerait src/vault/).
+!crates/nemo-vault/
+!crates/nemo-vault/**
 
 # Base de données SQLite (contient toutes les données utilisateur)
 *.db
