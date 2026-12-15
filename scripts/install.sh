@@ -29,7 +29,7 @@ check_linux_runtime_libraries() {
   glibc_required="$(printf '%s\n' "$output" | grep -o "GLIBC_[0-9.]*' not found" | sed "s/' not found//" | sort -Vu | tail -n 1 || true)"
   if [[ -n "$glibc_required" ]]; then
     printf 'ERREUR: glibc trop ancienne pour ce binaire Nemo : %s est requise.\n' "${glibc_required#GLIBC_}" >&2
-    printf 'Mets à jour la distribution, ou compile Nemo depuis les sources (README, « Option C — Compilation depuis les sources »).\n' >&2
+    printf 'Mets à jour la distribution, ou compile Nemo depuis les sources (docs/installation.md, « Option C — Compilation depuis les sources »).\n' >&2
     return 1
   fi
 
@@ -39,7 +39,7 @@ check_linux_runtime_libraries() {
       [[ -n "$library" ]] && printf '  - %s\n' "$library" >&2
     done
     printf 'Installe les paquets runtime correspondants, puis relance l’installation.\n' >&2
-    printf 'Commandes Ubuntu, Fedora et Arch : https://github.com/Dasero197/nemo#dépendances-natives-requises-sous-linux\n' >&2
+    printf 'Commandes Ubuntu, Fedora et Arch : https://github.com/Dasero197/nemo/blob/main/docs/installation.md#bibliothèques-natives-requises-sous-linux\n' >&2
     return 1
   fi
 
