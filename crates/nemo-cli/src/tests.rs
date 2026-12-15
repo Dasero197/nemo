@@ -357,7 +357,7 @@ fn setup_command_parses_interactive_and_explicit_provider_options()
 #[test]
 fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = config_tempdir()?;
     let config_directory = directory.path().join("config");
     let providers_store = super::provider_config_store_in(&config_directory);
     let providers_path = providers_store.path().to_path_buf();
@@ -396,7 +396,7 @@ fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
 #[test]
 fn provider_http_opt_in_is_persisted_in_the_profile_registry()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = config_tempdir()?;
     let providers_store = super::provider_config_store_in(directory.path());
     let mut profile = ProviderProfile::new(
         "reverse-proxy".to_owned(),
@@ -654,7 +654,7 @@ fn initialization_creates_an_empty_vault() -> Result<(), Box<dyn std::error::Err
 #[test]
 fn non_interactive_setup_creates_a_vault_without_requiring_an_ai_provider()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = config_tempdir()?;
     let vault_path = directory.path().join("vault");
     let config_directory = directory.path().join("config");
     super::run_setup_with_config_directory(
@@ -674,7 +674,7 @@ fn non_interactive_setup_creates_a_vault_without_requiring_an_ai_provider()
 #[test]
 fn non_interactive_setup_configures_local_provider_and_is_safe_to_rerun()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = config_tempdir()?;
     let vault_path = directory.path().join("vault");
     let config_directory = directory.path().join("config");
     let mut args = empty_setup_args();
@@ -3560,7 +3560,7 @@ fn no_system_checks() -> anyhow::Result<Vec<nemo_app::DoctorCheck>> {
 #[test]
 fn retired_feature_provider_keys_migrate_to_capability_defaults()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = config_tempdir()?;
     let config_directory = directory.path();
     let store = super::provider_config_store_in(config_directory);
     let mut registry = ProviderRegistry::default();
@@ -3595,4 +3595,28 @@ fn retired_feature_provider_keys_migrate_to_capability_defaults()
     // Une seconde ouverture ne trouve plus rien à migrer.
     assert!(super::migrate_retired_provider_defaults(config_directory)?.is_empty());
     Ok(())
+}
+
+/// Dossier temporaire pour une configuration fournisseurs passée directement,
+/// hors du dossier de configuration de l'utilisateur : son chemin ne doit
+/// traverser aucun lien symbolique (sur macOS, `/var` pointe vers `/private/var`,
+/// que la garde de répertoires de nemo-ai refuse à juste titre).
+struct ConfigTempDir {
+    _guard: tempfile::TempDir,
+    path: std::path::PathBuf,
+}
+
+impl ConfigTempDir {
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+fn config_tempdir() -> std::io::Result<ConfigTempDir> {
+    let guard = tempfile::tempdir()?;
+    #[cfg(unix)]
+    let path = guard.path().canonicalize()?;
+    #[cfg(not(unix))]
+    let path = guard.path().to_path_buf();
+    Ok(ConfigTempDir { _guard: guard, path })
 }

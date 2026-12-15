@@ -923,16 +923,21 @@ fn export_refuses_files_that_the_import_would_refuse_and_names_them() -> TestRes
     let material_directory = source.app.vault().resolve_relative(
         Path::new(&source.material_path).parent().ok_or_else(|| invalid("parent"))?,
     )?;
-    let unportable = material_directory.join("notes: v2.md");
-    std::fs::write(&unportable, "notes")?;
-    let refused = export(
-        &source.app,
-        ExchangeScope::Course,
-        &source.course_ref,
-        &directory.path().join("course.nemo"),
-    );
-    assert!(refused.is_err_and(|error| error.to_string().contains("notes: v2.md")));
-    std::fs::remove_file(&unportable)?;
+    // Un tel nom n'existe que sur Unix : sous Windows, `:` sépare un flux de
+    // données alternatif et le fichier créé s'appellerait `notes`.
+    #[cfg(unix)]
+    {
+        let unportable = material_directory.join("notes: v2.md");
+        std::fs::write(&unportable, "notes")?;
+        let refused = export(
+            &source.app,
+            ExchangeScope::Course,
+            &source.course_ref,
+            &directory.path().join("course.nemo"),
+        );
+        assert!(refused.is_err_and(|error| error.to_string().contains("notes: v2.md")));
+        std::fs::remove_file(&unportable)?;
+    }
 
     let program = material_directory.join("tp.bin");
     std::fs::write(&program, b"\x7fELF\x02\x01\x01\0")?;
