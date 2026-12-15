@@ -289,10 +289,40 @@ ci: add Windows cross-compilation target
 
 ---
 
+### Branches et chemin vers une release
+
+```text
+feature/… ──PR──▶ develop ──PR (CI + répétition de release vertes)──▶ main ──git push origin vX.Y.Z──▶ release
+```
+
+| Branche | Rôle | Ce que GitHub Actions y exécute |
+| --- | --- | --- |
+| `feature/…`, `fix/…` | Une fonctionnalité ou un correctif, partant de `develop` | `Rust CI` (tests 4 OS, qualité) sur la PR vers `develop` |
+| `develop` | Intégration : tout ce qui est terminé | `Rust CI` ; `Release binaries` en répétition quand l'empaquetage peut changer (workflow, installateurs, `Cargo.toml`/`Cargo.lock`, fichiers embarqués) |
+| `main` | Ce qui est publié ou prêt à l'être | `Rust CI` et la répétition de release sur la PR `develop → main` |
+
+- **Répétition de release** : build release des 4 plateformes, archives extraites
+  et testées (`nemo --version` à la bonne version, `nemo discover`), SHA-256
+  vérifiés, rien n'est publié. Les archives restent téléchargeables trois jours
+  (artefact `release-assets`). Elle se lance aussi à la main (`workflow_dispatch`).
+- **`develop → main`** : fusionner avec un **commit de fusion**, jamais en squash
+  (un squash fait diverger les deux branches et crée des conflits à la PR
+  suivante). Les PR `feature → develop` peuvent être squashées.
+- **Release** : depuis `main`, `git tag v<version> && git push origin v<version>`.
+  Le workflow vérifie que le tag égale la version du workspace et que les notes
+  et le changelog existent, reconstruit sans cache, crée la release en brouillon
+  avec tous ses fichiers, puis la publie. Si une étape échoue, rien n'est
+  visible : corriger, supprimer le tag (`git push --delete origin v<version>`)
+  et le recréer. Le texte de la release est `docs/releases/v<version>.md`
+  (son titre `#` est remplacé par « Nemo v<version> », ses liens relatifs
+  pointent vers le tag).
+- **Correctif urgent** : `fix/…` depuis `main`, PR vers `main`, puis fusion de
+  `main` dans `develop`.
+
 ## 8. Soumettre une PR
 
 1. Vérifie que la CI locale passe intégralement.
-2. Ouvre une PR sur `main` avec :
+2. Ouvre une PR sur `develop` (jamais directement sur `main`) avec :
    - Description du problème résolu
    - Référence à l'Issue concernée (`Closes #N`)
    - Tests exécutés et leur résultat

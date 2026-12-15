@@ -45,6 +45,20 @@ Avant publication, vérifier que le tag est `v0.2.0`, que les notes
 [`releases/v0.2.0.md`](./releases/v0.2.0.md) correspondent au changelog et que
 les assets construits proviennent bien de ce tag.
 
+## Chemin d'une release
+
+1. Les fonctionnalités terminées sont fusionnées dans `develop`.
+2. Les notes `docs/releases/v<version>.md` et l'entrée `## [<version>]` du
+   changelog (avec la date du jour) sont prêtes sur `develop`.
+3. PR `develop → main` : `Rust CI` et la répétition de release (build, archives
+   testées et SHA-256 des quatre plateformes, sans publication) doivent être
+   verts. Fusionner avec un commit de fusion.
+4. Depuis `main` : `git tag v<version> && git push origin v<version>`. Le
+   workflow vérifie le tag, les notes et le changelog, reconstruit sans cache,
+   crée la release en brouillon avec archives, installateurs et
+   `SHA256SUMS.txt`, puis la publie. En cas d'échec, aucune release n'est
+   visible : corriger, supprimer le tag distant et le recréer.
+
 ## Vérification avant tag
 
 Depuis la racine du dépôt, lancer le préflight complet avant de créer le tag :

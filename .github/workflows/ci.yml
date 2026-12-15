@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Un nouveau push sur la même branche ou PR annule le run devenu inutile.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   platform:
     name: Build and test (${{ matrix.os }})
@@ -58,8 +63,8 @@ jobs:
           fi
           "$binary" config asr --help >/dev/null
           "$binary" config asr engine --help >/dev/null
-          "$binary" config asr model --help >/dev/null
-          "$binary" config asr transcribe-set --help >/dev/null
+          "$binary" config asr local model --help >/dev/null
+          "$binary" config asr local transcribe-set --help >/dev/null
           "$binary" discover --json --command config.asr >/dev/null
 
   quality:
