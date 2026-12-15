@@ -2,10 +2,35 @@
 use super::*;
 use crate::{AiCapability, ProviderKind, ProviderProfile};
 
+/// Dossier temporaire dont le chemin ne traverse aucun lien symbolique.
+///
+/// Sur macOS, le dossier temporaire est sous `/var`, lien vers `/private/var` :
+/// la garde de répertoires le refuserait, comme tout chemin hors du dossier de
+/// configuration de l'utilisateur qui traverse un lien.
+struct TestDir {
+    _guard: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl TestDir {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+fn tempdir() -> std::io::Result<TestDir> {
+    let guard = tempfile::tempdir()?;
+    #[cfg(unix)]
+    let path = guard.path().canonicalize()?;
+    #[cfg(not(unix))]
+    let path = guard.path().to_path_buf();
+    Ok(TestDir { _guard: guard, path })
+}
+
 #[test]
 fn migrates_legacy_registry_once_and_preserves_the_source() -> Result<(), Box<dyn std::error::Error>>
 {
-    let directory = tempfile::tempdir()?;
+    let directory = tempdir()?;
     let legacy_path = directory.path().join("providers.toml");
     let target_path = directory.path().join("ai").join("providers.toml");
     // Forme historique de nemo-llm : pas de capacités par profil, champ
@@ -58,7 +83,7 @@ fn migrates_legacy_registry_once_and_preserves_the_source() -> Result<(), Box<dy
 #[test]
 fn tokenizer_paths_are_relative_to_the_declaring_configuration_file()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempdir()?;
     let legacy_path = directory.path().join("providers.toml");
     let target_path = directory.path().join("ai").join("providers.toml");
     let sha = "a".repeat(64);
@@ -111,7 +136,7 @@ fn tokenizer_paths_are_relative_to_the_declaring_configuration_file()
 
 #[test]
 fn migrates_an_existing_ai_config_schema_durably() -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempdir()?;
     let target_path = directory.path().join("ai").join("providers.toml");
     let target_parent =
         target_path.parent().ok_or_else(|| std::io::Error::other("répertoire parent absent"))?;
@@ -135,7 +160,7 @@ fn migrates_an_existing_ai_config_schema_durably() -> Result<(), Box<dyn std::er
 #[test]
 fn retired_profile_settings_are_dropped_and_the_file_rewritten()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempdir()?;
     let target_path = directory.path().join("ai").join("providers.toml");
     fs::create_dir_all(directory.path().join("ai"))?;
     fs::write(
@@ -185,7 +210,7 @@ reduce_output_group_balance_divisor = 3
 #[test]
 fn invalid_new_config_does_not_fall_back_to_legacy_registry()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempdir()?;
     let legacy_path = directory.path().join("providers.toml");
     let target_path = directory.path().join("ai").join("providers.toml");
     let target_parent = target_path.parent().ok_or_else(|| {
@@ -205,7 +230,7 @@ fn invalid_new_config_does_not_fall_back_to_legacy_registry()
 fn rejects_symlinked_config_files() -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::symlink;
 
-    let directory = tempfile::tempdir()?;
+    let directory = tempdir()?;
     let target = directory.path().join("target.toml");
     let link = directory.path().join("providers.toml");
     fs::write(&target, "schema_version = 1\n")?;
@@ -221,7 +246,7 @@ fn rejects_symlinked_config_files() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn rejects_invalid_legacy_registry_without_modifying_it() -> Result<(), Box<dyn std::error::Error>>
 {
-    let directory = tempfile::tempdir()?;
+    let directory = tempdir()?;
     let legacy_path = directory.path().join("providers.toml");
     let target_path = directory.path().join("ai").join("providers.toml");
     let invalid_legacy = "schema_version = 99\nproviders = []\n";
@@ -237,7 +262,7 @@ fn rejects_invalid_legacy_registry_without_modifying_it() -> Result<(), Box<dyn 
 #[test]
 fn load_returns_default_without_creating_missing_directories()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempdir()?;
     let target_path = directory.path().join("missing").join("ai").join("providers.toml");
     let loaded = AiConfigStore::new(&target_path).load()?;
     assert_eq!(loaded, AiConfig::default());
@@ -247,7 +272,7 @@ fn load_returns_default_without_creating_missing_directories()
 
 #[test]
 fn rejects_oversized_configuration_files() -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempdir()?;
     let path = directory.path().join("providers.toml");
     fs::write(&path, vec![b' '; (MAX_AI_CONFIG_BYTES + 1) as usize])?;
     assert!(AiConfigStore::new(&path).load().is_err());
@@ -257,7 +282,7 @@ fn rejects_oversized_configuration_files() -> Result<(), Box<dyn std::error::Err
 #[test]
 fn save_replaces_existing_file_and_publishes_private_permissions()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = tempdir()?;
     let path = directory.path().join("nested").join("ai").join("providers.toml");
     let store = AiConfigStore::new(&path);
     let first = AiConfig::default();
@@ -293,7 +318,7 @@ fn save_replaces_existing_file_and_publishes_private_permissions()
 #[test]
 fn rejects_malformed_and_non_regular_configuration_files() -> Result<(), Box<dyn std::error::Error>>
 {
-    let directory = tempfile::tempdir()?;
+    let directory = tempdir()?;
     let malformed = directory.path().join("malformed.toml");
     fs::write(&malformed, "schema_version = [")?;
     assert!(AiConfigStore::new(&malformed).load().is_err());
@@ -311,7 +336,7 @@ fn rejects_symlinked_parent_directories_for_load_and_save() -> Result<(), Box<dy
 {
     use std::os::unix::fs::symlink;
 
-    let directory = tempfile::tempdir()?;
+    let directory = tempdir()?;
     let actual = directory.path().join("actual");
     let linked = directory.path().join("linked");
     fs::create_dir(&actual)?;

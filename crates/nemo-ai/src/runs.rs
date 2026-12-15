@@ -12,7 +12,7 @@
 //! même temps. Le système libère ce verrou si le processus meurt.
 
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
 };
@@ -401,12 +401,24 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AiStorageError> {
         file.sync_all()?;
         drop(file);
         fs::rename(&temporary, path)?;
-        File::open(directory)?.sync_all()
+        sync_directory(directory)
     })();
     if let Err(error) = result {
         let _remove_temporary = fs::remove_file(&temporary);
         return Err(persistence("écriture atomique d'une opération IA", &error));
     }
+    Ok(())
+}
+
+/// Rend le renommage durable sur Unix. Windows n'ouvre pas un dossier avec
+/// `File::open` (accès refusé) et journalise lui-même le renommage sur NTFS.
+#[cfg(unix)]
+fn sync_directory(directory: &Path) -> std::io::Result<()> {
+    fs::File::open(directory)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_directory(_directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
