@@ -79,19 +79,60 @@ pub(crate) fn emit_context_show(
         serde_json::to_value(today)?
     };
     let mut model = presentation_from_data("Contexte courant", &data)?;
+    let context = &today.current_context;
     let mut kv = KeyValueGroup::new();
     kv.add("Date", today.date.to_string())
-        .add("Année", today.active_year.as_deref().unwrap_or("—"))
-        .add("Cours", today.current_course.as_deref().unwrap_or("—"))
-        .add("Séance", today.current_session.as_deref().unwrap_or("—"));
+        .add(
+            "Année",
+            context_entry(
+                today.active_year.as_deref(),
+                None,
+                today.active_year_id.map(|id| id.short_ref()),
+            ),
+        )
+        .add(
+            "Cours",
+            context_entry(
+                today.current_course.as_deref(),
+                today.current_course_slug.as_deref(),
+                context.course_id.map(|id| id.short_ref()),
+            ),
+        )
+        .add(
+            "Séance",
+            context_entry(
+                today.current_session.as_deref(),
+                None,
+                context.session_id.map(|id| id.short_ref()),
+            ),
+        );
     if let Some(course) = course {
-        kv.add("Cours filtré", format!("{} ({})", course.name, course.id.short_ref()));
+        kv.add(
+            "Cours filtré",
+            context_entry(Some(&course.name), Some(&course.slug), Some(course.id.short_ref())),
+        );
     }
     model.add_key_values(kv);
     model.add_paragraph(
         "Utilise `nemo context use <référence>` pour changer le contexte ou `nemo context clear` pour l'effacer.",
     );
     emit_presentation(json, &model)
+}
+
+/// `Nom (slug … · id …)` : le nom pour lire, le slug et l'identifiant court pour
+/// les réutiliser comme références explicites.
+fn context_entry(name: Option<&str>, slug: Option<&str>, short_id: Option<String>) -> String {
+    let Some(name) = name else {
+        return short_id.map_or_else(|| "—".to_owned(), |id| format!("— (id {id})"));
+    };
+    let mut details = Vec::new();
+    if let Some(slug) = slug.filter(|slug| *slug != name) {
+        details.push(format!("slug {slug}"));
+    }
+    if let Some(id) = short_id {
+        details.push(format!("id {id}"));
+    }
+    if details.is_empty() { name.to_owned() } else { format!("{name} ({})", details.join(" · ")) }
 }
 
 pub(crate) fn emit_backups_list(json: bool, backups: &[nemo_app::BackupListEntry]) -> Result<()> {

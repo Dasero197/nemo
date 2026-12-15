@@ -25,6 +25,13 @@ impl AiCapability {
             Self::Embeddings => "embeddings",
         }
     }
+
+    /// Indique si la capacité passe par le moteur de génération JSON, donc par les
+    /// limites de contexte, les budgets sûrs et le tokenizer du profil.
+    #[must_use]
+    pub const fn uses_generation_budgets(self) -> bool {
+        matches!(self, Self::TextGeneration | Self::Decision)
+    }
 }
 
 impl std::fmt::Display for AiCapability {

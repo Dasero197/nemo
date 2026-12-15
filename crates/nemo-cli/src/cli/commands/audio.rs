@@ -12,6 +12,30 @@ fn parse_audio_noise_sample_seconds(value: &str) -> Result<u64, String> {
     Ok(seconds)
 }
 
+/// Moteur ASR demandé pour une seule commande.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum AsrEngineArg {
+    // Moteur local préféré (`nemo config asr local set-engine`).
+    Local,
+    // Moteur distant : profil par défaut de la capacité `transcription`.
+    Remote,
+    #[value(name = "faster-whisper")]
+    FasterWhisper,
+    #[value(name = "whisper.cpp")]
+    WhisperCpp,
+}
+
+impl From<AsrEngineArg> for nemo_core::AsrEngineRequest {
+    fn from(value: AsrEngineArg) -> Self {
+        match value {
+            AsrEngineArg::Local => Self::Local,
+            AsrEngineArg::Remote => Self::Remote,
+            AsrEngineArg::FasterWhisper => Self::Engine(nemo_core::AsrEngineId::FasterWhisper),
+            AsrEngineArg::WhisperCpp => Self::Engine(nemo_core::AsrEngineId::WhisperCpp),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(crate) enum AudioEnhancementArg {
     #[value(name = "minimal", alias = "passthrough")]
@@ -61,10 +85,11 @@ pub(crate) enum AudioCommand {
         #[arg(long)]
         year: Option<String>,
     },
-    /// Inspecte les flux et métadonnées audio d'une ressource importée.
+    /// Inspecte les flux et métadonnées audio d'une ou plusieurs ressources importées.
     Inspect {
-        /// Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
-        reference: String,
+        /// Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté).
+        #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
     /// Ouvre l'original ou la dernière dérivation normalisée dans l'application système.
     Play {
@@ -74,10 +99,11 @@ pub(crate) enum AudioCommand {
         #[arg(long)]
         normalized: bool,
     },
-    /// Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR sans modifier l'original.
+    /// Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR (une ou plusieurs ressources) sans modifier l'original.
     Normalize {
-        /// Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
-        reference: String,
+        /// Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté).
+        #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
+        references: Vec<String>,
         /// Chaîne déterministe appliquée avant la conversion mono 16 kHz.
         #[arg(long, value_enum, default_value = nemo_config::defaults().cli.audio_enhancement.as_str())]
         enhance: AudioEnhancementArg,
@@ -92,8 +118,13 @@ pub(crate) enum AudioCommand {
 
 #[derive(Debug, Args)]
 pub(crate) struct TranscribeArgs {
-    /// Référence de la ressource audio importée.
-    pub(crate) reference: String,
+    /// Ressources audio importées ; plusieurs références sont transcrites l'une après l'autre.
+    #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
+    pub(crate) references: Vec<String>,
+    /// Moteur ASR pour cette commande seulement, sans changer la configuration :
+    /// local (moteur local préféré), remote, faster-whisper ou whisper.cpp.
+    #[arg(long, value_enum, value_name = "ENGINE")]
+    pub(crate) engine: Option<AsrEngineArg>,
     /// ID logique d'un modèle du catalogue pour cette exécution ; à défaut, modèle configuré.
     #[arg(long, value_name = "MODEL_ID")]
     pub(crate) model: Option<String>,
@@ -121,4 +152,9 @@ pub(crate) struct TranscribeArgs {
     /// Remplace le lexique permanent du cours au lieu de le compléter.
     #[arg(long)]
     pub(crate) replace_lexicon: bool,
+    /// Retranscrit même si une transcription réussie existe déjà (en attente de
+    /// validation ou approuvée) ; sans cette option, Nemo demande confirmation
+    /// en terminal et refuse sinon.
+    #[arg(long)]
+    pub(crate) recompute: bool,
 }

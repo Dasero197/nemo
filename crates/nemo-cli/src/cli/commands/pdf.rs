@@ -5,8 +5,9 @@ use std::path::PathBuf;
 
 #[derive(Debug, Args)]
 pub(crate) struct ExtractArgs {
-    /// Référence d'une ressource PDF importée.
-    pub(crate) reference: String,
+    /// Ressources PDF importées ; plusieurs références sont extraites l'une après l'autre.
+    #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
+    pub(crate) references: Vec<String>,
     /// Active l'OCR complémentaire des images intégrées et des pages à texte natif très faible.
     #[arg(long, conflicts_with = "no_ocr")]
     pub(crate) ocr: bool,
@@ -16,7 +17,7 @@ pub(crate) struct ExtractArgs {
     /// Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json.
     #[arg(long)]
     pub(crate) ocr_languages: Option<String>,
-    /// Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé.
+    /// Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé (une seule ressource).
     #[arg(long)]
     pub(crate) output: Option<PathBuf>,
     /// Ouvre l'extraction dans l'application système.

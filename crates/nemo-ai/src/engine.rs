@@ -156,7 +156,7 @@ impl AiEngine {
         overrides: &AiRouteOverrides,
         use_fallbacks: bool,
     ) -> Result<Box<dyn LlmProvider>, AiError> {
-        if !matches!(capability, AiCapability::TextGeneration | AiCapability::Decision) {
+        if !capability.uses_generation_budgets() {
             return Err(AiError::Configuration(format!(
                 "la capacité `{capability}` ne possède pas encore d'adaptateur de génération JSON"
             )));

@@ -37,13 +37,9 @@ impl NemoApp {
             ))
             .into());
         }
+        // Le quiz utilise les questions sans modifier le contenu du cours : il reste
+        // possible quel que soit son état, archivé compris.
         let course = self.resolve_course_for_context(course_reference)?;
-        if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "un cours archivé ne peut pas démarrer de nouveau quiz".to_owned(),
-            )
-            .into());
-        }
         let topic_ids = topic_references
             .iter()
             .map(|reference| {

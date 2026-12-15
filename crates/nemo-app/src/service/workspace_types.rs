@@ -38,13 +38,28 @@ impl DoctorReport {
     }
 }
 
+/// Cours archivé et sort de ses traitements actifs.
+#[derive(Debug, Clone, Serialize)]
+pub struct CourseArchiveOutcome {
+    #[serde(flatten)]
+    pub course: Course,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cancelled_jobs: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub interrupted_jobs: Vec<String>,
+}
+
 /// Résumé local, sans IA, de la journée.
 #[derive(Debug, Clone, Serialize)]
 pub struct TodaySummary {
     pub date: NaiveDate,
     pub active_year: Option<String>,
+    /// Identifiant de l'année active, affiché à côté de son libellé.
+    pub active_year_id: Option<nemo_domain::YearId>,
     pub current_context: CurrentContext,
     pub current_course: Option<String>,
+    /// Slug du cours courant, affiché à côté de son nom et de son identifiant.
+    pub current_course_slug: Option<String>,
     pub current_session: Option<String>,
     pub recent_sessions: Vec<Session>,
 }

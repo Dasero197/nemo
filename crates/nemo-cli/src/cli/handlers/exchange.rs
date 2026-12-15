@@ -31,6 +31,44 @@ fn entity_label(entity: &str) -> &str {
     }
 }
 
+pub(crate) fn emit_documents_export_report(
+    json: bool,
+    report: &nemo_app::ExportDocumentsReport,
+) -> Result<()> {
+    let mut model = presentation_from_data("Documents exportés", report)?
+        .with_badge(PresentationBadge::success("OK"));
+    let mut kv = KeyValueGroup::new();
+    kv.add(
+        match report.format {
+            nemo_app::DocumentsExportFormat::Zip => "Archive",
+            nemo_app::DocumentsExportFormat::Folder => "Dossier",
+        },
+        report.path.clone(),
+    )
+    .add("Contenu", format!("{} « {} »", report.scope.label(), report.label))
+    .add(
+        "Documents",
+        if report.files == report.documents {
+            report.documents.to_string()
+        } else {
+            format!(
+                "{} ({} fichiers : un document lié à plusieurs séances figure dans chacune)",
+                report.documents, report.files
+            )
+        },
+    )
+    .add("Taille", nemo_app::human_bytes(report.total_bytes));
+    model.add_key_values(kv);
+    for (folder, names) in nemo_app::documents_by_folder(&report.entries) {
+        model.add_heading(folder);
+        model.add_list(PresentationList::bullet(names));
+    }
+    model.add_paragraph(
+        "Seuls les documents sources sont exportés, sous leur nom d'origine ; pour transférer un cours vers un autre vault, utilise le format pack.",
+    );
+    emit_presentation(json, &model)
+}
+
 pub(crate) fn emit_export_report(json: bool, report: &nemo_app::ExportPackageReport) -> Result<()> {
     let mut model = presentation_from_data("Package exporté", report)?
         .with_badge(PresentationBadge::success("OK"));

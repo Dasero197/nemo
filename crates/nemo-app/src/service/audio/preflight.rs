@@ -308,8 +308,8 @@ mod tests {
             language: "auto".to_owned(),
             timeout_seconds: 21_600,
             whisper_cpp_program: "whisper-cli".to_owned(),
-            remote_provider: None,
             remote_segment_seconds: 600,
+            local_engine: AsrEngineId::FasterWhisper,
         };
         let mut preflight_preferences = app_preferences.clone();
         preflight_preferences.default_model = AsrModelId::Medium;

@@ -79,6 +79,46 @@ une interruption (Ctrl+C) ne laisse aucun fichier partiel.
 signalements de questions, suggestions de notions en attente, itérations de revue en cours,
 enregistrements audio en cours de capture, contexte de navigation et journaux.
 
+### Exporter seulement les documents
+
+Pour récupérer ses fichiers (archive personnelle, partage hors Nemo), `--format zip` ou
+`--format folder` n'écrivent que les **documents sources**, sous leur nom d'origine, sans
+package Nemo :
+
+```bash
+nemo export course anglais --format zip --output ~/Documents/      # ~/Documents/Anglais.zip
+nemo export year 2026-2027 --format folder --output ~/Cours        # arborescence dans ~/Cours
+nemo export session <SESSION_REF> --format zip --output ./seance.zip
+```
+
+```text
+2026-2027/
+  Anglais/
+    2026-11-07 - Séance du 2026-11-07/
+      support.pdf
+      cours.m4a
+    Documents du cours/          ← documents liés à aucune séance
+      lexique.pdf
+```
+
+- Seuls les fichiers originaux sont écrits : ni transcription, ni extraction, ni digest, ni
+  métadonnées Nemo. Le résultat ne se réimporte pas avec `nemo import`.
+- Un document lié à plusieurs séances figure dans chacune ; deux documents de même nom dans un
+  dossier sont départagés (`support (2).pdf`). Les caractères interdits par Windows ou macOS
+  (`/ \ : * ? " < > |`) sont remplacés par `_`.
+- Les documents archivés (`doc remove`) ne sont pas exportés ; une portée sans document est
+  refusée.
+- Les empreintes des originaux sont vérifiées avant d'écrire quoi que ce soit, et chaque copie
+  est contrôlée (taille complète) avant de prendre son nom final.
+- `zip` : `--output` désigne l'archive (`.zip` ajouté s'il manque) ou un dossier existant qui
+  la reçoit sous le nom de l'élément exporté. L'archive est écrite sous un nom temporaire puis
+  renommée. `folder` : `--output` est le dossier de destination, créé au besoin ; une
+  interruption (Ctrl+C) y laisse les fichiers déjà copiés, mais jamais un fichier tronqué
+  sous son nom final.
+- Rien n'est écrasé sans `--force`, et pour `folder` tout conflit est signalé avant la première
+  copie. `--compression`, `--encrypt` et `--passphrase-stdin` ne s'appliquent qu'au format
+  `pack`.
+
 ## Transmettre un package en sécurité
 
 Deux protections complémentaires, sans clé à partager ni serveur central.
@@ -204,6 +244,10 @@ Le plan décrit tout ce que l'application fera, sans rien avoir modifié :
 | Cours | Exige une destination, sauf si ce même cours existe déjà dans le vault (il est alors complété). | `--into-year <ANNÉE>` crée le cours dans cette année ; `--into-course <COURS>` fusionne dans un cours existant. |
 | Séance | Exige `--into-course`, sauf si la séance existe déjà dans le vault. | `--into-course <COURS>` |
 | Document | Exige `--into-course`, sauf si le document existe déjà dans le vault. | `--into-course <COURS>`, et `--into-session <SÉANCE>` pour le rattacher en plus à une séance du cours. |
+
+Un import qui ajouterait des séances ou des documents à un cours **terminé**, ou qui écrirait
+quoi que ce soit dans un cours **archivé**, est refusé avant toute écriture : rouvre le cours
+(`nemo course reopen`) ou importe dans un autre.
 
 Une année importée n'est jamais activée automatiquement : `nemo context use <année>` la
 sélectionne. Un cours importé dans une année qui contient déjà un cours du même nom est

@@ -10,7 +10,6 @@ use crate::AiCapability;
 pub enum DefaultSource {
     Explicit,
     CapabilityDefault,
-    LegacyTextGenerationDefault,
     UniqueCompatibleProfile,
 }
 
@@ -28,15 +27,18 @@ pub struct ResolvedProvider<'a> {
 
 /// Registre non secret des profils.
 ///
-/// `default_provider` est conservé pour lire les fichiers historiques (il ne
-/// s'applique qu'à `text_generation`). Les nouveaux defaults sont indépendants
-/// par capacité dans `default_providers`.
+/// Un profil par défaut se choisit par capacité (`default_providers`) : chaque
+/// fonctionnalité déclare la capacité dont elle a besoin et reçoit le défaut de
+/// cette capacité. Il n'existe pas de défaut global.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderRegistry {
     pub schema_version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_provider: Option<String>,
+    /// Défaut unique des registres v1 à v3, qui ne concernait que le texte. Lu
+    /// pour la migration, versé dans `default_providers[text_generation]`, jamais
+    /// réécrit.
+    #[serde(default, rename = "default_provider", skip_serializing)]
+    pub(crate) legacy_default_provider: Option<String>,
     #[serde(default)]
     pub default_providers: BTreeMap<AiCapability, String>,
     #[serde(default)]
@@ -47,7 +49,7 @@ impl Default for ProviderRegistry {
     fn default() -> Self {
         Self {
             schema_version: Self::CURRENT_SCHEMA_VERSION,
-            default_provider: None,
+            legacy_default_provider: None,
             default_providers: BTreeMap::new(),
             providers: Vec::new(),
         }
@@ -55,24 +57,41 @@ impl Default for ProviderRegistry {
 }
 
 impl ProviderRegistry {
-    /// Version 1 reste lisible avec un défaut unique ; la version 2 introduit
-    /// les defaults par capacité. La version 3 ajoute le mode de sortie structuré.
-    pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+    /// Version 1 n'a qu'un défaut unique ; la version 2 introduit les defaults
+    /// par capacité et la version 3 le mode de sortie structuré. La version 4
+    /// retire le défaut unique : seuls restent les defaults par capacité.
+    pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
-    /// Migre les registres v1/v2 vers le schéma courant sans perdre les profils.
+    /// Migre les registres v1 à v3 vers le schéma courant sans perdre les profils.
+    ///
+    /// Avant les capacités, tout profil faisait de la génération de texte : un
+    /// profil historique sans capacité déclarée reçoit `text_generation` (valeur
+    /// par défaut de la désérialisation), et l'ancien défaut unique devient le
+    /// défaut de `text_generation` quand aucun n'est encore choisi.
     pub fn migrate_legacy_schema(&mut self) -> Result<(), ProviderConfigError> {
         match self.schema_version {
-            1 => {
-                if let Some(id) = self.default_provider.clone() {
-                    self.default_providers.entry(AiCapability::TextGeneration).or_insert(id);
+            1..=3 => {
+                if let Some(id) = self.legacy_default_provider.take() {
+                    let supports_text = self
+                        .get(&id)
+                        .is_some_and(|profile| profile.supports(AiCapability::TextGeneration));
+                    if supports_text {
+                        self.default_providers.entry(AiCapability::TextGeneration).or_insert(id);
+                    }
                 }
                 self.schema_version = Self::CURRENT_SCHEMA_VERSION;
             }
-            2 => self.schema_version = Self::CURRENT_SCHEMA_VERSION,
-            Self::CURRENT_SCHEMA_VERSION => {}
+            Self::CURRENT_SCHEMA_VERSION => {
+                if self.legacy_default_provider.is_some() {
+                    return Err(ProviderConfigError::Invalid(format!(
+                        "`default_provider` n'existe plus dans le registre v{} : choisis un défaut par capacité dans `default_providers`",
+                        Self::CURRENT_SCHEMA_VERSION
+                    )));
+                }
+            }
             other => {
                 return Err(ProviderConfigError::Invalid(format!(
-                    "version du registre {other} non prise en charge (attendues : 1, 2 ou {})",
+                    "version du registre {other} non prise en charge (attendues : 1 à {})",
                     Self::CURRENT_SCHEMA_VERSION
                 )));
             }
@@ -81,9 +100,11 @@ impl ProviderRegistry {
     }
 
     pub fn validate(&self) -> Result<(), ProviderConfigError> {
-        if !matches!(self.schema_version, 1 | 2 | Self::CURRENT_SCHEMA_VERSION) {
+        if self.schema_version != Self::CURRENT_SCHEMA_VERSION
+            || self.legacy_default_provider.is_some()
+        {
             return Err(ProviderConfigError::Invalid(format!(
-                "version du registre {} non prise en charge (attendues : 1, 2 ou {})",
+                "registre v{} non migré (attendu : v{}) ; il doit passer par `migrate_legacy_schema`",
                 self.schema_version,
                 Self::CURRENT_SCHEMA_VERSION
             )));
@@ -116,17 +137,6 @@ impl ProviderRegistry {
             }
             if !profile.fallback_profiles.is_empty() {
                 self.fallback_chain(&profile.id)?;
-            }
-        }
-        if let Some(id) = &self.default_provider {
-            if !self
-                .providers
-                .iter()
-                .any(|profile| profile.id == *id && profile.supports(AiCapability::TextGeneration))
-            {
-                return Err(ProviderConfigError::Invalid(format!(
-                    "le fournisseur historique par défaut `{id}` est absent ou ne supporte pas text_generation"
-                )));
             }
         }
         for (capability, id) in &self.default_providers {
@@ -198,9 +208,6 @@ impl ProviderRegistry {
             return Err(ProviderConfigError::NotFound(id.to_owned()));
         };
         self.providers.remove(index);
-        if self.default_provider.as_deref() == Some(id) {
-            self.default_provider = None;
-        }
         self.default_providers.retain(|_, default_id| default_id != id);
         self.validate()
     }
@@ -218,35 +225,28 @@ impl ProviderRegistry {
             )));
         }
         self.default_providers.insert(capability, id.to_owned());
-        if capability == AiCapability::TextGeneration {
-            self.default_provider = Some(id.to_owned());
-        }
         self.validate()
     }
 
-    pub fn clear_default_for(&mut self, capability: AiCapability) {
-        self.default_providers.remove(&capability);
-        if capability == AiCapability::TextGeneration {
-            self.default_provider = None;
-        }
+    /// Retire le défaut d'une capacité ; renvoie le profil qui l'occupait.
+    pub fn clear_default_for(&mut self, capability: AiCapability) -> Option<String> {
+        self.default_providers.remove(&capability)
     }
 
-    /// API de compatibilité : le default historique ne concerne que le texte.
-    pub fn set_default(&mut self, id: &str) -> Result<(), ProviderConfigError> {
-        let profile = self.get(id).ok_or_else(|| ProviderConfigError::NotFound(id.to_owned()))?;
-        if !profile.supports(AiCapability::TextGeneration) {
-            return Err(ProviderConfigError::Invalid(format!(
-                "le profil `{id}` ne supporte pas text_generation"
-            )));
-        }
-        self.default_provider = Some(id.to_owned());
-        self.default_providers.insert(AiCapability::TextGeneration, id.to_owned());
-        self.validate()
+    /// Profil par défaut déclaré pour une capacité, sans résolution implicite.
+    #[must_use]
+    pub fn default_for(&self, capability: AiCapability) -> Option<&ProviderProfile> {
+        self.default_providers.get(&capability).and_then(|id| self.get(id))
     }
 
-    pub fn clear_default(&mut self) {
-        self.default_provider = None;
-        self.default_providers.remove(&AiCapability::TextGeneration);
+    /// Capacités dont ce profil est le défaut, dans l'ordre de la taxonomie.
+    #[must_use]
+    pub fn default_capabilities_of(&self, id: &str) -> Vec<AiCapability> {
+        self.default_providers
+            .iter()
+            .filter(|(_, default_id)| default_id.as_str() == id)
+            .map(|(capability, _)| *capability)
+            .collect()
     }
 
     #[must_use]
@@ -278,21 +278,6 @@ impl ProviderRegistry {
             }
             return Ok(ResolvedProvider { profile, source: DefaultSource::CapabilityDefault });
         }
-        if capability == AiCapability::TextGeneration {
-            if let Some(id) = &self.default_provider {
-                let profile =
-                    self.get(id).ok_or_else(|| ProviderConfigError::NotFound(id.clone()))?;
-                if !profile.supports(AiCapability::TextGeneration) {
-                    return Err(ProviderConfigError::Invalid(format!(
-                        "le fournisseur historique par défaut `{id}` ne supporte pas text_generation"
-                    )));
-                }
-                return Ok(ResolvedProvider {
-                    profile,
-                    source: DefaultSource::LegacyTextGenerationDefault,
-                });
-            }
-        }
         let candidates: Vec<_> =
             self.providers.iter().filter(|profile| profile.supports(capability)).collect();
         match candidates.as_slice() {
@@ -303,7 +288,7 @@ impl ProviderRegistry {
                 "aucun profil compatible avec `{capability}`"
             ))),
             _ => Err(ProviderConfigError::Invalid(format!(
-                "plusieurs profils supportent `{capability}` ; définir un provider par défaut ou choisir un profil explicitement"
+                "plusieurs profils supportent `{capability}` ; choisis le défaut de cette capacité avec `nemo config providers defaults set {capability} <profil>` ou passe un profil explicitement"
             ))),
         }
     }
@@ -363,13 +348,5 @@ impl ProviderRegistry {
         let mut output = Vec::new();
         visit(self, id, &mut visiting, &mut visited, &mut output)?;
         Ok(output)
-    }
-
-    #[must_use]
-    pub fn default_profile(&self) -> Option<&ProviderProfile> {
-        self.default_providers
-            .get(&AiCapability::TextGeneration)
-            .or(self.default_provider.as_ref())
-            .and_then(|id| self.get(id))
     }
 }

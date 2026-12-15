@@ -534,6 +534,7 @@ impl NemoApp {
     /// Accepte une suggestion et matérialise son rattachement dans une transaction SQLite.
     pub fn accept_topic_suggestion(&self, reference: &str) -> Result<TopicSuggestion, AppError> {
         let suggestion = self.resolve_topic_suggestion(reference)?;
+        self.ensure_operations_allowed_on(ProcessingTarget::Session(suggestion.target_session_id))?;
         let proposed_topic = if let Some(label) = suggestion.suggested_label.as_deref() {
             let session = self.resolve_session(&suggestion.target_session_id.to_string())?;
             // Le store rattache la séance au topic approuvé qui porte déjà ce label.
@@ -549,6 +550,7 @@ impl NemoApp {
     /// Rejette une suggestion sans modifier le topic ni les associations existantes.
     pub fn reject_topic_suggestion(&self, reference: &str) -> Result<TopicSuggestion, AppError> {
         let suggestion = self.resolve_topic_suggestion(reference)?;
+        self.ensure_operations_allowed_on(ProcessingTarget::Session(suggestion.target_session_id))?;
         Ok(self.repository.reject_topic_suggestion(suggestion.id)?)
     }
 
@@ -585,6 +587,7 @@ impl NemoApp {
             })?,
             None => self.resolve_course_for_context(course_reference)?,
         };
+        ensure_course_accepts_operations(&course)?;
         let mut suggestions = self
             .repository
             .list_topic_suggestions(Some(course.id), Some(TopicSuggestionState::Pending))?;
@@ -695,6 +698,9 @@ impl NemoApp {
                             entity: "suggestion topic",
                             reference: item.item_ref.clone(),
                         })?;
+                    self.ensure_operations_allowed_on(ProcessingTarget::Session(
+                        suggestion.target_session_id,
+                    ))?;
                     let (action, proposed_topic) =
                         if item.selected_option.as_deref() == Some("reject") {
                             (TopicSuggestionReviewActionKind::Reject, None)

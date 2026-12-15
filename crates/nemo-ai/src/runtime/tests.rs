@@ -575,6 +575,24 @@ fn multi_process_child_entrypoint() -> TestResult {
                 Err(error) => format!("ERROR {error}"),
             }
         }
+        "abandon" => {
+            // Arrêt forcé pendant un appel : la place est prise, le processus
+            // sort sans rien libérer (aucun destructeur ne s'exécute).
+            let config = ProviderRuntimeConfig {
+                max_concurrent_requests: 1,
+                ..ProviderRuntimeConfig::default()
+            };
+            let permit = manager.acquire(
+                "profile-mp-abandon",
+                &config,
+                1,
+                CooldownMode::Fail,
+                &crate::NoopCallObserver,
+            )?;
+            report_line("NEMO-CHILD-RESULT HELD")?;
+            std::mem::forget(permit);
+            std::process::exit(0);
+        }
         other => return Err(format!("mode enfant inconnu : {other}").into()),
     };
     report_line(&format!("NEMO-CHILD-RESULT {outcome}"))?;
@@ -720,6 +738,60 @@ fn concurrency_limit_is_enforced_across_real_processes() -> TestResult {
         |row| row.get(0),
     )?;
     assert_eq!(active, 0, "aucune réservation ne doit rester active");
+    Ok(())
+}
+
+#[test]
+fn a_killed_process_releases_its_concurrency_slot_at_once() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let database = directory.path().join("runtime.sqlite3");
+    drop(ProviderRuntimeManager::open(&database)?);
+    let outputs = run_children("abandon", &database, 1)?;
+    assert_eq!(child_results(&outputs), ["HELD"], "sorties : {outputs:?}");
+
+    let manager = ProviderRuntimeManager::open(&database)?;
+    // La place reste marquée active : seul le verrou du processus mort dit qu'elle
+    // est libre. Le bail de 35 minutes n'est pas encore échu.
+    assert_eq!(manager.reservation_counts("profile-mp-abandon")?, (1, 1));
+    let provider = ScriptedProvider::new([Ok(response())]);
+    let limited = QuotaManagedProvider::new(
+        &provider,
+        "profile-mp-abandon",
+        ProviderRuntimeConfig {
+            max_concurrent_requests: 1,
+            max_quota_wait_seconds: Some(1),
+            ..ProviderRuntimeConfig::default()
+        },
+        manager.clone(),
+    )?;
+    limited.generate_structured(&request())?;
+    assert_eq!(provider.calls(), 1);
+    assert_eq!(manager.reservation_counts("profile-mp-abandon")?, (2, 0));
+    Ok(())
+}
+
+#[test]
+fn a_live_process_keeps_its_concurrency_slot() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let database = directory.path().join("runtime.sqlite3");
+    // Deux gestionnaires ouverts sur le même registre se comportent comme deux
+    // processus : chacun a son propriétaire et son verrou.
+    let holder = ProviderRuntimeManager::open(&database)?;
+    let config = ProviderRuntimeConfig {
+        max_concurrent_requests: 1,
+        max_quota_wait_seconds: Some(1),
+        ..ProviderRuntimeConfig::default()
+    };
+    let _permit =
+        holder.acquire("profile-live", &config, 1, CooldownMode::Fail, &crate::NoopCallObserver)?;
+    let other = ProviderRuntimeManager::open(&database)?;
+    let provider = ScriptedProvider::new([Ok(response())]);
+    let limited = QuotaManagedProvider::new(&provider, "profile-live", config, other)?;
+    assert!(matches!(
+        limited.generate_structured(&request()),
+        Err(LlmError::ProviderQuotaWaitExceeded { quota: "concurrency", .. })
+    ));
+    assert_eq!(provider.calls(), 0);
     Ok(())
 }
 

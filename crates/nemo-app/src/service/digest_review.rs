@@ -295,7 +295,7 @@ impl NemoApp {
         decision: DigestReviewDecision,
         reason: Option<&str>,
     ) -> Result<DigestReviewOutcome, AppError> {
-        let location = self.resolve_digest_run_location(run_reference)?;
+        let location = self.resolve_digest_run_location_for_write(run_reference)?;
         let item =
             location.digest.items.iter().find(|item| item.id == item_id).ok_or_else(|| {
                 CoreError::NotFound { entity: "élément de digest", reference: item_id.to_owned() }
@@ -390,7 +390,7 @@ impl NemoApp {
         let latex = latex.map(str::trim);
         let explanation = explanation.map(str::trim);
         validate_digest_correction_fields(content, latex, explanation)?;
-        let location = self.resolve_digest_run_location(run_reference)?;
+        let location = self.resolve_digest_run_location_for_write(run_reference)?;
         let item =
             location.digest.items.iter().find(|item| item.id == item_id).ok_or_else(|| {
                 CoreError::NotFound { entity: "élément de digest", reference: item_id.to_owned() }
@@ -480,7 +480,7 @@ impl NemoApp {
         run_reference: &str,
     ) -> Result<DigestNotesAdoptionOutcome, AppError> {
         let _guard = nemo_shutdown::protect("adoption des notes du digest");
-        let location = self.resolve_digest_run_location(run_reference)?;
+        let location = self.resolve_digest_run_location_for_write(run_reference)?;
         let review = self.load_digest_review(run_reference)?;
         let approved =
             review.items.iter().filter(|item| item.review_state == "approved").collect::<Vec<_>>();

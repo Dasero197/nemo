@@ -33,13 +33,24 @@ Une installation fraîche n'est donc pas encore un parcours ASR complètement
 automatisé de bout en bout. La disponibilité d'un bundle worker faster-whisper
 qualifié reste une condition de publication ; Nemo ne simule pas sa présence.
 
+## Organisation de `nemo config asr`
+
+Toute la configuration de la transcription se trouve sous `nemo config asr` ;
+`nemo config defaults set asr.*` est refusé et indique la commande à utiliser.
+
+| Groupe | Commandes | Rôle |
+| --- | --- | --- |
+| Commun à tous les moteurs | `show`, `engine show\|set`, `set-language <auto\|code>` | Vue d'ensemble, moteur actif, langue parlée |
+| `local` (faster-whisper, whisper.cpp) | `local show`, `local set-engine <moteur>`, `local model …`, `local transcribe-set …`, `local set-timeout <s>`, `local set-whisper-cpp-program <programme>` | Moteur local préféré, modèles, profils techniques (threads, décodage), délai, exécutable |
+| `remote` | `remote show`, `remote set-provider <profil>`, `remote set-segment-seconds <s>` | Profil fournisseur de transcription, découpage de l'audio |
+
 ## Diagnostic de départ
 
 ```bash
 nemo config asr show
 nemo config asr engine show
-nemo config asr model list
-nemo config asr transcribe-set list
+nemo config asr local model list
+nemo config asr local transcribe-set list
 nemo doctor
 nemo deps list
 ```
@@ -60,7 +71,38 @@ nemo deps list
 ```
 
 Le changement valide la compatibilité du Transcribe Set par défaut, mais ne
-procède ni à l'installation du worker ni au téléchargement du modèle. Pour
+procède ni à l'installation du worker ni au téléchargement du modèle.
+
+### Changer de moteur pour une seule transcription
+
+`nemo transcribe --engine <moteur>` utilise un autre moteur pour cette commande
+seulement ; la configuration n'est pas modifiée et la commande suivante revient
+au moteur par défaut.
+
+```bash
+# Moteur par défaut distant, mais un audio très long à traiter en local :
+nemo transcribe cours-long.m4a --engine local
+# Moteur par défaut local, mais ce cours-ci en distant :
+nemo transcribe seance.m4a --engine remote
+# Un moteur local précis :
+nemo transcribe seance.m4a --engine whisper.cpp
+```
+
+- `local` désigne le moteur local préféré : le moteur par défaut s'il est local,
+  sinon celui de `nemo config asr local set-engine <faster-whisper|whisper.cpp>`
+  (faster-whisper si rien n'est réglé). Quand le moteur par défaut est local,
+  `local set-engine` le change aussi : les deux réglages ne se contredisent
+  jamais, et `nemo config asr engine set <moteur local>` les règle ensemble.
+- Le moteur choisi passe le même préflight qu'un moteur par défaut, avant toute
+  normalisation : profil de transcription résolu pour `remote` (sinon
+  `nemo config asr remote set-provider`), modèle installé pour un moteur local
+  (sinon `nemo config asr local model download <modèle>`), section du moteur
+  présente dans le Transcribe Set par défaut.
+- `--model` ne s'applique qu'à un moteur local. La protection contre la
+  retranscription (`--recompute`) et la réutilisation de la normalisation sont
+  inchangées. Le run enregistre le moteur réellement utilisé ; une transcription
+  distante incomplète n'est pas reprise par un run local, qui est un run distinct.
+- Avec plusieurs ressources, le moteur choisi vaut pour toutes. Pour
 faster-whisper, la résolution du programme suit cet ordre :
 
 1. `NEMO_FASTER_WHISPER_WORKER_BIN`, lorsqu'il est défini explicitement ;
@@ -100,22 +142,26 @@ capacité `transcription`. Seul Gemini est pris en charge aujourd'hui ; un profi
 d'un autre protocole est refusé dès sa déclaration.
 
 ```bash
-# 1. Déclarer un profil Gemini de transcription et en faire le défaut de la capacité
+# 1. Déclarer un profil Gemini qui déclare la capacité transcription
 nemo config providers add gemini-audio --kind gemini --model <modèle> \
-  --capability transcription --default
+  --capability transcription
 nemo config providers set-credential gemini-audio
-# 2. Optionnel : épingler ce profil pour l'ASR, régler la durée des morceaux
-nemo config defaults set asr.remote.provider gemini-audio
-nemo config defaults set asr.remote.segment_seconds 420
+# 2. En faire le profil de transcription ; régler la durée des morceaux (facultatif)
+nemo config asr remote set-provider gemini-audio
+nemo config asr remote set-segment-seconds 420
 # 3. Sélectionner le moteur, puis vérifier
 nemo config asr engine set remote
+nemo config asr remote show
 nemo doctor
 ```
 
-`engine set remote` refuse la sélection si aucun profil de transcription n'est
-résolu. Le profil retenu est `asr.remote.provider`, sinon le défaut de la
-capacité `transcription` (`nemo config providers use <id> --capability
-transcription`).
+Le moteur distant utilise le profil par défaut de la capacité `transcription`,
+comme toute fonctionnalité utilise le défaut de la capacité qu'elle déclare.
+`remote set-provider` est le raccourci de `nemo config providers defaults set
+transcription <profil>` : les deux écrivent le même réglage. Sans défaut
+choisi, Nemo prend le seul profil compatible s'il n'y en a qu'un. `engine set
+remote` refuse la sélection si aucun profil de transcription n'est résolu. Les
+profils de secours (`set-fallbacks`) ne s'appliquent pas à la transcription.
 
 **Confidentialité.** Avec ce moteur, l'audio quitte la machine : chaque morceau
 de l'audio normalisé est envoyé au fournisseur du profil. La CLI le rappelle
@@ -124,7 +170,7 @@ avant la normalisation. Les moteurs locaux restent le choix par défaut.
 Fonctionnement :
 
 - L'audio normalisé (WAV PCM 16 bits, 16 kHz, mono) est découpé en Rust, sans
-  FFmpeg ni réencodage, en morceaux de `asr.remote.segment_seconds` (60 à 1800 s,
+  FFmpeg ni réencodage, en morceaux de `remote set-segment-seconds` (60 à 1800 s,
   420 par défaut) avec 2 s de recouvrement. Un morceau de 420 s pèse environ
   13 Mo, soit 18 Mo une fois encodé pour l'envoi. Nemo refuse un envoi de plus
   de 100 Mo ; la limite réellement appliquée par le fournisseur n'a pas encore
@@ -142,13 +188,13 @@ Fonctionnement :
 - Chaque morceau reçu est enregistré dans `.nemo/asr-remote/` du vault. Une
   transcription interrompue (arrêt, quota, coupure réseau) reprend au premier
   morceau manquant ; le dossier de reprise est supprimé après succès.
-- La langue (`asr.language` ou `--language`) et le lexique (`--lexicon`) sont
+- La langue (`nemo config asr set-language` ou `--language`) et le lexique (`--lexicon`) sont
   transmis au fournisseur ; `auto` laisse le fournisseur détecter la langue.
 - Les quotas, nouvelles tentatives, cooldowns et l'usage (octets et durée audio)
   sont ceux de `nemo-ai`, comme pour les autres opérations IA.
 
 Le moteur distant n'a pas de modèle local : `--model` est refusé à la
-transcription et les commandes `nemo config asr model` ne s'y appliquent pas. La
+transcription et les commandes `nemo config asr local model` ne s'y appliquent pas. La
 provenance enregistrée avec le transcript est le profil, le protocole et le
 modèle du fournisseur (`remote_model`) ; `model_sha256` vaut alors `null`.
 
@@ -171,12 +217,12 @@ CTranslate2 multi-fichiers ; whisper.cpp charge un fichier GGML. Le chemin
 physique est résolu en fonction du moteur et de l'ID logique.
 
 ```bash
-nemo config asr model list
-nemo config asr model show small
-nemo config asr model show small --engine whisper.cpp
-nemo config asr model download small
-nemo config asr model verify small
-nemo config asr model set-default small
+nemo config asr local model list
+nemo config asr local model show small
+nemo config asr local model show small --engine whisper.cpp
+nemo config asr local model download small
+nemo config asr local model verify small
+nemo config asr local model set-default small
 ```
 
 `set-default` sélectionne un ID logique ; il ne garantit pas que l'artefact est
@@ -205,13 +251,13 @@ propres à chaque moteur. Les profils intégrés, dont `standard`, sont en lectu
 seule. Clone un profil intégré pour créer une variante utilisateur :
 
 ```bash
-nemo config asr transcribe-set list
-nemo config asr transcribe-set show standard
-nemo config asr transcribe-set clone standard low-memory
-nemo config asr transcribe-set validate low-memory
-nemo config asr transcribe-set set-default low-memory
-nemo config asr transcribe-set export low-memory low-memory.toml
-nemo config asr transcribe-set import low-memory.toml
+nemo config asr local transcribe-set list
+nemo config asr local transcribe-set show standard
+nemo config asr local transcribe-set clone standard low-memory
+nemo config asr local transcribe-set validate low-memory
+nemo config asr local transcribe-set set-default low-memory
+nemo config asr local transcribe-set export low-memory low-memory.toml
+nemo config asr local transcribe-set import low-memory.toml
 ```
 
 Le champ `threads` a une source unique dans le Transcribe Set. Les options

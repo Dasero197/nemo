@@ -166,14 +166,13 @@ pub(super) fn dispatch(
                         .data;
                     let session_reference = session.id.to_string();
                     // Les suggestions passent par le runtime partagé (quotas, retries,
-                    // fallbacks) et demandent `text_generation` sans réutiliser la
-                    // préférence du Digest.
+                    // fallbacks) et déclarent `text_generation`.
                     let route = resolve_ai_route(
                         &provider_config_store()?,
                         &AiRouteChoice {
+                            capability: AiCapability::TextGeneration,
                             explicit_provider: provider.as_deref(),
                             explicit_model: model.as_deref(),
-                            preference: None,
                             every_route: AiRouteOverrides::default(),
                             no_fallback: false,
                         },
@@ -207,27 +206,47 @@ pub(super) fn dispatch(
                         .data;
                     emit(cli.json, &suggestions)?;
                 }
-                TopicsCommand::Accept { reference } => {
-                    let suggestion = app
-                        .decide_topic_suggestion_use_case(&DecideTopicSuggestionInput {
-                            suggestion_reference: reference,
-                            decision: TopicSuggestionDecision::Accept,
-                        })?
-                        .data;
-                    emit(cli.json, &suggestion)?;
+                TopicsCommand::Accept { references } => {
+                    decide_topic_suggestions(
+                        app,
+                        cli,
+                        &references,
+                        TopicSuggestionDecision::Accept,
+                    )?;
                 }
-                TopicsCommand::Reject { reference } => {
-                    let suggestion = app
-                        .decide_topic_suggestion_use_case(&DecideTopicSuggestionInput {
-                            suggestion_reference: reference,
-                            decision: TopicSuggestionDecision::Reject,
-                        })?
-                        .data;
-                    emit(cli.json, &suggestion)?;
+                TopicsCommand::Reject { references } => {
+                    decide_topic_suggestions(
+                        app,
+                        cli,
+                        &references,
+                        TopicSuggestionDecision::Reject,
+                    )?;
                 }
             };
             Ok(None)
         }
         other => Ok(Some(other)),
     }
+}
+
+/// Accepte ou rejette chaque suggestion désignée.
+fn decide_topic_suggestions(
+    app: &NemoApp,
+    cli: &DispatchOptions,
+    references: &[String],
+    decision: TopicSuggestionDecision,
+) -> Result<()> {
+    let action = match decision {
+        TopicSuggestionDecision::Accept => "Acceptation de suggestion",
+        TopicSuggestionDecision::Reject => "Rejet de suggestion",
+    };
+    batch::for_each(cli, action, references, |reference| {
+        let suggestion = app
+            .decide_topic_suggestion_use_case(&DecideTopicSuggestionInput {
+                suggestion_reference: reference.to_owned(),
+                decision,
+            })?
+            .data;
+        emit(cli.json, &suggestion)
+    })
 }

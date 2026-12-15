@@ -40,7 +40,88 @@ pub(super) fn ingest_outcome(registration: MaterialRegistration) -> IngestOutcom
         material: registration.material,
         created: registration.created,
         session_linked: registration.session_linked,
+        session_pages_updated: registration.session_pages_updated,
+        session_pages: None,
     }
+}
+
+/// Refuse toute modification des sources d'un cours terminé ou archivé : import,
+/// enregistrement, lien, retrait, portion de pages.
+pub(super) fn ensure_course_accepts_sources(course: &Course) -> Result<(), AppError> {
+    match course.status {
+        CourseStatus::Active => Ok(()),
+        CourseStatus::Ended => Err(CoreError::Conflict(format!(
+            "le cours `{}` est terminé : sa liste de documents est figée ; rouvre-le avec `nemo course reopen {}` pour ajouter, lier ou retirer des sources",
+            course.name,
+            course.id.short_ref()
+        ))
+        .into()),
+        CourseStatus::Archived => Err(CoreError::Conflict(format!(
+            "le cours `{}` est archivé : il est en lecture seule",
+            course.name
+        ))
+        .into()),
+    }
+}
+
+/// Refuse toute création ou tout archivage de séance hors d'un cours en cours.
+pub(super) fn ensure_course_accepts_sessions(course: &Course) -> Result<(), AppError> {
+    match course.status {
+        CourseStatus::Active => Ok(()),
+        CourseStatus::Ended => Err(CoreError::Conflict(format!(
+            "le cours `{}` est terminé : ses séances sont figées ; rouvre-le avec `nemo course reopen {}` pour en créer, archiver ou désarchiver",
+            course.name,
+            course.id.short_ref()
+        ))
+        .into()),
+        CourseStatus::Archived => ensure_course_accepts_operations(course),
+    }
+}
+
+/// Refuse tout traitement (digest, transcription…) sur un cours archivé ; les
+/// quiz ne passent pas par cette garde.
+pub(super) fn ensure_course_accepts_operations(course: &Course) -> Result<(), AppError> {
+    if course.status.accepts_operations() {
+        return Ok(());
+    }
+    Err(CoreError::Conflict(format!(
+        "le cours `{}` est archivé : il est en lecture seule, aucun traitement n'est possible",
+        course.name
+    ))
+    .into())
+}
+
+/// Refuse une portion qui dépasse la dernière page du document.
+pub(super) fn ensure_pages_within(
+    material_name: &str,
+    pages: &PageSelection,
+    page_count: u32,
+) -> Result<(), AppError> {
+    if let Some(ranges) = pages.ranges()
+        && ranges.last_page() > page_count
+    {
+        return Err(CoreError::Conflict(format!(
+            "`{material_name}` compte {page_count} page(s) : les pages {ranges} dépassent la fin du document"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+/// Refuse une portion de pages sur un média non paginé.
+pub(super) fn ensure_paginated(
+    material_name: &str,
+    media_kind: MediaKind,
+    pages: &PageSelection,
+) -> Result<(), AppError> {
+    if matches!(pages, PageSelection::Ranges(_)) && media_kind != MediaKind::Pdf {
+        return Err(CoreError::Conflict(format!(
+            "`{material_name}` n'est pas un document paginé ({}) : --pages ne s'applique qu'aux PDF",
+            media_kind.as_str()
+        ))
+        .into());
+    }
+    Ok(())
 }
 
 pub(super) fn material_storage_path(

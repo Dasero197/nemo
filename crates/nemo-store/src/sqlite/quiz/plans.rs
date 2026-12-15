@@ -58,13 +58,9 @@ impl SqliteStore {
             )
             .optional()
             .map_err(map_sql_error)?;
+        // Un plan de quiz ne modifie pas le contenu du cours : tout état l'accepte.
         match course_status.as_deref() {
-            Some(status) if status != CourseStatus::Archived.as_str() => {}
-            Some(_) => {
-                return Err(CoreError::Conflict(
-                    "un cours archivé ne peut pas recevoir de nouveau plan de quiz".to_owned(),
-                ));
-            }
+            Some(_) => {}
             None => {
                 return Err(CoreError::NotFound {
                     entity: "cours du quiz",

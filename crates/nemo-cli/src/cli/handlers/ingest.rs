@@ -18,6 +18,7 @@ pub(crate) fn run_ingest_add(
     no_interactive: bool,
 ) -> Result<nemo_app::IngestOutcome> {
     let source = validate_ingest_source(&args.source)?;
+    let pages = combine_page_selections(&args.pages)?;
     if args.upload {
         let transport = if args.upload_tunnel {
             nemo_web::DeviceUploadTransport::CloudflareQuickTunnel
@@ -85,6 +86,7 @@ pub(crate) fn run_ingest_add(
             course_reference: args.course.clone(),
             session_reference: args.session.clone(),
             noise_sample_duration_ms,
+            pages: pages.clone(),
         };
         let imported = run_with_cli_operation_events("ingest.add", json_output, |progress| {
             app.ingest_add_use_case(&input, progress).map(|result| result.data)
@@ -115,6 +117,7 @@ pub(crate) fn run_ingest_add(
         course_reference: args.course.clone(),
         session_reference: args.session.clone(),
         noise_sample_duration_ms,
+        pages,
     };
     run_with_cli_operation_events("ingest.add", json_output, |progress| {
         app.ingest_add_use_case(&input, progress).map(|result| result.data)

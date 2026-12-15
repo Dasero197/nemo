@@ -49,10 +49,11 @@ pub(crate) enum QuestionsCommand {
     },
     /// Crée une nouvelle version brouillon ou affiche un exemple de fichier.
     Revise(QuestionReviseArgs),
-    /// Archive une question et toutes ses versions sans les supprimer.
+    /// Archive une ou plusieurs questions et toutes leurs versions sans les supprimer.
     Archive {
-        /// Question : identifiant complet ou court
-        reference: String,
+        /// Questions : identifiant complet ou court
+        #[arg(value_name = "QUESTION", required = true, num_args = 1..)]
+        references: Vec<String>,
         /// Cours cible ; sinon cours courant ou cours unique de l'année active
         #[arg(long)]
         course: Option<String>,

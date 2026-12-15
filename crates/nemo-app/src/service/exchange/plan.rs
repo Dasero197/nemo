@@ -6,7 +6,7 @@
 //! l'application est refusée.
 use aho_corasick::{AhoCorasick, MatchKind};
 use nemo_core::{EntityOrigin, exchange_row_key};
-use nemo_domain::YearId;
+use nemo_domain::{TopicId, YearId};
 use nemo_package::{ExtractedPackage, PackageRecord, RecordFile};
 
 use super::export::{FOREIGN_KEYS, origin_id};
@@ -591,6 +591,10 @@ impl NemoApp {
             }
         }
 
+        // Cycle de vie des cours locaux touchés : un cours terminé n'accepte aucune
+        // nouvelle source (ni réactivation), un cours archivé aucune écriture.
+        self.ensure_import_respects_course_lifecycle(&rows, &existing_keys)?;
+
         // Fichiers : jamais écrasés ; liens physiques vers un original local identique.
         let local_originals = local_by_sha
             .iter()
@@ -810,5 +814,230 @@ impl NemoApp {
             let _ = fs::remove_dir_all(&plan_directory);
         }
         result
+    }
+}
+
+impl NemoApp {
+    /// Refuse un import qui écrirait dans un cours local figé :
+    /// - archivé : aucune ligne nouvelle (séance, document, notion, question,
+    ///   traitement…) ni réactivation de document ;
+    /// - terminé : ni nouvelle source (document, réactivation, association à une
+    ///   séance) ni nouvelle séance ; le reste (notions, questions…) est permis,
+    ///   comme les traitements.
+    ///
+    /// L'import n'insère que des lignes absentes : une ligne déjà présente n'est
+    /// jamais modifiée. Les cours créés par l'import ne sont pas concernés.
+    fn ensure_import_respects_course_lifecycle(
+        &self,
+        rows: &[(ExchangeTable, ExchangeRow)],
+        existing_keys: &BTreeMap<ExchangeTable, BTreeMap<String, ExchangeRow>>,
+    ) -> Result<(), AppError> {
+        let owners = ImportedOwners::index(rows);
+        let mut writes = BTreeSet::new();
+        let mut source_writes = BTreeSet::new();
+        let mut session_writes = BTreeSet::new();
+        for (table, row) in rows {
+            let local =
+                existing_keys.get(table).and_then(|keys| keys.get(&exchange_row_key(*table, row)));
+            let reactivated = *table == ExchangeTable::Materials
+                && local.is_some_and(|local| {
+                    local.get("archived_at").is_some_and(|value| !value.is_null())
+                });
+            if local.is_some() && !reactivated {
+                continue;
+            }
+            let Some(course) = self.imported_row_course(*table, row, &owners)? else { continue };
+            match table {
+                ExchangeTable::Materials | ExchangeTable::SessionMaterials => {
+                    source_writes.insert(course.clone());
+                }
+                ExchangeTable::Sessions => {
+                    session_writes.insert(course.clone());
+                }
+                _ => {}
+            }
+            writes.insert(course);
+        }
+        for id in &writes {
+            let Some(course) = CourseId::from_str(id)
+                .ok()
+                .map(|id| self.repository.get_course(id))
+                .transpose()?
+                .flatten()
+            else {
+                continue;
+            };
+            ensure_course_accepts_operations(&course)?;
+            if source_writes.contains(id) {
+                ensure_course_accepts_sources(&course)?;
+            }
+            if session_writes.contains(id) {
+                ensure_course_accepts_sessions(&course)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Cours auquel appartient une ligne importée : d'après le package d'abord,
+    /// puis d'après le vault local pour les entités déjà présentes.
+    fn imported_row_course(
+        &self,
+        table: ExchangeTable,
+        row: &ExchangeRow,
+        owners: &ImportedOwners,
+    ) -> Result<Option<String>, AppError> {
+        if let Some(course) = column_text(row, "course_id") {
+            return Ok(Some(course));
+        }
+        let owner = match table {
+            ExchangeTable::AcademicYears | ExchangeTable::Courses => return Ok(None),
+            ExchangeTable::SessionMaterials | ExchangeTable::SessionTopics => {
+                column_text(row, "session_id").map(|id| ("session".to_owned(), id))
+            }
+            ExchangeTable::MaterialTopics => {
+                column_text(row, "material_id").map(|id| ("material".to_owned(), id))
+            }
+            ExchangeTable::TopicRelations => {
+                column_text(row, "source_topic_id").map(|id| ("topic".to_owned(), id))
+            }
+            ExchangeTable::QuestionVersions
+            | ExchangeTable::QuestionTopics
+            | ExchangeTable::QuestionEvidence => {
+                column_text(row, "question_id").map(|id| ("question".to_owned(), id))
+            }
+            ExchangeTable::QuizOptions => column_text(row, "question_version_id")
+                .map(|id| ("question_version".to_owned(), id)),
+            ExchangeTable::ProcessingJobs | ExchangeTable::SearchDocuments => {
+                column_text(row, "target_type").zip(column_text(row, "target_id"))
+            }
+            ExchangeTable::ProcessingRuns => {
+                column_text(row, "job_id").map(|id| ("job".to_owned(), id))
+            }
+            ExchangeTable::Sessions
+            | ExchangeTable::Materials
+            | ExchangeTable::Topics
+            | ExchangeTable::QuizQuestions => None,
+        };
+        let Some((kind, id)) = owner else { return Ok(None) };
+        self.owner_course(&kind, &id, owners, 0)
+    }
+
+    fn owner_course(
+        &self,
+        kind: &str,
+        id: &str,
+        owners: &ImportedOwners,
+        depth: u8,
+    ) -> Result<Option<String>, AppError> {
+        if depth > 4 {
+            return Ok(None);
+        }
+        if let Some(course) = owners.courses.get(&(kind.to_owned(), id.to_owned())) {
+            return Ok(Some(course.clone()));
+        }
+        if let Some((parent_kind, parent_id)) =
+            owners.parents.get(&(kind.to_owned(), id.to_owned()))
+        {
+            return self.owner_course(parent_kind, parent_id, owners, depth + 1);
+        }
+        let local = match kind {
+            "course" => Some(id.to_owned()),
+            "session" => SessionId::from_str(id)
+                .ok()
+                .map(|id| self.repository.get_session(id))
+                .transpose()?
+                .flatten()
+                .map(|session| session.course_id.to_string()),
+            "material" => MaterialId::from_str(id)
+                .ok()
+                .map(|id| self.repository.get_material(id))
+                .transpose()?
+                .flatten()
+                .map(|material| material.course_id.to_string()),
+            "topic" => TopicId::from_str(id)
+                .ok()
+                .map(|id| self.repository.get_topic(id))
+                .transpose()?
+                .flatten()
+                .map(|topic| topic.course_id.to_string()),
+            "question" => QuestionId::from_str(id)
+                .ok()
+                .map(|id| self.repository.get_question(id))
+                .transpose()?
+                .flatten()
+                .map(|question| question.course_id.to_string()),
+            "question_version" => {
+                let question = QuestionVersionId::from_str(id)
+                    .ok()
+                    .map(|id| self.repository.get_question_version(id))
+                    .transpose()?
+                    .flatten()
+                    .map(|version| version.question_id.to_string());
+                return match question {
+                    Some(question) => self.owner_course("question", &question, owners, depth + 1),
+                    None => Ok(None),
+                };
+            }
+            "job" => {
+                let target = JobId::from_str(id)
+                    .ok()
+                    .map(|id| self.repository.get_processing_job(id))
+                    .transpose()?
+                    .flatten()
+                    .map(|job| (job.target.target_type().to_owned(), job.target.target_id()));
+                return match target {
+                    Some((kind, id)) => self.owner_course(&kind, &id, owners, depth + 1),
+                    None => Ok(None),
+                };
+            }
+            _ => None,
+        };
+        Ok(local)
+    }
+}
+
+/// Rattachements connus d'après les lignes du package lui-même.
+#[derive(Default)]
+struct ImportedOwners {
+    /// (genre, id) → cours.
+    courses: BTreeMap<(String, String), String>,
+    /// (genre, id) → entité parente (genre, id), pour les lignes sans cours direct.
+    parents: BTreeMap<(String, String), (String, String)>,
+}
+
+impl ImportedOwners {
+    fn index(rows: &[(ExchangeTable, ExchangeRow)]) -> Self {
+        let mut owners = Self::default();
+        for (table, row) in rows {
+            let Some(id) = column_text(row, "id") else { continue };
+            let kind = match table {
+                ExchangeTable::Sessions => "session",
+                ExchangeTable::Materials => "material",
+                ExchangeTable::Topics => "topic",
+                ExchangeTable::QuizQuestions => "question",
+                ExchangeTable::QuestionVersions => {
+                    if let Some(question) = column_text(row, "question_id") {
+                        owners.parents.insert(
+                            ("question_version".to_owned(), id),
+                            ("question".to_owned(), question),
+                        );
+                    }
+                    continue;
+                }
+                ExchangeTable::ProcessingJobs => {
+                    if let Some(target) =
+                        column_text(row, "target_type").zip(column_text(row, "target_id"))
+                    {
+                        owners.parents.insert(("job".to_owned(), id), target);
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if let Some(course) = column_text(row, "course_id") {
+                owners.courses.insert((kind.to_owned(), id), course);
+            }
+        }
+        owners
     }
 }

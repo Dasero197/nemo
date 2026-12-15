@@ -57,6 +57,7 @@ impl NemoApp {
             .parent()
             .ok_or_else(|| CoreError::Conflict("chemin de stockage PDF invalide".to_owned()))?;
         let expected_extractions_directory = material_directory.join("derived").join("extractions");
+        let required_pages = self.extraction_page_selection(material.id)?;
 
         for job in jobs {
             if job.state != JobState::Succeeded {
@@ -156,7 +157,24 @@ impl NemoApp {
                 let artifact_satisfies_ocr = !requested_ocr
                     || (artifact.options.ocr
                         && artifact.options.ocr_languages == requested_languages);
-                if !artifact_matches_material || !artifact_satisfies_ocr {
+                // Une extraction partielle ne sert que si elle couvre les pages demandées.
+                let artifact_pages = artifact
+                    .extraction
+                    .selected_pages
+                    .as_ref()
+                    .and_then(|spans| PageRanges::from_spans(spans));
+                let artifact_satisfies_pages =
+                    match (&artifact.extraction.selected_pages, &required_pages) {
+                        (None, _) => true,
+                        (Some(_), None) => false,
+                        (Some(_), Some(required)) => {
+                            artifact_pages.as_ref().is_some_and(|pages| pages.covers(required))
+                        }
+                    };
+                if !artifact_matches_material
+                    || !artifact_satisfies_ocr
+                    || !artifact_satisfies_pages
+                {
                     continue;
                 }
 

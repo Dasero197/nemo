@@ -125,6 +125,13 @@ impl ProviderProfile {
         self.capabilities.contains(&capability)
     }
 
+    /// Indique si au moins une capacité du profil utilise les budgets de génération ;
+    /// un profil de transcription seule n'en a pas.
+    #[must_use]
+    pub fn uses_generation_budgets(&self) -> bool {
+        self.capabilities.iter().any(|capability| capability.uses_generation_budgets())
+    }
+
     /// Mode de sortie réellement utilisé après résolution du défaut de protocole.
     #[must_use]
     pub const fn effective_structured_output_mode(&self) -> ProviderStructuredOutputMode {

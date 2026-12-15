@@ -9,6 +9,8 @@ impl NemoApp {
         target: ProcessingTarget,
         job_type: ProcessingJobType,
     ) -> Result<ProcessingJob, AppError> {
+        // Dernier rempart : aucun nouveau traitement dans un cours archivé.
+        self.ensure_operations_allowed_on(target)?;
         let job = ProcessingJob::with_max_attempts(
             target,
             job_type,
@@ -96,12 +98,9 @@ impl NemoApp {
         let course = self.repository.get_course(session.course_id)?.ok_or_else(|| {
             CoreError::NotFound { entity: "cours", reference: session.course_id.to_string() }
         })?;
-        if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible d'enregistrer dans un cours archivé".to_owned(),
-            )
-            .into());
-        }
+        // Un enregistrement devient une source du cours : refusé dès le départ
+        // plutôt qu'au moment de l'import final.
+        ensure_course_accepts_sources(&course)?;
 
         let devices = self.audio_capture_engine.list_input_devices()?;
         let device = match device_id {

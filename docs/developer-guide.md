@@ -27,7 +27,7 @@ Bienvenue ! Ce guide t'aide à configurer ton environnement et à contribuer eff
 | ALSA (Linux) | En-têtes requis pour compiler la capture audio CPAL | Paquet de développement de la distribution (par ex. `libasound2-dev` sur Debian/Ubuntu ou `alsa-lib-devel` sur Fedora) |
 | FFmpeg / FFprobe | Runtime audio | Après compilation, `cargo run --bin nemo -- deps install --needed` ou `nemo deps install --needed` |
 | Poppler | Extraction PDF | Même commande `nemo deps install --needed` |
-| Worker faster-whisper ou `whisper-cli` et modèle ASR local | Tests réels ASR | Voir [`asr.md`](./asr.md) ; le worker faster-whisper est fourni manuellement, les modèles se téléchargent avec `nemo config asr model download` |
+| Worker faster-whisper ou `whisper-cli` et modèle ASR local | Tests réels ASR | Voir [`asr.md`](./asr.md) ; le worker faster-whisper est fourni manuellement, les modèles se téléchargent avec `nemo config asr local model download` |
 | Tesseract / Typst / runtimes LLM locaux | Fonctionnalités optionnelles | `nemo deps install --all` |
 | Git, CMake, Make et compilateur C++ | Construction de whisper.cpp | Prérequis conditionnels décrits par `nemo-deps` ; Windows utilise les composants C++ x64 de Visual Studio Build Tools, pas GNU Make |
 
@@ -289,10 +289,40 @@ ci: add Windows cross-compilation target
 
 ---
 
+### Branches et chemin vers une release
+
+```text
+feature/… ──PR──▶ develop ──PR (CI + répétition de release vertes)──▶ main ──git push origin vX.Y.Z──▶ release
+```
+
+| Branche | Rôle | Ce que GitHub Actions y exécute |
+| --- | --- | --- |
+| `feature/…`, `fix/…` | Une fonctionnalité ou un correctif, partant de `develop` | `Rust CI` (tests 4 OS, qualité) sur la PR vers `develop` |
+| `develop` | Intégration : tout ce qui est terminé | `Rust CI` ; `Release binaries` en répétition quand l'empaquetage peut changer (workflow, installateurs, `Cargo.toml`/`Cargo.lock`, fichiers embarqués) |
+| `main` | Ce qui est publié ou prêt à l'être | `Rust CI` et la répétition de release sur la PR `develop → main` |
+
+- **Répétition de release** : build release des 4 plateformes, archives extraites
+  et testées (`nemo --version` à la bonne version, `nemo discover`), SHA-256
+  vérifiés, rien n'est publié. Les archives restent téléchargeables trois jours
+  (artefact `release-assets`). Elle se lance aussi à la main (`workflow_dispatch`).
+- **`develop → main`** : fusionner avec un **commit de fusion**, jamais en squash
+  (un squash fait diverger les deux branches et crée des conflits à la PR
+  suivante). Les PR `feature → develop` peuvent être squashées.
+- **Release** : depuis `main`, `git tag v<version> && git push origin v<version>`.
+  Le workflow vérifie que le tag égale la version du workspace et que les notes
+  et le changelog existent, reconstruit sans cache, crée la release en brouillon
+  avec tous ses fichiers, puis la publie. Si une étape échoue, rien n'est
+  visible : corriger, supprimer le tag (`git push --delete origin v<version>`)
+  et le recréer. Le texte de la release est `docs/releases/v<version>.md`
+  (son titre `#` est remplacé par « Nemo v<version> », ses liens relatifs
+  pointent vers le tag).
+- **Correctif urgent** : `fix/…` depuis `main`, PR vers `main`, puis fusion de
+  `main` dans `develop`.
+
 ## 8. Soumettre une PR
 
 1. Vérifie que la CI locale passe intégralement.
-2. Ouvre une PR sur `main` avec :
+2. Ouvre une PR sur `develop` (jamais directement sur `main`) avec :
    - Description du problème résolu
    - Référence à l'Issue concernée (`Closes #N`)
    - Tests exécutés et leur résultat

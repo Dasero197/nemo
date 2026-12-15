@@ -38,7 +38,11 @@ Prépare localement une release Nemo en reproduisant les contrôles CI connus,
 les tests des installateurs, la compilation release et un essai de packaging.
 
 Le script :
-  1. vérifie les outils, le workspace, les versions et les fichiers de release ;
+  1. vérifie les outils, le workspace, les versions et les fichiers de release,
+     puis le contenu de la release (scripts/check-release-content.py) : notes
+     docs/releases/v<version>.md publiées telles quelles, entrée du changelog,
+     mentions de version, liens de la documentation ; et que le tag v<version>
+     est encore libre en local et sur origin ;
   2. applique cargo fmt --all ;
   3. vérifie la syntaxe des scripts Shell et PowerShell (si pwsh est disponible) ;
   4. exécute les tests des installateurs et désinstallateurs Unix ;
@@ -183,9 +187,43 @@ if command -v actionlint >/dev/null 2>&1; then
 else
   warn "actionlint absent : validation statique avancée des workflows ignorée (ce contrôle n'est pas actuellement exécuté par la CI)"
 fi
+grep -Fq 'tags: ["v*"]' "$RELEASE_WORKFLOW" \
+  || fail "le workflow de release ne se déclenche plus sur les tags v*"
+grep -Fq 'docs/releases/${GITHUB_REF_NAME}.md' "$RELEASE_WORKFLOW" \
+  || fail "le workflow de release ne prend plus son texte dans docs/releases/<tag>.md"
+grep -Fq -- '--draft --verify-tag' "$RELEASE_WORKFLOW" \
+  || fail "le workflow de release ne crée plus la release en brouillon"
+grep -Fq -- '--draft=false' "$RELEASE_WORKFLOW" \
+  || fail "le workflow de release ne publie plus le brouillon en dernier"
+grep -Fq "if: github.ref_type == 'tag'" "$RELEASE_WORKFLOW" \
+  || fail "la publication n'est plus réservée aux tags"
+grep -Fq 'scripts/check-release-content.py' "$RELEASE_WORKFLOW" \
+  || fail "le workflow de release ne contrôle plus le contenu de la release au tag"
 info "Version workspace : ${VERSION}"
-info "Notes de release et changelog présents"
-info "Workflow de release : build locked, assets, SHA-256 et quatre runners référencés"
+info "Workflow de release : tag v*, build locked, archives, SHA-256, brouillon publié en dernier, quatre runners"
+
+section "Contenu de la release v${VERSION}"
+python3 scripts/check-release-content.py "$VERSION" \
+  || fail "contenu de la release incomplet (voir ci-dessus)"
+
+# Le tag se crée après ce préflight : il doit être encore libre, en local comme
+# sur le dépôt distant (une version publiée ne se republie pas).
+TAG="v${VERSION}"
+if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+  fail "le tag ${TAG} existe déjà en local ; une version publiée ne se republie pas (scripts/bump-version.sh)"
+fi
+if REMOTE_TAGS="$(GIT_TERMINAL_PROMPT=0 timeout 20 git ls-remote --tags origin "refs/tags/${TAG}" 2>/dev/null)"; then
+  [[ -z "$REMOTE_TAGS" ]] \
+    || fail "le tag ${TAG} existe déjà sur origin ; une version publiée ne se republie pas (scripts/bump-version.sh)"
+  info "Tag ${TAG} libre en local et sur origin"
+else
+  warn "dépôt distant injoignable : impossible de vérifier que ${TAG} n'existe pas sur origin"
+fi
+BRANCH="$(git branch --show-current)"
+case "$BRANCH" in
+  develop|main) info "Branche : ${BRANCH}" ;;
+  *) warn "branche « ${BRANCH:-détachée} » : une release passe par develop, une PR vers main, puis un tag sur main" ;;
+esac
 
 section "Formatage Rust"
 cargo fmt --all
@@ -247,8 +285,8 @@ VERSION_OUTPUT="$("$NEMO_BIN" --version 2>&1)" \
 "$NEMO_BIN" doctor --help >/dev/null || fail "nemo doctor --help a échoué"
 "$NEMO_BIN" config asr --help >/dev/null || fail "nemo config asr --help a échoué"
 "$NEMO_BIN" config asr engine --help >/dev/null || fail "nemo config asr engine --help a échoué"
-"$NEMO_BIN" config asr model --help >/dev/null || fail "nemo config asr model --help a échoué"
-"$NEMO_BIN" config asr transcribe-set --help >/dev/null || fail "nemo config asr transcribe-set --help a échoué"
+"$NEMO_BIN" config asr local model --help >/dev/null || fail "nemo config asr local model --help a échoué"
+"$NEMO_BIN" config asr local transcribe-set --help >/dev/null || fail "nemo config asr local transcribe-set --help a échoué"
 "$NEMO_BIN" discover --json --command config.asr >/dev/null || fail "nemo discover config.asr a échoué"
 info "$VERSION_OUTPUT"
 info "Aides CLI principales exécutées avec succès"
@@ -316,4 +354,6 @@ printf '\n\033[1;32mPRÉPARATION TERMINÉE : Nemo v%s — %ss\033[0m\n' "$VERSIO
 printf '%s\n' \
   "Les contrôles locaux et le build release ont réussi." \
   "La CI native macOS/Windows reste à valider sur GitHub Actions avant de publier." \
-  "Aucun commit, tag ou GitHub Release n'a été créé."
+  "Aucun commit, tag ou GitHub Release n'a été créé." \
+  "Ensuite : PR develop → main (CI et répétition de release vertes), puis depuis main :" \
+  "  git tag ${TAG} && git push origin ${TAG}"

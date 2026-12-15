@@ -14,7 +14,17 @@ fn list_materials(
 }
 
 pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<DocListEntry>> {
-    let context = app.current_context_use_case(&CurrentContextInput {})?.data;
+    // `doc list` lit le contexte sans filtre, ou avec un filtre vide
+    // (`--session`, `--course` sans valeur) : cet emploi est annoncé.
+    let empty_flag = |flag: Option<&str>| flag.is_some_and(|value| value.trim().is_empty());
+    let uses_context = empty_flag(args.course.as_deref())
+        || empty_flag(args.session.as_deref())
+        || (!args.archived && !args.all && args.course.is_none() && args.session.is_none());
+    let context = if uses_context {
+        app.context_for_resolution()?
+    } else {
+        app.current_context_use_case(&CurrentContextInput {})?.data
+    };
     let current_session = context.session_id.map(|id| id.to_string());
     let current_course = match context.course_id {
         Some(id) => Some(id.to_string()),
@@ -81,6 +91,11 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
             .data
         {
             let session_id = session.id.to_string();
+            let session_pages = if args.archived {
+                Vec::new()
+            } else {
+                app.session_material_page_ranges(&session_id)?
+            };
             let linked_materials = if args.archived {
                 app.list_archived_materials_use_case(&ListArchivedMaterialsInput {
                     course_reference: None,
@@ -98,6 +113,10 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
                         title: session.title.clone(),
                         session_date: session.session_date.to_string(),
                         status: session.status.as_str().to_owned(),
+                        pages: session_pages
+                            .iter()
+                            .find(|(id, _)| *id == linked_material.id)
+                            .map(|(_, ranges)| ranges.to_string()),
                     });
                 }
             }
@@ -179,7 +198,12 @@ pub(crate) fn emit_doc_list(
             entry
                 .sessions
                 .iter()
-                .map(|session| format!("{} · {}", session.title, session.session_date))
+                .map(|session| match &session.pages {
+                    Some(pages) => {
+                        format!("{} · {} (p. {pages})", session.title, session.session_date)
+                    }
+                    None => format!("{} · {}", session.title, session.session_date),
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -243,14 +267,20 @@ pub(crate) fn emit_doc_list(
         if entry.sessions.is_empty() {
             model.add_paragraph("Séances : aucune (document non lié).");
         } else {
-            let mut sessions =
-                presentation::PresentationTable::new(["Séance", "Date", "État", "Référence"])
-                    .with_status_columns([2]);
+            let mut sessions = presentation::PresentationTable::new([
+                "Séance",
+                "Date",
+                "État",
+                "Pages",
+                "Référence",
+            ])
+            .with_status_columns([2]);
             for session in &entry.sessions {
                 sessions.add_row([
                     session.title.clone(),
                     session.session_date.clone(),
                     session.status.clone(),
+                    session.pages.clone().unwrap_or_else(|| "toutes".to_owned()),
                     short_ref_from_str(&session.id).unwrap_or_else(|| session.id.clone()),
                 ]);
             }

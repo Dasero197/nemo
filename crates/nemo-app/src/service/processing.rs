@@ -172,6 +172,7 @@ impl NemoApp {
     /// Réessaie un job échoué/interrompu sans effacer les runs précédents.
     pub fn retry_processing_job(&self, reference: &str) -> Result<ProcessingJob, AppError> {
         let mut job = self.resolve_processing_job(reference)?;
+        self.ensure_operations_allowed_on(job.target)?;
         let material_source_is_archived = match job.target {
             ProcessingTarget::Material(material_id) => {
                 self.repository.get_material(material_id)?.is_none()

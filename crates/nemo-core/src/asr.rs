@@ -123,6 +123,9 @@ pub enum ResolvedModelArtifact {
 ///
 /// Les paramètres de décodage et les threads ne figurent volontairement pas
 /// ici : ils ont leur source persistante unique dans un Transcribe Set.
+///
+/// Le moteur `remote` n'a pas de profil propre ici : il utilise le profil
+/// fournisseur par défaut de la capacité `transcription`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AsrPreferences {
@@ -133,13 +136,28 @@ pub struct AsrPreferences {
     pub timeout_seconds: u64,
     /// Exécutable whisper.cpp conservé pour les installations ayant un override historique.
     pub whisper_cpp_program: String,
-    /// Profil `nemo-ai` du moteur `remote` ; à défaut, le profil par défaut de
-    /// la capacité `transcription`.
-    #[serde(default)]
-    pub remote_provider: Option<String>,
     /// Durée des morceaux d'audio envoyés au fournisseur distant.
     #[serde(default = "default_remote_segment_seconds")]
     pub remote_segment_seconds: u64,
+    /// Moteur local préféré (`asr.local.engine`) : celui que désigne
+    /// `--engine local` quand le moteur par défaut est distant.
+    #[serde(default = "default_local_engine")]
+    pub local_engine: AsrEngineId,
+}
+
+const fn default_local_engine() -> AsrEngineId {
+    AsrEngineId::FasterWhisper
+}
+
+/// Moteur demandé pour une seule exécution, sans changer la configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsrEngineRequest {
+    /// Le moteur local préféré.
+    Local,
+    /// Le moteur distant (profil par défaut de la capacité `transcription`).
+    Remote,
+    /// Un moteur précis.
+    Engine(AsrEngineId),
 }
 
 /// Bornes de `asr.remote.segment_seconds` : au-delà de 30 minutes, un
@@ -200,10 +218,6 @@ impl AsrPreferences {
             )?
             .trim()
             .to_owned(),
-            remote_provider: user_overrides
-                .get("asr.remote.provider")
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty()),
             remote_segment_seconds: required_asr_value(
                 user_overrides,
                 builtin_defaults,
@@ -216,9 +230,42 @@ impl AsrPreferences {
                     "asr.remote.segment_seconds doit être un entier".to_owned(),
                 )
             })?,
+            local_engine: match user_overrides
+                .get("asr.local.engine")
+                .or_else(|| builtin_defaults.get("asr.local.engine"))
+            {
+                Some(value) => AsrEngineId::from_str(value)?,
+                None => default_local_engine(),
+            },
         };
         preferences.validate()?;
         Ok(preferences)
+    }
+
+    /// Moteur local préféré : le moteur par défaut s'il est local, sinon
+    /// `asr.local.engine`.
+    #[must_use]
+    pub const fn preferred_local_engine(&self) -> AsrEngineId {
+        if self.default_engine.uses_local_model() { self.default_engine } else { self.local_engine }
+    }
+
+    /// Moteur effectif d'une demande ponctuelle.
+    #[must_use]
+    pub const fn engine_for(&self, request: AsrEngineRequest) -> AsrEngineId {
+        match request {
+            AsrEngineRequest::Local => self.preferred_local_engine(),
+            AsrEngineRequest::Remote => AsrEngineId::Remote,
+            AsrEngineRequest::Engine(engine) => engine,
+        }
+    }
+
+    /// Préférences d'une exécution qui utilise `engine` à la place du moteur
+    /// par défaut ; le reste de la configuration est inchangé.
+    #[must_use]
+    pub fn with_engine(&self, engine: AsrEngineId) -> Self {
+        let mut preferences = self.clone();
+        preferences.default_engine = engine;
+        preferences
     }
 
     /// Valide les préférences indépendamment de leur stockage utilisateur.
@@ -238,16 +285,10 @@ impl AsrPreferences {
                 "asr.remote.segment_seconds doit être compris entre 60 et 1800".to_owned(),
             ));
         }
-        if let Some(provider) = &self.remote_provider {
-            if provider.trim().is_empty()
-                || provider.chars().count() > 128
-                || provider.chars().any(char::is_control)
-            {
-                return Err(AsrIdentifierError::InvalidPreferences(
-                    "asr.remote.provider doit être l'identifiant d'un profil fournisseur"
-                        .to_owned(),
-                ));
-            }
+        if !self.local_engine.uses_local_model() {
+            return Err(AsrIdentifierError::InvalidPreferences(
+                "asr.local.engine doit valoir faster-whisper ou whisper.cpp".to_owned(),
+            ));
         }
         if !(1..=86_400).contains(&self.timeout_seconds) {
             return Err(AsrIdentifierError::InvalidPreferences(
@@ -395,6 +436,39 @@ mod tests {
         let file = serde_json::to_string(&ModelArtifactFormat::GgmlFile)?;
         assert_eq!(directory, "\"ctranslate2_directory\"");
         assert_eq!(file, "\"ggml_file\"");
+        Ok(())
+    }
+
+    #[test]
+    fn an_engine_request_resolves_without_changing_the_configuration()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::AsrEngineRequest;
+        use std::collections::BTreeMap;
+
+        let builtins = BTreeMap::from([
+            ("asr.default_engine".to_owned(), "remote".to_owned()),
+            ("asr.default_model".to_owned(), "small".to_owned()),
+            ("asr.default_transcribe_set".to_owned(), "standard".to_owned()),
+            ("asr.language".to_owned(), "auto".to_owned()),
+            ("asr.timeout_seconds".to_owned(), "21600".to_owned()),
+            ("asr.whisper_cpp_program".to_owned(), "whisper-cli".to_owned()),
+            ("asr.remote.segment_seconds".to_owned(), "420".to_owned()),
+        ]);
+        // Sans `asr.local.engine`, le moteur local préféré est faster-whisper.
+        let remote = AsrPreferences::from_layers(&builtins, &BTreeMap::new())?;
+        assert_eq!(remote.engine_for(AsrEngineRequest::Local), AsrEngineId::FasterWhisper);
+        let overrides = BTreeMap::from([("asr.local.engine".to_owned(), "whisper.cpp".to_owned())]);
+        let remote = AsrPreferences::from_layers(&builtins, &overrides)?;
+        assert_eq!(remote.engine_for(AsrEngineRequest::Local), AsrEngineId::WhisperCpp);
+        assert_eq!(remote.engine_for(AsrEngineRequest::Remote), AsrEngineId::Remote);
+
+        // Moteur par défaut local : `local` le désigne.
+        let local = remote.with_engine(AsrEngineId::FasterWhisper);
+        assert_eq!(local.engine_for(AsrEngineRequest::Local), AsrEngineId::FasterWhisper);
+        assert_eq!(remote.default_engine, AsrEngineId::Remote);
+
+        let invalid = BTreeMap::from([("asr.local.engine".to_owned(), "remote".to_owned())]);
+        assert!(AsrPreferences::from_layers(&builtins, &invalid).is_err());
         Ok(())
     }
 }

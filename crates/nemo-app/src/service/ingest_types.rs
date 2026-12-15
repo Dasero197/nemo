@@ -8,6 +8,12 @@ pub struct IngestOutcome {
     pub material: Material,
     pub created: bool,
     pub session_linked: bool,
+    /// `true` si un lien existant avec la séance a reçu une nouvelle portion de pages.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_pages_updated: bool,
+    /// Portion du document retenue pour la séance ; absente : document entier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_pages: Option<PageRanges>,
 }
 
 /// Résultat d'une extraction PDF reliée à son job, son run et à la ressource source.

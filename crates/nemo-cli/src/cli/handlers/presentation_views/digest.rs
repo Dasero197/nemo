@@ -2,12 +2,77 @@
 
 use super::*;
 
+/// Nombre d'extraits par compaction effectivement appliquée, dans l'ordre
+/// normalisation, nettoyage, condensation (modes absents omis).
+pub(crate) fn applied_compaction_counts(
+    packet: &nemo_app::DigestPreparedPacket,
+) -> Vec<(nemo_app::CompactionMode, usize)> {
+    use nemo_app::CompactionMode;
+    [CompactionMode::Normalisation, CompactionMode::Nettoyage, CompactionMode::Condensation]
+        .into_iter()
+        .map(|mode| {
+            let count = packet
+                .chunks
+                .iter()
+                .filter(|chunk| {
+                    chunk.compaction.as_ref().map_or(CompactionMode::Normalisation, |c| c.mode)
+                        == mode
+                })
+                .count();
+            (mode, count)
+        })
+        .filter(|(_, count)| *count > 0)
+        .collect()
+}
+
+/// Ce que la sélection demandée n'a pas trouvé : un extrait sans compaction IA
+/// garde sa normalisation, ce qui passerait inaperçu sans ce rappel. `None` si
+/// tout ce qui était demandé a été appliqué.
+pub(crate) fn compaction_fallback_notice(
+    packet: &nemo_app::DigestPreparedPacket,
+    selection: nemo_app::CompactionSelection,
+    session_reference: &str,
+) -> Option<String> {
+    use nemo_app::{CompactionMode, CompactionSelection};
+    let counts = applied_compaction_counts(packet);
+    let count_of = |wanted: CompactionMode| {
+        counts.iter().find(|(mode, _)| *mode == wanted).map_or(0, |(_, count)| *count)
+    };
+    let normalised = count_of(CompactionMode::Normalisation);
+    if normalised == 0 {
+        return None;
+    }
+    match selection {
+        CompactionSelection::Only(CompactionMode::Normalisation) => None,
+        CompactionSelection::Only(mode) => Some(format!(
+            "{normalised} extrait(s) sur {} sans compaction `{}` : normalisation appliquée. \
+             `digest prepare` ne compacte pas lui-même ; pour produire cette compaction (appel IA) : \
+             `nemo compact run --mode {} {session_reference}`, avec les mêmes options OCR et exclusions.",
+            packet.chunks.len(),
+            mode.as_str(),
+            mode.as_str()
+        )),
+        CompactionSelection::Auto if normalised == packet.chunks.len() => Some(format!(
+            "Aucune compaction IA pour cette séance : normalisation appliquée à tous les extraits. \
+             Pour compacter (appel IA) : `nemo compact run --mode nettoyage {session_reference}` \
+             (ou `--mode condensation`), puis relance `digest prepare`."
+        )),
+        CompactionSelection::Auto => None,
+    }
+}
+
 pub(crate) fn emit_digest_prepared(
     json: bool,
     preparation: &nemo_app::DigestPreparation,
     path: &str,
 ) -> Result<()> {
     let packet = &preparation.packet;
+    let compaction_counts = applied_compaction_counts(packet);
+    let compaction_summary = compaction_counts
+        .iter()
+        .map(|(mode, count)| format!("{count} {}", mode.as_str()))
+        .collect::<Vec<_>>()
+        .join(" · ");
     // Le plan dépend du profil fournisseur : il est calculé à la demande.
     let plan_command = format!("nemo digest plan {}", packet.session_id);
     let data = serde_json::json!({
@@ -18,6 +83,10 @@ pub(crate) fn emit_digest_prepared(
         "session_id": packet.session_id,
         "session_title": packet.session_title,
         "chunk_count": packet.chunks.len(),
+        "applied_compaction": compaction_counts
+            .iter()
+            .map(|(mode, count)| (mode.as_str().to_owned(), serde_json::json!(count)))
+            .collect::<serde_json::Map<_, _>>(),
         "lexicon_term_count": packet.lexicon_terms.len(),
         "omitted_material_count": packet.omitted_materials.len(),
         "omitted_materials": packet.omitted_materials,
@@ -40,6 +109,10 @@ pub(crate) fn emit_digest_prepared(
                 packet.lexicon_terms.len(),
                 packet.omitted_materials.len()
             ),
+        )
+        .add(
+            "Compaction appliquée",
+            if compaction_summary.is_empty() { "—".to_owned() } else { compaction_summary },
         )
         .add("Fichier", path.to_owned())
         .add("Plan de génération", plan_command.clone());
@@ -347,7 +420,10 @@ pub(crate) fn emit_digest_run_selected(
 mod specialized_output_tests {
     use std::io::Cursor;
 
-    use super::{digest_plan_presentation_model, digest_run_outcome_presentation_model};
+    use super::{
+        applied_compaction_counts, compaction_fallback_notice, digest_plan_presentation_model,
+        digest_run_outcome_presentation_model,
+    };
 
     #[test]
     fn digest_plan_view_explains_the_engine_decision_and_map_units()
@@ -467,5 +543,77 @@ mod specialized_output_tests {
         assert_eq!(json["data"]["request_path"], "runs/request.json");
         assert_eq!(json["data"]["manifest_path"], "runs/manifest.json");
         Ok(())
+    }
+
+    fn packet_with(modes: &[Option<nemo_app::CompactionMode>]) -> nemo_app::DigestPreparedPacket {
+        let chunks = modes
+            .iter()
+            .enumerate()
+            .map(|(index, mode)| nemo_app::DigestContextChunk {
+                chunk_id: format!("chunk-{index}"),
+                source_id: "source".to_owned(),
+                source_kind: "professor_material".to_owned(),
+                source_title: "Cours".to_owned(),
+                source_media_kind: "text".to_owned(),
+                source_format: "text".to_owned(),
+                source_revision_id: None,
+                page_number: None,
+                start_ms: None,
+                end_ms: None,
+                content: "texte".to_owned(),
+                compaction: mode.map(|mode| nemo_app::ChunkCompaction {
+                    mode,
+                    mode_version: "test".to_owned(),
+                    source_sha256: "0".repeat(64),
+                }),
+            })
+            .collect();
+        nemo_app::DigestPreparedPacket {
+            schema_version: 2,
+            packet_id: "packet".to_owned(),
+            session_id: "session".to_owned(),
+            session_title: "Séance".to_owned(),
+            created_at: "2026-12-14T00:00:00Z".to_owned(),
+            chunks,
+            lexicon_terms: Vec::new(),
+            omitted_materials: Vec::new(),
+            status: "prepared_for_ai_generation".to_owned(),
+            input_fingerprint: None,
+        }
+    }
+
+    #[test]
+    fn prepare_reports_the_compaction_actually_applied_and_its_fallbacks() {
+        use nemo_app::{CompactionMode as Mode, CompactionSelection as Selection};
+        // Aucune `compact run` : tout retombe sur la normalisation.
+        let none = packet_with(&[Some(Mode::Normalisation), Some(Mode::Normalisation)]);
+        assert_eq!(applied_compaction_counts(&none), vec![(Mode::Normalisation, 2)]);
+        let notice = compaction_fallback_notice(&none, Selection::Only(Mode::Nettoyage), "s1")
+            .unwrap_or_default();
+        assert!(notice.contains("2 extrait(s) sur 2 sans compaction `nettoyage`"), "{notice}");
+        assert!(notice.contains("nemo compact run --mode nettoyage s1"), "{notice}");
+        let notice = compaction_fallback_notice(&none, Selection::Auto, "s1").unwrap_or_default();
+        assert!(notice.contains("Aucune compaction IA"), "{notice}");
+        assert_eq!(
+            compaction_fallback_notice(&none, Selection::Only(Mode::Normalisation), "s1"),
+            None
+        );
+
+        // Compaction partielle : auto ne signale rien, un mode demandé signale le reste.
+        let partial = packet_with(&[Some(Mode::Nettoyage), Some(Mode::Normalisation), None]);
+        assert_eq!(
+            applied_compaction_counts(&partial),
+            vec![(Mode::Normalisation, 2), (Mode::Nettoyage, 1)]
+        );
+        assert_eq!(compaction_fallback_notice(&partial, Selection::Auto, "s1"), None);
+        let notice = compaction_fallback_notice(&partial, Selection::Only(Mode::Nettoyage), "s1")
+            .unwrap_or_default();
+        assert!(notice.starts_with("2 extrait(s) sur 3"), "{notice}");
+
+        let complete = packet_with(&[Some(Mode::Condensation)]);
+        assert_eq!(
+            compaction_fallback_notice(&complete, Selection::Only(Mode::Condensation), "s1"),
+            None
+        );
     }
 }

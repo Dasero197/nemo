@@ -4,7 +4,9 @@ use super::*;
 mod academic;
 mod ai;
 mod audio;
+mod batch;
 mod compaction;
+mod context_target;
 mod digest;
 mod doctor;
 mod exchange;
@@ -51,6 +53,21 @@ pub(super) fn run() -> Result<ExitCode> {
     };
     super::output::initialize(super::output::RendererOptions { quiet: cli.quiet });
     nemo_config::initialize().context("chargement des valeurs par défaut de Nemo")?;
+    // Les anciens profils par fonctionnalité deviennent des défauts par capacité
+    // avant toute commande ; un échec n'empêche pas la commande de s'exécuter.
+    match nemo_config::user_config_directory()
+        .map_err(anyhow::Error::from)
+        .and_then(|directory| super::configuration::migrate_retired_provider_defaults(&directory))
+    {
+        Ok(notes) => {
+            for note in notes {
+                crate::nemo_eprintln!("{note}");
+            }
+        }
+        Err(error) => crate::nemo_eprintln!(
+            "Avertissement : migration des profils par défaut impossible ({error:#})."
+        ),
+    }
     // `doctor` doit rester utilisable avant l'initialisation du premier vault.
     // Une erreur de résolution du chemin ne doit donc pas empêcher les contrôles
     // système issus de `nemo-deps` ; elle sera ajoutée au rapport de diagnostic.
@@ -247,59 +264,111 @@ struct DispatchOptions {
 }
 
 fn dispatch_vault_command(app: NemoApp, cli: &DispatchOptions, command: Command) -> Result<()> {
-    let command = match academic::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match resources::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match ai::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match audio::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match pdf::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match compaction::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match digest::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match topics::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match questions::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match transcript::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match exchange::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match operations::dispatch(&app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
-    let command = match quiz::dispatch(app, cli, command)? {
-        Some(command) => command,
-        None => return Ok(()),
-    };
+    type Dispatcher = fn(&NemoApp, &DispatchOptions, Command) -> Result<Option<Command>>;
+    const DISPATCHERS: [Dispatcher; 13] = [
+        academic::dispatch,
+        resources::dispatch,
+        ai::dispatch,
+        audio::dispatch,
+        pdf::dispatch,
+        compaction::dispatch,
+        digest::dispatch,
+        topics::dispatch,
+        questions::dispatch,
+        transcript::dispatch,
+        exchange::dispatch,
+        operations::dispatch,
+        quiz::dispatch_stats_and_iterations,
+    ];
+    // Le contexte suit la dernière commande terminée avec succès sur un objet
+    // désigné explicitement ; la cible est lue avant que la commande soit consommée.
+    let context_targets = context_target::explicit_context_targets(&command)
+        .iter()
+        .map(|target| app.pin_context_target(target))
+        .collect::<Vec<_>>();
+    let manages_context = matches!(command, Command::Year { .. } | Command::Context { .. });
+    let context_before = app.current_context().ok();
+    install_context_breadcrumb(&app, cli);
+    let mut command = command;
+    for dispatch in DISPATCHERS {
+        match dispatch(&app, cli, command)? {
+            Some(unrouted) => command = unrouted,
+            None => {
+                finish_context(&app, cli, &context_targets, context_before, manages_context);
+                return Ok(());
+            }
+        }
+    }
+    // `quiz` (dont `quiz web`, qui remet l'application au serveur) ne désigne
+    // pas d'objet de contexte : il passe en dernier.
+    if quiz::dispatch(app, cli, command)?.is_some() {
+        bail!("commande interne non routée");
+    }
+    Ok(())
+}
 
-    let _unrouted_command = command;
-    bail!("commande interne non routée")
+/// Annonce, au début de toute commande qui s'appuie sur le contexte, où l'on
+/// se situe : « Contexte : 2026-2027 › anglais › Séance du … ». L'annonce part
+/// des résolveurs de l'application : aucune commande n'a à l'émettre elle-même.
+fn install_context_breadcrumb(app: &NemoApp, cli: &DispatchOptions) {
+    if cli.json {
+        return;
+    }
+    app.set_context_observer(|notice| {
+        let message = match notice.deduced {
+            Some(reason) => format!("{} (déduit : {reason})", notice.path),
+            None => notice.path.clone(),
+        };
+        let _shown = output::emit_notice_to_stderr(
+            false,
+            output::PresentationEventClass::Notification,
+            &message,
+            "Contexte",
+            nemo_core::BadgeTone::Muted,
+        );
+    });
+}
+
+/// Fin d'une commande réussie : sélectionne sa cible explicite, sinon la cible
+/// déduite au-delà du contexte, puis signale le nouveau contexte s'il a changé.
+/// Un échec ne transforme pas l'opération en échec : il est seulement signalé.
+fn finish_context(
+    app: &NemoApp,
+    cli: &DispatchOptions,
+    targets: &[nemo_app::ContextTarget],
+    before: Option<nemo_core::CurrentContext>,
+    manages_context: bool,
+) {
+    let implicit = app.take_implicit_context_selection();
+    let applied = match (targets, implicit) {
+        ([], Some(selected)) => app.apply_context_selection(selected),
+        ([], None) => Ok(()),
+        (targets, _) => app.select_common_context_target(targets).map(drop),
+    };
+    if let Err(error) = applied {
+        tracing::warn!(%error, ?targets, "contexte non mis à jour après la commande");
+        if !cli.json {
+            crate::nemo_eprintln!("Contexte non mis à jour : {error}");
+        }
+        return;
+    }
+    // `year` et `context` affichent eux-mêmes le contexte qu'ils posent.
+    if cli.json || manages_context {
+        return;
+    }
+    let Ok(after) = app.current_context() else {
+        return;
+    };
+    if before == Some(after) {
+        return;
+    }
+    if let Ok(path) = app.context_path(&after) {
+        let _shown = output::emit_notice_to_stderr(
+            false,
+            output::PresentationEventClass::Notification,
+            &path,
+            "Contexte mis à jour",
+            nemo_core::BadgeTone::Muted,
+        );
+    }
 }

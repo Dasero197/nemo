@@ -10,8 +10,9 @@ use std::{
 use chrono::{DateTime, NaiveDate, Utc};
 use nemo_core::{
     AcademicRepository, ContextRepository, CoreError, CoreResult, CurrentContext,
-    MaterialRegistration, MaterialRepository, ProcessingJobRepository, QuestionRepository,
-    QuizRepository, SearchHit, SearchRepository, SelectedReference, TopicRepository,
+    MaterialLinkChanges, MaterialRegistration, MaterialRepository, ProcessingJobRepository,
+    QuestionRepository, QuizRepository, SearchHit, SearchRepository, SelectedReference,
+    TopicRepository,
 };
 use nemo_domain::{
     AcademicYear, Course, CourseId, CourseStatus, JobId, JobState, Material, MaterialId,

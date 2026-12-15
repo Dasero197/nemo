@@ -1,4 +1,5 @@
-use super::{AcademicYear, Course, JobState, Session};
+use super::{AcademicYear, Course, CourseStatus, JobState, Session};
+use crate::DomainError;
 use crate::YearId;
 use chrono::NaiveDate;
 
@@ -371,5 +372,35 @@ fn question_version_state_transitions_are_controlled() -> Result<(), crate::Doma
     version.transition_to(super::QuestionVersionState::Approved)?;
     assert!(version.approved_at.is_some());
     assert!(version.transition_to(super::QuestionVersionState::Draft).is_err());
+    Ok(())
+}
+
+#[test]
+fn course_lifecycle_freezes_sources_when_ended_and_everything_when_archived()
+-> Result<(), DomainError> {
+    let mut course = Course::new(YearId::new(), "Réseaux", "reseaux")?;
+    assert!(course.status.accepts_source_changes() && course.status.accepts_operations());
+    assert!(course.reopen().is_err());
+
+    course.end()?;
+    assert_eq!(course.status, CourseStatus::Ended);
+    assert!(!course.status.accepts_source_changes());
+    assert!(course.status.accepts_operations());
+    assert!(course.end().is_err());
+
+    course.reopen()?;
+    assert_eq!(course.status, CourseStatus::Active);
+    course.end()?;
+    course.archive()?;
+    assert_eq!(course.status, CourseStatus::Archived);
+    assert!(!course.status.accepts_source_changes() && !course.status.accepts_operations());
+    assert!(course.archive().is_err());
+    // L'archivage est réversible, vers « en cours » comme vers « terminé ».
+    course.end()?;
+    assert_eq!(course.status, CourseStatus::Ended);
+    course.archive()?;
+    course.reopen()?;
+    assert_eq!(course.status, CourseStatus::Active);
+    assert_eq!("ended".parse::<CourseStatus>()?, CourseStatus::Ended);
     Ok(())
 }

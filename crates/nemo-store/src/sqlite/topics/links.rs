@@ -92,7 +92,7 @@ impl SqliteStore {
                 "SELECT EXISTS(SELECT 1 FROM topics t
              JOIN courses c ON c.id=t.course_id
              JOIN sessions s ON s.course_id=t.course_id
-             WHERE t.id=?1 AND s.id=?2 AND c.status='active' AND s.status<>'archived')",
+             WHERE t.id=?1 AND s.id=?2 AND c.status<>'archived' AND s.status<>'archived')",
                 params![topic_id.to_string(), session_id.to_string()],
                 |row| row.get::<_, bool>(0),
             )
@@ -146,7 +146,7 @@ impl SqliteStore {
                 "SELECT EXISTS(SELECT 1 FROM topics t
              JOIN courses c ON c.id=t.course_id
              JOIN materials m ON m.course_id=t.course_id
-             WHERE t.id=?1 AND m.id=?2 AND m.archived_at IS NULL AND c.status='active')",
+             WHERE t.id=?1 AND m.id=?2 AND m.archived_at IS NULL AND c.status<>'archived')",
                 params![topic_id.to_string(), material_id.to_string()],
                 |row| row.get::<_, bool>(0),
             )

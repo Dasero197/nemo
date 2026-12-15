@@ -24,6 +24,7 @@ impl NemoApp {
                 current.id.short_ref(), current.state
             )).into());
         }
+        self.resolve_digest_run_location_for_write(run_reference)?;
         let review = self.load_digest_review(run_reference)?;
         let options = vec![
             ReviewOption::new("approve", "Approuver", Some("Valider le contenu actuellement affiché".to_owned()), true)?,
@@ -107,7 +108,7 @@ impl NemoApp {
         &self,
         iteration: &ReviewIteration,
     ) -> Result<(), AppError> {
-        let location = self.resolve_digest_run_location(&iteration.scope_ref)?;
+        let location = self.resolve_digest_run_location_for_write(&iteration.scope_ref)?;
         let latest = self.load_latest_digest_review_snapshot(
             &location.run_directory,
             &location.run_id.to_string(),

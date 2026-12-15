@@ -50,7 +50,12 @@ impl AcademicYear {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CourseStatus {
+    /// Cours en cours : sources et traitements autorisés.
     Active,
+    /// Cours terminé : sources et séances figées ; traitements, lecture et quiz
+    /// toujours possibles. Réversible.
+    Ended,
+    /// Cours archivé : lecture seule, quiz compris possibles. Réversible.
     Archived,
 }
 
@@ -60,8 +65,33 @@ impl CourseStatus {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Active => "active",
+            Self::Ended => "ended",
             Self::Archived => "archived",
         }
+    }
+
+    /// Libellé lisible.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Active => "en cours",
+            Self::Ended => "terminé",
+            Self::Archived => "archivé",
+        }
+    }
+
+    /// Les sources (import, lien, retrait, portion de pages) et les séances (création,
+    /// archivage) ne changent qu'en cours.
+    #[must_use]
+    pub const fn accepts_source_changes(self) -> bool {
+        matches!(self, Self::Active)
+    }
+
+    /// Les traitements (transcription, extraction, digest…) restent possibles tant
+    /// que le cours n'est pas archivé. Les quiz, eux, restent toujours possibles.
+    #[must_use]
+    pub const fn accepts_operations(self) -> bool {
+        !matches!(self, Self::Archived)
     }
 }
 impl fmt::Display for CourseStatus {
@@ -74,6 +104,7 @@ impl FromStr for CourseStatus {
     fn from_str(v: &str) -> Result<Self, Self::Err> {
         match v {
             "active" => Ok(Self::Active),
+            "ended" => Ok(Self::Ended),
             "archived" => Ok(Self::Archived),
             _ => Err(DomainError::invalid_field("course.status", v)),
         }
@@ -215,6 +246,39 @@ impl Course {
         Ok(())
     }
 
+    /// Marque le cours terminé (depuis en cours, ou en le désarchivant) : sa liste
+    /// de sources et de séances est figée.
+    pub fn end(&mut self) -> Result<(), DomainError> {
+        self.transition(CourseStatus::Ended, &[CourseStatus::Active, CourseStatus::Archived])
+    }
+
+    /// Remet le cours en cours, qu'il soit terminé ou archivé.
+    pub fn reopen(&mut self) -> Result<(), DomainError> {
+        self.transition(CourseStatus::Active, &[CourseStatus::Ended, CourseStatus::Archived])
+    }
+
+    /// Archive le cours (lecture seule), qu'il soit en cours ou terminé.
+    pub fn archive(&mut self) -> Result<(), DomainError> {
+        self.transition(CourseStatus::Archived, &[CourseStatus::Active, CourseStatus::Ended])
+    }
+
+    fn transition(
+        &mut self,
+        target: CourseStatus,
+        allowed_from: &[CourseStatus],
+    ) -> Result<(), DomainError> {
+        if !allowed_from.contains(&self.status) {
+            return Err(DomainError::InvalidTransition {
+                entity: "cours",
+                from: self.status.label().to_owned(),
+                to: target.label().to_owned(),
+            });
+        }
+        self.status = target;
+        self.updated_at = Utc::now();
+        Ok(())
+    }
+
     /// Remplace le profil ASR du cours après validation.
     pub fn set_transcription_profile(
         &mut self,
@@ -248,6 +312,19 @@ impl SessionStatus {
             Self::NeedsReview => "needs_review",
             Self::ReadyForRevision => "ready_for_revision",
             Self::Archived => "archived",
+        }
+    }
+
+    /// Libellé lisible.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::New => "nouvelle",
+            Self::SourcesAdded => "sources ajoutées",
+            Self::Processing => "en traitement",
+            Self::NeedsReview => "à relire",
+            Self::ReadyForRevision => "prête pour la révision",
+            Self::Archived => "archivée",
         }
     }
 }
@@ -311,5 +388,23 @@ impl Session {
         self.title = non_empty("session.title", title.into(), 200)?;
         self.updated_at = Utc::now();
         Ok(())
+    }
+
+    /// Archive la séance ; ses ressources restent conservées.
+    pub fn archive(&mut self) {
+        if self.status != SessionStatus::Archived {
+            self.status = SessionStatus::Archived;
+            self.updated_at = Utc::now();
+        }
+    }
+
+    /// Désarchive la séance. Son état est recalculé depuis ses sources actives,
+    /// seule information qui le détermine : `sources_added` si elle en a, `new` sinon.
+    pub fn unarchive(&mut self, has_active_sources: bool) {
+        if self.status == SessionStatus::Archived {
+            self.status =
+                if has_active_sources { SessionStatus::SourcesAdded } else { SessionStatus::New };
+            self.updated_at = Utc::now();
+        }
     }
 }

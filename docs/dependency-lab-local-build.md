@@ -95,7 +95,7 @@ Les images préinstallent uniquement les bibliothèques runtime nécessaires au
 chargement du binaire Nemo (ALSA et D-Bus) et les outils de bootstrap. Les
 dépendances fonctionnelles que `nemo-deps` doit détecter et installer restent
 absentes au premier démarrage : Git, CMake, Make, compilateurs, FFmpeg, Poppler,
-Tesseract, Typst, Ollama et whisper.cpp. Les modèles ASR ne sont pas installés par le laboratoire : ils se téléchargent avec `nemo config asr model download`.
+Tesseract, Typst, Ollama et whisper.cpp. Les modèles ASR ne sont pas installés par le laboratoire : ils se téléchargent avec `nemo config asr local model download`.
 
 ## Cycle de vie
 

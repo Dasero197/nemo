@@ -64,7 +64,7 @@ fn resolved_asr_preferences() -> Result<AsrPreferences, AppError> {
     {
         tracing::warn!(
             target: "nemo::asr::migration",
-            "ancienne référence de modèle conservée mais inactive ; choisis un ID du catalogue avec `nemo config asr model set-default`"
+            "ancienne référence de modèle conservée mais inactive ; choisis un ID du catalogue avec `nemo config asr local model set-default`"
         );
     }
     AsrPreferences::from_layers(defaults, &overrides)
@@ -193,6 +193,9 @@ impl NemoApp {
             user_cache_directory,
             transcribe_set_store,
             asr_preflight_token,
+            context_usage: std::sync::Mutex::default(),
+            context_observer: std::sync::Mutex::new(None),
+            pdf_page_counter: poppler_page_counter(),
         };
         if let Some((preferences, engine)) = injected {
             let runtime = app.build_asr_runtime(preferences, Some(engine))?;
@@ -226,6 +229,38 @@ impl NemoApp {
         Ok(self.asr_runtime.get_or_init(|| runtime))
     }
 
+    /// Utilise un autre moteur ASR pour cette instance seulement (une commande),
+    /// sans toucher à la configuration. À appeler avant tout autre emploi de
+    /// l'ASR : le runtime est alors construit avec ce moteur, et toutes les
+    /// vérifications (préflight, verrous de modèle, Transcribe Set) portent
+    /// sur lui. Retourne le moteur retenu.
+    pub fn use_asr_engine_for_this_run(
+        &self,
+        request: nemo_core::AsrEngineRequest,
+    ) -> Result<AsrEngineId, AppError> {
+        if let Some(runtime) = self.asr_runtime.get() {
+            let engine = runtime.preferences.engine_for(request);
+            if engine == runtime.preferences.default_engine {
+                return Ok(engine);
+            }
+            return Err(CoreError::Conflict(format!(
+                "le moteur ASR de cette commande est déjà initialisé ({}) ; {engine} ne peut plus être choisi",
+                runtime.preferences.default_engine
+            ))
+            .into());
+        }
+        let configured = resolved_asr_preferences()?;
+        let engine = configured.engine_for(request);
+        let runtime = self.build_asr_runtime(configured.with_engine(engine), None)?;
+        if self.asr_runtime.set(runtime).is_err() {
+            return Err(CoreError::Conflict(
+                "le moteur ASR de cette commande a été initialisé en parallèle".to_owned(),
+            )
+            .into());
+        }
+        Ok(engine)
+    }
+
     /// Préférences ASR effectivement chargées pour cette instance de NemoApp.
     pub fn asr_preferences(&self) -> Result<&AsrPreferences, AppError> {
         Ok(&self.asr()?.preferences)
@@ -253,7 +288,7 @@ impl NemoApp {
         };
         descriptor.validate_path(&path).map_err(|error| {
             CoreError::Conflict(format!(
-                "{error} ; le modèle `{model}` doit être installé ; Nemo ne le télécharge jamais automatiquement : lance `nemo config asr model download {model}`."
+                "{error} ; le modèle `{model}` doit être installé ; Nemo ne le télécharge jamais automatiquement : lance `nemo config asr local model download {model}`."
             ))
         })?;
         Ok(path)
@@ -393,5 +428,13 @@ impl NemoApp {
     ) -> Result<ApplicationResult<crate::BackupRestoreReport>, AppError> {
         Self::restore_backup_from_path(&input.backup_path, &input.destination, input.dry_run)
             .map(ApplicationResult::ok)
+    }
+}
+
+#[cfg(test)]
+impl NemoApp {
+    /// Remplace le compteur de pages PDF (tests sans Poppler).
+    pub(crate) fn set_pdf_page_counter(&mut self, counter: PdfPageCounter) {
+        self.pdf_page_counter = counter;
     }
 }

@@ -282,6 +282,17 @@ impl NemoApp {
         self.resolve_digest_run_location(&previous_run_id.to_string())
     }
 
+    /// Variante pour une modification (revue, édition, adoption) : refusée si le
+    /// cours du run est archivé.
+    pub(super) fn resolve_digest_run_location_for_write(
+        &self,
+        run_reference: &str,
+    ) -> Result<DigestRunLocation, AppError> {
+        let location = self.resolve_digest_run_location(run_reference)?;
+        ensure_course_accepts_operations(&location.course)?;
+        Ok(location)
+    }
+
     pub(super) fn resolve_digest_run_location(
         &self,
         run_reference: &str,
