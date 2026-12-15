@@ -258,6 +258,30 @@ si leurs entrées sont identiques. Une paire encore tronquée fait échouer le r
 avec un diagnostic : il faut alors un modèle à plus grande capacité de sortie,
 un niveau de détail plus concis ou une consigne plus ciblée.
 
+### Limite connue : digest plus grand que la sortie du modèle
+
+Une séance volumineuse peut échouer au dernier niveau Reduce avec
+`cannot_reduce` (« aucun regroupement ne réduit le nombre de résultats au
+niveau N »). Ce n'est pas une erreur transitoire : relancer ne change rien.
+
+La Reduce dédoublonne les fragments, elle ne les résume pas. Les parties d'un
+cours traitent de sujets différents, donc presque rien ne fusionne, et chaque
+niveau recopie les éléments de ses enfants. Le dernier appel doit réécrire le
+digest entier ; quand sa taille estimée dépasse la sortie sûre du modèle (par
+exemple 54 705 tokens pour un modèle limité à 65 536), aucun regroupement ne
+tient et le moteur s'arrête avant un appel voué à la troncature. Changer de
+profil de fallback n'aide que si sa sortie maximale est plus grande.
+
+Contournements :
+
+- `--detail-level standard` ou `concise` : des éléments plus courts ;
+- `nemo compact` sur la séance : des sources condensées, donc moins d'éléments ;
+- découper le contenu : plages de pages, ou plusieurs séances.
+
+Les corrections prévues (fusion déterministe en dernier recours, avertissement
+avant le run, mode de digest `plan`) sont décrites dans le
+[plan d'évolution](./evolution-plan.md#51-digest--échec-cannot_reduce-sur-une-séance-volumineuse).
+
 ### Usage et calibration
 
 Le moteur `nemo-ai` enregistre l'usage de chaque tentative (estimation
