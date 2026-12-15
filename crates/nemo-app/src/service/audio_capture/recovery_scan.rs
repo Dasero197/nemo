@@ -257,7 +257,15 @@ impl NemoApp {
                         && session.status != SessionStatus::Archived =>
                 {
                     match self.repository.get_course(session.course_id)? {
-                        Some(course) if course.status != CourseStatus::Archived => {}
+                        Some(course) if course.status.accepts_source_changes() => {}
+                        Some(course) if course.status == CourseStatus::Ended => {
+                            warning.get_or_insert_with(|| {
+                                format!(
+                                    "le cours associé est terminé ; rouvre-le avec `nemo course reopen {}` pour importer cette capture",
+                                    course.id.short_ref()
+                                )
+                            });
+                        }
                         _ => {
                             warning.get_or_insert_with(|| {
                                 "le cours associé est absent ou archivé".to_owned()

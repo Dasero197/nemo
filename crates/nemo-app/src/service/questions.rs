@@ -232,6 +232,7 @@ impl NemoApp {
         course_reference: Option<&str>,
     ) -> Result<QuizQuestion, AppError> {
         let course = self.resolve_course_for_context(course_reference)?;
+        ensure_course_accepts_operations(&course)?;
         let question = self.resolve_question_for_course(course.id, reference)?;
         Ok(self.repository.archive_question(question.id)?)
     }
@@ -410,6 +411,8 @@ impl NemoApp {
                 "le cours associé à cette revue de questions est invalide".to_owned(),
             )
         })?;
+        // Une revue ouverte avant l'archivage du cours ne s'applique plus ensuite.
+        self.ensure_operations_allowed(course_id)?;
         let mut actions = Vec::new();
         for item in &iteration.items {
             let version_id = item.item_ref.parse::<QuestionVersionId>()?;

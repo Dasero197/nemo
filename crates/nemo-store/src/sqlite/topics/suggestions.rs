@@ -65,7 +65,7 @@ impl SqliteStore {
         let (course_id, session_status): (String, String) = transaction
             .query_row(
                 "SELECT s.course_id,s.status FROM sessions s JOIN courses c ON c.id=s.course_id
-             WHERE s.id=?1 AND c.status='active'",
+             WHERE s.id=?1 AND c.status<>'archived'",
                 params![suggestion.target_session_id.to_string()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -292,7 +292,7 @@ impl SqliteStore {
                 TopicSuggestionReviewActionKind::Accept => {
                     let (course_id, session_status): (String, String) = transaction.query_row(
                         "SELECT s.course_id,s.status FROM sessions s JOIN courses c ON c.id=s.course_id
-                         WHERE s.id=?1 AND c.status='active'",
+                         WHERE s.id=?1 AND c.status<>'archived'",
                         params![suggestion.target_session_id.to_string()],
                         |row| Ok((row.get(0)?, row.get(1)?)),
                     ).optional().map_err(map_sql_error)?

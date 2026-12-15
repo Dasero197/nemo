@@ -63,15 +63,20 @@ pub(super) fn explicit_context_targets(command: &Command) -> Vec<ContextTarget> 
     let materials =
         |references: &[String]| references.iter().map(|value| material(value)).collect();
     match command {
-        Command::Doc { command: DocCommand::Unlink { resources, session: session_ref } } => {
-            session_ref
-                .as_deref()
-                .map_or_else(|| materials(resources), |value| vec![session(value)])
+        // Sans `--session`, la séance vient du contexte : il ne change pas.
+        Command::Doc { command: DocCommand::Unlink { session: session_ref, .. } } => {
+            session_ref.as_deref().map(session).into_iter().collect()
         }
         Command::Audio {
             command:
                 AudioCommand::Inspect { references } | AudioCommand::Normalize { references, .. },
         } => materials(references),
+        Command::Course {
+            command: CourseCommand::End { references } | CourseCommand::Reopen { references },
+        } => references.iter().map(|value| course(value)).collect(),
+        Command::Session { command: SessionCommand::Unarchive { references } } => {
+            references.iter().map(|value| session(value)).collect()
+        }
         Command::Transcribe(args) => materials(&args.references),
         Command::Extract(args) => materials(&args.references),
         // L'ancienne forme `<job> <run>` ne désigne pas de ressource : ses cibles
@@ -99,6 +104,8 @@ fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
             }
             CourseCommand::New { .. }
             | CourseCommand::List { .. }
+            | CourseCommand::End { .. }
+            | CourseCommand::Reopen { .. }
             | CourseCommand::Archive { .. } => None,
         },
         Command::Session { command } => match command {
@@ -108,7 +115,8 @@ fn explicit_context_target(command: &Command) -> Option<ContextTarget> {
             SessionCommand::List { course: Some(reference) } => Some(course(reference)),
             SessionCommand::List { course: None }
             | SessionCommand::New { .. }
-            | SessionCommand::Archive { .. } => None,
+            | SessionCommand::Archive { .. }
+            | SessionCommand::Unarchive { .. } => None,
         },
         Command::Doc { command } => match command {
             DocCommand::List(args) => {

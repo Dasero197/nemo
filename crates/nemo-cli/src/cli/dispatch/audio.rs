@@ -136,10 +136,13 @@ fn transcribe_material(
     // temps (local) ou des requêtes du quota (distant). L'utilisateur le
     // décide explicitement. Un run incomplet n'est pas concerné : sa
     // reprise réutilise les morceaux déjà reçus.
+    // `--yes` vaut accord, comme pour les autres confirmations.
     if !args.recompute
+        && !cli.yes
         && let Some(existing) = app.existing_transcription_for_material(reference)?
         && !confirm_transcription_recompute(reference, &existing, interactive)?
     {
+        crate::nemo_eprintln!("Transcription existante conservée pour {reference}.");
         return Ok(());
     }
     // Le moteur, son runtime, le modèle et le Transcribe Set sont vérifiés
@@ -292,7 +295,7 @@ fn confirm_transcription_recompute(
     );
     if !interactive {
         bail!(
-            "{summary} Relance avec `--recompute` pour tout retranscrire ; pour la consulter : `nemo transcript show {reference}`."
+            "{summary} Relance avec `--recompute` (ou `--yes`) pour tout retranscrire ; pour la consulter : `nemo transcript show {reference}`."
         );
     }
     crate::nemo_eprintln!("{summary}");

@@ -177,7 +177,7 @@ pub(crate) enum Command {
     /// Prévalide ou restaure une sauvegarde du vault.
     Restore(RestoreArgs),
     // ─── Échange de contenus entre vaults ───
-    /// Exporte une année, un cours, une séance ou un document dans un package portable.
+    /// Exporte une année, un cours, une séance ou un document : package Nemo portable, ou ses seuls documents (ZIP, dossier).
     Export(ExportArgs),
     /// Inspecte, vérifie, planifie et applique l'import d'un package Nemo.
     Import(ImportArgs),

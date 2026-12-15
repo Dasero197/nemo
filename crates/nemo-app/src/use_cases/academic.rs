@@ -114,6 +114,37 @@ pub struct SetCourseTranscriptionProfileInput {
 #[serde(deny_unknown_fields)]
 pub struct ArchiveCourseInput {
     pub course_reference: String,
+    /// Sort des traitements en attente ou en cours du cours.
+    #[serde(default)]
+    pub active_jobs: ActiveJobsOnArchive,
+}
+
+/// Sort des traitements actifs lors de l'archivage d'un cours.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveJobsOnArchive {
+    /// Refuse l'archivage tant qu'un traitement est actif.
+    #[default]
+    Refuse,
+    /// Annule les traitements actifs.
+    Cancel,
+    /// Interrompt les traitements en cours (relançables après désarchivage) et
+    /// annule ceux qui n'ont pas démarré.
+    Interrupt,
+}
+
+/// Entrée de fin d'un cours : sa liste de sources est figée.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EndCourseInput {
+    pub course_reference: String,
+}
+
+/// Entrée de réouverture d'un cours terminé.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReopenCourseInput {
+    pub course_reference: String,
 }
 
 /// Entrée de création d'une séance dans le contexte explicite ou actif.
@@ -137,6 +168,13 @@ pub struct RenameSessionInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArchiveSessionInput {
+    pub session_reference: String,
+}
+
+/// Entrée de désarchivage d'une séance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnarchiveSessionInput {
     pub session_reference: String,
 }
 

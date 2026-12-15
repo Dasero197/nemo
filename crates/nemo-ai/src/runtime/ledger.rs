@@ -269,7 +269,16 @@ impl ProviderRuntimeManager {
             )?
             .exists([])?;
         if !has_owner {
-            connection.execute("ALTER TABLE ai_runtime_reservations ADD COLUMN owner TEXT", [])?;
+            // Deux processus peuvent migrer en même temps : la colonne ajoutée par
+            // l'autre entre la lecture et l'ajout n'est pas une erreur.
+            match connection
+                .execute("ALTER TABLE ai_runtime_reservations ADD COLUMN owner TEXT", [])
+            {
+                Ok(_) => {}
+                Err(rusqlite::Error::SqliteFailure(_, Some(message)))
+                    if message.contains("duplicate column name") => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(Self::with_connection(Some(connection), owner))
     }

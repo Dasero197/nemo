@@ -91,6 +91,11 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
             .data
         {
             let session_id = session.id.to_string();
+            let session_pages = if args.archived {
+                Vec::new()
+            } else {
+                app.session_material_page_ranges(&session_id)?
+            };
             let linked_materials = if args.archived {
                 app.list_archived_materials_use_case(&ListArchivedMaterialsInput {
                     course_reference: None,
@@ -108,6 +113,10 @@ pub(crate) fn list_doc_entries(app: &NemoApp, args: &DocListArgs) -> Result<Vec<
                         title: session.title.clone(),
                         session_date: session.session_date.to_string(),
                         status: session.status.as_str().to_owned(),
+                        pages: session_pages
+                            .iter()
+                            .find(|(id, _)| *id == linked_material.id)
+                            .map(|(_, ranges)| ranges.to_string()),
                     });
                 }
             }
@@ -189,7 +198,12 @@ pub(crate) fn emit_doc_list(
             entry
                 .sessions
                 .iter()
-                .map(|session| format!("{} · {}", session.title, session.session_date))
+                .map(|session| match &session.pages {
+                    Some(pages) => {
+                        format!("{} · {} (p. {pages})", session.title, session.session_date)
+                    }
+                    None => format!("{} · {}", session.title, session.session_date),
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -253,14 +267,20 @@ pub(crate) fn emit_doc_list(
         if entry.sessions.is_empty() {
             model.add_paragraph("Séances : aucune (document non lié).");
         } else {
-            let mut sessions =
-                presentation::PresentationTable::new(["Séance", "Date", "État", "Référence"])
-                    .with_status_columns([2]);
+            let mut sessions = presentation::PresentationTable::new([
+                "Séance",
+                "Date",
+                "État",
+                "Pages",
+                "Référence",
+            ])
+            .with_status_columns([2]);
             for session in &entry.sessions {
                 sessions.add_row([
                     session.title.clone(),
                     session.session_date.clone(),
                     session.status.clone(),
+                    session.pages.clone().unwrap_or_else(|| "toutes".to_owned()),
                     short_ref_from_str(&session.id).unwrap_or_else(|| session.id.clone()),
                 ]);
             }

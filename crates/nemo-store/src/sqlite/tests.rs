@@ -178,7 +178,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 14);
+    assert_eq!(store.migration_version()?, 16);
     let connection = rusqlite::Connection::open(&path)?;
     let attempt_count: i64 = connection.query_row(
         "SELECT attempt_count FROM processing_jobs WHERE id='legacy-job'",
@@ -217,7 +217,7 @@ fn processing_job_migration_backfills_legacy_run_attempts() -> Result<(), Box<dy
 fn migration_and_fts5_are_available() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
-    assert_eq!(store.migration_version()?, 14);
+    assert_eq!(store.migration_version()?, 16);
     assert_eq!(store.integrity_check()?, "ok");
     assert_eq!(store.foreign_key_violations()?, 0);
     assert!(store.fts5_available()?);
@@ -246,7 +246,7 @@ fn migration_v12_preserves_question_rows_and_restores_guards()
         128,
         serde_json::json!({}),
     )?;
-    store.register_material(&material, None)?;
+    store.register_material(&material, None, None)?;
     let payload = QuestionPayload::new(
         QuestionType::SingleChoice,
         "Que faut-il calculer ?",
@@ -304,7 +304,8 @@ fn migration_v12_preserves_question_rows_and_restores_guards()
              ALTER TABLE question_evidence DROP COLUMN quote_or_excerpt;
              DROP TABLE import_entity_origins;
              DROP TABLE imported_packages;
-             DELETE FROM schema_migrations WHERE version IN (12, 13, 14);",
+             ALTER TABLE session_materials DROP COLUMN page_ranges;
+             DELETE FROM schema_migrations WHERE version IN (12, 13, 14, 15, 16);",
         )?;
         // Avant la migration 14, une preuve sans plage temporelle pouvait être
         // enregistrée deux fois : les NULL de la clé primaire sont distincts.
@@ -318,7 +319,7 @@ fn migration_v12_preserves_question_rows_and_restores_guards()
     }
 
     let migrated = SqliteStore::open(&path)?;
-    assert_eq!(migrated.migration_version()?, 14);
+    assert_eq!(migrated.migration_version()?, 16);
     assert_eq!(migrated.foreign_key_violations()?, 0);
     assert_eq!(migrated.get_question(question.id)?.as_ref(), Some(&question));
     assert_eq!(migrated.get_question_version(version.id)?.as_ref(), Some(&version));
@@ -402,7 +403,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
         )?;
         connection.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (15, 'future')",
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (17, 'future')",
             [],
         )?;
     }
@@ -411,7 +412,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
         Ok(_) => return Err("une version de migration future a été acceptée".into()),
         Err(error) => error,
     };
-    assert!(error.to_string().contains("ne prend en charge que jusqu'à 14"));
+    assert!(error.to_string().contains("ne prend en charge que jusqu'à 16"));
 
     let connection = rusqlite::Connection::open(&path)?;
     let academic_schema_exists: i64 = connection.query_row(
@@ -425,7 +426,7 @@ fn migration_runner_rejects_a_future_version_without_mutating_the_schema()
             connection.prepare("SELECT version FROM schema_migrations ORDER BY version")?;
         statement.query_map([], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?
     };
-    assert_eq!(versions, vec![15]);
+    assert_eq!(versions, vec![17]);
     Ok(())
 }
 
@@ -471,7 +472,7 @@ fn migration_v2_backfills_existing_material_titles() -> Result<(), Box<dyn std::
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 14);
+    assert_eq!(store.migration_version()?, 16);
     let hits = store.search_documents("regularisation", 10)?;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].title, "legacy-support.pdf");
@@ -526,7 +527,7 @@ fn lab_report_migration_preserves_existing_materials_and_session_links()
     }
 
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 14);
+    assert_eq!(store.migration_version()?, 16);
     assert_eq!(store.foreign_key_violations()?, 0);
     let connection = store.lock_store().map_err(std::io::Error::other)?;
     let (source_kind, original_name): (String, String) = connection.query_row(
@@ -670,7 +671,7 @@ fn migration_v1_rebuilds_existing_search_documents() -> Result<(), Box<dyn std::
         )?;
     }
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 14);
+    assert_eq!(store.migration_version()?, 16);
     assert_eq!(store.search_documents("reseaux regularisation", 10)?.len(), 1);
     Ok(())
 }
@@ -785,7 +786,7 @@ fn material_registration_deduplicates_and_links_many_to_many()
         12,
         serde_json::json!({"detected_mime_type":"application/pdf"}),
     )?;
-    let first = store.register_material(&material, Some(first_session.id))?;
+    let first = store.register_material(&material, Some(first_session.id), None)?;
     assert!(first.created);
     assert!(first.session_linked);
     assert_eq!(store.list_session_materials(first_session.id)?.len(), 1);
@@ -800,13 +801,36 @@ fn material_registration_deduplicates_and_links_many_to_many()
         12,
         serde_json::json!({}),
     )?;
-    let second = store.register_material(&duplicate, Some(second_session.id))?;
+    let second = store.register_material(&duplicate, Some(second_session.id), None)?;
     assert!(!second.created);
     assert!(second.session_linked);
     assert_eq!(second.material.id, material.id);
     assert_eq!(store.list_materials(Some(course.id))?.len(), 1);
     assert_eq!(store.list_session_materials(second_session.id)?.len(), 1);
-    assert_eq!(store.link_material_to_sessions(material.id, &[second_session.id])?, 0);
+    assert_eq!(
+        store.link_material_to_sessions(material.id, &[second_session.id], None)?,
+        nemo_core::MaterialLinkChanges::default()
+    );
+
+    // Portion de pages : posée, inchangée sans --pages, remplacée, puis levée par `all`.
+    assert!(store.list_session_material_page_ranges(second_session.id)?.is_empty());
+    let pages = "12-20,3".parse::<nemo_domain::PageSelection>()?;
+    let changes =
+        store.link_material_to_sessions(material.id, &[second_session.id], Some(&pages))?;
+    assert_eq!(changes.pages_updated, 1);
+    let ranges = store.list_session_material_page_ranges(second_session.id)?;
+    assert_eq!(ranges.len(), 1);
+    assert_eq!((ranges[0].0, ranges[0].1.to_string()), (material.id, "3,12-20".to_owned()));
+    let again = store.link_material_to_sessions(material.id, &[second_session.id], Some(&pages))?;
+    assert_eq!(again, nemo_core::MaterialLinkChanges::default());
+    store.link_material_to_sessions(material.id, &[second_session.id], None)?;
+    assert_eq!(store.list_session_material_page_ranges(second_session.id)?.len(), 1);
+    let whole = nemo_domain::PageSelection::All;
+    store.link_material_to_sessions(material.id, &[second_session.id], Some(&whole))?;
+    assert!(store.list_session_material_page_ranges(second_session.id)?.is_empty());
+    // La portion de la séance 1 n'est jamais touchée par les liens de la séance 2.
+    assert!(store.list_session_material_page_ranges(first_session.id)?.is_empty());
+
     store.unlink_material_from_session(material.id, first_session.id)?;
     assert!(store.list_session_materials(first_session.id)?.is_empty());
     assert_eq!(store.integrity_check()?, "ok");
@@ -838,7 +862,7 @@ fn archived_material_is_hidden_but_can_be_reactivated_with_the_same_identity()
         42,
         serde_json::json!({"source":"fixture"}),
     )?;
-    let registered = store.register_material(&original, Some(session.id))?;
+    let registered = store.register_material(&original, Some(session.id), None)?;
     assert!(registered.created);
     assert_eq!(store.list_materials(Some(course.id))?.len(), 1);
     assert_eq!(store.list_session_materials(session.id)?.len(), 1);
@@ -884,7 +908,7 @@ fn archived_material_is_hidden_but_can_be_reactivated_with_the_same_identity()
         serde_json::json!({"source":"reimport"}),
     )?;
     reimported.created_at = original.created_at;
-    let restored = store.register_material(&reimported, Some(session.id))?;
+    let restored = store.register_material(&reimported, Some(session.id), None)?;
     assert!(restored.created, "une ressource archivée réactivée redevient une entrée active");
     assert_eq!(restored.material.id, original.id);
     assert!(restored.material.archived_at.is_none());
@@ -925,7 +949,7 @@ fn archive_material_rejects_resources_with_queued_or_running_jobs()
         42,
         serde_json::json!({}),
     )?;
-    store.register_material(&material, Some(session.id))?;
+    store.register_material(&material, Some(session.id), None)?;
 
     let job = ProcessingJob::with_max_attempts(
         ProcessingTarget::Material(material.id),
@@ -1001,10 +1025,10 @@ fn batch_link_is_atomic_when_a_later_session_is_invalid() -> Result<(), Box<dyn 
         5,
         serde_json::json!({}),
     )?;
-    store.register_material(&material, None)?;
+    store.register_material(&material, None, None)?;
 
     let result =
-        store.link_material_to_sessions(material.id, &[valid_session.id, invalid_session.id]);
+        store.link_material_to_sessions(material.id, &[valid_session.id, invalid_session.id], None);
     assert!(matches!(result, Err(nemo_core::CoreError::Conflict(_))));
     assert!(store.list_session_materials(valid_session.id)?.is_empty());
     assert!(store.list_session_materials(invalid_session.id)?.is_empty());
@@ -1035,11 +1059,11 @@ fn archived_course_cannot_receive_new_material_links() -> Result<(), Box<dyn std
         5,
         serde_json::json!({}),
     )?;
-    store.register_material(&material, None)?;
+    store.register_material(&material, None, None)?;
     course.status = CourseStatus::Archived;
     store.update_course(&course)?;
 
-    let result = store.link_material_to_sessions(material.id, &[session.id]);
+    let result = store.link_material_to_sessions(material.id, &[session.id], None);
     assert!(matches!(result, Err(nemo_core::CoreError::Conflict(_))));
     assert!(store.list_session_materials(session.id)?.is_empty());
     Ok(())
@@ -1070,7 +1094,7 @@ fn material_cannot_be_linked_to_a_session_from_another_course()
         5,
         serde_json::json!({}),
     )?;
-    let result = store.register_material(&material, Some(session_b.id));
+    let result = store.register_material(&material, Some(session_b.id), None);
     assert!(matches!(result, Err(nemo_core::CoreError::Conflict(_))));
     assert!(store.list_materials(Some(course_a.id))?.is_empty());
     Ok(())
@@ -1101,7 +1125,7 @@ fn topic_suggestion_acceptance_is_atomic_and_preserves_manual_association()
         48,
         serde_json::json!({}),
     )?;
-    store.register_material(&material, Some(session.id))?;
+    store.register_material(&material, Some(session.id), None)?;
     let topic = Topic::new(course.id, "Régularisation", "regularisation", None, Vec::new(), None)?;
     store.create_topic(&topic)?;
 
@@ -1228,7 +1252,7 @@ fn topics_round_trip_associations_relations_and_merge_atomically()
         12,
         serde_json::json!({}),
     )?;
-    store.register_material(&material, None)?;
+    store.register_material(&material, None, None)?;
 
     let root = Topic::new(
         course.id,
@@ -1459,7 +1483,7 @@ fn topic_links_and_relations_cannot_cross_course_boundaries()
         1,
         serde_json::json!({}),
     )?;
-    store.register_material(&material_b, None)?;
+    store.register_material(&material_b, None, None)?;
     let topic_a = Topic::new(course_a.id, "Régression", "regression", None, Vec::new(), None)?;
     let topic_b = Topic::new(course_b.id, "Probabilité", "probabilite", None, Vec::new(), None)?;
     store.create_topic(&topic_a)?;
@@ -1504,7 +1528,7 @@ fn question_drafts_and_versions_are_persisted_immutably() -> Result<(), Box<dyn 
         128,
         serde_json::json!({}),
     )?;
-    store.register_material(&material, None)?;
+    store.register_material(&material, None, None)?;
     let payload = QuestionPayload::new(
         QuestionType::SingleChoice,
         "Quel est l'effet de la régularisation L2 ?",
@@ -1656,7 +1680,7 @@ fn quiz_plans_sessions_answers_and_history_are_persisted_with_exact_versions()
         128,
         serde_json::json!({}),
     )?;
-    store.register_material(&material, None)?;
+    store.register_material(&material, None, None)?;
     let payload = QuestionPayload::new(
         QuestionType::SingleChoice,
         "Quel est l'effet de la régularisation L2 ?",
@@ -1955,7 +1979,7 @@ fn quiz_persistence_migration_keeps_legacy_sessions_unresumable()
         )?;
     }
     let store = SqliteStore::open(&path)?;
-    assert_eq!(store.migration_version()?, 14);
+    assert_eq!(store.migration_version()?, 16);
     let connection = rusqlite::Connection::open(&path)?;
     let state: String = connection.query_row(
         "SELECT state FROM quiz_sessions WHERE id=?1",
@@ -2011,7 +2035,7 @@ fn question_review_actions_are_atomic_and_reject_stale_versions()
         128,
         serde_json::json!({}),
     )?;
-    store.register_material(&material, None)?;
+    store.register_material(&material, None, None)?;
     let payload = QuestionPayload::new(
         QuestionType::SingleChoice,
         "Quel est l'effet de la régularisation L2 ?",
@@ -2140,7 +2164,7 @@ fn question_evidence_and_topics_must_belong_to_question_course()
         128,
         serde_json::json!({}),
     )?;
-    store.register_material(&material_b, None)?;
+    store.register_material(&material_b, None, None)?;
     let invalid_topic_payload = QuestionPayload::new(
         QuestionType::SingleChoice,
         "Question ?",
@@ -2303,6 +2327,163 @@ fn concurrent_processes_migrate_the_same_database_without_failing()
     let connection = rusqlite::Connection::open(&database)?;
     let versions: i64 =
         connection.query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))?;
-    assert_eq!(versions, 14);
+    assert_eq!(versions, 16);
+    Ok(())
+}
+
+#[test]
+fn migrations_v15_v16_keep_courses_and_links_and_accept_the_ended_state()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let store = SqliteStore::open(&path)?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let active = Course::new(year.id, "Optique", "optique")?;
+    store.create_course(&active)?;
+    let mut archived = Course::new(year.id, "Mécanique", "mecanique")?;
+    store.create_course(&archived)?;
+    let session =
+        Session::new(active.id, NaiveDate::from_ymd_opt(2026, 10, 1).ok_or("date")?, None)?;
+    store.create_session(&session)?;
+    let material = Material::new(
+        active.id,
+        SourceKind::ProfessorMaterial,
+        MediaKind::Pdf,
+        "support.pdf",
+        "courses/optique/materials/support.pdf",
+        "f".repeat(64),
+        128,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, Some(session.id), None)?;
+    archived.archive()?;
+    store.update_course(&archived)?;
+    drop(store);
+
+    // Schéma de la version 14 : CHECK des cours sans `ended`, liens sans portion.
+    {
+        let connection = rusqlite::Connection::open(&path)?;
+        connection.pragma_update(None, "foreign_keys", "OFF")?;
+        connection.execute_batch(
+            "CREATE TABLE courses_v14 (
+               id TEXT PRIMARY KEY NOT NULL,
+               academic_year_id TEXT NOT NULL REFERENCES academic_years(id) ON DELETE RESTRICT,
+               name TEXT NOT NULL,
+               slug TEXT NOT NULL,
+               status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+               created_at TEXT NOT NULL,
+               updated_at TEXT NOT NULL,
+               transcription_profile_json TEXT NOT NULL DEFAULT '{}',
+               UNIQUE (academic_year_id, slug)
+             );
+             INSERT INTO courses_v14 SELECT id,academic_year_id,name,slug,status,created_at,
+               updated_at,transcription_profile_json FROM courses;
+             DROP TABLE courses;
+             ALTER TABLE courses_v14 RENAME TO courses;
+             CREATE INDEX idx_courses_year_status ON courses(academic_year_id, status);
+             ALTER TABLE session_materials DROP COLUMN page_ranges;
+             DELETE FROM schema_migrations WHERE version IN (15, 16);",
+        )?;
+        connection.pragma_update(None, "foreign_keys", "ON")?;
+    }
+
+    let migrated = SqliteStore::open(&path)?;
+    assert_eq!(migrated.migration_version()?, 16);
+    assert_eq!(migrated.foreign_key_violations()?, 0);
+    assert_eq!(migrated.get_course(active.id)?.as_ref(), Some(&active));
+    assert_eq!(
+        migrated.get_course(archived.id)?.map(|course| course.status),
+        Some(nemo_domain::CourseStatus::Archived)
+    );
+    assert_eq!(
+        migrated.list_session_materials(session.id)?.len(),
+        1,
+        "le lien séance-document est conservé"
+    );
+    assert!(migrated.list_session_material_page_ranges(session.id)?.is_empty(), "document entier");
+    let mut ended = active.clone();
+    ended.end()?;
+    migrated.update_course(&ended)?;
+    assert_eq!(
+        migrated.get_course(active.id)?.map(|course| course.status),
+        Some(nemo_domain::CourseStatus::Ended)
+    );
+
+    let connection = rusqlite::Connection::open(&path)?;
+    let bogus = connection.execute(
+        "UPDATE courses SET status='paused' WHERE id=?1",
+        rusqlite::params![active.id.to_string()],
+    );
+    assert!(bogus.is_err(), "un état inconnu reste refusé");
+    let malformed = connection.execute(
+        "UPDATE session_materials SET page_ranges='1;2' WHERE session_id=?1",
+        rusqlite::params![session.id.to_string()],
+    );
+    assert!(malformed.is_err(), "une portion hors alphabet reste refusée");
+    let index: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_courses_year_status'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(index, 1);
+    Ok(())
+}
+
+#[test]
+fn imported_page_ranges_are_canonicalised_or_refused() -> Result<(), Box<dyn std::error::Error>> {
+    use nemo_core::{ExchangeBatch, ExchangeRepository, ExchangeTable, ImportedPackage};
+    let dir = tempfile::tempdir()?;
+    let store = SqliteStore::open(dir.path().join("state.sqlite3"))?;
+    let year = AcademicYear::new("2026-2027", None, None, "Africa/Porto-Novo")?;
+    store.create_year(&year)?;
+    let course = Course::new(year.id, "Optique", "optique")?;
+    store.create_course(&course)?;
+    let session =
+        Session::new(course.id, NaiveDate::from_ymd_opt(2026, 10, 1).ok_or("date")?, None)?;
+    store.create_session(&session)?;
+    let material = Material::new(
+        course.id,
+        SourceKind::ProfessorMaterial,
+        MediaKind::Pdf,
+        "support.pdf",
+        "courses/optique/materials/support.pdf",
+        "a".repeat(64),
+        128,
+        serde_json::json!({}),
+    )?;
+    store.register_material(&material, None, None)?;
+    let batch = |pages: &str, import_id: &str| {
+        let mut link = nemo_core::ExchangeRow::new();
+        link.insert("session_id".to_owned(), serde_json::json!(session.id.to_string()));
+        link.insert("material_id".to_owned(), serde_json::json!(material.id.to_string()));
+        link.insert("role".to_owned(), serde_json::json!("source"));
+        link.insert("linked_at".to_owned(), serde_json::json!(Utc::now().to_rfc3339()));
+        link.insert("page_ranges".to_owned(), serde_json::json!(pages));
+        ExchangeBatch {
+            rows: vec![(ExchangeTable::SessionMaterials, link)],
+            package: ImportedPackage {
+                import_id: import_id.to_owned(),
+                package_id: "paquet".to_owned(),
+                archive_sha256: "b".repeat(64),
+                source_vault_id: "source".to_owned(),
+                scope_kind: "session".to_owned(),
+                root_origin_id: "origine".to_owned(),
+                target_key: format!("course:{}", course.id),
+                format_version: "1".to_owned(),
+                imported_at: Utc::now().to_rfc3339(),
+                report_json: "{}".to_owned(),
+            },
+            origins: Vec::new(),
+            reactivate_materials: Vec::new(),
+        }
+    };
+    // `5-3` passe la contrainte SQL (alphabet) mais casserait toutes les lectures.
+    let refused = store.exchange_apply(&batch("5-3", "import-1"));
+    assert!(refused.is_err_and(|error| error.to_string().contains("portion de pages")));
+    assert!(store.list_session_materials(session.id)?.is_empty(), "rien n'a été écrit");
+    store.exchange_apply(&batch("3,1-2", "import-2"))?;
+    let stored = store.list_session_material_page_ranges(session.id)?;
+    assert_eq!(stored.first().map(|(_, pages)| pages.to_string()).as_deref(), Some("1-3"));
     Ok(())
 }

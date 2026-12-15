@@ -148,14 +148,20 @@ pub(super) fn dispatch(
             Ok(None)
         }
         Command::Transcript { command: TranscriptCommand::Validate(args) } => {
-            // Ancienne forme `<job> <run>` : deux références dont la première
-            // n'est pas une ressource transcrite.
+            // Ancienne forme `<job> <run>` : deux références dont la première est un
+            // job et non une ressource transcrite. Sinon, c'est un lot de ressources :
+            // une ressource inconnue y échoue sans masquer la seconde.
             if let [job, run] = args.references.as_slice()
                 && app
                     .resolve_transcription_for_material_use_case(
                         &ResolveTranscriptionForMaterialInput { material_reference: job.clone() },
                     )
                     .is_err()
+                && app
+                    .show_processing_job_use_case(&ShowProcessingJobInput {
+                        reference: job.clone(),
+                    })
+                    .is_ok()
             {
                 validate_transcript(app, cli, job, Some(run), args.document.as_deref())?;
                 return Ok(None);

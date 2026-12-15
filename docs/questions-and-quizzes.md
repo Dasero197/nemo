@@ -114,7 +114,7 @@ Les commandes de lecture et d'écriture utilisent le cours explicite ou le cours
   Par défaut, tous les topics acceptés pour la séance sont utilisés ;
   `--topic` (répétable) restreint à certains d'entre eux, qui doivent aussi
   être acceptés pour cette séance ;
-- le cours et la séance ne sont pas archivés.
+- la séance n'est pas archivée et le cours n'est pas archivé (un cours terminé reste possible).
 
 **Ce qui se passe.** Les éléments approuvés sont envoyés en une requête s'ils
 tiennent dans le budget One-Shot du profil, sinon en lots Map formés par le
@@ -173,6 +173,8 @@ questions ouvertes ne sont pas utilisées dans les quiz. Ce comportement n'est
 pas encore implémenté.
 
 ## Quiz
+
+Un quiz reste possible sur un cours terminé ou archivé : réviser ne modifie pas le cours.
 
 Les nouveaux quiz utilisent par défaut 5 questions et aucun délai minimal de
 répétition. Ces valeurs sont personnalisables globalement avec

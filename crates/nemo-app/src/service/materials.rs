@@ -83,17 +83,40 @@ impl NemoApp {
     }
 
     /// Lie une ressource existante à une ou plusieurs séances de son cours.
+    ///
+    /// `pages` fixe la portion du document retenue pour chaque séance ; `None`
+    /// garde la portion des liens existants (document entier pour un nouveau lien).
     pub fn link_material(
         &self,
         material_reference: &str,
         session_references: &[String],
-    ) -> Result<usize, AppError> {
+        pages: Option<&PageSelection>,
+    ) -> Result<MaterialLinkChanges, AppError> {
         let material = self.resolve_material(material_reference)?;
+        ensure_course_accepts_sources(&self.course_of(material.course_id)?)?;
+        if let Some(pages) = pages {
+            ensure_paginated(&material.original_name, material.media_kind, pages)?;
+            if pages.ranges().is_some() {
+                let source = self.vault.resolve_relative(&material.stored_path)?;
+                let page_count = (self.pdf_page_counter)(&source)?;
+                ensure_pages_within(&material.original_name, pages, page_count)?;
+            }
+        }
         let sessions = session_references
             .iter()
             .map(|reference| self.resolve_session(reference).map(|session| session.id))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(self.repository.link_material_to_sessions(material.id, &sessions)?)
+        Ok(self.repository.link_material_to_sessions(material.id, &sessions, pages)?)
+    }
+
+    /// Portions de pages des ressources d'une séance ; une ressource absente est
+    /// consommée en entier.
+    pub fn session_material_page_ranges(
+        &self,
+        session_reference: &str,
+    ) -> Result<Vec<(MaterialId, PageRanges)>, AppError> {
+        let session = self.resolve_session(session_reference)?;
+        Ok(self.repository.list_session_material_page_ranges(session.id)?)
     }
 
     /// Retire une association sans supprimer la ressource ni son fichier original.
@@ -103,6 +126,7 @@ impl NemoApp {
         session_reference: &str,
     ) -> Result<(), AppError> {
         let material = self.resolve_material(material_reference)?;
+        ensure_course_accepts_sources(&self.course_of(material.course_id)?)?;
         let session = self.resolve_session(session_reference)?;
         self.repository.unlink_material_from_session(material.id, session.id)?;
         Ok(())
@@ -111,6 +135,7 @@ impl NemoApp {
     /// Retire une ressource du catalogue actif tout en conservant preuves, runs et artefacts.
     pub fn remove_material(&self, material_reference: &str) -> Result<Material, AppError> {
         let material = self.resolve_material(material_reference)?;
+        ensure_course_accepts_sources(&self.course_of(material.course_id)?)?;
         let source_path = self.vault.resolve_relative(&material.stored_path)?;
         let source_fingerprint = Vault::fingerprint_file(&source_path)?;
         if source_fingerprint.sha256 != material.sha256
@@ -143,9 +168,13 @@ impl NemoApp {
     pub fn link_material_use_case(
         &self,
         input: &crate::LinkMaterialInput,
-    ) -> Result<ApplicationResult<usize>, AppError> {
-        self.link_material(&input.material_reference, &input.session_references)
-            .map(ApplicationResult::ok)
+    ) -> Result<ApplicationResult<MaterialLinkChanges>, AppError> {
+        self.link_material(
+            &input.material_reference,
+            &input.session_references,
+            input.pages.as_ref(),
+        )
+        .map(ApplicationResult::ok)
     }
 
     /// Cas d'usage typé de retrait d'une association ressource ↔ séance.

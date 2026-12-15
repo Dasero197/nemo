@@ -32,6 +32,7 @@ pub(super) fn dispatch(
                             minimum_repeat_interval_days: repeat_after_days,
                         })?
                         .data;
+                    select_deduced_quiz_course(&app);
                     run_quiz_flow(&app, details, &args.answers, interactive, cli.json)?;
                 }
                 Some(QuizCommand::Web { lan, ttl }) => {
@@ -52,6 +53,7 @@ pub(super) fn dispatch(
                             minimum_repeat_interval_days: repeat_after_days,
                         })?
                         .data;
+                    select_deduced_quiz_course(&app);
                     let session_reference = details.session.id.short_ref();
                     let vault_root = app.vault().root().to_path_buf();
                     let server_ready = std::cell::Cell::new(false);
@@ -491,4 +493,15 @@ fn finish_web_quiz(
         crate::cli::output::emit_model_to_stderr(false, &model)?;
     }
     served.map_err(anyhow::Error::from)
+}
+
+/// Le quiz passe hors du circuit commun de fin de commande (`quiz web` remet
+/// l'application au serveur) : un cours déduit au-delà du contexte est
+/// sélectionné dès que le quiz a démarré, comme pour les autres commandes.
+fn select_deduced_quiz_course(app: &NemoApp) {
+    if let Some(selected) = app.take_implicit_context_selection()
+        && let Err(error) = app.apply_context_selection(selected)
+    {
+        tracing::warn!(%error, "contexte non mis à jour après le démarrage du quiz");
+    }
 }

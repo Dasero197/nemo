@@ -310,6 +310,7 @@ fn academic_lifecycle_use_cases_share_the_same_service_state()
     })?;
     app.archive_course_use_case(&crate::ArchiveCourseInput {
         course_reference: course.id.to_string(),
+        active_jobs: crate::ActiveJobsOnArchive::Refuse,
     })?;
     app.archive_year_use_case(&crate::ArchiveYearInput { year_reference: year.id.to_string() })?;
     app.clear_current_context_use_case(&crate::ClearCurrentContextInput {})?;
@@ -1070,7 +1071,7 @@ fn failed_capture_import_keeps_ready_file_for_explicit_recovery()
     let session = app.create_session(&course.id.short_ref(), None, None)?;
     let (started, capture) =
         app.begin_audio_capture(&session.id.short_ref(), "professor_lecture", None)?;
-    app.archive_course(&course.id.short_ref())?;
+    app.end_course(&course.id.short_ref())?;
 
     assert!(app.stop_audio_capture(capture).is_err());
     let ready_path = app
@@ -1324,6 +1325,8 @@ fn pdf_extraction_is_traced_persisted_and_indexed_without_mutating_source()
                 ocr_attempted_pages: 0,
                 embedded_images_detected: 0,
                 empty_pages: 0,
+                total_pages: 0,
+                selected_pages: None,
             })
         },
     )?;
@@ -1434,6 +1437,8 @@ fn pdf_extraction_failure_is_kept_in_job_and_run_history() -> Result<(), Box<dyn
                 ocr_attempted_pages: 0,
                 embedded_images_detected: 0,
                 empty_pages: 0,
+                total_pages: 0,
+                selected_pages: None,
             })
         },
     );
@@ -1623,7 +1628,7 @@ fn context_selection_of_a_resource_never_picks_a_session_arbitrarily()
     assert_eq!(app.context_selection_for(&material)?, SelectedReference::Session(first.id));
 
     // Deux séances liées et un contexte ailleurs : le cours, sans choix arbitraire.
-    app.link_material(&imported.material.id.short_ref(), &[second.id.short_ref()])?;
+    app.link_material(&imported.material.id.short_ref(), &[second.id.short_ref()], None)?;
     app.use_reference(&other.id.short_ref())?;
     assert_eq!(app.context_selection_for(&material)?, SelectedReference::Course(course.id));
 
@@ -3005,5 +3010,229 @@ fn a_transcription_engine_can_be_chosen_for_one_run_only() -> Result<(), Box<dyn
         AsrEngineId::WhisperCpp
     );
     assert_eq!(local.asr_preferences()?.default_engine, AsrEngineId::WhisperCpp);
+    Ok(())
+}
+
+#[test]
+fn ended_course_freezes_its_sources_but_keeps_operations_until_reopened()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2026-2027", None, None, None)?;
+    app.use_year("2026-2027")?;
+    let course = app.create_course("Cours terminé", None)?;
+    let course_ref = course.id.short_ref();
+    let session = app.create_session(&course_ref, None, None)?;
+    let other_session = app.create_session(&course_ref, None, Some("Autre".to_owned()))?;
+    let session_ref = session.id.short_ref();
+    let first = dir.path().join("support.txt");
+    std::fs::write(&first, "Définition de la latence.")?;
+    let imported = app.ingest_add(&first, "professor_material", None, Some(&session_ref))?;
+    let material_ref = imported.material.id.short_ref();
+
+    let ended = app.end_course(&course_ref)?;
+    assert_eq!(ended.status, CourseStatus::Ended);
+    assert_eq!(app.end_course(&course_ref)?.status, CourseStatus::Ended, "idempotent");
+
+    // Liste des sources figée : import, lien, retrait d'association et retrait refusés.
+    let second = dir.path().join("nouveau.txt");
+    std::fs::write(&second, "Nouvelle source.")?;
+    let refused = app.ingest_add(&second, "professor_material", None, Some(&session_ref));
+    assert!(refused.as_ref().is_err_and(|error| error.to_string().contains("course reopen")));
+    assert!(app.link_material(&material_ref, &[other_session.id.short_ref()], None).is_err());
+    assert!(app.unlink_material(&material_ref, &session_ref).is_err());
+    assert!(app.remove_material(&material_ref).is_err());
+    // Séances figées aussi : ni création ni archivage.
+    assert!(app.create_session(&course_ref, None, None).is_err());
+    assert!(app.archive_session(&other_session.id.short_ref()).is_err());
+
+    // Les traitements restent possibles.
+    let packet = app.prepare_digest_context(&session_ref, false, "fra+eng", &[])?;
+    assert_eq!(packet.chunks.len(), 1);
+
+    let reopened = app.reopen_course(&course_ref)?;
+    assert_eq!(reopened.status, CourseStatus::Active);
+    app.ingest_add(&second, "professor_material", None, Some(&session_ref))?;
+    app.link_material(&material_ref, &[other_session.id.short_ref()], None)?;
+
+    // Un traitement actif bloque l'archivage, sauf à l'annuler ou l'interrompre.
+    app.end_course(&course_ref)?;
+    let pending = app.create_processing_job(
+        nemo_domain::ProcessingTarget::Session(session.id),
+        nemo_domain::ProcessingJobType::Extraction,
+    )?;
+    let blocked = app.archive_course(&course_ref);
+    assert!(blocked.is_err_and(|error| error.to_string().contains("--jobs cancel")));
+    let outcome = app.archive_course_with(&course_ref, crate::ActiveJobsOnArchive::Interrupt)?;
+    assert_eq!(outcome.cancelled_jobs, vec![pending.id.short_ref()]);
+    let archived = outcome.course;
+    assert_eq!(archived.status, CourseStatus::Archived);
+    assert_eq!(app.archive_course(&course_ref)?.status, CourseStatus::Archived);
+
+    // Archivé : lecture seule pour les traitements.
+    assert!(app.prepare_digest_context(&session_ref, false, "fra+eng", &[]).is_err());
+    assert!(app.create_session(&course_ref, None, None).is_err());
+    assert!(app.rename_session(&session_ref, "Nouveau titre").is_err());
+    assert!(app.rename_course(&course_ref, "Nouveau nom").is_err());
+    let job = app.create_processing_job(
+        nemo_domain::ProcessingTarget::Session(session.id),
+        nemo_domain::ProcessingJobType::Extraction,
+    );
+    assert!(job.is_err(), "aucun nouveau job dans un cours archivé");
+
+    // L'archivage est réversible : vers « terminé » puis « en cours ».
+    assert_eq!(app.end_course(&course_ref)?.status, CourseStatus::Ended);
+    assert!(app.prepare_digest_context(&session_ref, false, "fra+eng", &[]).is_ok());
+    app.archive_course(&course_ref)?;
+    assert_eq!(app.reopen_course(&course_ref)?.status, CourseStatus::Active);
+    app.create_session(&course_ref, None, Some("Après réouverture".to_owned()))?;
+    Ok(())
+}
+
+#[test]
+fn archived_session_is_unarchived_with_its_state_recomputed_from_its_sources()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let app = NemoApp::initialize(dir.path().join("vault"), None)?;
+    app.create_year("2026-2027", None, None, None)?;
+    app.use_year("2026-2027")?;
+    let course = app.create_course("Séances réversibles", None)?;
+    let course_ref = course.id.short_ref();
+    let with_sources = app.create_session(&course_ref, None, Some("Avec sources".to_owned()))?;
+    let empty = app.create_session(&course_ref, None, Some("Vide".to_owned()))?;
+    let source = dir.path().join("support.txt");
+    std::fs::write(&source, "Définition du débit.")?;
+    app.ingest_add(&source, "professor_material", None, Some(&with_sources.id.short_ref()))?;
+
+    for session in [&with_sources, &empty] {
+        let archived = app.archive_session(&session.id.short_ref())?;
+        assert_eq!(archived.status, SessionStatus::Archived);
+    }
+    // Comme une création de séance, le désarchivage exige un cours en cours.
+    app.end_course(&course_ref)?;
+    assert!(app.unarchive_session(&with_sources.id.short_ref()).is_err());
+    app.reopen_course(&course_ref)?;
+
+    let restored = app.unarchive_session(&with_sources.id.short_ref())?;
+    assert_eq!(restored.status, SessionStatus::SourcesAdded);
+    assert_eq!(app.unarchive_session(&empty.id.short_ref())?.status, SessionStatus::New);
+    // Idempotent : une séance active reste inchangée.
+    assert_eq!(app.unarchive_session(&empty.id.short_ref())?.status, SessionStatus::New);
+    // La séance désarchivée accepte de nouveau des sources.
+    let other = dir.path().join("autre.txt");
+    std::fs::write(&other, "Définition de la gigue.")?;
+    app.ingest_add(&other, "professor_material", None, Some(&empty.id.short_ref()))?;
+    Ok(())
+}
+
+#[test]
+fn archived_course_stays_quizzable_but_refuses_every_write()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Optique", None)?;
+    let course_ref = course.id.short_ref();
+    let session = app.create_session(&course_ref, None, None)?;
+    let topic = app.create_topic("Réfraction", Some(&course_ref), None, Vec::new(), None)?;
+    let other = app.create_topic("Diffraction", Some(&course_ref), None, Vec::new(), None)?;
+    let source_path = directory.path().join("support.txt");
+    std::fs::write(&source_path, "La réfraction dévie la lumière à l'interface.")?;
+    let material = app.ingest_add(&source_path, "professor_material", Some(&course_ref), None)?;
+    let payload = QuestionPayload::new(
+        QuestionType::SingleChoice,
+        "Que fait la réfraction ?",
+        vec![
+            QuestionOption::new("a", "Dévier la lumière", true)?,
+            QuestionOption::new("b", "Arrêter la lumière", false)?,
+        ],
+        "La lumière change de direction à l'interface.",
+        vec![topic.id],
+        vec![QuestionEvidence::new(material.material.id, None, Some(0), Some(1_000), None)?],
+    )?;
+    let (question, version) = app.create_question_draft(payload.clone(), Some(&course_ref))?;
+    app.start_question_review_iteration(Some(&course_ref))?;
+    app.choose_review_iteration_item(&version.id.to_string(), "approve", None)?;
+    app.confirm_review_iteration()?;
+    // Une revue ouverte avant l'archivage ne s'applique plus après.
+    let (_, pending_version) = app.create_question_draft(
+        QuestionPayload::new(
+            QuestionType::SingleChoice,
+            "La réfraction change-t-elle la direction ?",
+            vec![QuestionOption::new("a", "Oui", true)?, QuestionOption::new("b", "Non", false)?],
+            "Oui, à l'interface.",
+            vec![topic.id],
+            vec![QuestionEvidence::new(material.material.id, None, Some(0), Some(1_000), None)?],
+        )?,
+        Some(&course_ref),
+    )?;
+    app.start_question_review_iteration(Some(&course_ref))?;
+    app.choose_review_iteration_item(&pending_version.id.to_string(), "approve", None)?;
+
+    // `--jobs cancel` annule les traitements actifs avant d'archiver.
+    let pending = app.create_processing_job(
+        nemo_domain::ProcessingTarget::Session(session.id),
+        nemo_domain::ProcessingJobType::Extraction,
+    )?;
+    let outcome = app.archive_course_with(&course_ref, crate::ActiveJobsOnArchive::Cancel)?;
+    assert_eq!(outcome.cancelled_jobs, vec![pending.id.short_ref()]);
+    assert_eq!(
+        app.show_processing_job(&pending.id.short_ref())?.job.state,
+        nemo_domain::JobState::Cancelled
+    );
+
+    assert!(app.confirm_review_iteration().is_err(), "revue confirmée après l'archivage");
+    for refused in [
+        app.rename_topic(&topic.id.short_ref(), "Réfraction optique", Some(&course_ref)).map(drop),
+        app.merge_topics(&other.id.short_ref(), &topic.id.short_ref(), Some(&course_ref)).map(drop),
+        app.relate_topics(
+            &topic.id.short_ref(),
+            &other.id.short_ref(),
+            "related",
+            Some(&course_ref),
+        )
+        .map(drop),
+        app.attach_topic_to_session(&topic.id.short_ref(), &session.id.short_ref()).map(drop),
+        app.attach_topic_to_material(&topic.id.short_ref(), &material.material.id.short_ref())
+            .map(drop),
+        app.create_question_draft(payload, Some(&course_ref)).map(drop),
+    ] {
+        assert!(
+            refused.is_err_and(|error| error.to_string().contains("archivé")),
+            "écriture acceptée dans un cours archivé"
+        );
+    }
+
+    // Les quiz restent possibles, y compris quand le cours est déduit : c'est le
+    // seul cours de l'année, même archivé.
+    app.clear_current_context()?;
+    app.use_year(&year.label)?;
+    let details = app.start_quiz(None, &[], 1, 0)?;
+    assert_eq!(details.plan.ordered_questions[0].question_id, question.id);
+    let answer = QuizAnswer {
+        question_id: question.id,
+        version_id: version.id,
+        selected_option_ids: vec!["a".to_owned()],
+        elapsed_ms: Some(500),
+        answered_at: Utc::now(),
+    };
+    assert!(app.answer_quiz(details.session.id, &answer)?.is_correct);
+    assert_eq!(app.finish_quiz(details.session.id)?.session.state.as_str(), "completed");
+
+    // Désarchivé, le cours accepte de nouveau les écritures.
+    app.reopen_course(&course_ref)?;
+    app.rename_topic(&topic.id.short_ref(), "Réfraction optique", Some(&course_ref))?;
+    Ok(())
+}
+
+#[test]
+fn archived_year_is_reactivated_by_year_use() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    assert!(!app.archive_year(&year.label)?.is_active);
+    assert!(app.use_year(&year.label)?.is_active);
     Ok(())
 }

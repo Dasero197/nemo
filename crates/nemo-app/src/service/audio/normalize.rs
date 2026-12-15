@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Version de la chaîne de normalisation (filtres, préréglages, format de sortie).
+/// À incrémenter dès qu'elle change : une normalisation d'une autre version n'est
+/// jamais réutilisée.
+const NORMALIZATION_PIPELINE_VERSION: &str = "audio-normalization-v1";
+
 impl NemoApp {
     /// Cas d'usage typé de normalisation audio avec progression.
     #[tracing::instrument(skip_all, fields(operation = "audio.normalize"))]
@@ -62,6 +67,7 @@ impl NemoApp {
         let _activity = nemo_shutdown::activity("normalisation audio");
         progress(ExecutionProgress::activity("Préparation de la normalisation audio"));
         let material = self.resolve_audio_material(reference)?;
+        self.ensure_operations_allowed(material.course_id)?;
         let source_path = self.vault.resolve_relative(&material.stored_path)?;
         let input_fingerprint = Vault::fingerprint_file(&source_path)?;
         if input_fingerprint.sha256 != material.sha256
@@ -104,7 +110,7 @@ impl NemoApp {
             run_options,
             None,
             input_manifest_path,
-            Some("audio-normalization-v1".to_owned()),
+            Some(NORMALIZATION_PIPELINE_VERSION.to_owned()),
         )?;
 
         let job = self.create_processing_job(
@@ -256,8 +262,6 @@ impl NemoApp {
         })
     }
 
-    /// Recharge et vérifie intégralement un run FFmpeg appartenant à la ressource.
-    /// Les chemins, manifestes et empreintes sont revalidés avant toute réutilisation.
     /// Normalisation déjà réussie de cette ressource avec exactement les mêmes
     /// réglages effectifs, le même original et la même version de FFmpeg. Son
     /// WAV et son manifeste sont revérifiés contre leurs empreintes ; une
@@ -272,6 +276,9 @@ impl NemoApp {
         progress: &mut ProgressCallback<'_>,
     ) -> Result<Option<AudioNormalizationOutcome>, AppError> {
         let material = self.resolve_audio_material(reference)?;
+        // L'original doit être celui que la base décrit, comme pour une normalisation.
+        let source = self.vault.resolve_relative(&material.stored_path)?;
+        verify_material_fingerprint(&material, &source)?;
         let options = effective_normalization_options(&material, options)?;
         let versions: AudioToolchainVersion = self.audio_engine.versions_with_progress(progress)?;
         let expected = serde_json::json!({
@@ -295,6 +302,7 @@ impl NemoApp {
                 if run.state == ProcessingRunState::Succeeded
                     && run.engine.eq_ignore_ascii_case("ffmpeg")
                     && run.engine_version.as_deref() == Some(versions.ffmpeg.as_str())
+                    && run.schema_version.as_deref() == Some(NORMALIZATION_PIPELINE_VERSION)
                     && run.options == expected
                 {
                     candidates.push(run);
@@ -315,6 +323,8 @@ impl NemoApp {
         Ok(None)
     }
 
+    /// Recharge et vérifie intégralement un run FFmpeg appartenant à la ressource.
+    /// Les chemins, manifestes et empreintes sont revalidés avant toute réutilisation.
     pub(super) fn load_audio_normalization_outcome(
         &self,
         material: &Material,

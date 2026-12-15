@@ -2536,6 +2536,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "uuid",
+ "zip",
 ]
 
 [[package]]
@@ -2592,6 +2593,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

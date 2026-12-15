@@ -200,7 +200,8 @@ pub(super) fn dispatch(
                         }),
                     )?;
                 }
-                DocCommand::Link { resources, sessions } => {
+                DocCommand::Link { resources, sessions, pages } => {
+                    let pages = combine_page_selections(&pages)?;
                     // Les séances sont résolues une fois pour toutes les ressources.
                     let sessions = if sessions.is_empty() {
                         vec![
@@ -219,13 +220,19 @@ pub(super) fn dispatch(
                             .link_material_use_case(&LinkMaterialInput {
                                 material_reference: resource.to_owned(),
                                 session_references: sessions.clone(),
+                                pages: pages.clone(),
                             })?
                             .data;
                         emit(
                             cli.json,
                             &serde_json::json!({
                                 "resource": resource,
-                                "new_links": linked,
+                                "new_links": linked.created,
+                                "pages_updated": linked.pages_updated,
+                                "pages": pages.as_ref().map(|selection| match selection.ranges() {
+                                    Some(ranges) => ranges.to_string(),
+                                    None => "all".to_owned(),
+                                }),
                                 "requested_sessions": sessions.len(),
                             }),
                         )

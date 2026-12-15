@@ -34,6 +34,10 @@ pub struct ShowMaterialInput {
 pub struct LinkMaterialInput {
     pub material_reference: String,
     pub session_references: Vec<String>,
+    /// Portion du document retenue pour ces séances ; `None` : document entier pour
+    /// un nouveau lien, portion inchangée pour un lien existant.
+    #[serde(default)]
+    pub pages: Option<nemo_domain::PageSelection>,
 }
 
 /// Entrée de retrait d'une association ressource ↔ séance (sans suppression de la ressource).
@@ -62,6 +66,9 @@ pub struct IngestAddInput {
     /// Préambule de bruit ambiant au début d'un fichier audio importé, conservé dans l'audio.
     #[serde(default)]
     pub noise_sample_duration_ms: Option<u64>,
+    /// Portion d'un document paginé retenue pour la séance cible ; exige une séance.
+    #[serde(default)]
+    pub pages: Option<nemo_domain::PageSelection>,
 }
 
 /// Entrée de recherche : métadonnées des éléments du vault et texte des documents.

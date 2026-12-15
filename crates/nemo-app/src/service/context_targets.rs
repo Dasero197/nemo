@@ -134,7 +134,16 @@ impl NemoApp {
         let Some(observer) = observer else {
             return Ok(());
         };
-        let notice = ContextNotice { path: self.context_path(context)?, deduced };
+        // L'annonce n'est qu'un affichage : une lecture qui échoue ne fait pas
+        // échouer la commande.
+        let path = match self.context_path(context) {
+            Ok(path) => path,
+            Err(error) => {
+                tracing::warn!(%error, "fil du contexte non affiché");
+                return Ok(());
+            }
+        };
+        let notice = ContextNotice { path, deduced };
         let fresh = self.context_usage.lock().is_ok_and(|mut usage| {
             if usage.announced.contains(&notice) {
                 false
@@ -237,6 +246,28 @@ impl NemoApp {
         Ok(())
     }
 
+    /// Fige une cible sur l'identifiant de l'objet qu'elle désigne avant la
+    /// commande : un renommage ne la rend pas introuvable ensuite. Une cible qui
+    /// ne se résout pas (encore) est gardée telle quelle.
+    #[must_use]
+    pub fn pin_context_target(&self, target: &ContextTarget) -> ContextTarget {
+        let pinned = match target {
+            ContextTarget::Course(reference) => self
+                .resolve_course(reference)
+                .map(|course| ContextTarget::Course(course.id.to_string())),
+            ContextTarget::Session(reference) => self
+                .resolve_session(reference)
+                .map(|session| ContextTarget::Session(session.id.to_string())),
+            ContextTarget::Material(reference) => self
+                .resolve_material(reference)
+                .map(|material| ContextTarget::Material(material.id.to_string())),
+            ContextTarget::DigestRun(_) | ContextTarget::ProcessingJob(_) => {
+                return target.clone();
+            }
+        };
+        pinned.unwrap_or_else(|_| target.clone())
+    }
+
     /// Sélection qu'appliquerait [`Self::select_context_target`], sans écrire.
     pub fn context_selection_for(
         &self,
@@ -289,6 +320,17 @@ impl NemoApp {
         }
         let current = self.repository.current_context()?.session_id;
         if let Some(current) = current.filter(|current| linked.contains(current)) {
+            return Ok(SelectedReference::Session(current));
+        }
+        // Une ressource liée à aucune séance ne retire pas la séance courante de
+        // son cours.
+        if linked.is_empty()
+            && let Some(current) = current
+            && self
+                .repository
+                .get_session(current)?
+                .is_some_and(|session| session.course_id == material.course_id)
+        {
             return Ok(SelectedReference::Session(current));
         }
         Ok(match linked.as_slice() {

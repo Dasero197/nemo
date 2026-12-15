@@ -41,10 +41,10 @@ pub use exchange::{
 };
 pub use logging::{CorrelationContext, Redacted, mask_credential, redact_secrets};
 pub use ports::{
-    AcademicRepository, ContextRepository, CurrentContext, MAX_SEARCH_HITS, MaterialRegistration,
-    MaterialRepository, NemoRepository, ProcessingJobRepository, QuestionRepository,
-    QuizRepository, ReviewIterationRepository, SearchHit, SearchRepository, SelectedReference,
-    TopicRepository,
+    AcademicRepository, ContextRepository, CurrentContext, MAX_SEARCH_HITS, MaterialLinkChanges,
+    MaterialRegistration, MaterialRepository, NemoRepository, ProcessingJobRepository,
+    QuestionRepository, QuizRepository, ReviewIterationRepository, SearchHit, SearchRepository,
+    SelectedReference, TopicRepository,
 };
 pub use presentation::{
     BadgeTone, JsonRenderer, KeyValueGroup, KeyValuePair, PresentationBadge, PresentationList,

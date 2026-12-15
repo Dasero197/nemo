@@ -130,7 +130,7 @@ nemo context clear
 
 Quand une commande désigne une séance et un cours, la séance l'emporte. Une ressource liée à plusieurs séances ne fait pas choisir une séance au hasard : le cours est sélectionné, sauf si la séance courante est l'une d'elles. Certaines commandes sélectionnent leur cible d'après le résultat de l'opération : `ingest add`, `doc add`, la capture et sa récupération, `review <run-ref>` (séance du run) ; `doc link` ne change le contexte que lorsqu'une seule séance est ciblée. Une commande qui reçoit plusieurs références suit la règle des lots (section 4).
 
-Quand une commande sans référence explicite trouve sa cible au-delà du contexte (la seule séance du cours courant, de l'année ou du vault ; le seul cours actif de l'année), cette cible est sélectionnée après le succès. Elle est par construction à l'intérieur du contexte courant : la sélection ne fait que le préciser.
+Quand une commande sans référence explicite trouve sa cible au-delà du contexte (la seule séance du cours courant, de l'année ou du vault ; le seul cours non archivé de l'année ou, s'il n'y en a aucun, son seul cours archivé, pour réviser avec `nemo quiz`), cette cible est sélectionnée après le succès. Elle est par construction à l'intérieur du contexte courant : la sélection ne fait que le préciser.
 
 Archiver la séance courante fait remonter le contexte à son cours ; archiver le cours courant le fait remonter à son année. Archiver un autre objet ne change rien.
 
@@ -181,7 +181,7 @@ nemo transcribe cours-1.m4a cours-2.m4a
 nemo transcript validate cours-1.m4a cours-2.m4a
 ```
 
-Commandes concernées : `doc link`, `doc unlink`, `doc remove`, `ingest discard`, `year archive`, `course archive`, `session archive`, `audio inspect`, `audio normalize`, `transcribe`, `transcript validate`, `extract`, `topics accept`, `topics reject`, `questions archive`, `quiz abandon`, `jobs retry` et `jobs cancel`.
+Commandes concernées : `doc link`, `doc unlink`, `doc remove`, `ingest discard`, `year archive`, `course archive`, `session archive`, `session unarchive`, `audio inspect`, `audio normalize`, `transcribe`, `transcript validate`, `extract`, `topics accept`, `topics reject`, `questions archive`, `quiz abandon`, `jobs retry` et `jobs cancel`.
 
 - Avec une seule référence, la commande se comporte et répond exactement comme avant.
 - Les éléments sont traités dans l'ordre donné ; une référence répétée n'est traitée qu'une fois.

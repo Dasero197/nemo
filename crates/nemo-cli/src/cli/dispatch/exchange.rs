@@ -149,6 +149,30 @@ pub(super) fn dispatch(
     command: Command,
 ) -> Result<Option<Command>> {
     match command {
+        Command::Export(args) if args.format != ExportFormatArg::Pack => {
+            if args.encrypt || args.passphrase_stdin {
+                bail!("--encrypt et --passphrase-stdin ne s'appliquent qu'au format pack");
+            }
+            if args.compression != ExportCompressionArg::default() {
+                bail!("--compression ne s'applique qu'au format pack");
+            }
+            let input = nemo_app::ExportDocumentsInput {
+                scope: args.scope.scope(),
+                reference: args.reference,
+                output: args.output,
+                format: if args.format == ExportFormatArg::Zip {
+                    nemo_app::DocumentsExportFormat::Zip
+                } else {
+                    nemo_app::DocumentsExportFormat::Folder
+                },
+                overwrite: args.force,
+            };
+            let report = run_with_cli_operation_events("export.documents", cli.json, |progress| {
+                app.export_documents(&input, progress)
+            })?;
+            emit_documents_export_report(cli.json, &report)?;
+            Ok(None)
+        }
         Command::Export(args) => {
             let passphrase = export_passphrase(cli, &args)?;
             let input = nemo_app::ExportPackageInput {

@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod academic;
 mod audio;
 mod compaction;
 mod digest;
@@ -10,6 +11,7 @@ mod questions;
 mod system;
 mod topics;
 
+pub(crate) use academic::*;
 pub(crate) use audio::*;
 pub(crate) use compaction::*;
 pub(crate) use digest::*;

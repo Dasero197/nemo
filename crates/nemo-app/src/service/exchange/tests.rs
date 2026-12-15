@@ -394,6 +394,8 @@ fn extract(app: &NemoApp, material: &str, text: &str) -> Result<PdfExtractionOut
             ocr_attempted_pages: 0,
             embedded_images_detected: 0,
             empty_pages: 0,
+            total_pages: 0,
+            selected_pages: None,
         })
     })
 }
@@ -1073,4 +1075,70 @@ fn a_part_of_a_package_can_be_listed_then_imported_alone() -> TestResult {
             Ok(())
         }
     }
+}
+
+#[test]
+fn imports_respect_the_lifecycle_of_the_destination_course() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let source = populate(directory.path())?;
+    let session = directory.path().join("seance.nemo-pack");
+    export(&source.app, ExchangeScope::Session, &source.session_ref, &session)?;
+    let course_pack = directory.path().join("cours.nemo-pack");
+    export(&source.app, ExchangeScope::Course, &source.course_ref, &course_pack)?;
+
+    let destination = NemoApp::initialize(directory.path().join("destination"), None)?;
+    let year = destination.create_year("2025-2026", None, None, None)?;
+    destination.use_year(&year.label)?;
+    let course = destination.create_course("Statistiques", None)?;
+    let course_ref = course.id.short_ref();
+    let plan_into = |reference: &str, package: &Path| {
+        destination.plan_import(
+            package,
+            &target(None, Some(reference)),
+            &ImportPackageOptions::default(),
+            &mut |_| {},
+        )
+    };
+
+    // Terminé : une nouvelle séance (et ses documents) est refusée.
+    destination.end_course(&course_ref)?;
+    let refused = plan_into(&course_ref, &session);
+    assert!(refused.is_err_and(|error| error.to_string().contains("terminé")));
+    // Archivé : rien ne s'ajoute.
+    destination.archive_course(&course_ref)?;
+    assert!(
+        plan_into(&course_ref, &session).is_err_and(|error| error.to_string().contains("archivé"))
+    );
+
+    // En cours : l'import passe ; terminé ensuite, réimporter le même cours (rien
+    // de nouveau) reste possible.
+    destination.reopen_course(&course_ref)?;
+    let plan = plan_into(&course_ref, &session)?;
+    destination.apply_import(&plan.plan_id, false, &mut |_| {})?;
+    assert_eq!(count(&destination, "session_materials")?, 1);
+
+    // Un cours importé puis archivé : réimporter le même package (rien de
+    // nouveau) reste permis.
+    let other = NemoApp::initialize(directory.path().join("autre"), None)?;
+    let other_year = other.create_year("2026-2027", None, None, None)?;
+    other.use_year(&other_year.label)?;
+    let plan_course = |app: &NemoApp| {
+        app.plan_import(
+            &course_pack,
+            &target(Some(&other_year.label), None),
+            &ImportPackageOptions::default(),
+            &mut |_| {},
+        )
+    };
+    let imported = plan_course(&other)?;
+    other.apply_import(&imported.plan_id, false, &mut |_| {})?;
+    let imported_course = other
+        .list_courses(Some(&other_year.label))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| invalid("cours importé absent"))?;
+    other.archive_course(&imported_course.id.short_ref())?;
+    let again = plan_course(&other)?;
+    assert!(again.creates.is_empty(), "rien de nouveau : l'import reste permis");
+    Ok(())
 }

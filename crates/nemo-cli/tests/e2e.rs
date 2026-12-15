@@ -1031,6 +1031,20 @@ fn context_follows_the_last_successful_explicitly_targeted_command() -> Result<(
     // Désigner le cours de la séance courante garde cette séance.
     run_nemo(&vault, &config_home, string_args(&["doc", "list", "--course", english_course]))?;
     assert_eq!(context(&vault)?["session_id"], english_session.as_str());
+
+    // Renommer par son nom sélectionne quand même le cours renommé.
+    run_nemo(&vault, &config_home, string_args(&["context", "use", audit_session]))?;
+    run_nemo(&vault, &config_home, string_args(&["course", "rename", "Anglais", "English"]))?;
+    let current = context(&vault)?;
+    assert_eq!(current["course_id"], english_course.as_str(), "{current}");
+
+    // Sans --session, `doc unlink` prend la séance du contexte et ne le change pas ;
+    // la ressource, liée à aucune séance ensuite, ne retire pas la séance courante.
+    run_nemo(&vault, &config_home, string_args(&["context", "use", english_session]))?;
+    run_nemo(&vault, &config_home, string_args(&["doc", "unlink", english_material]))?;
+    assert_eq!(context(&vault)?["session_id"], english_session.as_str());
+    run_nemo(&vault, &config_home, string_args(&["doc", "show", english_material]))?;
+    assert_eq!(context(&vault)?["session_id"], english_session.as_str());
     Ok(())
 }
 
@@ -1192,5 +1206,70 @@ fn the_local_engine_is_configurable_without_leaving_the_remote_default() -> Resu
     .err()
     .context("asr.local.engine doit être refusée par config defaults")?;
     assert!(refused.to_string().contains("set-engine"), "{refused}");
+    Ok(())
+}
+
+#[test]
+fn course_lifecycle_labels_and_documents_export_through_the_cli() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    let course = run_nemo(&vault, &config_home, string_args(&["course", "new", "Optique"]))?;
+    let course_id = required_string(&course, "id")?.to_owned();
+    let session = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&[
+            "session",
+            "new",
+            "--course",
+            &course_id,
+            "--date",
+            "2026-12-03",
+            "--title",
+            "Lentilles",
+        ]),
+    )?;
+    let session_id = required_string(&session, "id")?.to_owned();
+    let source = workspace.path().join("support.txt");
+    fs::write(&source, "Les lentilles convergentes.")?;
+    let mut ingest = string_args(&["ingest", "add"]);
+    ingest.push(source.as_os_str().to_owned());
+    ingest.extend(string_args(&["--source", "professor_material", "--session", &session_id]));
+    run_nemo(&vault, &config_home, ingest)?;
+
+    // Terminé : libellé lisible à l'écran, valeur stable en JSON.
+    run_nemo(&vault, &config_home, string_args(&["course", "end", &course_id]))?;
+    let human = run_nemo_human(&vault, &config_home, string_args(&["course", "list"]))?;
+    assert!(human.contains("terminé"), "{human}");
+    let listed = run_nemo(&vault, &config_home, string_args(&["course", "list"]))?;
+    assert_eq!(listed[0]["status"], "ended", "{listed}");
+    assert!(
+        run_nemo(&vault, &config_home, string_args(&["session", "new", "--course", &course_id]))
+            .is_err(),
+        "aucune nouvelle séance dans un cours terminé"
+    );
+
+    // Séance archivée puis désarchivée, dans un cours remis en cours.
+    run_nemo(&vault, &config_home, string_args(&["course", "reopen", &course_id]))?;
+    run_nemo(&vault, &config_home, string_args(&["session", "archive", &session_id]))?;
+    let restored =
+        run_nemo(&vault, &config_home, string_args(&["session", "unarchive", &session_id]))?;
+    assert_eq!(restored["status"], "sources_added", "{restored}");
+
+    // Export des seuls documents, sous leur nom d'origine.
+    let archive = workspace.path().join("optique.zip");
+    let mut export = string_args(&["export", "course", &course_id, "--format", "zip", "--output"]);
+    export.push(archive.as_os_str().to_owned());
+    run_nemo(&vault, &config_home, export)?;
+    let mut zip = zip::ZipArchive::new(fs::File::open(&archive)?)?;
+    assert_eq!(zip.len(), 1);
+    assert_eq!(zip.by_index(0)?.name(), "2026-2027/Optique/2026-12-03 - Lentilles/support.txt");
+    let mut encrypted =
+        string_args(&["export", "course", &course_id, "--format", "zip", "--encrypt", "--output"]);
+    encrypted.push(workspace.path().join("x.zip").into_os_string());
+    assert!(run_nemo(&vault, &config_home, encrypted).is_err(), "--encrypt réservé au format pack");
     Ok(())
 }

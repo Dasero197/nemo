@@ -108,13 +108,32 @@ impl NemoApp {
             .map(ApplicationResult::ok)
     }
 
+    /// Cas d'usage typé de fin d'un cours.
+    #[tracing::instrument(skip_all, fields(operation = "academic.end_course"))]
+    pub fn end_course_use_case(
+        &self,
+        input: &crate::EndCourseInput,
+    ) -> Result<ApplicationResult<Course>, AppError> {
+        self.end_course(&input.course_reference).map(ApplicationResult::ok)
+    }
+
+    /// Cas d'usage typé de réouverture d'un cours terminé.
+    #[tracing::instrument(skip_all, fields(operation = "academic.reopen_course"))]
+    pub fn reopen_course_use_case(
+        &self,
+        input: &crate::ReopenCourseInput,
+    ) -> Result<ApplicationResult<Course>, AppError> {
+        self.reopen_course(&input.course_reference).map(ApplicationResult::ok)
+    }
+
     /// Cas d'usage typé d'archivage d'un cours.
     #[tracing::instrument(skip_all, fields(operation = "academic.archive_course"))]
     pub fn archive_course_use_case(
         &self,
         input: &crate::ArchiveCourseInput,
-    ) -> Result<ApplicationResult<Course>, AppError> {
-        self.archive_course(&input.course_reference).map(ApplicationResult::ok)
+    ) -> Result<ApplicationResult<crate::CourseArchiveOutcome>, AppError> {
+        self.archive_course_with(&input.course_reference, input.active_jobs)
+            .map(ApplicationResult::ok)
     }
 
     /// Crée une année académique sans l'activer implicitement.
@@ -236,6 +255,7 @@ impl NemoApp {
     /// Renomme un cours sans changer son UUID.
     pub fn rename_course(&self, reference: &str, name: &str) -> Result<Course, AppError> {
         let mut course = self.resolve_course(reference)?;
+        ensure_course_accepts_operations(&course)?;
         course.rename(name, slugify(name))?;
         self.repository.update_course(&course)?;
         Ok(course)
@@ -248,18 +268,141 @@ impl NemoApp {
         profile: nemo_domain::CourseTranscriptionProfile,
     ) -> Result<Course, AppError> {
         let mut course = self.resolve_course(reference)?;
+        ensure_course_accepts_operations(&course)?;
         course.set_transcription_profile(profile)?;
         self.repository.update_course(&course)?;
         Ok(course)
     }
 
-    /// Archive un cours sans supprimer son historique.
+    /// Archive un cours (en cours ou terminé) sans supprimer son historique ; il
+    /// devient en lecture seule, quiz exceptés. Les traitements actifs refusent
+    /// l'archivage, sauf à les annuler ou les interrompre. Archiver un cours déjà
+    /// archivé ne change rien ; `course reopen` ou `course end` le désarchivent.
     pub fn archive_course(&self, reference: &str) -> Result<Course, AppError> {
+        Ok(self.archive_course_with(reference, crate::ActiveJobsOnArchive::Refuse)?.course)
+    }
+
+    /// Archive un cours en appliquant le sort choisi à ses traitements actifs.
+    pub fn archive_course_with(
+        &self,
+        reference: &str,
+        active_jobs: crate::ActiveJobsOnArchive,
+    ) -> Result<crate::CourseArchiveOutcome, AppError> {
         let mut course = self.resolve_course(reference)?;
-        course.status = CourseStatus::Archived;
-        course.updated_at = Utc::now();
-        self.repository.update_course(&course)?;
+        let mut cancelled_jobs = Vec::new();
+        let mut interrupted_jobs = Vec::new();
+        if course.status != CourseStatus::Archived {
+            let previous = course.clone();
+            if active_jobs == crate::ActiveJobsOnArchive::Refuse {
+                ensure_no_active_jobs(&course, &self.active_course_jobs(course.id)?)?;
+            }
+            // Le cours est archivé avant de solder ses traitements : la création
+            // d'un traitement relit l'état du cours dans sa transaction, donc plus
+            // aucun ne peut apparaître ensuite, et la liste relue est complète.
+            course.archive()?;
+            self.repository.update_course(&course)?;
+            let jobs = self.active_course_jobs(course.id)?;
+            if active_jobs == crate::ActiveJobsOnArchive::Refuse && !jobs.is_empty() {
+                // Un traitement créé entre la vérification et l'archivage : on revient.
+                self.repository.update_course(&previous)?;
+                ensure_no_active_jobs(&previous, &jobs)?;
+            }
+            for job in jobs {
+                let reference = job.id.to_string();
+                if active_jobs == crate::ActiveJobsOnArchive::Interrupt
+                    && job.state == JobState::Running
+                {
+                    let failure = ProcessingFailure::new(
+                        "course_archived",
+                        "cours archivé ; relance ce traitement après désarchivage",
+                    )?;
+                    self.interrupt_processing_job(&reference, Some(failure))?;
+                    interrupted_jobs.push(job.id.short_ref());
+                } else {
+                    // Annulation demandée, ou job en attente sans tentative à interrompre.
+                    self.cancel_processing_job(&reference)?;
+                    cancelled_jobs.push(job.id.short_ref());
+                }
+            }
+        }
         self.leave_archived_context(SelectedReference::Course(course.id))?;
+        Ok(crate::CourseArchiveOutcome { course, cancelled_jobs, interrupted_jobs })
+    }
+
+    /// Traitements en attente ou en cours visant une séance ou une ressource du cours.
+    fn active_course_jobs(&self, course_id: CourseId) -> Result<Vec<ProcessingJob>, AppError> {
+        Ok(self.repository.list_active_processing_jobs_for_course(course_id)?)
+    }
+
+    /// Termine un cours : sa liste de sources est figée, les traitements restent possibles.
+    /// Sans effet sur un cours déjà terminé.
+    pub fn end_course(&self, reference: &str) -> Result<Course, AppError> {
+        let mut course = self.resolve_course(reference)?;
+        if course.status == CourseStatus::Ended {
+            return Ok(course);
+        }
+        course.end()?;
+        self.repository.update_course(&course)?;
         Ok(course)
     }
+
+    /// Remet un cours terminé en cours pour accepter de nouvelles sources.
+    pub fn reopen_course(&self, reference: &str) -> Result<Course, AppError> {
+        let mut course = self.resolve_course(reference)?;
+        if course.status == CourseStatus::Active {
+            return Ok(course);
+        }
+        course.reopen()?;
+        self.repository.update_course(&course)?;
+        Ok(course)
+    }
+
+    /// Cours propriétaire d'une ressource.
+    pub(super) fn course_of(&self, course_id: CourseId) -> Result<Course, AppError> {
+        Ok(self.repository.get_course(course_id)?.ok_or_else(|| CoreError::NotFound {
+            entity: "cours",
+            reference: course_id.to_string(),
+        })?)
+    }
+
+    /// Refuse un traitement sur un cours archivé (lecture seule).
+    pub(super) fn ensure_operations_allowed(&self, course_id: CourseId) -> Result<(), AppError> {
+        ensure_course_accepts_operations(&self.course_of(course_id)?)
+    }
+
+    /// Refuse un traitement visant une séance ou une ressource d'un cours archivé.
+    pub(super) fn ensure_operations_allowed_on(
+        &self,
+        target: ProcessingTarget,
+    ) -> Result<(), AppError> {
+        let course_id = match target {
+            ProcessingTarget::Session(id) => {
+                self.repository.get_session(id)?.map(|session| session.course_id)
+            }
+            ProcessingTarget::Material(id) => {
+                self.repository.get_material(id)?.map(|material| material.course_id)
+            }
+        };
+        // Une cible introuvable est signalée par l'opération elle-même.
+        course_id.map_or(Ok(()), |course_id| self.ensure_operations_allowed(course_id))
+    }
+}
+
+/// Refuse l'archivage d'un cours qui a encore des traitements actifs.
+fn ensure_no_active_jobs(course: &Course, jobs: &[ProcessingJob]) -> Result<(), AppError> {
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let listed = jobs
+        .iter()
+        .map(|job| {
+            format!("{} ({}, {})", job.id.short_ref(), job.job_type.as_str(), job.state.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(CoreError::Conflict(format!(
+        "le cours `{}` a des traitements actifs : {listed} ; archive avec `--jobs cancel` pour les annuler ou `--jobs interrupt` pour les interrompre (relançables après désarchivage)",
+        course.name
+    ))
+    .into())
 }

@@ -1,4 +1,5 @@
 use super::*;
+use nemo_domain::{PageRanges, PageSelection};
 
 impl MaterialRepository for SqliteStore {
     fn find_material_by_hash(
@@ -89,15 +90,108 @@ impl MaterialRepository for SqliteStore {
         )
     }
 
+    fn list_session_material_page_ranges(
+        &self,
+        session_id: SessionId,
+    ) -> CoreResult<Vec<(MaterialId, PageRanges)>> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let mut statement = connection
+            .prepare(
+                "SELECT material_id,page_ranges FROM session_materials
+                 WHERE session_id=?1 AND page_ranges IS NOT NULL ORDER BY material_id",
+            )
+            .map_err(map_sql_error)?;
+        let rows = statement
+            .query_map(params![session_id.to_string()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(map_sql_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sql_error)?;
+        rows.into_iter()
+            .map(|(material_id, ranges)| {
+                let ranges = ranges.parse::<PageRanges>().map_err(|error| {
+                    CoreError::Persistence(format!(
+                        "portion de pages invalide pour la ressource {material_id} : {error}"
+                    ))
+                })?;
+                Ok((parse_id::<MaterialId>(&material_id)?, ranges))
+            })
+            .collect()
+    }
+
+    fn list_material_session_page_ranges(
+        &self,
+        material_id: MaterialId,
+    ) -> CoreResult<Vec<(SessionId, Option<PageRanges>)>> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let mut statement = connection
+            .prepare(
+                "SELECT sm.session_id,sm.page_ranges FROM session_materials sm
+                 JOIN sessions s ON s.id=sm.session_id
+                 WHERE sm.material_id=?1 AND s.status<>'archived' ORDER BY sm.session_id",
+            )
+            .map_err(map_sql_error)?;
+        let rows = statement
+            .query_map(params![material_id.to_string()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .map_err(map_sql_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_sql_error)?;
+        rows.into_iter()
+            .map(|(session_id, ranges)| {
+                let ranges = ranges.map(|value| value.parse::<PageRanges>()).transpose().map_err(
+                    |error| {
+                        CoreError::Persistence(format!(
+                            "portion de pages invalide pour la séance {session_id} : {error}"
+                        ))
+                    },
+                )?;
+                Ok((parse_id::<SessionId>(&session_id)?, ranges))
+            })
+            .collect()
+    }
+
     fn register_material(
         &self,
         material: &Material,
         session_id: Option<SessionId>,
+        pages: Option<&PageSelection>,
     ) -> CoreResult<MaterialRegistration> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
+
+        // Dernier rempart : seul un cours en cours accepte une source (nouvelle ou réactivée).
+        let course_status = transaction
+            .query_row(
+                "SELECT status FROM courses WHERE id=?1",
+                params![material.course_id.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(map_sql_error)?;
+        match course_status.as_deref() {
+            Some("active") => {}
+            Some("ended") => {
+                return Err(CoreError::Conflict(
+                    "le cours est terminé : sa liste de documents est figée".to_owned(),
+                ));
+            }
+            Some(_) => {
+                return Err(CoreError::Conflict(
+                    "impossible d'importer dans un cours archivé".to_owned(),
+                ));
+            }
+            None => {
+                return Err(CoreError::NotFound {
+                    entity: "cours",
+                    reference: material.course_id.to_string(),
+                });
+            }
+        }
 
         let existing = transaction
             .query_row(
@@ -170,25 +264,32 @@ impl MaterialRepository for SqliteStore {
             (material.clone(), true)
         };
 
-        let session_linked = if let Some(session_id) = session_id {
+        let link = if let Some(session_id) = session_id {
             link_material_in_transaction(
                 &transaction,
                 registered.course_id,
                 registered.id,
                 session_id,
+                pages,
             )?
         } else {
-            false
+            LinkChange::Unchanged
         };
         transaction.commit().map_err(map_sql_error)?;
-        Ok(MaterialRegistration { material: registered, created, session_linked })
+        Ok(MaterialRegistration {
+            material: registered,
+            created,
+            session_linked: link == LinkChange::Created,
+            session_pages_updated: link == LinkChange::PagesUpdated,
+        })
     }
 
     fn link_material_to_sessions(
         &self,
         material_id: MaterialId,
         session_ids: &[SessionId],
-    ) -> CoreResult<usize> {
+        pages: Option<&PageSelection>,
+    ) -> CoreResult<MaterialLinkChanges> {
         let mut connection = self.lock_store().map_err(CoreError::Persistence)?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -206,14 +307,22 @@ impl MaterialRepository for SqliteStore {
                 reference: material_id.to_string(),
             })?;
         let course_id = parse_id::<CourseId>(&course_id)?;
-        let mut linked = 0_usize;
+        let mut changes = MaterialLinkChanges::default();
         for session_id in session_ids {
-            if link_material_in_transaction(&transaction, course_id, material_id, *session_id)? {
-                linked += 1;
+            match link_material_in_transaction(
+                &transaction,
+                course_id,
+                material_id,
+                *session_id,
+                pages,
+            )? {
+                LinkChange::Created => changes.created += 1,
+                LinkChange::PagesUpdated => changes.pages_updated += 1,
+                LinkChange::Unchanged => {}
             }
         }
         transaction.commit().map_err(map_sql_error)?;
-        Ok(linked)
+        Ok(changes)
     }
 
     fn unlink_material_from_session(
@@ -338,12 +447,21 @@ impl MaterialRepository for SqliteStore {
     }
 }
 
+/// Effet d'une liaison sur un couple ressource ↔ séance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkChange {
+    Created,
+    PagesUpdated,
+    Unchanged,
+}
+
 fn link_material_in_transaction(
     transaction: &rusqlite::Transaction<'_>,
     material_course_id: CourseId,
     material_id: MaterialId,
     session_id: SessionId,
-) -> CoreResult<bool> {
+    pages: Option<&PageSelection>,
+) -> CoreResult<LinkChange> {
     let course_status = transaction
         .query_row(
             "SELECT status FROM courses WHERE id=?1",
@@ -356,10 +474,18 @@ fn link_material_in_transaction(
             entity: "cours",
             reference: material_course_id.to_string(),
         })?;
-    if course_status == "archived" {
-        return Err(CoreError::Conflict(
-            "impossible de lier une ressource appartenant à un cours archivé".to_owned(),
-        ));
+    match course_status.as_str() {
+        "active" => {}
+        "ended" => {
+            return Err(CoreError::Conflict(
+                "le cours est terminé : sa liste de documents est figée ; rouvre-le pour lier des sources".to_owned(),
+            ));
+        }
+        _ => {
+            return Err(CoreError::Conflict(
+                "impossible de lier une ressource appartenant à un cours archivé".to_owned(),
+            ));
+        }
     }
 
     let (session_course_id, session_status) = transaction
@@ -385,15 +511,44 @@ fn link_material_in_transaction(
             "une ressource ne peut être liée qu'à une séance de son cours propriétaire".to_owned(),
         ));
     }
-    let inserted = transaction.execute(
-        "INSERT OR IGNORE INTO session_materials(session_id,material_id,role,linked_at) VALUES (?1,?2,'source',?3)",
-        params![session_id.to_string(), material_id.to_string(), Utc::now().to_rfc3339()],
-    ).map_err(map_sql_error)?;
-    if inserted > 0 {
-        transaction.execute(
-            "UPDATE sessions SET status='sources_added',updated_at=?1 WHERE id=?2 AND status='new'",
-            params![Utc::now().to_rfc3339(), session_id.to_string()],
-        ).map_err(map_sql_error)?;
+    let requested_ranges = pages.and_then(PageSelection::ranges).map(ToString::to_string);
+    let existing = transaction
+        .query_row(
+            "SELECT page_ranges FROM session_materials WHERE session_id=?1 AND material_id=?2",
+            params![session_id.to_string(), material_id.to_string()],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(map_sql_error)?;
+    match existing {
+        Some(current) => {
+            // Sans portion demandée, un lien existant garde la sienne.
+            if pages.is_none() || current == requested_ranges {
+                return Ok(LinkChange::Unchanged);
+            }
+            transaction
+                .execute(
+                    "UPDATE session_materials SET page_ranges=?3 WHERE session_id=?1 AND material_id=?2",
+                    params![session_id.to_string(), material_id.to_string(), requested_ranges],
+                )
+                .map_err(map_sql_error)?;
+            Ok(LinkChange::PagesUpdated)
+        }
+        None => {
+            transaction.execute(
+                "INSERT INTO session_materials(session_id,material_id,role,linked_at,page_ranges) VALUES (?1,?2,'source',?3,?4)",
+                params![
+                    session_id.to_string(),
+                    material_id.to_string(),
+                    Utc::now().to_rfc3339(),
+                    requested_ranges,
+                ],
+            ).map_err(map_sql_error)?;
+            transaction.execute(
+                "UPDATE sessions SET status='sources_added',updated_at=?1 WHERE id=?2 AND status='new'",
+                params![Utc::now().to_rfc3339(), session_id.to_string()],
+            ).map_err(map_sql_error)?;
+            Ok(LinkChange::Created)
+        }
     }
-    Ok(inserted > 0)
 }

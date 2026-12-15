@@ -4,6 +4,7 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -49,6 +50,10 @@ pub enum DocumentError {
     InvalidUtf8,
     #[error("le PDF ne contient aucune page exploitable")]
     EmptyDocument,
+    #[error("pages demandées jusqu'à la page {requested}, mais le PDF n'en compte que {available}")]
+    PagesOutOfRange { requested: u32, available: u32 },
+    #[error("nombre de pages illisible dans la sortie de pdfinfo")]
+    UnreadablePageCount,
     #[error("arrêt demandé : outil {tool} interrompu")]
     Interrupted { tool: &'static str },
     #[error("outil {tool} arrêté après {seconds} s sans terminer")]
@@ -113,6 +118,22 @@ pub struct ExtractionOutput {
     pub ocr_attempted_pages: u32,
     pub embedded_images_detected: u32,
     pub empty_pages: u32,
+    /// Nombre total de pages du document, sélectionnées ou non. Absent (0) dans
+    /// les artefacts antérieurs, qui couvraient alors toutes leurs pages.
+    #[serde(default)]
+    pub total_pages: u32,
+    /// Plages extraites `[début, fin]` ; absent : document entier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_pages: Option<Vec<[u32; 2]>>,
+}
+
+impl ExtractionOutput {
+    /// Nombre total de pages du document, y compris pour un artefact ancien.
+    #[must_use]
+    pub fn document_page_count(&self) -> u32 {
+        let extracted = u32::try_from(self.pages.len()).unwrap_or(u32::MAX);
+        self.total_pages.max(extracted)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +145,10 @@ pub struct ExtractionOptions<'a> {
     /// Exécutable Tesseract à lancer : `tesseract` (cherché dans le `PATH`)
     /// ou le chemin résolu par l'appelant.
     pub tesseract: &'a Path,
+    /// Pages à extraire (numérotées à partir de 1, bornes incluses) ; `None` :
+    /// tout le document. Le texte natif est lu en une passe (`pdftotext`, rapide) ;
+    /// les autres pages ne sont ni traitées, ni rendues, ni passées à l'OCR.
+    pub pages: Option<&'a [RangeInclusive<u32>]>,
 }
 
 impl Default for ExtractionOptions<'static> {
@@ -133,8 +158,20 @@ impl Default for ExtractionOptions<'static> {
             ocr: defaults.ocr,
             ocr_languages: defaults.ocr_languages.as_str(),
             tesseract: Path::new("tesseract"),
+            pages: None,
         }
     }
+}
+
+/// Nombre de pages d'un PDF, lu par `pdfinfo` sans extraire le contenu.
+pub fn pdf_page_count(input: &Path) -> Result<u32, DocumentError> {
+    validate_pdf(input)?;
+    let output = run_command("pdfinfo", Command::new("pdfinfo").arg(input))?;
+    let info = String::from_utf8_lossy(&output.stdout);
+    info.lines()
+        .find_map(|line| line.strip_prefix("Pages:"))
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .ok_or(DocumentError::UnreadablePageCount)
 }
 
 /// Adaptateur Poppler + Tesseract ; les outils sont appelés sans shell.
@@ -168,6 +205,19 @@ impl PdfExtractor {
         if native_pages.is_empty() {
             return Err(DocumentError::EmptyDocument);
         }
+        let document_pages = u32::try_from(native_pages.len()).unwrap_or(u32::MAX);
+        let is_selected = |page: u32| {
+            options.pages.is_none_or(|ranges| ranges.iter().any(|range| range.contains(&page)))
+        };
+        if let Some(ranges) = options.pages {
+            let requested = ranges.iter().map(|range| *range.end()).max().unwrap_or(0);
+            if requested > document_pages {
+                return Err(DocumentError::PagesOutOfRange {
+                    requested,
+                    available: document_pages,
+                });
+            }
+        }
 
         let (image_pages, embedded_images_detected) = if options.ocr {
             let listing =
@@ -194,11 +244,14 @@ impl PdfExtractor {
             None
         };
 
-        let total_pages = native_pages.len();
+        let total_pages = (1..=document_pages).filter(|page| is_selected(*page)).count();
         let mut pages = Vec::with_capacity(total_pages);
         let mut extracted_image_bytes = 0_u64;
         for (page_index, native_page) in native_pages.into_iter().enumerate() {
             let page_number = u32::try_from(page_index + 1).unwrap_or(u32::MAX);
+            if !is_selected(page_number) {
+                continue;
+            }
             let page_images = image_pages.get(&page_number);
             let has_embedded_images =
                 page_images.is_some_and(|images| !images.image_output_indices.is_empty());
@@ -253,7 +306,7 @@ impl PdfExtractor {
             }
 
             pages.push(assemble_page(page_number, &native_page, ocr_candidates, should_ocr));
-            on_page_progress(page_index + 1, total_pages);
+            on_page_progress(pages.len(), total_pages);
         }
 
         let count_pages = |method: ExtractionMethod| {
@@ -293,6 +346,10 @@ impl PdfExtractor {
             ocr_attempted_pages,
             embedded_images_detected,
             empty_pages,
+            total_pages: document_pages,
+            selected_pages: options
+                .pages
+                .map(|ranges| ranges.iter().map(|range| [*range.start(), *range.end()]).collect()),
         })
     }
 }
@@ -323,7 +380,8 @@ mod tests {
             ExtractionOptions {
                 ocr: false,
                 ocr_languages: "fra+eng",
-                tesseract: Path::new("tesseract")
+                tesseract: Path::new("tesseract"),
+                pages: None,
             }
         );
     }

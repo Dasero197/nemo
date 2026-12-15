@@ -12,20 +12,30 @@ impl ProcessingJobRepository for SqliteStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_sql_error)?;
-        let target_exists = match job.target {
+        // L'état du cours est relu dans la même transaction que l'insertion : un
+        // archivage concurrent ne laisse pas passer un nouveau traitement.
+        let course_status = match job.target {
             ProcessingTarget::Session(id) => transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)",
+                "SELECT c.status FROM sessions s JOIN courses c ON c.id=s.course_id WHERE s.id=?1",
                 params![id.to_string()],
-                |row| row.get::<_, bool>(0),
+                |row| row.get::<_, String>(0),
             ),
             ProcessingTarget::Material(id) => transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM materials WHERE id=?1 AND archived_at IS NULL)",
+                "SELECT c.status FROM materials m JOIN courses c ON c.id=m.course_id
+                 WHERE m.id=?1 AND m.archived_at IS NULL",
                 params![id.to_string()],
-                |row| row.get::<_, bool>(0),
+                |row| row.get::<_, String>(0),
             ),
         }
+        .optional()
         .map_err(map_sql_error)?;
-        if !target_exists {
+        if course_status.as_deref() == Some("archived") {
+            return Err(CoreError::Conflict(
+                "le cours est archivé : il est en lecture seule, aucun traitement n'est possible"
+                    .to_owned(),
+            ));
+        }
+        if course_status.is_none() {
             let (entity, reference) = match job.target {
                 ProcessingTarget::Session(id) => ("séance", id.to_string()),
                 ProcessingTarget::Material(id) => ("ressource", id.to_string()),
@@ -133,6 +143,33 @@ impl ProcessingJobRepository for SqliteStore {
                     params![state.map(JobState::as_str), limit as i64],
                     row_to_processing_job,
                 )
+                .map_err(map_sql_error)?,
+        )
+    }
+
+    fn list_active_processing_jobs_for_course(
+        &self,
+        course_id: CourseId,
+    ) -> CoreResult<Vec<ProcessingJob>> {
+        let connection = self.lock_store().map_err(CoreError::Persistence)?;
+        let mut statement = connection
+            .prepare(
+                "SELECT id,target_type,target_id,job_type,state,progress,stage,
+                        attempt_count,max_attempts,started_at,finished_at,
+                        error_code,error_message,created_at,updated_at
+                 FROM processing_jobs p
+                 WHERE p.state IN ('queued','running') AND (
+                     (p.target_type='session'
+                      AND p.target_id IN (SELECT id FROM sessions WHERE course_id=?1))
+                     OR (p.target_type IN ('material','resource')
+                      AND p.target_id IN (SELECT id FROM materials WHERE course_id=?1))
+                 )
+                 ORDER BY created_at,id",
+            )
+            .map_err(map_sql_error)?;
+        collect_rows(
+            statement
+                .query_map(params![course_id.to_string()], row_to_processing_job)
                 .map_err(map_sql_error)?,
         )
     }

@@ -93,6 +93,7 @@ impl NemoApp {
                 .into());
             }
         };
+        self.ensure_operations_allowed_on(ProcessingTarget::Material(expected_material_id))?;
         let material = self.repository.get_material(expected_material_id)?.ok_or_else(|| {
             CoreError::NotFound {
                 entity: "matériel de transcription",

@@ -117,7 +117,7 @@ Parcours type d'une séance : `nemo context set …` → `nemo ingest add <fichi
 - `nemo discover [--json] [--command <commande>]` expose récursivement les commandes réelles, leurs arguments, descriptions et sous-commandes.
 - `nemo context set --year <année> [--course <cours>] [--session <séance>]` sélectionne plusieurs dimensions du contexte actif.
 - `nemo context use <référence>` sélectionne un cours ou une séance.
-- `nemo context show [--course <référence>]` affiche le contexte courant et l'état de la journée ; `nemo context clear` conserve l'historique.
+- `nemo context show [--course <référence>]` affiche le contexte courant et l'état de la journée : chaque élément (année, cours, séance) avec son nom, le slug du cours et son identifiant court, réutilisables comme références ; `nemo context clear` conserve l'historique.
 
 ## Recherche
 
@@ -156,11 +156,18 @@ nemo search audit fin --type course --use 1  # sélectionne le cours trouvé
 ## Années, cours et audio
 
 - `nemo year rename <référence> <nouveau-label>` renomme une année sans changer ses dépendances.
-- `nemo year archive <référence>` désactive une année sans supprimer ses cours, séances ou documents.
+- `nemo year archive <référence>` désactive une année sans supprimer ses cours, séances ou documents ; `nemo year use <référence>` la réactive.
+- `nemo session archive <séance>` met une séance de côté sans supprimer ses ressources ; `nemo session unarchive <séance>` la rend de nouveau utilisable. Les deux exigent un cours en cours.
 - `nemo course show <référence>` inclut `active_session_count` dans sa vue JSON.
+- Cycle de vie d'un cours : `active` (en cours), `ended` (terminé), `archived` (archivé) ; chaque état peut revenir aux autres.
+  - `nemo course end <cours>...` termine un cours (ou le désarchive en terminé) : documents et séances sont figés. Import (`ingest add`, `ingest record`, `--upload`, reprise d'une capture), `doc link`, `doc unlink`, `doc remove`, changement de portion de pages, import de paquet qui ajoute des documents, création et archivage de séance sont refusés. Transcription, extraction, digest, compaction, notions, questions, lecture et quiz restent possibles.
+  - `nemo course reopen <cours>...` remet en cours un cours terminé ou archivé.
+  - `nemo course archive <cours>... [--jobs cancel|interrupt]` rend le cours en lecture seule : plus aucun traitement, revue, nouvelle séance, renommage ni modification ; les quiz restent possibles. Un traitement actif bloque l'archivage, sauf `--jobs cancel` (annulé) ou `--jobs interrupt` (interrompu, relançable avec `nemo jobs retry` après désarchivage). Un traitement qui s'exécute dans un autre terminal est seulement marqué : son processus n'est pas arrêté (Ctrl+C dans ce terminal).
+  - La déduction implicite d'un cours ou d'une séance considère les cours non archivés ; une nouvelle séance déduite ne peut naître que dans un cours en cours.
 - `nemo course transcription-profile-set [<référence>] [--language <code>] [--prompt <texte>] [--lexicon <fichier>]` modifie uniquement les champs fournis du profil ASR ; `--clear-language`, `--clear-prompt` et `--clear-lexicon` effacent un champ sans toucher aux autres. Sans référence, Nemo utilise le cours courant ou, à défaut, le cours unique actif de l'année courante/active ; une sélection ambiguë est refusée. `nemo course transcription-profile-reset [<référence>]` applique la même résolution puis rétablit entièrement l'héritage global Nemo.
 - `nemo audio list [--session <référence>] [--course <référence>] [--year <référence>]` liste les ressources audio persistées.
 - `nemo audio show <audio-id> [--session <référence>] [--course <référence>] [--year <référence>]` affiche leurs métadonnées techniques et leur état inspectable.
+- `nemo ingest add <fichier.pdf> --session <séance> --pages 3 --pages 7-9` (ou `--pages 1-5,12`) importe le PDF en entier mais ne retient pour la séance que ces pages : digest, compaction et questions de la séance ne lisent qu'elles, et l'extraction ne traite et ne passe à l'OCR que l'union des pages retenues par les séances liées. Les bornes sont vérifiées à l'import (`pdfinfo`) : une page hors du document est refusée et rien n'est importé. Sans `--pages`, la séance utilise tout le document. `--pages` est répétable, exige une séance et ne s'applique qu'aux PDF. `nemo doc link <ressource> --session <séance> --pages …` fixe ou change la portion d'un lien (un même PDF peut servir des pages différentes à plusieurs séances) ; `--pages all` rend le document entier ; sans `--pages`, un lien existant garde sa portion. `nemo doc list` affiche la portion de chaque séance.
 - `nemo ingest add <fichier> [--noise-sample-seconds 5|10|15|20]` et `nemo ingest record [--noise-sample-seconds 5|10|15|20]` associent facultativement un préambule de bruit conservé dans le fichier ; en interactif, Nemo demande si le préambule est présent.
 - `nemo audio normalize <ressource> --enhance minimal|speech|lecture-room [--noise-sample-seconds <secondes>] [--open]` produit une dérivation indépendante de l'original. Les alias `passthrough` et `broadcast` restent acceptés.
 - `nemo audio play <ressource> [--normalized]` ouvre l'original ou la dernière dérivation normalisée.
@@ -299,7 +306,7 @@ Commands:
   jobs        Consulte et pilote les traitements enregistrés
   backup      Crée, liste et vérifie les sauvegardes du vault
   restore     Prévalide ou restaure une sauvegarde du vault
-  export      Exporte une année, un cours, une séance ou un document dans un package portable
+  export      Exporte une année, un cours, une séance ou un document : package Nemo portable, ou ses seuls documents (ZIP, dossier)
   import      Inspecte, vérifie, planifie et applique l'import d'un package Nemo
   history     Consulte et gère l'historique Git du vault
   discover    Découvre récursivement toutes les commandes, options et contraintes
@@ -319,7 +326,7 @@ Options:
       --provider-id <PROVIDER_ID>  Identifiant local du profil ; défaut : `<provider>-main`
       --base-url <BASE_URL>        URL racine personnalisée ; sinon l'URL recommandée du type choisi
       --api-key-env <API_KEY_ENV>  Nom de la variable d'environnement contenant la clé API, jamais la clé elle-même
-      --default-provider           Sélectionne le profil configuré comme défaut pour les digests
+      --default-provider           Fait du profil configuré le défaut de chacune de ses capacités
       --skip-provider              Ignore l'étape facultative de configuration d'un fournisseur IA
 ```
 
@@ -1291,7 +1298,7 @@ Commands:
   use      Active une année
   show     Affiche une année
   rename   Renomme une année sans modifier ses dépendances
-  archive  Retire une année de la sélection active sans supprimer ses ressources
+  archive  Retire une année de la sélection active sans supprimer ses ressources ; `year use` la réactive
 ```
 
 ## `nemo year new`
@@ -1355,7 +1362,7 @@ Arguments:
 ## `nemo year archive`
 
 ```text
-Retire une année de la sélection active sans supprimer ses ressources
+Retire une année de la sélection active sans supprimer ses ressources ; `year use` la réactive
 
 Usage: nemo year archive [OPTIONS] <YEAR>...
 
@@ -1377,7 +1384,9 @@ Commands:
   rename                       Renomme un cours sans changer son identifiant
   transcription-profile-set    Modifie les champs fournis du profil ASR persistant d'un cours
   transcription-profile-reset  Efface le profil ASR du cours explicite ou du cours courant
-  archive                      Archive un cours sans supprimer son historique
+  end                          Termine un ou plusieurs cours (ou les désarchive en terminé) : documents et séances sont figés ; traitements, lecture et quiz restent possibles
+  reopen                       Remet en cours un ou plusieurs cours terminés ou archivés
+  archive                      Archive un ou plusieurs cours sans supprimer leur historique : lecture seule, quiz exceptés. Réversible avec `course reopen` ou `course end`
 ```
 
 ## `nemo course new`
@@ -1458,15 +1467,40 @@ Arguments:
   [REFERENCE]  Cours cible ; à défaut, cours courant ou cours unique de l'année active
 ```
 
+## `nemo course end`
+
+```text
+Termine un ou plusieurs cours (ou les désarchive en terminé) : documents et séances sont figés ; traitements, lecture et quiz restent possibles
+
+Usage: nemo course end [OPTIONS] <COURSE>...
+
+Arguments:
+  <COURSE>...  Cours : nom, identifiant complet ou court ; plusieurs références terminent chacune
+```
+
+## `nemo course reopen`
+
+```text
+Remet en cours un ou plusieurs cours terminés ou archivés
+
+Usage: nemo course reopen [OPTIONS] <COURSE>...
+
+Arguments:
+  <COURSE>...  Cours : nom, identifiant complet ou court ; plusieurs références rouvrent chacune
+```
+
 ## `nemo course archive`
 
 ```text
-Archive un ou plusieurs cours sans supprimer leur historique
+Archive un ou plusieurs cours sans supprimer leur historique : lecture seule, quiz exceptés. Réversible avec `course reopen` ou `course end`
 
 Usage: nemo course archive [OPTIONS] <COURSE>...
 
 Arguments:
   <COURSE>...  Cours : nom, identifiant complet ou court ; plusieurs références archivent chacune
+
+Options:
+      --jobs <ACTION>   Traitements actifs du cours : `cancel` les annule, `interrupt` interrompt ceux en cours (relançables après désarchivage). Sans option, l'archivage est refusé tant qu'un traitement est actif [possible values: cancel, interrupt]
 ```
 
 ## `nemo session`
@@ -1477,11 +1511,12 @@ Gère les séances, occurrences datées d'un cours
 Usage: nemo session [OPTIONS] <COMMAND>
 
 Commands:
-  new      Crée une séance pour un cours
-  list     Liste les séances du cours courant ou de --course
-  show     Affiche une séance
-  rename   Renomme une séance
-  archive  Archive une séance
+  new        Crée une séance pour un cours
+  list       Liste les séances du cours courant ou de --course
+  show       Affiche une séance
+  rename     Renomme une séance
+  archive    Archive une ou plusieurs séances sans supprimer leurs ressources. Réversible avec `session unarchive`
+  unarchive  Désarchive une ou plusieurs séances ; leur cours doit être en cours
 ```
 
 ## `nemo session new`
@@ -1534,12 +1569,24 @@ Arguments:
 ## `nemo session archive`
 
 ```text
-Archive une ou plusieurs séances
+Archive une ou plusieurs séances sans supprimer leurs ressources. Réversible avec `session unarchive`
 
 Usage: nemo session archive [OPTIONS] <SESSION>...
 
 Arguments:
   <SESSION>...  Séances : titre, identifiant complet ou court ; plusieurs références archivent chacune
+```
+
+
+## `nemo session unarchive`
+
+```text
+Désarchive une ou plusieurs séances ; leur cours doit être en cours
+
+Usage: nemo session unarchive [OPTIONS] <SESSION>...
+
+Arguments:
+  <SESSION>...  Séances : titre, identifiant complet ou court ; plusieurs références désarchivent chacune
 ```
 
 ## `nemo context`
@@ -1618,7 +1665,7 @@ Commands:
   add      Importe un fichier et calcule signature, SHA-256 et taille
   record   Enregistre le microphone dans une séance avec des contrôles adaptés au terminal
   recover  Liste les captures récupérables ; l'import nécessite une sélection explicite
-  discard  Supprime une capture récupérable encore présente en staging
+  discard  Supprime une ou plusieurs captures récupérables encore présentes en staging
 ```
 
 ## `nemo ingest add`
@@ -1638,6 +1685,7 @@ Options:
       --course <COURSE>                 Cours propriétaire ; facultatif si --session est fourni
       --session <SESSION>               Séance cible ; permet de déduire le cours propriétaire
       --noise-sample-seconds <SECONDS>  Le début du fichier contient 5, 10, 15 ou 20 secondes de bruit ambiant sans parole
+      --pages <PAGES>                   Pages d'un PDF retenues pour la séance, répétable : `--pages 3 --pages 7-9` ou `--pages 1-5,12`. Sans --pages, la séance utilise tout le document. Le fichier est toujours importé en entier ; exige une séance
 ```
 
 ## `nemo ingest record`
@@ -1701,9 +1749,9 @@ Commands:
   list    Liste les ressources
   show    Affiche les métadonnées d'une ressource
   open    Ouvre le fichier original d'une ressource dans l'application système
-  link    Lie une ressource à une ou plusieurs séances du même cours
-  unlink  Retire une association sans supprimer le fichier
-  remove  Retire une ressource du catalogue et supprime son fichier source ; preuves et runs sont conservés
+  link    Lie une ou plusieurs ressources à une ou plusieurs séances de leur cours
+  unlink  Retire l'association d'une ou plusieurs ressources à une séance, sans supprimer de fichier
+  remove  Retire une ou plusieurs ressources du catalogue et supprime leur fichier source ; preuves et runs sont conservés
 ```
 
 ## `nemo doc add`
@@ -1723,6 +1771,7 @@ Options:
       --course <COURSE>                 Cours propriétaire ; facultatif si --session est fourni
       --session <SESSION>               Séance cible ; permet de déduire le cours propriétaire
       --noise-sample-seconds <SECONDS>  Le début du fichier contient 5, 10, 15 ou 20 secondes de bruit ambiant sans parole
+      --pages <PAGES>                   Pages d'un PDF retenues pour la séance, répétable : `--pages 3 --pages 7-9` ou `--pages 1-5,12`. Sans --pages, la séance utilise tout le document. Le fichier est toujours importé en entier ; exige une séance
 ```
 
 ## `nemo doc list`
@@ -1773,6 +1822,7 @@ Arguments:
 
 Options:
       --session <SESSION>  Séance cible, répétable ; défaut : séance active
+      --pages <PAGES>      Pages d'un PDF retenues pour ces séances, répétable : `--pages 3 --pages 7-9` ou `--pages 1-5,12` ; `--pages all` rend tout le document. Sans --pages, un nouveau lien couvre tout le document et un lien existant garde sa portion
 ```
 
 ## `nemo doc unlink`
@@ -1811,9 +1861,9 @@ Commands:
   devices    Liste les périphériques d'entrée audio locaux
   list       Liste les ressources audio persistées
   show       Affiche les métadonnées et l'état de traitement d'une ressource audio
-  inspect    Inspecte les flux et métadonnées audio d'une ressource importée
+  inspect    Inspecte les flux et métadonnées audio d'une ou plusieurs ressources importées
   play       Ouvre l'original ou la dernière dérivation normalisée dans l'application système
-  normalize  Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR sans modifier l'original
+  normalize  Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR (une ou plusieurs ressources) sans modifier l'original
 ```
 
 ## `nemo audio devices`
@@ -2412,8 +2462,8 @@ Commands:
   detach       Retire une association sans supprimer la notion
   suggest      Propose des rattachements de topics pour une séance ; sur des entrées identiques, renvoie les suggestions précédentes sans appel IA (`--recompute` pour recalculer)
   suggestions  Liste les suggestions en attente ou déjà décidées
-  accept       Accepte une suggestion et crée/associe le topic si nécessaire
-  reject       Rejette une suggestion sans modifier la taxonomie
+  accept       Accepte une ou plusieurs suggestions et crée/associe le topic si nécessaire
+  reject       Rejette une ou plusieurs suggestions sans modifier la taxonomie
 ```
 
 ## `nemo topics list`
@@ -2623,7 +2673,7 @@ Commands:
   show        Affiche une question et toutes ses versions
   versions    Liste les versions immuables d'une question
   revise      Crée une nouvelle version brouillon ou affiche un exemple de fichier
-  archive     Archive une question et toutes ses versions sans les supprimer
+  archive     Archive une ou plusieurs questions et toutes leurs versions sans les supprimer
 ```
 
 ## `nemo questions generate`
@@ -2911,7 +2961,7 @@ Usage: nemo quiz [OPTIONS] [COMMAND]
 
 Commands:
   resume       Reprend une session in_progress par référence complète ou courte
-  abandon      Abandonne explicitement une session en cours
+  abandon      Abandonne explicitement une ou plusieurs sessions en cours
   show         Affiche une session et ses réponses enregistrées sans la modifier
   sessions     Liste les sessions récentes
   export-anki  Exporte les questions actives approuvées au format Anki TSV
@@ -3329,8 +3379,8 @@ Usage: nemo jobs [OPTIONS] <COMMAND>
 Commands:
   list    Liste les jobs récents
   show    Affiche un job et son historique de tentatives
-  retry   Remet en file un job échoué ou interrompu
-  cancel  Annule un job en attente ou en cours
+  retry   Remet en file un ou plusieurs jobs échoués ou interrompus
+  cancel  Annule un ou plusieurs jobs en attente ou en cours
 ```
 
 ## `nemo jobs list`
@@ -3431,7 +3481,7 @@ Options:
 ## `nemo export`
 
 ```text
-Exporte une année, un cours, une séance ou un document dans un package portable
+Exporte une année, un cours, une séance ou un document : package Nemo portable, ou ses seuls documents (ZIP, dossier)
 
 Usage: nemo export [OPTIONS] --output <CHEMIN> <year|course|session|document> <REFERENCE>
 
@@ -3450,7 +3500,17 @@ Arguments:
 
 Options:
   -o, --output <CHEMIN>
-          Dossier ou nom du package ; l'extension .nemo-pack est toujours appliquée (ajoutée si absente). Un dossier existant reçoit un fichier nommé d'après l'élément exporté
+          Dossier ou nom du package ; l'extension .nemo-pack est toujours appliquée (ajoutée si absente). Un dossier existant reçoit un fichier nommé d'après l'élément exporté. Avec --format zip : archive .zip ou dossier qui la reçoit ; avec --format folder : dossier de destination
+
+      --format <FORMAT>
+          `pack` (défaut) : package Nemo complet. `zip` ou `folder` : uniquement les documents sources (ni transcription, ni extraction, ni digest), sous leur nom d'origine, rangés Année/Cours/Séance ; les documents liés à aucune séance vont dans « Documents du cours »
+
+          Possible values:
+          - pack:   Package Nemo (.nemo-pack) : tout le savoir du cours, réimportable dans un vault
+          - zip:    Archive ZIP des seuls documents sources, sous leur nom d'origine
+          - folder: Dossier des seuls documents sources, sous leur nom d'origine
+
+          [default: pack]
 
       --compression <COMPRESSION>
           Niveau de compression ; sans perte dans tous les cas
@@ -3475,6 +3535,8 @@ Exemples :
   nemo export year 2026-2027 --output ~/partages/
   nemo export course anglais --output ./anglais
   nemo export session <SESSION_REF> --output ./seance.nemo-pack --encrypt
+  nemo export course anglais --format zip --output ~/Documents/
+  nemo export year 2026-2027 --format folder --output ~/Cours
 ```
 
 ## `nemo import`

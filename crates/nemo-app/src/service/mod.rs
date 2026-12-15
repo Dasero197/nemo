@@ -30,9 +30,9 @@ use nemo_core::{
     ApplicationResult, AsrEngineId, AsrModelId, AsrPreferences, AudioCaptureEngine,
     AudioCaptureOptions, AudioCaptureResult, AudioCaptureSession, AudioEngine, AudioInputDevice,
     AudioInspection, AudioNormalizationOptions, AudioNormalizationResult, AudioToolchainVersion,
-    CoreError, CurrentContext, ExecutionProgress, MaterialRegistration, NemoRepository,
-    ProgressCallback, SelectedReference, TranscriptionDiagnostic, TranscriptionEngine,
-    TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
+    CoreError, CurrentContext, ExecutionProgress, MaterialLinkChanges, MaterialRegistration,
+    NemoRepository, ProgressCallback, SelectedReference, TranscriptionDiagnostic,
+    TranscriptionEngine, TranscriptionOptions, TranscriptionOutput, TranscriptionSegment,
 };
 use nemo_domain::digest::{
     DIGEST_SCHEMA_VERSION, DigestDraft, DigestEvidenceSource, DigestItem, DigestTimeRange,
@@ -40,15 +40,15 @@ use nemo_domain::digest::{
 };
 use nemo_domain::{
     AcademicYear, Course, CourseId, CourseStatus, JobId, JobState, Material, MaterialId, MediaKind,
-    ProcessingFailure, ProcessingJob, ProcessingJobType, ProcessingRun, ProcessingRunState,
-    ProcessingStage, ProcessingTarget, QuestionAnswerStatus, QuestionEvidence, QuestionId,
-    QuestionOption, QuestionOrigin, QuestionPayload, QuestionState, QuestionType, QuestionVersion,
-    QuestionVersionId, QuestionVersionReviewAction, QuestionVersionReviewActionKind,
-    QuestionVersionState, QuizQuestion, QuizSessionId, ReviewIteration, ReviewIterationItem,
-    ReviewIterationState, ReviewOption, RunId, RunMetadata, RunValidationState, Session, SessionId,
-    SessionStatus, SourceKind, Topic, TopicRelation, TopicRelationKind, TopicRelationOrigin,
-    TopicSuggestion, TopicSuggestionEvidence, TopicSuggestionReviewAction,
-    TopicSuggestionReviewActionKind, TopicSuggestionState,
+    PageRanges, PageSelection, ProcessingFailure, ProcessingJob, ProcessingJobType, ProcessingRun,
+    ProcessingRunState, ProcessingStage, ProcessingTarget, QuestionAnswerStatus, QuestionEvidence,
+    QuestionId, QuestionOption, QuestionOrigin, QuestionPayload, QuestionState, QuestionType,
+    QuestionVersion, QuestionVersionId, QuestionVersionReviewAction,
+    QuestionVersionReviewActionKind, QuestionVersionState, QuizQuestion, QuizSessionId,
+    ReviewIteration, ReviewIterationItem, ReviewIterationState, ReviewOption, RunId, RunMetadata,
+    RunValidationState, Session, SessionId, SessionStatus, SourceKind, Topic, TopicRelation,
+    TopicRelationKind, TopicRelationOrigin, TopicSuggestion, TopicSuggestionEvidence,
+    TopicSuggestionReviewAction, TopicSuggestionReviewActionKind, TopicSuggestionState,
 };
 use nemo_export::{ElementCatalog, ReviewState as ExportReviewState, ReviewedDigestItem};
 use nemo_media::{CpalAudioCaptureEngine, FfmpegAudioEngine};
@@ -103,9 +103,10 @@ mod enrichment_strategy;
 mod exchange;
 mod pdf_extraction_reuse;
 pub use exchange::{
-    ExchangeScope, ExportCompression, ExportPackageInput, ExportPackageReport, ImportConflict,
-    ImportOutcome, ImportPackageOptions, ImportPlanReport, ImportTargetInput, PackageInspection,
-    PackageOutlineNode, PreviousImport, human_bytes,
+    DocumentsExportFormat, ExchangeScope, ExportCompression, ExportDocumentsInput,
+    ExportDocumentsReport, ExportPackageInput, ExportPackageReport, ImportConflict, ImportOutcome,
+    ImportPackageOptions, ImportPlanReport, ImportTargetInput, PackageInspection,
+    PackageOutlineNode, PreviousImport, documents_by_folder, human_bytes,
 };
 mod ingest;
 mod lifecycle;
@@ -187,7 +188,8 @@ use transcription_types::{
     MAX_TRANSCRIPTION_ARTIFACT_BYTES, MAX_TRANSCRIPTION_REVISION_BYTES, StoredTranscriptionRevision,
 };
 pub use workspace_types::{
-    CheckStatus, CourseDetails, DoctorCheck, DoctorReport, ProcessingJobDetails, TodaySummary,
+    CheckStatus, CourseArchiveOutcome, CourseDetails, DoctorCheck, DoctorReport,
+    ProcessingJobDetails, TodaySummary,
 };
 
 use audio_recovery::{
@@ -213,8 +215,9 @@ use digest_storage::acquire_digest_run_lock;
 #[cfg(test)]
 use resource_helpers::split_context_text;
 use resource_helpers::{
-    id_matches, ingest_outcome, material_storage_path, safe_path_segment, slugify,
-    truncate_failure_message,
+    ensure_course_accepts_operations, ensure_course_accepts_sessions,
+    ensure_course_accepts_sources, ensure_pages_within, ensure_paginated, id_matches,
+    ingest_outcome, material_storage_path, safe_path_segment, slugify, truncate_failure_message,
 };
 use transcription_revision::{
     acquire_transcription_revision_lock, apply_transcription_segment_edits,
@@ -249,6 +252,16 @@ pub struct NemoApp {
     context_usage: std::sync::Mutex<context_targets::ContextUsage>,
     /// Observateur des emplois du contexte (ligne « Contexte : … » du CLI).
     context_observer: std::sync::Mutex<Option<context_targets::ContextObserver>>,
+    /// Compte les pages d'un PDF (`pdfinfo`) pour valider `--pages` à l'import ;
+    /// remplaçable dans les tests, qui ne disposent pas toujours de Poppler.
+    pdf_page_counter: PdfPageCounter,
+}
+
+/// Compteur de pages d'un PDF.
+pub(crate) type PdfPageCounter = Arc<dyn Fn(&Path) -> Result<u32, AppError> + Send + Sync>;
+
+pub(crate) fn poppler_page_counter() -> PdfPageCounter {
+    Arc::new(|path: &Path| Ok(nemo_docs::pdf_page_count(path)?))
 }
 
 /// Préférences, moteur et racine des modèles ASR d'une instance.

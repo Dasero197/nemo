@@ -1986,10 +1986,65 @@ fn ingest_record_and_recover_parse_explicit_contract_options()
         "s1",
         "--session",
         "s2",
+        "--pages",
+        "12-15",
+        "--pages",
+        "3",
+        "--pages",
+        "7-9,1",
     ])?;
-    assert!(matches!(link.command, super::Command::Doc {
-            command: super::DocCommand::Link { resources, sessions }
-        } if resources == ["a.pdf", "b.pdf"] && sessions == ["s1", "s2"]));
+    let super::Command::Doc { command: super::DocCommand::Link { resources, sessions, pages } } =
+        link.command
+    else {
+        return Err("commande doc link attendue".into());
+    };
+    assert_eq!(
+        (resources.as_slice(), sessions.as_slice()),
+        (
+            ["a.pdf".to_owned(), "b.pdf".to_owned()].as_slice(),
+            ["s1".to_owned(), "s2".to_owned()].as_slice()
+        )
+    );
+    let combined = super::combine_page_selections(&pages)?
+        .and_then(|selection| selection.ranges().map(ToString::to_string));
+    assert_eq!(combined.as_deref(), Some("1,3,7-9,12-15"));
+    // `all` rend tout le document mais ne se combine pas avec des plages.
+    let whole = Cli::try_parse_from(["nemo", "doc", "link", "a.pdf", "--pages", "all"])?;
+    let super::Command::Doc { command: super::DocCommand::Link { pages, .. } } = whole.command
+    else {
+        return Err("commande doc link attendue".into());
+    };
+    assert_eq!(super::combine_page_selections(&pages)?, Some(nemo_domain::PageSelection::All));
+    let mixed =
+        Cli::try_parse_from(["nemo", "doc", "link", "a.pdf", "--pages", "all", "--pages", "3"])?;
+    let super::Command::Doc { command: super::DocCommand::Link { pages, .. } } = mixed.command
+    else {
+        return Err("commande doc link attendue".into());
+    };
+    assert!(super::combine_page_selections(&pages).is_err());
+    for invalid in ["0", "5-2", "a", "1,,2"] {
+        assert!(
+            Cli::try_parse_from(["nemo", "doc", "link", "a.pdf", "--pages", invalid]).is_err(),
+            "{invalid}"
+        );
+    }
+    let add = Cli::try_parse_from([
+        "nemo",
+        "doc",
+        "add",
+        "poly.pdf",
+        "--source",
+        "professor_material",
+        "--session",
+        "s1",
+        "--pages",
+        "2-4",
+        "--pages",
+        "10",
+    ])?;
+    assert!(matches!(add.command, super::Command::Doc {
+        command: super::DocCommand::Add(args)
+    } if args.pages.len() == 2));
     assert!(Cli::try_parse_from(["nemo", "doc", "remove"]).is_err());
     Ok(())
 }

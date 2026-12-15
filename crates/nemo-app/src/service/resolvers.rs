@@ -47,12 +47,15 @@ impl NemoApp {
             Some(id) => Some(id),
             None => self.repository.active_year()?.map(|year| year.id),
         };
-        let courses = self
+        // Les cours archivés ne comptent que si l'année n'a qu'eux : la lecture et
+        // les quiz y restent possibles, les écritures sont refusées ensuite.
+        let (open, archived): (Vec<_>, Vec<_>) = self
             .repository
             .list_courses(year_id)?
             .into_iter()
-            .filter(|course| course.status == CourseStatus::Active)
-            .collect::<Vec<_>>();
+            .partition(|course| course.status.accepts_operations());
+        let only_archived = open.is_empty();
+        let courses = if only_archived { archived } else { open };
         match courses.len() {
             0 => Err(CoreError::NotFound {
                 entity: "cours courant",
@@ -64,7 +67,11 @@ impl NemoApp {
                 let course = take_one(courses, "cours courant", "cours")?;
                 self.note_context_deduced(
                     SelectedReference::Course(course.id),
-                    "seul cours actif de l'année",
+                    if only_archived {
+                        "seul cours de l'année, archivé"
+                    } else {
+                        "seul cours non archivé de l'année"
+                    },
                 )?;
                 Ok(course)
             }

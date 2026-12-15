@@ -1,4 +1,5 @@
 use clap::{Args, Subcommand};
+use nemo_domain::PageSelection;
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -25,6 +26,23 @@ pub(crate) struct IngestAddArgs {
     /// Le début du fichier contient 5, 10, 15 ou 20 secondes de bruit ambiant sans parole.
     #[arg(long, value_name = "SECONDS", value_parser = parse_noise_sample_seconds)]
     pub(crate) noise_sample_seconds: Option<u64>,
+    /// Pages d'un PDF retenues pour la séance, répétable : `--pages 3 --pages 7-9`
+    /// ou `--pages 1-5,12`. Sans --pages, la séance utilise tout le document.
+    /// Le fichier est toujours importé en entier ; exige une séance.
+    #[arg(long = "pages", value_name = "PAGES", value_parser = parse_page_selection)]
+    pub(crate) pages: Vec<PageSelection>,
+}
+
+/// Valide une valeur de --pages : `3`, `7-9`, `1-5,12` ou `all`.
+pub(crate) fn parse_page_selection(value: &str) -> std::result::Result<PageSelection, String> {
+    value.parse::<PageSelection>().map_err(|error| error.to_string())
+}
+
+/// Combine les occurrences de --pages (voir `PageSelection::combine`).
+pub(crate) fn combine_page_selections(
+    values: &[PageSelection],
+) -> anyhow::Result<Option<PageSelection>> {
+    Ok(PageSelection::combine(values)?)
 }
 
 #[derive(Debug, Args)]
@@ -155,6 +173,9 @@ pub(crate) struct DocListSession {
     pub(crate) title: String,
     pub(crate) session_date: String,
     pub(crate) status: String,
+    /// Pages retenues pour cette séance ; absent : document entier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) pages: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -181,6 +202,11 @@ pub(crate) enum DocCommand {
         /// Séance cible, répétable ; défaut : séance active.
         #[arg(long = "session", value_name = "SESSION")]
         sessions: Vec<String>,
+        /// Pages d'un PDF retenues pour ces séances, répétable : `--pages 3 --pages 7-9`
+        /// ou `--pages 1-5,12` ; `--pages all` rend tout le document. Sans --pages, un
+        /// nouveau lien couvre tout le document et un lien existant garde sa portion.
+        #[arg(long = "pages", value_name = "PAGES", value_parser = parse_page_selection)]
+        pages: Vec<PageSelection>,
     },
     /// Retire l'association d'une ou plusieurs ressources à une séance, sans supprimer de fichier.
     Unlink {

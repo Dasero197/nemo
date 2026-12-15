@@ -246,6 +246,7 @@ fn operational_inputs_round_trip() -> Result<(), serde_json::Error> {
         course_reference: Some("course-1".to_owned()),
         session_reference: None,
         noise_sample_duration_ms: None,
+        pages: Some(nemo_domain::PageSelection::All),
     };
     let encoded = serde_json::to_vec(&ingest)?;
     let decoded: IngestAddInput = serde_json::from_slice(&encoded)?;
@@ -570,6 +571,7 @@ fn domain_listing_and_digest_inputs_round_trip_and_reject_unknown_fields()
     let link_material = LinkMaterialInput {
         material_reference: "mat-1".to_owned(),
         session_references: vec!["s-1".to_owned()],
+        pages: None,
     };
     let unlink_material = UnlinkMaterialInput {
         material_reference: "mat-1".to_owned(),

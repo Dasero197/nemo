@@ -21,12 +21,13 @@ impl NemoApp {
         progress: &mut ProgressCallback<'_>,
     ) -> Result<ApplicationResult<IngestOutcome>, AppError> {
         progress(ExecutionProgress::activity("Validation de la ressource à importer"));
-        let outcome = self.ingest_add_with_noise_sample(
+        let outcome = self.ingest_add_with_options(
             &input.source_path,
             &input.source_kind,
             input.course_reference.as_deref(),
             input.session_reference.as_deref(),
             input.noise_sample_duration_ms,
+            input.pages.as_ref(),
         )?;
         progress(ExecutionProgress::activity("Ressource importée dans le vault"));
         Ok(ApplicationResult::ok(outcome))
@@ -59,6 +60,27 @@ impl NemoApp {
         course_reference: Option<&str>,
         session_reference: Option<&str>,
         noise_sample_duration_ms: Option<u64>,
+    ) -> Result<IngestOutcome, AppError> {
+        self.ingest_add_with_options(
+            source_path,
+            source_kind,
+            course_reference,
+            session_reference,
+            noise_sample_duration_ms,
+            None,
+        )
+    }
+
+    /// Import complet : préambule de bruit d'un audio et portion de pages d'un PDF
+    /// pour la séance cible. Le fichier est toujours stocké en entier.
+    pub fn ingest_add_with_options(
+        &self,
+        source_path: impl AsRef<Path>,
+        source_kind: &str,
+        course_reference: Option<&str>,
+        session_reference: Option<&str>,
+        noise_sample_duration_ms: Option<u64>,
+        pages: Option<&PageSelection>,
     ) -> Result<IngestOutcome, AppError> {
         let _guard = nemo_shutdown::protect("import de la ressource");
         let source_path = source_path.as_ref();
@@ -109,12 +131,7 @@ impl NemoApp {
                 })?
             }
         };
-        if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "impossible d'importer dans un cours archivé".to_owned(),
-            )
-            .into());
-        }
+        ensure_course_accepts_sources(&course)?;
         if session.as_ref().is_some_and(|value| value.status == SessionStatus::Archived) {
             return Err(CoreError::Conflict(
                 "impossible de lier une ressource à une séance archivée".to_owned(),
@@ -147,6 +164,23 @@ impl NemoApp {
                 .into());
             }
         }
+        if let Some(pages) = pages {
+            if session.is_none() {
+                return Err(CoreError::Conflict(
+                    "--pages délimite la portion du document utilisée par une séance : précise --session <séance> ou sélectionne une séance avec `nemo context use`".to_owned(),
+                )
+                .into());
+            }
+            let name = source_path.file_name().map_or_else(
+                || source_path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            ensure_paginated(&name, media_kind, pages)?;
+            // Bornes vérifiées avant toute copie : rien n'est importé si elles sont fausses.
+            if pages.ranges().is_some() {
+                ensure_pages_within(&name, pages, (self.pdf_page_counter)(source_path)?)?;
+            }
+        }
         let fingerprint = Vault::fingerprint_file(source_path)?;
         let matching_material =
             self.repository.find_material_by_hash(course.id, &fingerprint.sha256)?;
@@ -154,17 +188,20 @@ impl NemoApp {
             matching_material.as_ref().is_some_and(|existing| existing.archived_at.is_some());
         if let Some(existing) = matching_material.as_ref() {
             if existing.archived_at.is_none() {
-                let session_linked = if let Some(session) = &session {
-                    self.repository.link_material_to_sessions(existing.id, &[session.id])? > 0
+                let changes = if let Some(session) = &session {
+                    self.repository.link_material_to_sessions(existing.id, &[session.id], pages)?
                 } else {
-                    false
+                    MaterialLinkChanges::default()
                 };
                 let existing_path = self.vault.resolve_relative(&existing.stored_path)?;
                 self.index_material(existing, &existing_path)?;
+                let session_pages = self.session_pages_of(session.as_ref(), existing.id)?;
                 return Ok(IngestOutcome {
                     material: existing.clone(),
                     created: false,
-                    session_linked,
+                    session_linked: changes.created > 0,
+                    session_pages_updated: changes.pages_updated > 0,
+                    session_pages,
                 });
             }
         }
@@ -285,10 +322,11 @@ impl NemoApp {
             return Err(error.into());
         }
 
-        let registration = match self
-            .repository
-            .register_material(&material, session.as_ref().map(|value| value.id))
-        {
+        let registration = match self.repository.register_material(
+            &material,
+            session.as_ref().map(|value| value.id),
+            pages,
+        ) {
             Ok(value) => value,
             Err(error) => {
                 let _ = self.vault.remove_file(relative_path);
@@ -305,6 +343,25 @@ impl NemoApp {
         }
         let indexed_path = self.vault.resolve_relative(&registration.material.stored_path)?;
         self.index_material(&registration.material, &indexed_path)?;
-        Ok(ingest_outcome(registration))
+        let material_id = registration.material.id;
+        let mut outcome = ingest_outcome(registration);
+        outcome.session_pages = self.session_pages_of(session.as_ref(), material_id)?;
+        Ok(outcome)
+    }
+
+    /// Portion de pages retenue pour une ressource dans une séance, si elle est restreinte.
+    fn session_pages_of(
+        &self,
+        session: Option<&Session>,
+        material_id: MaterialId,
+    ) -> Result<Option<PageRanges>, AppError> {
+        let Some(session) = session else {
+            return Ok(None);
+        };
+        Ok(self
+            .repository
+            .list_session_material_page_ranges(session.id)?
+            .into_iter()
+            .find_map(|(id, ranges)| (id == material_id).then_some(ranges)))
     }
 }

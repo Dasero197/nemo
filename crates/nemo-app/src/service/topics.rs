@@ -63,12 +63,7 @@ impl NemoApp {
         description: Option<&str>,
     ) -> Result<Topic, AppError> {
         let course = self.resolve_course_for_context(course_reference)?;
-        if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "un topic ne peut pas être créé dans un cours archivé".to_owned(),
-            )
-            .into());
-        }
+        ensure_course_accepts_operations(&course)?;
         let parent_id = parent_reference
             .map(|reference| {
                 self.resolve_topic_for_course(course.id, reference).map(|topic| topic.id)
@@ -95,6 +90,7 @@ impl NemoApp {
         course_reference: Option<&str>,
     ) -> Result<Topic, AppError> {
         let course = self.resolve_course_for_context(course_reference)?;
+        ensure_course_accepts_operations(&course)?;
         let mut topic = self.resolve_topic_for_course(course.id, topic_reference)?;
         topic.rename(name, slugify(name))?;
         self.ensure_topic_terms_unique(&topic, &[topic.id])?;
@@ -110,6 +106,7 @@ impl NemoApp {
         course_reference: Option<&str>,
     ) -> Result<Topic, AppError> {
         let course = self.resolve_course_for_context(course_reference)?;
+        ensure_course_accepts_operations(&course)?;
         let source = self.resolve_topic_for_course(course.id, source_reference)?;
         let target = self.resolve_topic_for_course(course.id, target_reference)?;
         let mut merged_target = target.clone();
@@ -127,6 +124,7 @@ impl NemoApp {
         course_reference: Option<&str>,
     ) -> Result<TopicRelation, AppError> {
         let course = self.resolve_course_for_context(course_reference)?;
+        ensure_course_accepts_operations(&course)?;
         let source = self.resolve_topic_for_course(course.id, source_reference)?;
         let target = self.resolve_topic_for_course(course.id, target_reference)?;
         let relation_kind = relation_kind.parse::<TopicRelationKind>()?;
@@ -169,6 +167,7 @@ impl NemoApp {
         session_reference: &str,
     ) -> Result<Topic, AppError> {
         let session = self.resolve_session(session_reference)?;
+        self.ensure_operations_allowed(session.course_id)?;
         let topic = self.resolve_topic_for_course(session.course_id, topic_reference)?;
         self.repository.attach_topic_to_session(topic.id, session.id)?;
         Ok(topic)
@@ -181,6 +180,7 @@ impl NemoApp {
         session_reference: &str,
     ) -> Result<Topic, AppError> {
         let session = self.resolve_session(session_reference)?;
+        self.ensure_operations_allowed(session.course_id)?;
         let topic = self.resolve_topic_for_course(session.course_id, topic_reference)?;
         self.repository.detach_topic_from_session(topic.id, session.id)?;
         Ok(topic)
@@ -193,6 +193,7 @@ impl NemoApp {
         material_reference: &str,
     ) -> Result<Topic, AppError> {
         let material = self.resolve_material(material_reference)?;
+        self.ensure_operations_allowed(material.course_id)?;
         let topic = self.resolve_topic_for_course(material.course_id, topic_reference)?;
         self.repository.attach_topic_to_material(topic.id, material.id)?;
         Ok(topic)
@@ -205,6 +206,7 @@ impl NemoApp {
         material_reference: &str,
     ) -> Result<Topic, AppError> {
         let material = self.resolve_material(material_reference)?;
+        self.ensure_operations_allowed(material.course_id)?;
         let topic = self.resolve_topic_for_course(material.course_id, topic_reference)?;
         self.repository.detach_topic_from_material(topic.id, material.id)?;
         Ok(topic)

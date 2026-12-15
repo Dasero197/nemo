@@ -282,7 +282,10 @@ fn dispatch_vault_command(app: NemoApp, cli: &DispatchOptions, command: Command)
     ];
     // Le contexte suit la dernière commande terminée avec succès sur un objet
     // désigné explicitement ; la cible est lue avant que la commande soit consommée.
-    let context_targets = context_target::explicit_context_targets(&command);
+    let context_targets = context_target::explicit_context_targets(&command)
+        .iter()
+        .map(|target| app.pin_context_target(target))
+        .collect::<Vec<_>>();
     let manages_context = matches!(command, Command::Year { .. } | Command::Context { .. });
     let context_before = app.current_context().ok();
     install_context_breadcrumb(&app, cli);
