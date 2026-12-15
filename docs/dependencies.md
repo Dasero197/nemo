@@ -18,7 +18,7 @@ quelles ressources Nemo demande selon la configuration (moteur ASR notamment).
 | Audio | FFmpeg et FFprobe | Requises |
 | Extraction PDF | Poppler : `pdftotext`, `pdfimages`, `pdftoppm` | Requis |
 | Reconnaissance vocale | Worker faster-whisper ou `whisper-cli` selon le moteur ASR configuré | Le moteur configuré est requis ; l'autre reste optionnel |
-| Modèles de transcription | Catalogue `nemo-asr` (`tiny` à `large-v3`) | Gérés par `nemo config asr model`, stockés dans le magasin de ressources |
+| Modèles de transcription | Catalogue `nemo-asr` (`tiny` à `large-v3`) | Gérés par `nemo config asr local model`, stockés dans le magasin de ressources |
 | OCR | Tesseract | Optionnel |
 | Export PDF | Typst | Optionnel |
 | LLM local | Ollama et llama.cpp | Optionnels ; paquet quand le système en fournit un, sinon guide |
@@ -285,7 +285,7 @@ que dans un nouveau terminal, ce que Nemo signale.
 ## Modèles ASR
 
 L'identité logique des modèles et leurs artefacts par moteur restent dans le
-catalogue `nemo-asr`. Les commandes `nemo config asr model
+catalogue `nemo-asr`. Les commandes `nemo config asr local model
 list|show|verify|download|remove` les gèrent ; leurs fichiers sont des
 ressources du magasin (`resources/asr-models`), téléchargés et publiés avec les
 mêmes primitives que les autres ressources.

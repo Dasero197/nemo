@@ -44,16 +44,18 @@ pub trait RemoteTranscriptionService: Send + Sync {
 }
 
 /// Service réel : moteur `nemo-ai` chargé depuis la configuration utilisateur
-/// à la première utilisation (quotas, retries, usage, identifiants).
+/// à la première utilisation (quotas, retries, usage, identifiants). Le profil
+/// est le défaut de la capacité `transcription`, comme pour toute
+/// fonctionnalité qui déclare cette capacité.
+#[derive(Default)]
 pub struct NemoAiTranscriptionService {
-    profile: Option<String>,
     engine: Mutex<Option<Arc<AiEngine>>>,
 }
 
 impl NemoAiTranscriptionService {
     #[must_use]
-    pub fn new(profile: Option<String>) -> Self {
-        Self { profile, engine: Mutex::new(None) }
+    pub fn new() -> Self {
+        Self::default()
     }
 
     fn engine(&self) -> CoreResult<Arc<AiEngine>> {
@@ -74,7 +76,7 @@ impl RemoteTranscriptionService for NemoAiTranscriptionService {
     fn identity(&self) -> CoreResult<RemoteModelIdentity> {
         let engine = self.engine()?;
         let resolved = engine
-            .resolve_profile(AiCapability::Transcription, self.profile.as_deref())
+            .resolve_profile(AiCapability::Transcription, None)
             .map_err(|error| remote_error("resolve_profile", error.to_string()))?;
         let profile = resolved.profile;
         if !profile.kind.supports_audio_transcription() {
@@ -99,13 +101,9 @@ impl RemoteTranscriptionService for NemoAiTranscriptionService {
         request: RemotePieceRequest<'_>,
     ) -> CoreResult<RemotePieceTranscript> {
         let engine = self.engine()?;
-        let selection = match &self.profile {
-            Some(id) => AiProfileSelection::Named(id.clone()),
-            None => AiProfileSelection::Default,
-        };
         let outcome = engine
             .transcribe(nemo_ai::AiTranscriptionInput {
-                profile: selection,
+                profile: AiProfileSelection::Default,
                 audio: nemo_ai::AudioPayload {
                     bytes: request.wav,
                     mime_type: "audio/wav".to_owned(),

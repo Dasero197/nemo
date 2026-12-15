@@ -123,12 +123,7 @@ impl NemoApp {
         let course = self.repository.get_course(session.course_id)?.ok_or_else(|| {
             CoreError::NotFound { entity: "cours", reference: manifest.course_id.clone() }
         })?;
-        if course.status == CourseStatus::Archived {
-            return Err(CoreError::Conflict(
-                "le cours associé à la capture est archivé".to_owned(),
-            )
-            .into());
-        }
+        ensure_course_accepts_sources(&course)?;
         let job_details = self.show_processing_job(&manifest.job_id)?;
         let matching_run = find_matching_audio_capture_run(&manifest, &job_details)
             .ok_or_else(|| CoreError::Conflict("le manifeste ne correspond pas au type, à la séance ou au run du job référencé".to_owned()))?;

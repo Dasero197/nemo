@@ -63,7 +63,7 @@ fn repair_hint(key: &str) -> String {
         (parts.next(), parts.next(), parts.next())
     {
         return format!(
-            "`nemo config asr model remove {model} --engine {engine}` puis `nemo config asr model download {model} --engine {engine}`"
+            "`nemo config asr local model remove {model} --engine {engine}` puis `nemo config asr local model download {model} --engine {engine}`"
         );
     }
     format!("supprime {key} du magasin de ressources puis réinstalle-le")
@@ -80,8 +80,10 @@ mod tests {
             "`nemo deps remove typst --yes` puis `nemo deps install --all`"
         );
         let model = repair_hint("asr-models/faster-whisper/small");
-        assert!(model.contains("nemo config asr model remove small --engine faster-whisper"));
-        assert!(model.contains("nemo config asr model download small --engine faster-whisper"));
+        assert!(model.contains("nemo config asr local model remove small --engine faster-whisper"));
+        assert!(
+            model.contains("nemo config asr local model download small --engine faster-whisper")
+        );
         assert!(repair_hint("inconnu").contains("magasin de ressources"));
     }
 }

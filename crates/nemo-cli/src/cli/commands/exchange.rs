@@ -26,6 +26,18 @@ impl ExportScopeArg {
     }
 }
 
+/// Forme de l'export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub(crate) enum ExportFormatArg {
+    /// Package Nemo (.nemo-pack) : tout le savoir du cours, réimportable dans un vault.
+    #[default]
+    Pack,
+    /// Archive ZIP des seuls documents sources, sous leur nom d'origine.
+    Zip,
+    /// Dossier des seuls documents sources, sous leur nom d'origine.
+    Folder,
+}
+
 /// Niveau de compression du package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub(crate) enum ExportCompressionArg {
@@ -52,7 +64,9 @@ impl ExportCompressionArg {
 #[command(after_help = "Exemples :
   nemo export year 2026-2027 --output ~/partages/
   nemo export course anglais --output ./anglais
-  nemo export session <SESSION_REF> --output ./seance.nemo-pack --encrypt")]
+  nemo export session <SESSION_REF> --output ./seance.nemo-pack --encrypt
+  nemo export course anglais --format zip --output ~/Documents/
+  nemo export year 2026-2027 --format folder --output ~/Cours")]
 pub(crate) struct ExportArgs {
     /// Portée exportée : year, course, session ou document.
     #[arg(value_enum, value_name = "year|course|session|document")]
@@ -61,8 +75,15 @@ pub(crate) struct ExportArgs {
     pub(crate) reference: String,
     /// Dossier ou nom du package ; l'extension .nemo-pack est toujours appliquée (ajoutée si
     /// absente). Un dossier existant reçoit un fichier nommé d'après l'élément exporté.
+    /// Avec --format zip : archive .zip ou dossier qui la reçoit ; avec --format folder :
+    /// dossier de destination.
     #[arg(short, long, value_name = "CHEMIN")]
     pub(crate) output: PathBuf,
+    /// `pack` (défaut) : package Nemo complet. `zip` ou `folder` : uniquement les documents
+    /// sources (ni transcription, ni extraction, ni digest), sous leur nom d'origine, rangés
+    /// Année/Cours/Séance ; les documents liés à aucune séance vont dans « Documents du cours ».
+    #[arg(long, value_enum, default_value_t)]
+    pub(crate) format: ExportFormatArg,
     /// Niveau de compression ; sans perte dans tous les cas.
     #[arg(long, value_enum, default_value_t)]
     pub(crate) compression: ExportCompressionArg,

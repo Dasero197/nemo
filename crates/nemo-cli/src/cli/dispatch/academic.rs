@@ -22,21 +22,21 @@ pub(super) fn dispatch(
                     let active = app
                         .use_year_use_case(&UseYearInput { year_reference: year.id.to_string() })?
                         .data;
-                    emit(cli.json, &active)?;
+                    emit_year(cli.json, &active)?;
                 }
                 YearCommand::List => {
                     let result = app.list_years_use_case(&ListYearsInput {})?;
-                    emit(cli.json, &result.data)?;
+                    emit_years(cli.json, &result.data)?;
                 }
-                YearCommand::Use { reference } => emit(
+                YearCommand::Use { reference } => emit_year(
                     cli.json,
                     &app.use_year_use_case(&UseYearInput { year_reference: reference })?.data,
                 )?,
-                YearCommand::Show { reference } => emit(
+                YearCommand::Show { reference } => emit_year(
                     cli.json,
                     &app.show_year_use_case(&ShowYearInput { year_reference: reference })?.data,
                 )?,
-                YearCommand::Rename { reference, label } => emit(
+                YearCommand::Rename { reference, label } => emit_year(
                     cli.json,
                     &app.rename_year_use_case(&RenameYearInput {
                         year_reference: reference,
@@ -44,11 +44,17 @@ pub(super) fn dispatch(
                     })?
                     .data,
                 )?,
-                YearCommand::Archive { reference } => emit(
-                    cli.json,
-                    &app.archive_year_use_case(&ArchiveYearInput { year_reference: reference })?
-                        .data,
-                )?,
+                YearCommand::Archive { references } => {
+                    batch::for_each(cli, "Archivage d'année", &references, |reference| {
+                        emit_year(
+                            cli.json,
+                            &app.archive_year_use_case(&ArchiveYearInput {
+                                year_reference: reference.to_owned(),
+                            })?
+                            .data,
+                        )
+                    })?;
+                }
             };
             Ok(None)
         }
@@ -61,22 +67,35 @@ pub(super) fn dispatch(
                     app.use_reference_use_case(&UseReferenceInput {
                         reference: course.id.to_string(),
                     })?;
-                    emit(cli.json, &course)?;
+                    emit_course_change(app, cli.json, &course)?;
                 }
                 CourseCommand::List { year } => {
                     let input = ListCoursesInput { year_reference: year };
                     let result = app.list_courses_use_case(&input)?;
-                    // Le contrat applicatif est partagé ; la CLI conserve son format historique.
-                    emit(cli.json, &result.data)?;
+                    let years = app.list_years_use_case(&ListYearsInput {})?.data;
+                    emit_courses(cli.json, &result.data, |course| {
+                        years
+                            .iter()
+                            .find(|year| year.id == course.academic_year_id)
+                            .map(|year| year.label.clone())
+                    })?;
                 }
-                CourseCommand::Show { reference } => emit(
-                    cli.json,
-                    &app.show_course_details_use_case(&ShowCourseDetailsInput {
-                        course_reference: reference,
-                    })?
-                    .data,
-                )?,
-                CourseCommand::Rename { reference, name } => emit(
+                CourseCommand::Show { reference } => {
+                    let details = app
+                        .show_course_details_use_case(&ShowCourseDetailsInput {
+                            course_reference: reference,
+                        })?
+                        .data;
+                    emit_course(
+                        cli.json,
+                        &details,
+                        &details.course,
+                        year_label(app, &details.course)?,
+                        Some(details.active_session_count),
+                    )?;
+                }
+                CourseCommand::Rename { reference, name } => emit_course_change(
+                    app,
                     cli.json,
                     &app.rename_course_use_case(&RenameCourseInput {
                         course_reference: reference,
@@ -131,7 +150,7 @@ pub(super) fn dispatch(
                             &SetCourseTranscriptionProfileInput { course_reference, profile },
                         )?
                         .data;
-                    emit(cli.json, &course)?;
+                    emit_course_change(app, cli.json, &course)?;
                 }
                 CourseCommand::TranscriptionProfileReset { reference } => {
                     let current = app
@@ -147,15 +166,54 @@ pub(super) fn dispatch(
                             },
                         )?
                         .data;
-                    emit(cli.json, &course)?;
+                    emit_course_change(app, cli.json, &course)?;
                 }
-                CourseCommand::Archive { reference } => emit(
-                    cli.json,
-                    &app.archive_course_use_case(&ArchiveCourseInput {
-                        course_reference: reference,
-                    })?
-                    .data,
-                )?,
+                CourseCommand::End { references } => {
+                    batch::for_each(cli, "Fin de cours", &references, |reference| {
+                        emit_course_change(
+                            app,
+                            cli.json,
+                            &app.end_course_use_case(&EndCourseInput {
+                                course_reference: reference.to_owned(),
+                            })?
+                            .data,
+                        )
+                    })?;
+                }
+                CourseCommand::Reopen { references } => {
+                    batch::for_each(cli, "Réouverture de cours", &references, |reference| {
+                        emit_course_change(
+                            app,
+                            cli.json,
+                            &app.reopen_course_use_case(&ReopenCourseInput {
+                                course_reference: reference.to_owned(),
+                            })?
+                            .data,
+                        )
+                    })?;
+                }
+                CourseCommand::Archive { references, jobs } => {
+                    let active_jobs = match jobs {
+                        Some(ArchiveJobsArg::Cancel) => nemo_app::ActiveJobsOnArchive::Cancel,
+                        Some(ArchiveJobsArg::Interrupt) => nemo_app::ActiveJobsOnArchive::Interrupt,
+                        None => nemo_app::ActiveJobsOnArchive::Refuse,
+                    };
+                    batch::for_each(cli, "Archivage de cours", &references, |reference| {
+                        let outcome = app
+                            .archive_course_use_case(&ArchiveCourseInput {
+                                course_reference: reference.to_owned(),
+                                active_jobs,
+                            })?
+                            .data;
+                        emit_course(
+                            cli.json,
+                            &outcome,
+                            &outcome.course,
+                            year_label(app, &outcome.course)?,
+                            None,
+                        )
+                    })?;
+                }
             };
             Ok(None)
         }
@@ -172,20 +230,21 @@ pub(super) fn dispatch(
                     app.use_reference_use_case(&UseReferenceInput {
                         reference: session.id.to_string(),
                     })?;
-                    emit(cli.json, &session)?;
+                    emit_session_view(app, cli.json, &session)?;
                 }
                 SessionCommand::List { course } => {
                     let input = ListSessionsInput { course_reference: course };
                     let result = app.list_sessions_use_case(&input)?;
-                    emit(cli.json, &result.data)?;
+                    emit_sessions(cli.json, &result.data)?;
                 }
                 SessionCommand::Show { reference } => {
                     let session = app
                         .show_session_use_case(&ShowSessionInput { session_reference: reference })?
                         .data;
-                    emit(cli.json, &session)?
+                    emit_session_view(app, cli.json, &session)?
                 }
-                SessionCommand::Rename { reference, title } => emit(
+                SessionCommand::Rename { reference, title } => emit_session_view(
+                    app,
                     cli.json,
                     &app.rename_session_use_case(&RenameSessionInput {
                         session_reference: reference,
@@ -193,13 +252,30 @@ pub(super) fn dispatch(
                     })?
                     .data,
                 )?,
-                SessionCommand::Archive { reference } => emit(
-                    cli.json,
-                    &app.archive_session_use_case(&ArchiveSessionInput {
-                        session_reference: reference,
-                    })?
-                    .data,
-                )?,
+                SessionCommand::Archive { references } => {
+                    batch::for_each(cli, "Archivage de séance", &references, |reference| {
+                        emit_session_view(
+                            app,
+                            cli.json,
+                            &app.archive_session_use_case(&ArchiveSessionInput {
+                                session_reference: reference.to_owned(),
+                            })?
+                            .data,
+                        )
+                    })?;
+                }
+                SessionCommand::Unarchive { references } => {
+                    batch::for_each(cli, "Désarchivage de séance", &references, |reference| {
+                        emit_session_view(
+                            app,
+                            cli.json,
+                            &app.unarchive_session_use_case(&UnarchiveSessionInput {
+                                session_reference: reference.to_owned(),
+                            })?
+                            .data,
+                        )
+                    })?;
+                }
             };
             Ok(None)
         }
@@ -274,4 +350,26 @@ pub(super) fn dispatch(
         }
         other => Ok(Some(other)),
     }
+}
+
+/// Libellé de l'année d'un cours, pour l'affichage.
+fn year_label(app: &NemoApp, course: &nemo_domain::Course) -> Result<Option<String>> {
+    let year = app
+        .show_year_use_case(&ShowYearInput { year_reference: course.academic_year_id.to_string() })?
+        .data;
+    Ok(Some(year.label))
+}
+
+fn emit_course_change(app: &NemoApp, json: bool, course: &nemo_domain::Course) -> Result<()> {
+    emit_course(json, course, course, year_label(app, course)?, None)
+}
+
+fn emit_session_view(app: &NemoApp, json: bool, session: &nemo_domain::Session) -> Result<()> {
+    let course = app
+        .show_course_details_use_case(&ShowCourseDetailsInput {
+            course_reference: session.course_id.to_string(),
+        })?
+        .data
+        .course;
+    emit_session(json, session, Some(&course))
 }

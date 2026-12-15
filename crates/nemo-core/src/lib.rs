@@ -22,8 +22,9 @@ pub use application::{
     OperationProgressSnapshot, OperationProgressStatus, OperationSnapshotError,
 };
 pub use asr::{
-    AsrEngineId, AsrIdentifierError, AsrModelId, AsrPreferences, ModelArtifactFormat,
-    REMOTE_SEGMENT_SECONDS_RANGE, ResolvedModelArtifact, validate_language, validate_profile_id,
+    AsrEngineId, AsrEngineRequest, AsrIdentifierError, AsrModelId, AsrPreferences,
+    ModelArtifactFormat, REMOTE_SEGMENT_SECONDS_RANGE, ResolvedModelArtifact, validate_language,
+    validate_profile_id,
 };
 pub use audio::{
     AudioEngine, AudioEnhancementPreset, AudioInspection, AudioNormalizationOptions,
@@ -40,10 +41,10 @@ pub use exchange::{
 };
 pub use logging::{CorrelationContext, Redacted, mask_credential, redact_secrets};
 pub use ports::{
-    AcademicRepository, ContextRepository, CurrentContext, MAX_SEARCH_HITS, MaterialRegistration,
-    MaterialRepository, NemoRepository, ProcessingJobRepository, QuestionRepository,
-    QuizRepository, ReviewIterationRepository, SearchHit, SearchRepository, SelectedReference,
-    TopicRepository,
+    AcademicRepository, ContextRepository, CurrentContext, MAX_SEARCH_HITS, MaterialLinkChanges,
+    MaterialRegistration, MaterialRepository, NemoRepository, ProcessingJobRepository,
+    QuestionRepository, QuizRepository, ReviewIterationRepository, SearchHit, SearchRepository,
+    SelectedReference, TopicRepository,
 };
 pub use presentation::{
     BadgeTone, JsonRenderer, KeyValueGroup, KeyValuePair, PresentationBadge, PresentationList,

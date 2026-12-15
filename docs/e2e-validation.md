@@ -43,7 +43,7 @@ prérequis conditionnels ne sont proposés que lorsqu'ils sont nécessaires, que
 les dépendances optionnelles restent non bloquantes, que la relance après
 installation est idempotente et qu'une source manuelle n'est pas exécutée comme
 une installation automatique. Vérifier séparément le modèle ASR par défaut
-avec `nemo config asr model show` et `nemo config asr model verify` : le rapport
+avec `nemo config asr local model show` et `nemo config asr local model verify` : le rapport
 peut confirmer la structure locale, mais doit clairement indiquer que l'intégrité
 cryptographique n'est pas garantie tant qu'un manifeste qualifié n'est pas publié.
 Les anciens chemins personnalisés doivent rester inactifs après migration.
@@ -60,8 +60,8 @@ Avant une publication ASR, exécuter sur chaque cible :
 
 1. `nemo doctor`, `nemo config asr show` et `nemo deps list` sur une installation propre ;
 2. vérifier version, capacités et provenance du moteur sélectionné ;
-3. télécharger le modèle avec `nemo config asr model download <id> --engine <engine>`,
-   puis vérifier l'artefact avec `nemo config asr model verify <id> --engine <engine>` ;
+3. télécharger le modèle avec `nemo config asr local model download <id> --engine <engine>`,
+   puis vérifier l'artefact avec `nemo config asr local model verify <id> --engine <engine>` ;
 4. transcrire le même corpus avec les deux moteurs et des options comparables ;
 5. contrôler JSON complet, timestamps, durée, langue et diagnostics ;
 6. corriger, supprimer, fusionner et diviser des segments puis vérifier

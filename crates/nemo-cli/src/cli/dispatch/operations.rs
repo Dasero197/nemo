@@ -26,21 +26,27 @@ pub(super) fn dispatch(
                             .data,
                     )?;
                 }
-                JobsCommand::Retry { reference } => {
-                    emit(
-                        cli.json,
-                        &app.retry_processing_job_use_case(&RetryProcessingJobInput { reference })?
+                JobsCommand::Retry { references } => {
+                    batch::for_each(cli, "Relance de job", &references, |reference| {
+                        emit(
+                            cli.json,
+                            &app.retry_processing_job_use_case(&RetryProcessingJobInput {
+                                reference: reference.to_owned(),
+                            })?
                             .data,
-                    )?;
+                        )
+                    })?;
                 }
-                JobsCommand::Cancel { reference } => {
-                    emit(
-                        cli.json,
-                        &app.cancel_processing_job_use_case(&CancelProcessingJobInput {
-                            reference,
-                        })?
-                        .data,
-                    )?;
+                JobsCommand::Cancel { references } => {
+                    batch::for_each(cli, "Annulation de job", &references, |reference| {
+                        emit(
+                            cli.json,
+                            &app.cancel_processing_job_use_case(&CancelProcessingJobInput {
+                                reference: reference.to_owned(),
+                            })?
+                            .data,
+                        )
+                    })?;
                 }
             };
             Ok(None)

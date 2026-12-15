@@ -498,7 +498,7 @@ pub const RESOURCE_CATALOG: &[ResourceSpec] = &[
         feature: Feature::PdfExtraction,
         importance: Importance::Required,
         probe: Probe::AllExecutables {
-            names: &["pdftotext", "pdfimages", "pdftoppm"],
+            names: &["pdftotext", "pdfimages", "pdftoppm", "pdfinfo"],
             args: &["-v"],
         },
         locate: Locate::PATH_ONLY,

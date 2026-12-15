@@ -5,6 +5,7 @@ pub mod digest;
 mod entities;
 mod error;
 mod ids;
+mod page_ranges;
 mod processing;
 mod review;
 
@@ -23,6 +24,7 @@ pub use ids::{
     ReviewIterationId, RunId, SessionId, TopicId, TopicRelationId, TopicSuggestionId, YearId,
     short_ref_from_str,
 };
+pub use page_ranges::{PageRange, PageRanges, PageSelection};
 pub use processing::{
     ProcessingFailure, ProcessingJob, ProcessingJobType, ProcessingRun, ProcessingRunState,
     ProcessingStage, ProcessingTarget, RunMetadata, RunValidationState,

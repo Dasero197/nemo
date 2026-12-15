@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum YearCommand {
@@ -36,10 +36,12 @@ pub(crate) enum YearCommand {
         /// Nouveau libellé
         label: String,
     },
-    /// Retire une année de la sélection active sans supprimer ses ressources.
+    /// Retire une année de la sélection active sans supprimer ses ressources ; `year use`
+    /// la réactive.
     Archive {
-        /// Année : libellé, identifiant complet ou court
-        reference: String,
+        /// Années : libellé, identifiant complet ou court ; plusieurs références archivent chacune.
+        #[arg(value_name = "YEAR", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
 }
 
@@ -99,10 +101,30 @@ pub(crate) enum CourseCommand {
         /// Cours cible ; à défaut, cours courant ou cours unique de l'année active.
         reference: Option<String>,
     },
-    /// Archive un cours sans supprimer son historique.
+    /// Termine un ou plusieurs cours (ou les désarchive en terminé) : documents et
+    /// séances sont figés ; traitements, lecture et quiz restent possibles.
+    End {
+        /// Cours : nom, identifiant complet ou court ; plusieurs références terminent chacune.
+        #[arg(value_name = "COURSE", required = true, num_args = 1..)]
+        references: Vec<String>,
+    },
+    /// Remet en cours un ou plusieurs cours terminés ou archivés.
+    Reopen {
+        /// Cours : nom, identifiant complet ou court ; plusieurs références rouvrent chacune.
+        #[arg(value_name = "COURSE", required = true, num_args = 1..)]
+        references: Vec<String>,
+    },
+    /// Archive un ou plusieurs cours sans supprimer leur historique : lecture seule,
+    /// quiz exceptés. Réversible avec `course reopen` ou `course end`.
     Archive {
-        /// Cours : nom, identifiant complet ou court
-        reference: String,
+        /// Cours : nom, identifiant complet ou court ; plusieurs références archivent chacune.
+        #[arg(value_name = "COURSE", required = true, num_args = 1..)]
+        references: Vec<String>,
+        /// Traitements actifs du cours : `cancel` les annule, `interrupt` interrompt
+        /// ceux en cours (relançables après désarchivage). Sans option, l'archivage
+        /// est refusé tant qu'un traitement est actif.
+        #[arg(long = "jobs", value_name = "ACTION", value_enum)]
+        jobs: Option<ArchiveJobsArg>,
     },
 }
 
@@ -138,9 +160,27 @@ pub(crate) enum SessionCommand {
         /// Nouveau titre
         title: String,
     },
-    /// Archive une séance.
+    /// Archive une ou plusieurs séances sans supprimer leurs ressources. Réversible avec
+    /// `session unarchive`.
     Archive {
-        /// Séance : titre, identifiant complet ou court
-        reference: String,
+        /// Séances : titre, identifiant complet ou court ; plusieurs références archivent chacune.
+        #[arg(value_name = "SESSION", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
+    /// Désarchive une ou plusieurs séances ; leur cours doit être en cours.
+    Unarchive {
+        /// Séances : titre, identifiant complet ou court ; plusieurs références désarchivent
+        /// chacune.
+        #[arg(value_name = "SESSION", required = true, num_args = 1..)]
+        references: Vec<String>,
+    },
+}
+
+/// Sort des traitements actifs d'un cours qu'on archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ArchiveJobsArg {
+    /// Annule les traitements en attente ou en cours.
+    Cancel,
+    /// Interrompt ceux en cours, annule ceux en attente.
+    Interrupt,
 }

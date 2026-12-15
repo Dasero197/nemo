@@ -148,45 +148,30 @@ pub(super) fn dispatch(
             Ok(None)
         }
         Command::Transcript { command: TranscriptCommand::Validate(args) } => {
-            let (job_reference, run_reference) = resolve_transcript_references(
-                app,
-                &args.reference,
-                args.legacy_run_reference.as_deref(),
-            )?;
-            let draft = app
-                .load_transcription_edit_draft_use_case(&LoadTranscriptionEditDraftInput {
-                    job_reference,
-                    run_reference,
-                })?
-                .data;
-            let default_path = ensure_transcript_edit_document(app, &draft)?;
-            let path = args.document.as_deref().unwrap_or(default_path.as_path());
-            let edits = read_transcript_edit_document(path, &draft)?;
-            let revision = app
-                .save_transcription_revision_use_case(&SaveTranscriptionRevisionInput {
-                    draft,
-                    edits,
-                })?
-                .data;
-            let result = serde_json::json!({
-                "status": "validated",
-                "revision": &revision,
-                "document": path.display().to_string(),
-            });
-            if !cli.json {
-                let mut model = PresentationModel::with_title("Transcription validée")
-                    .with_badge(PresentationBadge::success("Révision approuvée"));
-                let mut details = KeyValueGroup::new();
-                details
-                    .add("Révision", revision.revision_id.clone())
-                    .add("Segments", revision.segment_count.to_string())
-                    .add("Document", path.display().to_string());
-                model.add_key_values(details);
-                model.add_paragraph("Le document de travail est conservé. La validation a créé une nouvelle révision immuable.");
-                emit_presentation(false, &model)?;
-            } else {
-                emit(true, &result)?;
+            // Ancienne forme `<job> <run>` : deux références dont la première est un
+            // job et non une ressource transcrite. Sinon, c'est un lot de ressources :
+            // une ressource inconnue y échoue sans masquer la seconde.
+            if let [job, run] = args.references.as_slice()
+                && app
+                    .resolve_transcription_for_material_use_case(
+                        &ResolveTranscriptionForMaterialInput { material_reference: job.clone() },
+                    )
+                    .is_err()
+                && app
+                    .show_processing_job_use_case(&ShowProcessingJobInput {
+                        reference: job.clone(),
+                    })
+                    .is_ok()
+            {
+                validate_transcript(app, cli, job, Some(run), args.document.as_deref())?;
+                return Ok(None);
             }
+            if args.document.is_some() && batch::distinct(&args.references).len() > 1 {
+                bail!("--document n'accepte qu'une ressource");
+            }
+            batch::for_each(cli, "Validation de transcription", &args.references, |reference| {
+                validate_transcript(app, cli, reference, None, args.document.as_deref())
+            })?;
             Ok(None)
         }
         Command::Transcript { command: TranscriptCommand::Reconcile(args) } => {
@@ -594,4 +579,51 @@ fn emit_transcript_document_path(
         model.add_paragraph("Après tes modifications, utilise `nemo transcript validate` ou `nemo transcript reconcile` selon le document.");
         emit_presentation(false, &model)
     }
+}
+
+/// Valide la transcription d'une ressource (ou d'un couple job/run) : relit le
+/// document de travail et crée une révision approuvée immuable.
+fn validate_transcript(
+    app: &NemoApp,
+    cli: &DispatchOptions,
+    reference: &str,
+    legacy_run_reference: Option<&String>,
+    document: Option<&std::path::Path>,
+) -> Result<()> {
+    let (job_reference, run_reference) =
+        resolve_transcript_references(app, reference, legacy_run_reference.map(String::as_str))?;
+    let draft = app
+        .load_transcription_edit_draft_use_case(&LoadTranscriptionEditDraftInput {
+            job_reference,
+            run_reference,
+        })?
+        .data;
+    let default_path = ensure_transcript_edit_document(app, &draft)?;
+    let path = document.unwrap_or(default_path.as_path());
+    let edits = read_transcript_edit_document(path, &draft)?;
+    let revision = app
+        .save_transcription_revision_use_case(&SaveTranscriptionRevisionInput { draft, edits })?
+        .data;
+    if cli.json {
+        return emit(
+            true,
+            &serde_json::json!({
+                "status": "validated",
+                "revision": &revision,
+                "document": path.display().to_string(),
+            }),
+        );
+    }
+    let mut model = PresentationModel::with_title("Transcription validée")
+        .with_badge(PresentationBadge::success("Révision approuvée"));
+    let mut details = KeyValueGroup::new();
+    details
+        .add("Révision", revision.revision_id.clone())
+        .add("Segments", revision.segment_count.to_string())
+        .add("Document", path.display().to_string());
+    model.add_key_values(details);
+    model.add_paragraph(
+        "Le document de travail est conservé. La validation a créé une nouvelle révision immuable.",
+    );
+    emit_presentation(false, &model)
 }

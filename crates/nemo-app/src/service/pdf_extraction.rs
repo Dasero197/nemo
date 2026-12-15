@@ -89,6 +89,19 @@ impl NemoApp {
         )
     }
 
+    /// Pages à extraire : l'union des portions des séances liées ; le document
+    /// entier si une séance l'utilise en entier ou si aucune séance n'est liée.
+    pub(super) fn extraction_page_selection(
+        &self,
+        material_id: MaterialId,
+    ) -> Result<Option<PageRanges>, AppError> {
+        let links = self.repository.list_material_session_page_ranges(material_id)?;
+        if links.is_empty() || links.iter().any(|(_, ranges)| ranges.is_none()) {
+            return Ok(None);
+        }
+        Ok(PageRanges::union(links.iter().filter_map(|(_, ranges)| ranges.as_ref())))
+    }
+
     fn extract_pdf_with_page_progress<F>(
         &self,
         reference: &str,
@@ -106,6 +119,7 @@ impl NemoApp {
     {
         let _activity = nemo_shutdown::activity("extraction PDF");
         let material = self.resolve_material(reference)?;
+        self.ensure_operations_allowed(material.course_id)?;
         if material.media_kind != MediaKind::Pdf {
             return Err(CoreError::Conflict(format!(
                 "l'extraction PDF exige une ressource PDF (type détecté : {:?})",
@@ -124,8 +138,20 @@ impl NemoApp {
         // Tesseract peut être hors du PATH (installeur Windows) : le
         // chemin résolu par nemo-deps est passé explicitement.
         let tesseract = crate::external_resources::program_path(nemo_deps::ResourceId::Tesseract);
-        let options = nemo_docs::ExtractionOptions { ocr, ocr_languages, tesseract: &tesseract };
+        // Seules les pages retenues par les séances liées sont lues et passées à l'OCR.
+        let selection = self.extraction_page_selection(material.id)?;
+        let selected_ranges = selection.as_ref().map(|ranges| {
+            ranges.ranges().iter().map(|range| range.start..=range.end).collect::<Vec<_>>()
+        });
+        let options = nemo_docs::ExtractionOptions {
+            ocr,
+            ocr_languages,
+            tesseract: &tesseract,
+            pages: selected_ranges.as_deref(),
+        };
+        let selection_label = selection.as_ref().map(ToString::to_string);
         let run_options = serde_json::json!({
+            "pages": selection_label,
             "ocr": options.ocr,
             "ocr_languages": options.ocr_languages,
             "ocr_strategy": nemo_docs::OCR_STRATEGY,
@@ -214,6 +240,7 @@ impl NemoApp {
                     },
                     "engine": { "id": nemo_docs::EXTRACTION_ENGINE_ID },
                     "options": {
+                        "pages": selection_label,
                         "ocr": options.ocr,
                         "ocr_languages": options.ocr_languages,
                         "ocr_strategy": nemo_docs::OCR_STRATEGY,

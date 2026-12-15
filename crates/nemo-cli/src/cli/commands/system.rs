@@ -22,7 +22,7 @@ pub(crate) struct SetupArgs {
     /// Nom de la variable d'environnement contenant la clé API, jamais la clé elle-même.
     #[arg(long, requires = "provider")]
     pub(crate) api_key_env: Option<String>,
-    /// Sélectionne le profil configuré comme défaut pour les digests.
+    /// Fait du profil configuré le défaut de chacune de ses capacités.
     #[arg(long, requires = "provider")]
     pub(crate) default_provider: bool,
     /// Ignore l'étape facultative de configuration d'un fournisseur IA.
@@ -204,14 +204,16 @@ pub(crate) enum JobsCommand {
         /// Job : identifiant complet ou préfixe
         reference: String,
     },
-    /// Remet en file un job échoué ou interrompu.
+    /// Remet en file un ou plusieurs jobs échoués ou interrompus.
     Retry {
-        /// Job : identifiant complet ou préfixe
-        reference: String,
+        /// Jobs : identifiant complet ou préfixe
+        #[arg(value_name = "JOB", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
-    /// Annule un job en attente ou en cours.
+    /// Annule un ou plusieurs jobs en attente ou en cours.
     Cancel {
-        /// Job : identifiant complet ou préfixe
-        reference: String,
+        /// Jobs : identifiant complet ou préfixe
+        #[arg(value_name = "JOB", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
 }

@@ -48,7 +48,7 @@ pub(super) fn run_command(
         .map_err(|source| DocumentError::ToolLaunch { tool, source })?;
     let shutdown = nemo_shutdown::token();
     let limit = match tool {
-        "pdftotext" | "pdfimages" => DOCUMENT_TOOL_TIMEOUT,
+        "pdftotext" | "pdfimages" | "pdfinfo" => DOCUMENT_TOOL_TIMEOUT,
         _ => PAGE_TOOL_TIMEOUT,
     };
     let started = std::time::Instant::now();

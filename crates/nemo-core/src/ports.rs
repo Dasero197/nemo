@@ -1,11 +1,11 @@
 use crate::CoreResult;
 use nemo_domain::{
-    AcademicYear, Course, CourseId, JobId, JobState, Material, MaterialId, ProcessingJob,
-    ProcessingJobType, ProcessingRun, ProcessingTarget, QuestionId, QuestionPayload, QuestionState,
-    QuestionVersion, QuestionVersionId, QuestionVersionReviewAction, QuestionVersionState,
-    QuizPlanId, QuizQuestion, QuizSessionId, ReviewIteration, ReviewIterationId, Session,
-    SessionId, Topic, TopicId, TopicRelation, TopicSuggestion, TopicSuggestionId,
-    TopicSuggestionReviewAction, TopicSuggestionState, YearId,
+    AcademicYear, Course, CourseId, JobId, JobState, Material, MaterialId, PageRanges,
+    PageSelection, ProcessingJob, ProcessingJobType, ProcessingRun, ProcessingTarget, QuestionId,
+    QuestionPayload, QuestionState, QuestionVersion, QuestionVersionId,
+    QuestionVersionReviewAction, QuestionVersionState, QuizPlanId, QuizQuestion, QuizSessionId,
+    ReviewIteration, ReviewIterationId, Session, SessionId, Topic, TopicId, TopicRelation,
+    TopicSuggestion, TopicSuggestionId, TopicSuggestionReviewAction, TopicSuggestionState, YearId,
 };
 use nemo_quiz::{
     GradedAnswer, QuizAnswer, QuizHistorySnapshot, QuizPlanRecord, QuizSession, QuizSessionDetails,
@@ -65,6 +65,17 @@ pub struct MaterialRegistration {
     pub created: bool,
     /// `true` uniquement si le lien vers la séance a été créé pendant cette opération.
     pub session_linked: bool,
+    /// `true` si un lien existant a reçu une nouvelle portion de pages.
+    pub session_pages_updated: bool,
+}
+
+/// Effet d'une liaison ressource ↔ séances.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct MaterialLinkChanges {
+    /// Liens créés.
+    pub created: usize,
+    /// Liens existants dont la portion de pages a changé.
+    pub pages_updated: usize,
 }
 
 /// Port de persistance des ressources et de leurs associations aux séances.
@@ -84,16 +95,34 @@ pub trait MaterialRepository: Send + Sync {
         session_id: Option<SessionId>,
     ) -> CoreResult<Vec<Material>>;
     fn list_session_materials(&self, session_id: SessionId) -> CoreResult<Vec<Material>>;
+    /// Portions de pages des ressources liées à une séance ; une ressource absente
+    /// de la liste est consommée en entier.
+    fn list_session_material_page_ranges(
+        &self,
+        session_id: SessionId,
+    ) -> CoreResult<Vec<(MaterialId, PageRanges)>>;
+    /// Portion retenue par chaque séance non archivée liée à la ressource ; `None`
+    /// pour une séance qui utilise tout le document.
+    fn list_material_session_page_ranges(
+        &self,
+        material_id: MaterialId,
+    ) -> CoreResult<Vec<(SessionId, Option<PageRanges>)>>;
+    /// Enregistre une ressource et, si une séance est fournie, la lie avec la portion
+    /// demandée (`None` : document entier pour un nouveau lien, portion inchangée sinon).
     fn register_material(
         &self,
         material: &Material,
         session_id: Option<SessionId>,
+        pages: Option<&PageSelection>,
     ) -> CoreResult<MaterialRegistration>;
+    /// Lie une ressource à des séances. `pages` fixe la portion de chaque lien ;
+    /// `None` laisse la portion des liens existants inchangée.
     fn link_material_to_sessions(
         &self,
         material_id: MaterialId,
         session_ids: &[SessionId],
-    ) -> CoreResult<usize>;
+        pages: Option<&PageSelection>,
+    ) -> CoreResult<MaterialLinkChanges>;
     fn unlink_material_from_session(
         &self,
         material_id: MaterialId,
@@ -333,6 +362,12 @@ pub trait ProcessingJobRepository: Send + Sync {
         &self,
         state: Option<JobState>,
         limit: usize,
+    ) -> CoreResult<Vec<ProcessingJob>>;
+
+    /// Jobs en attente ou en cours visant une séance ou une ressource du cours.
+    fn list_active_processing_jobs_for_course(
+        &self,
+        course_id: CourseId,
     ) -> CoreResult<Vec<ProcessingJob>>;
 
     /// Liste les jobs d'une cible et d'une famille, du plus récent au plus ancien.

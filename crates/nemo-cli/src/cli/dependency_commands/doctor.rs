@@ -67,13 +67,13 @@ fn asr_model_doctor_check() -> Result<nemo_app::DoctorCheck> {
     }
     let detail = match descriptor.validate_local_structure(&cache_root) {
         Ok(()) => format!(
-            "{} / {} présent dans {} ; vérifie son intégrité avec `nemo config asr model verify`{legacy_note}",
+            "{} / {} présent dans {} ; vérifie son intégrité avec `nemo config asr local model verify`{legacy_note}",
             preferences.default_engine,
             preferences.default_model,
             path.display(),
         ),
         Err(error) => format!(
-            "modèle par défaut {} / {} absent ou invalide : {error} ; télécharge-le avec `nemo config asr model download {}`{legacy_note}",
+            "modèle par défaut {} / {} absent ou invalide : {error} ; télécharge-le avec `nemo config asr local model download {}`{legacy_note}",
             preferences.default_engine, preferences.default_model, preferences.default_model,
         ),
     };
@@ -90,20 +90,15 @@ fn asr_model_doctor_check() -> Result<nemo_app::DoctorCheck> {
 /// sans appel réseau et sans jamais afficher la clé.
 fn asr_remote_doctor_check(preferences: &AsrPreferences) -> nemo_app::DoctorCheck {
     let resolved = nemo_ai::AiEngine::load_user_default().and_then(|engine| {
-        let profile = engine
-            .resolve_profile(
-                nemo_ai::AiCapability::Transcription,
-                preferences.remote_provider.as_deref(),
-            )?
-            .profile
-            .clone();
+        let profile =
+            engine.resolve_profile(nemo_ai::AiCapability::Transcription, None)?.profile.clone();
         Ok(profile)
     });
     let (status, detail) = match resolved {
         Err(error) => (
             nemo_app::CheckStatus::Warning,
             format!(
-                "moteur ASR distant sans profil de transcription : {error} ; déclare un profil Gemini avec `--capability transcription`"
+                "moteur ASR distant sans profil de transcription : {error} ; déclare un profil Gemini avec `--capability transcription`, puis choisis-le avec `nemo config asr remote set-provider <id>`"
             ),
         ),
         Ok(profile) if !profile.kind.supports_audio_transcription() => (

@@ -273,6 +273,8 @@ fn digest_prepare_reuses_persisted_ocr_extraction_when_pdf_has_no_native_text()
                 ocr_attempted_pages: 1,
                 embedded_images_detected: 0,
                 empty_pages: 0,
+                total_pages: 0,
+                selected_pages: None,
             })
         },
     )?;
@@ -446,5 +448,129 @@ fn digest_uses_only_approved_transcription_revisions_and_keeps_lexicon()
 
     std::fs::write(transcript_absolute, b"tampered")?;
     assert!(app.load_approved_transcription(&imported.material).is_err());
+    Ok(())
+}
+
+#[test]
+fn page_ranges_are_checked_at_import_and_limit_extraction_and_digest()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let mut app = NemoApp::initialize(directory.path().join("vault"), None)?;
+    // Le PDF de test compte 4 pages (Poppler n'est pas requis par les tests).
+    app.set_pdf_page_counter(std::sync::Arc::new(|_: &Path| Ok(4)));
+    let year = app.create_year("2026-2027", None, None, None)?;
+    app.use_year(&year.label)?;
+    let course = app.create_course("Poly paginé", None)?;
+    let first = app.create_session(&course.id.short_ref(), None, None)?;
+    let second = app.create_session(&course.id.short_ref(), None, Some("Suite".to_owned()))?;
+    let source = directory.path().join("poly.pdf");
+    std::fs::write(&source, b"%PDF-1.7\nfixture paginated handout\n")?;
+
+    // Bornes fausses, séance absente ou document non paginé : rien n'est importé.
+    let beyond: PageSelection = "3-9".parse()?;
+    let refused = app.ingest_add_with_options(
+        &source,
+        "professor_material",
+        None,
+        Some(&first.id.short_ref()),
+        None,
+        Some(&beyond),
+    );
+    assert!(refused.as_ref().is_err_and(|error| error.to_string().contains("compte 4 page")));
+    assert!(app.list_materials(Some(&course.id.short_ref()), None)?.is_empty());
+    let pages: PageSelection = "4,2".parse()?;
+    let without_session = app.ingest_add_with_options(
+        &source,
+        "professor_material",
+        Some(&course.id.short_ref()),
+        None,
+        None,
+        Some(&pages),
+    );
+    assert!(without_session.is_err());
+    let text = directory.path().join("notes.txt");
+    std::fs::write(&text, "Notes.")?;
+    let not_paginated = app.ingest_add_with_options(
+        &text,
+        "personal_note",
+        None,
+        Some(&first.id.short_ref()),
+        None,
+        Some(&pages),
+    );
+    assert!(not_paginated.is_err());
+
+    let imported = app.ingest_add_with_options(
+        &source,
+        "professor_material",
+        None,
+        Some(&first.id.short_ref()),
+        None,
+        Some(&pages),
+    )?;
+    let material_ref = imported.material.id.short_ref();
+    assert_eq!(imported.session_pages.as_ref().map(ToString::to_string).as_deref(), Some("2,4"));
+
+    // Extracteur factice qui respecte la sélection demandée, comme Poppler.
+    let extract = |app: &NemoApp, expected: Option<Vec<std::ops::RangeInclusive<u32>>>| {
+        app.extract_pdf_with(&material_ref, false, "fra+eng", move |input, options| {
+            assert_eq!(options.pages.map(<[_]>::to_vec), expected);
+            let selected = |page: &u32| {
+                options.pages.is_none_or(|ranges| ranges.iter().any(|range| range.contains(page)))
+            };
+            Ok(nemo_docs::ExtractionOutput {
+                source_path: input.display().to_string(),
+                pages: (1..=4)
+                    .filter(selected)
+                    .map(|number| nemo_docs::ExtractedPage {
+                        page_number: number,
+                        text: format!("Contenu de la page {number}."),
+                        extraction_method: nemo_docs::ExtractionMethod::Native,
+                        blocks: Vec::new(),
+                        ocr_attempted: false,
+                        duplicate_blocks_suppressed: 0,
+                    })
+                    .collect(),
+                native_pages: 0,
+                ocr_pages: 0,
+                mixed_pages: 0,
+                ocr_attempted_pages: 0,
+                embedded_images_detected: 0,
+                empty_pages: 0,
+                total_pages: 4,
+                selected_pages: options
+                    .pages
+                    .map(|ranges| ranges.iter().map(|r| [*r.start(), *r.end()]).collect()),
+            })
+        })
+    };
+    // Seules les pages retenues par les séances sont extraites (et passées à l'OCR).
+    extract(&app, Some(vec![2..=2, 4..=4]))?;
+    let restricted = app.prepare_digest_context(&first.id.short_ref(), false, "fra+eng", &[])?;
+    let restricted_pages =
+        restricted.chunks.iter().map(|chunk| chunk.page_number).collect::<Vec<_>>();
+    assert_eq!(restricted_pages, vec![Some(2), Some(4)]);
+
+    // Une séance qui prend tout le document élargit l'extraction au document entier.
+    app.link_material(&material_ref, &[second.id.short_ref()], None)?;
+    assert_eq!(app.extraction_page_selection(imported.material.id)?, None);
+    // L'extraction partielle existante ne couvre plus ce qui est demandé : elle
+    // n'est pas réutilisée.
+    assert!(app.load_reusable_pdf_extraction(&imported.material, false, "fra+eng")?.is_none());
+    extract(&app, None)?;
+    // L'extraction entière couvre toute portion : elle est réutilisée.
+    assert!(app.load_reusable_pdf_extraction(&imported.material, false, "fra+eng")?.is_some());
+    let whole = app.prepare_digest_context(&second.id.short_ref(), false, "fra+eng", &[])?;
+    assert_eq!(whole.chunks.len(), 4);
+
+    // Changer la portion change le paquet ; une portion hors du document est refusée.
+    let wider: PageSelection = "1-3".parse()?;
+    let changes = app.link_material(&material_ref, &[first.id.short_ref()], Some(&wider))?;
+    assert_eq!((changes.created, changes.pages_updated), (0, 1));
+    let widened = app.prepare_digest_context(&first.id.short_ref(), false, "fra+eng", &[])?;
+    assert_ne!(widened.packet_id, restricted.packet_id);
+    assert_eq!(widened.chunks.len(), 3);
+    let refused_link = app.link_material(&material_ref, &[first.id.short_ref()], Some(&beyond));
+    assert!(refused_link.is_err());
     Ok(())
 }

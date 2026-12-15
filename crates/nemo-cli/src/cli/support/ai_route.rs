@@ -9,20 +9,21 @@ use super::*;
 /// ne peut donc pas être initialisé accidentellement.
 /// Choix du fournisseur d'une fonctionnalité IA côté CLI.
 pub(crate) struct AiRouteChoice<'a> {
+    /// Capacité que déclare la fonctionnalité ; son défaut s'applique sans `--provider`.
+    pub capability: AiCapability,
     /// `--provider` de la commande.
     pub explicit_provider: Option<&'a str>,
     /// `--model` de la commande : doit correspondre au modèle du profil.
     pub explicit_model: Option<&'a str>,
-    /// Préférence propre à la fonctionnalité (par exemple `digest.provider`).
-    pub preference: Option<&'a str>,
     pub every_route: AiRouteOverrides,
     pub no_fallback: bool,
 }
 
-/// Demande à `nemo-ai` la route `text_generation` d'une fonctionnalité.
+/// Demande à `nemo-ai` la route d'une fonctionnalité.
 ///
-/// Ordre de sélection : `--provider`, préférence de la fonctionnalité, puis
-/// provider par défaut de la capacité. La CLI ne construit aucun adaptateur.
+/// Ordre de sélection : `--provider` (qui doit déclarer la capacité), sinon le
+/// profil par défaut de la capacité, sinon le seul profil compatible. Il n'existe
+/// pas de défaut par fonctionnalité. La CLI ne construit aucun adaptateur.
 pub(crate) fn resolve_ai_route(
     store: &AiConfigStore,
     choice: &AiRouteChoice<'_>,
@@ -36,12 +37,12 @@ pub(crate) fn resolve_ai_route(
 }
 
 fn ai_route_request(choice: &AiRouteChoice<'_>) -> AiRouteRequest {
-    let selection = match choice.explicit_provider.or(choice.preference) {
+    let selection = match choice.explicit_provider {
         Some(id) => AiProfileSelection::Named(id.to_owned()),
         None => AiProfileSelection::Default,
     };
     AiRouteRequest {
-        capability: AiCapability::TextGeneration,
+        capability: choice.capability,
         selection,
         adjustment: AiProfileAdjustment::default(),
         every_route: choice.every_route,
@@ -131,31 +132,26 @@ mod tests {
 
     fn choice<'a>(
         explicit_provider: Option<&'a str>,
-        preference: Option<&'a str>,
         explicit_model: Option<&'a str>,
     ) -> AiRouteChoice<'a> {
         AiRouteChoice {
+            capability: AiCapability::TextGeneration,
             explicit_provider,
             explicit_model,
-            preference,
             every_route: AiRouteOverrides { temperature: Some(0.5), timeout_seconds: None },
             no_fallback: true,
         }
     }
 
     #[test]
-    fn ai_route_selection_prefers_explicit_then_feature_preference_then_capability_default() {
-        let explicit = ai_route_request(&choice(Some("cli"), Some("digest-pref"), None));
+    fn ai_route_selection_prefers_explicit_then_capability_default() {
+        let explicit = ai_route_request(&choice(Some("cli"), None));
         assert!(matches!(explicit.selection, AiProfileSelection::Named(ref id) if id == "cli"));
         assert!(!explicit.use_fallbacks);
         assert_eq!(explicit.every_route.temperature, Some(0.5));
         assert_eq!(explicit.capability, AiCapability::TextGeneration);
 
-        let preferred = ai_route_request(&choice(None, Some("digest-pref"), None));
-        assert!(
-            matches!(preferred.selection, AiProfileSelection::Named(ref id) if id == "digest-pref")
-        );
-        let default = ai_route_request(&choice(None, None, None));
+        let default = ai_route_request(&choice(None, None));
         assert!(matches!(default.selection, AiProfileSelection::Default));
     }
 
@@ -186,8 +182,8 @@ mod tests {
     fn ai_route_rejects_a_model_that_differs_from_the_profile() {
         let profile =
             ProviderProfile::new("primary".to_owned(), ProviderKind::OpenAi, "model-a".to_owned());
-        assert!(ensure_route_model(&choice(None, None, Some("model-a")), &profile).is_ok());
-        assert!(ensure_route_model(&choice(None, None, None), &profile).is_ok());
-        assert!(ensure_route_model(&choice(None, None, Some("model-b")), &profile).is_err());
+        assert!(ensure_route_model(&choice(None, Some("model-a")), &profile).is_ok());
+        assert!(ensure_route_model(&choice(None, None), &profile).is_ok());
+        assert!(ensure_route_model(&choice(None, Some("model-b")), &profile).is_err());
     }
 }

@@ -16,11 +16,15 @@ use serde::{Deserialize, Serialize};
 use super::*;
 
 mod apply;
+mod documents;
 mod export;
 mod plan;
 mod portable;
 mod select;
 
+pub use documents::{
+    DocumentsExportFormat, ExportDocumentsInput, ExportDocumentsReport, documents_by_folder,
+};
 pub use select::PackageOutlineNode;
 
 #[cfg(test)]

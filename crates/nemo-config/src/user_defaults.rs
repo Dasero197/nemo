@@ -42,7 +42,6 @@ impl DefaultsRegistry {
     /// Clés actuellement appliquées par la CLI. La liste s'étend avec les fonctionnalités.
     pub const SUPPORTED_KEYS: &'static [&'static str] = &[
         "vault.path",
-        "digest.provider",
         "digest.model",
         "digest.detail_level",
         "digest.enrichment",
@@ -50,9 +49,6 @@ impl DefaultsRegistry {
         "digest.max_output_tokens",
         "digest.timeout_seconds",
         "digest.compaction",
-        "compaction.provider",
-        "compaction.nettoyage.provider",
-        "compaction.condensation.provider",
         "question_generation.max_questions",
         "quiz.count",
         "quiz.repeat_after_days",
@@ -62,8 +58,8 @@ impl DefaultsRegistry {
         "asr.language",
         "asr.timeout_seconds",
         "asr.whisper_cpp_program",
+        "asr.local.engine",
         "asr.legacy_model_reference",
-        "asr.remote.provider",
         "asr.remote.segment_seconds",
         "extract.ocr",
         "extract.ocr_languages",
@@ -77,6 +73,29 @@ impl DefaultsRegistry {
         "notifications.focus_detection",
     ];
 
+    /// Clés retirées : le profil fournisseur d'une fonctionnalité est désormais
+    /// le défaut de la capacité qu'elle déclare (registre `nemo-ai`). Un ancien
+    /// fichier qui les contient reste lisible ; `take_retired_keys` les extrait
+    /// pour la migration et elles ne sont plus jamais réécrites.
+    pub const RETIRED_KEYS: &'static [&'static str] = &[
+        "digest.provider",
+        "compaction.provider",
+        "compaction.nettoyage.provider",
+        "compaction.condensation.provider",
+        "asr.remote.provider",
+    ];
+
+    /// Retire et renvoie les clés de `RETIRED_KEYS` présentes dans le fichier.
+    pub fn take_retired_keys(&mut self) -> BTreeMap<String, String> {
+        let mut retired = BTreeMap::new();
+        for key in Self::RETIRED_KEYS {
+            if let Some(value) = self.values.remove(*key) {
+                retired.insert((*key).to_owned(), value);
+            }
+        }
+        retired
+    }
+
     pub fn validate(&self) -> Result<(), UserDefaultsError> {
         if self.schema_version != Self::CURRENT_SCHEMA_VERSION {
             return Err(UserDefaultsError::Invalid(format!(
@@ -86,6 +105,9 @@ impl DefaultsRegistry {
             )));
         }
         for (key, value) in &self.values {
+            if Self::RETIRED_KEYS.contains(&key.as_str()) {
+                continue;
+            }
             if !Self::SUPPORTED_KEYS.contains(&key.as_str()) {
                 return Err(UserDefaultsError::Invalid(format!(
                     "clé de default inconnue `{key}` ; clés disponibles : {}",
@@ -261,6 +283,13 @@ impl DefaultsRegistry {
                             .to_owned(),
                     ));
                 }
+                "asr.local.engine"
+                    if !matches!(value.as_str(), "faster-whisper" | "whisper.cpp") =>
+                {
+                    return Err(UserDefaultsError::Invalid(
+                        "asr.local.engine doit valoir faster-whisper ou whisper.cpp".to_owned(),
+                    ));
+                }
                 "asr.remote.segment_seconds" => {
                     let seconds = value.trim().parse::<u64>().map_err(|_| {
                         UserDefaultsError::Invalid(
@@ -389,102 +418,24 @@ impl DefaultsRegistry {
         }
         self.validate()
     }
-
-    /// Résolution sans deviner : explicite > defaults configurés > ancien default provider > option unique.
-    pub fn resolve(
-        &self,
-        key: &str,
-        explicit: Option<&str>,
-        legacy_default: Option<&str>,
-        available: &[String],
-    ) -> Result<ResolvedDefault, UserDefaultsError> {
-        self.validate()?;
-        if !Self::SUPPORTED_KEYS.contains(&key) {
-            return Err(UserDefaultsError::Invalid(format!("clé de default inconnue `{key}`")));
-        }
-        let (candidate, source) = if let Some(value) = explicit {
-            (Some(value), DefaultSource::Explicit)
-        } else if let Some(value) = self.values.get(key).map(String::as_str) {
-            (Some(value), DefaultSource::Configured)
-        } else if let Some(value) = legacy_default {
-            (Some(value), DefaultSource::LegacyProviderDefault)
-        } else if available.len() == 1 {
-            (available.first().map(String::as_str), DefaultSource::UniqueOption)
-        } else {
-            (None, DefaultSource::None)
-        };
-
-        if let Some(value) = candidate {
-            if !available.iter().any(|option| option.as_str() == value) {
-                return Err(UserDefaultsError::NotFound(format!(
-                    "`{value}` (sélection pour `{key}`)"
-                )));
-            }
-            return Ok(ResolvedDefault { value: value.to_owned(), source });
-        }
-        if available.is_empty() {
-            return Err(UserDefaultsError::NotFound(format!(
-                "aucune option disponible pour `{key}`"
-            )));
-        }
-        Err(UserDefaultsError::Invalid(format!(
-            "plusieurs options sont disponibles pour `{key}` ({}); configure `nemo config defaults set {key} <ref>`",
-            available.join(", ")
-        )))
-    }
-
-    /// Retire une référence des defaults lorsqu'un profil ciblé est supprimé.
-    pub fn remove_value(&mut self, key: &str, value: &str) {
-        if self.values.get(key).is_some_and(|current| current == value) {
-            self.values.remove(key);
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DefaultSource {
-    Explicit,
-    Configured,
-    LegacyProviderDefault,
-    UniqueOption,
-    None,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ResolvedDefault {
-    pub value: String,
-    pub source: DefaultSource,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DefaultSource, DefaultsRegistry, UserDefaultsError};
+    use super::{DefaultsRegistry, UserDefaultsError};
 
     #[test]
-    fn defaults_resolve_explicit_configured_legacy_and_unique_in_order()
-    -> Result<(), UserDefaultsError> {
+    fn retired_provider_keys_are_readable_then_extracted() -> Result<(), UserDefaultsError> {
         let mut defaults = DefaultsRegistry::default();
-        let choices = vec!["claude".to_owned(), "gemini".to_owned()];
-        assert_eq!(
-            defaults.resolve("digest.provider", None, None, &["only".to_owned()])?.source,
-            DefaultSource::UniqueOption
-        );
-        assert!(defaults.resolve("digest.provider", None, None, &choices).is_err());
-        assert_eq!(
-            defaults.resolve("digest.provider", None, Some("claude"), &choices)?.source,
-            DefaultSource::LegacyProviderDefault
-        );
-        defaults.set("digest.provider", "gemini")?;
-        assert_eq!(
-            defaults.resolve("digest.provider", None, Some("claude"), &choices)?.value,
-            "gemini"
-        );
-        assert_eq!(
-            defaults.resolve("digest.provider", Some("claude"), None, &choices)?.source,
-            DefaultSource::Explicit
-        );
-        assert!(defaults.resolve("digest.provider", None, None, &choices).is_ok());
+        defaults.values.insert("digest.provider".to_owned(), "gemini".to_owned());
+        defaults.values.insert("asr.remote.provider".to_owned(), "gemini".to_owned());
+        defaults.values.insert("quiz.count".to_owned(), "5".to_owned());
+        defaults.validate()?;
+        assert!(defaults.set("digest.provider", "claude").is_err());
+        let retired = defaults.take_retired_keys();
+        assert_eq!(retired.len(), 2);
+        assert_eq!(retired.get("digest.provider").map(String::as_str), Some("gemini"));
+        assert_eq!(defaults.values.len(), 1);
         Ok(())
     }
 
@@ -527,8 +478,8 @@ mod tests {
     fn defaults_reject_unknown_keys_and_empty_values() {
         let mut defaults = DefaultsRegistry::default();
         assert!(defaults.set("api_key", "secret").is_err());
-        assert!(defaults.set("digest.provider", " ").is_err());
-        assert!(defaults.set("digest.provider", "claude").is_ok());
+        assert!(defaults.set("quiz.count", " ").is_err());
+        assert!(defaults.set("quiz.count", "5").is_ok());
         assert!(defaults.reset(Some("unsupported.key")).is_err());
     }
 

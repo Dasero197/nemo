@@ -89,12 +89,20 @@ chmod +x "$INSTALL_BIN/nemo"
 printf '%s\n' 'whisper binary' > "$INSTALL_BIN/whisper-cli"
 
 run_uninstaller() {
-  env \
-    HOME="$HOME_TEST" \
-    XDG_CONFIG_HOME="$CONFIG_HOME" \
-    XDG_DATA_HOME="$DATA_HOME" \
-    XDG_CACHE_HOME="$CACHE_HOME" \
-    bash "$ROOT_DIR/scripts/uninstall.sh" "$@"
+  if [[ "$OS" == Darwin ]]; then
+    # Disposition macOS par défaut (Library/…) : sans XDG_*, que Nemo et le
+    # désinstalleur honorent aussi sur macOS quand elles sont définies.
+    env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME \
+      HOME="$HOME_TEST" \
+      bash "$ROOT_DIR/scripts/uninstall.sh" "$@"
+  else
+    env \
+      HOME="$HOME_TEST" \
+      XDG_CONFIG_HOME="$CONFIG_HOME" \
+      XDG_DATA_HOME="$DATA_HOME" \
+      XDG_CACHE_HOME="$CACHE_HOME" \
+      bash "$ROOT_DIR/scripts/uninstall.sh" "$@"
+  fi
 }
 
 run_uninstaller --dry-run >/dev/null

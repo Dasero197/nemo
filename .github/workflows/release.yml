@@ -1,15 +1,75 @@
 name: Release binaries
 
+# Un seul workflow pour la release et sa répétition :
+# - répétition (PR vers main, develop quand l'empaquetage peut changer, à la
+#   demande) : build et archives des quatre plateformes exactement comme une
+#   release, archives testées, SHA-256 vérifiés ; rien n'est publié ;
+# - release (push d'un tag v*) : la même chose, sans cache, puis la release est
+#   créée en brouillon avec tous ses fichiers et publiée en dernier. Si une
+#   étape échoue, aucune release n'est visible.
+# Le texte de la release est docs/releases/<tag>.md, relu dans la PR vers main.
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v*"]
+    branches: [develop]
+    paths:
+      - .github/workflows/release.yml
+      - scripts/install.sh
+      - scripts/install.ps1
+      - Cargo.toml
+      - Cargo.lock
+      - crates/*/Cargo.toml
+      - config/defaults.json
+      - assets/fonts/**
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 jobs:
+  readiness:
+    name: Release readiness
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Read workspace version
+        id: version
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version du workspace : $version"
+      - name: Check release notes, changelog and tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ -f "docs/releases/v${VERSION}.md" ]] \
+            || { echo "::error::notes de release manquantes : docs/releases/v${VERSION}.md"; exit 1; }
+          grep -Eq "^## \[${VERSION//./\\.}\]" CHANGELOG.md \
+            || { echo "::error::entrée [${VERSION}] absente de CHANGELOG.md"; exit 1; }
+          if [[ "$REF_TYPE" == tag && "$TAG" != "v${VERSION}" ]]; then
+            echo "::error::le tag ${TAG} ne correspond pas à la version du workspace (v${VERSION})"
+            exit 1
+          fi
+      # Au tag, le texte publié est contrôlé comme par prepare-release.sh : titre,
+      # marqueurs, liens, changelog en tête et mentions de version.
+      - name: Check release content
+        if: github.ref_type == 'tag'
+        run: python3 scripts/check-release-content.py "${{ steps.version.outputs.version }}"
+
   build:
     name: Build ${{ matrix.asset }}
+    needs: readiness
     strategy:
       fail-fast: false
       matrix:
@@ -24,7 +84,7 @@ jobs:
             asset: nemo-windows-x86_64.zip
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout release tag
+      - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
@@ -33,6 +93,13 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
+      # Cache pour les répétitions seulement : une release se construit sans
+      # cache, pour que rien d'un build antérieur n'entre dans le binaire publié.
+      - name: Cache Cargo
+        if: github.ref_type != 'tag'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release
       - name: Build CLI
         run: cargo build --release --locked -p nemo-cli --bin nemo
       - name: Package Unix binary
@@ -61,6 +128,45 @@ jobs:
           Copy-Item assets/fonts/dejavu/LICENSE package/nemo/licenses/fonts/DejaVu-LICENSE.txt
           Copy-Item config/defaults.json package/nemo/config/defaults.json
           Compress-Archive -Path package/nemo -DestinationPath "${{ matrix.asset }}"
+      # Teste l'archive telle qu'un utilisateur la reçoit : extraite ailleurs,
+      # le binaire démarre et annonce la version du workspace.
+      - name: Smoke-test packaged Unix binary
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          NEMO_NO_UPDATE_CHECK: "1"
+          ASSET: ${{ matrix.asset }}
+          VERSION: ${{ needs.readiness.outputs.version }}
+        run: |
+          check_dir="$(mktemp -d)"
+          tar -xzf "$ASSET" -C "$check_dir"
+          for file in nemo LICENSE config/defaults.json licenses/fonts/Inter-LICENSE.txt licenses/fonts/DejaVu-LICENSE.txt; do
+            [[ -f "$check_dir/nemo/$file" ]] || { echo "::error::$file absent de $ASSET"; exit 1; }
+          done
+          output="$("$check_dir/nemo/nemo" --version)"
+          echo "$output"
+          [[ "$output" == *"$VERSION"* ]] || { echo "::error::version inattendue : $output (attendu $VERSION)"; exit 1; }
+          "$check_dir/nemo/nemo" discover --json > /dev/null
+      - name: Smoke-test packaged Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          NEMO_NO_UPDATE_CHECK: "1"
+          ASSET: ${{ matrix.asset }}
+          VERSION: ${{ needs.readiness.outputs.version }}
+        run: |
+          $checkDir = Join-Path $env:RUNNER_TEMP 'nemo-package-check'
+          Expand-Archive -Path $env:ASSET -DestinationPath $checkDir -Force
+          foreach ($file in 'nemo.exe', 'LICENSE', 'config/defaults.json', 'licenses/fonts/Inter-LICENSE.txt', 'licenses/fonts/DejaVu-LICENSE.txt') {
+            if (-not (Test-Path (Join-Path $checkDir "nemo/$file"))) { throw "$file absent de $env:ASSET" }
+          }
+          $binary = Join-Path $checkDir 'nemo/nemo.exe'
+          $output = & $binary --version
+          if ($LASTEXITCODE -ne 0) { throw "nemo --version a échoué" }
+          Write-Output $output
+          if (-not ($output -like "*$env:VERSION*")) { throw "version inattendue : $output (attendu $env:VERSION)" }
+          & $binary discover --json | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "nemo discover a échoué" }
       - name: Upload package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -69,12 +175,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  publish-assets:
-    name: Attach binaries and checksums
+  assemble:
+    name: Assemble release assets
     needs: build
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -90,7 +194,64 @@ jobs:
       - name: Generate checksums
         working-directory: release-assets
         run: sha256sum nemo-* install.sh install.ps1 > SHA256SUMS.txt
-      - name: Attach assets to release
+      - name: Check release assets
+        working-directory: release-assets
+        run: |
+          for asset in nemo-linux-x86_64.tar.gz nemo-macos-aarch64.tar.gz nemo-macos-x86_64.tar.gz \
+            nemo-windows-x86_64.zip install.sh install.ps1; do
+            grep -q "  ${asset}\$" SHA256SUMS.txt || { echo "::error::${asset} absent de SHA256SUMS.txt"; exit 1; }
+          done
+          sha256sum --check SHA256SUMS.txt
+      - name: Upload assembled assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-assets
+          path: release-assets
+          if-no-files-found: error
+          retention-days: 3
+
+  # Seul job autorisé à écrire, et seulement pour un tag : la release est
+  # créée en brouillon avec tous ses fichiers, puis publiée en dernier, de sorte
+  # que `releases/latest` (install.sh, nemo upgrade) n'est jamais incomplète.
+  publish-assets:
+    name: Publish release
+    if: github.ref_type == 'tag'
+    needs: assemble
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Download assembled assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Prepare release notes
+        run: |
+          # Le titre de la release remplace le titre principal du fichier, et les
+          # liens relatifs de docs/releases/ deviennent des liens figés sur le tag.
+          base="https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}"
+          sed '1{/^# /d}' "docs/releases/${GITHUB_REF_NAME}.md" \
+            | sed '/./,$!d' \
+            | sed -e "s#](\.\./\.\./#](${base}/#g" -e "s#](\.\./#](${base}/docs/#g" \
+            > release-notes.md
+      - name: Create draft release with assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft > is-draft.txt 2>/dev/null; then
+            # Relance après un échec : seul un brouillon peut être complété.
+            [[ "$(cat is-draft.txt)" == true ]] \
+              || { echo "::error::la release ${GITHUB_REF_NAME} est déjà publiée"; exit 1; }
+            gh release upload "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "Nemo ${GITHUB_REF_NAME}" --notes-file release-notes.md
+          fi
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false

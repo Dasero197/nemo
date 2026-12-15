@@ -142,7 +142,7 @@ impl TopicRepository for SqliteStore {
                     reference: suggestion.target_session_id.to_string(),
                 });
             };
-            if course_status != "active" {
+            if course_status == "archived" {
                 return Err(CoreError::Conflict(
                     "les suggestions sont interdites dans un cours archivé".to_owned(),
                 ));
@@ -330,7 +330,8 @@ pub(super) fn validate_topic_course_active(
         .optional()
         .map_err(map_sql_error)?;
     match status.as_deref() {
-        Some("active") => Ok(()),
+        // Un cours terminé fige ses sources, pas sa taxonomie ni ses questions.
+        Some("active" | "ended") => Ok(()),
         Some("archived") => Err(CoreError::Conflict(
             "le cours est archivé ; sa taxonomie est en lecture seule".to_owned(),
         )),

@@ -115,6 +115,7 @@ impl NemoApp {
                 entity: "cours propriétaire de la ressource audio",
                 reference: material.course_id.to_string(),
             })?;
+        ensure_course_accepts_operations(&course)?;
         let options = options.resolve_for_course(&course.transcription_profile)?;
 
         // Cette opération crée et vérifie le WAV d'interopérabilité en conservant

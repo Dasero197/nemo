@@ -77,11 +77,11 @@ pub(crate) struct TranscriptPathArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct TranscriptValidateArgs {
-    /// Référence du matériau audio ; pour compatibilité, le job peut précéder le run.
-    pub(crate) reference: String,
-    /// Référence courte ou complète du run Whisper (ancienne syntaxe job run).
-    pub(crate) legacy_run_reference: Option<String>,
-    /// Document édité ; par défaut, le brouillon Nemo associé au run.
+    /// Ressources audio dont la transcription est validée, l'une après l'autre ;
+    /// pour compatibilité, `<job> <run>` reste accepté.
+    #[arg(value_name = "RESOURCE", required = true, num_args = 1..)]
+    pub(crate) references: Vec<String>,
+    /// Document édité ; par défaut, le brouillon Nemo associé au run (une seule ressource).
     #[arg(long)]
     pub(crate) document: Option<PathBuf>,
 }

@@ -95,15 +95,17 @@ pub(crate) enum TopicsCommand {
         #[arg(long)]
         state: Option<String>,
     },
-    /// Accepte une suggestion et crée/associe le topic si nécessaire.
+    /// Accepte une ou plusieurs suggestions et crée/associe le topic si nécessaire.
     Accept {
-        /// Suggestion : identifiant complet ou court
-        reference: String,
+        /// Suggestions : identifiant complet ou court
+        #[arg(value_name = "SUGGESTION", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
-    /// Rejette une suggestion sans modifier la taxonomie.
+    /// Rejette une ou plusieurs suggestions sans modifier la taxonomie.
     Reject {
-        /// Suggestion : identifiant complet ou court
-        reference: String,
+        /// Suggestions : identifiant complet ou court
+        #[arg(value_name = "SUGGESTION", required = true, num_args = 1..)]
+        references: Vec<String>,
     },
 }
 

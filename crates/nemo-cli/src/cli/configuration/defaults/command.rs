@@ -1,11 +1,7 @@
 //! Commande `nemo config defaults` : validation des valeurs saisies et exécution des sous-commandes.
 use super::*;
 
-pub(crate) fn validate_default_value(
-    key: &str,
-    value: &str,
-    registry: &ProviderRegistry,
-) -> Result<()> {
+pub(crate) fn validate_default_value(key: &str, value: &str) -> Result<()> {
     match key {
         "vault.path" => {
             let path = Path::new(value);
@@ -13,15 +9,10 @@ pub(crate) fn validate_default_value(
                 bail!("vault.path doit être un chemin absolu");
             }
         }
-        "digest.provider"
-        | "compaction.provider"
-        | "compaction.nettoyage.provider"
-        | "compaction.condensation.provider" => {
-            if registry.get(value).is_none() {
-                bail!(
-                    "profil fournisseur `{value}` introuvable ; consulte `nemo config providers list`"
-                );
-            }
+        key if DefaultsRegistry::RETIRED_KEYS.contains(&key) => {
+            bail!(
+                "`{key}` n'existe plus : une fonctionnalité utilise le profil par défaut de la capacité qu'elle déclare. Choisis-le avec `nemo config providers defaults set <capacité> <profil>`, ou passe `--provider` à la commande"
+            );
         }
         "digest.model" => {
             bail!(
@@ -79,7 +70,7 @@ pub(crate) fn validate_default_value(
         | "transcription.timeout_seconds"
         | "transcription.program" => {
             bail!(
-                "`{key}` appartient à l’ancienne configuration de transcription ; elle est migrée automatiquement vers `nemo config asr`. Les nouveaux réglages sont gérés par `nemo config asr engine`, `model` et `transcribe-set`."
+                "`{key}` appartient à l’ancienne configuration de transcription ; elle est migrée automatiquement vers `nemo config asr`. Les nouveaux réglages sont gérés par `nemo config asr` (voir `nemo config asr --help`)."
             );
         }
         "digest.compaction" => {
@@ -110,76 +101,32 @@ pub(crate) fn validate_default_value(
         "extract.ocr_languages" => {
             validate_ocr_languages(value)?;
         }
-        // Ces deux choix dépendent l'un de l'autre et, pour `remote`, d'un profil de
-        // transcription : seules les commandes `config asr` savent les vérifier ensemble.
-        "asr.default_engine" => {
-            bail!(
-                "asr.default_engine se règle avec `nemo config asr engine set <faster-whisper|whisper.cpp|remote>`, qui vérifie le Transcribe Set et le profil distant"
-            );
-        }
-        "asr.remote.provider" => {
-            let profile = registry.get(value).with_context(|| {
-                format!(
-                    "profil fournisseur `{value}` introuvable ; consulte `nemo config providers list`"
-                )
-            })?;
-            if !profile.supports(AiCapability::Transcription) {
-                bail!(
-                    "le profil `{value}` ne déclare pas la capacité transcription ; ajoute `--capability transcription` à `nemo config providers add`"
-                );
-            }
-        }
-        "asr.remote.segment_seconds" => {
-            let seconds = value
-                .trim()
-                .parse::<u64>()
-                .context("asr.remote.segment_seconds doit être un entier")?;
-            if !nemo_core::REMOTE_SEGMENT_SECONDS_RANGE.contains(&seconds) {
-                bail!("asr.remote.segment_seconds doit être compris entre 60 et 1800");
-            }
-        }
-        "asr.default_model" => {
-            if !matches!(value, "tiny" | "base" | "small" | "medium" | "large-v3") {
-                bail!("asr.default_model doit être un ID du catalogue ASR");
-            }
-        }
-        "asr.default_transcribe_set" => {
-            bail!(
-                "asr.default_transcribe_set se règle avec `nemo config asr transcribe-set set-default <id>`, qui vérifie que le set existe et convient au moteur"
-            );
-        }
-        "asr.language" => {
-            let normalized = value.trim();
-            if normalized != "auto"
-                && (!(2..=3).contains(&normalized.len())
-                    || !normalized.bytes().all(|byte| byte.is_ascii_alphabetic()))
-            {
-                bail!("asr.language doit être auto ou un code alphanumérique court");
-            }
-        }
-        "asr.timeout_seconds" => {
-            let seconds =
-                value.trim().parse::<u64>().context("asr.timeout_seconds doit être un entier")?;
-            if !(1..=86_400).contains(&seconds) {
-                bail!("asr.timeout_seconds doit être compris entre 1 et 86400");
-            }
-        }
-        "asr.whisper_cpp_program" => {
-            if value.trim().is_empty()
-                || value.chars().count() > 2_048
-                || value.chars().any(char::is_control)
-            {
-                bail!("asr.whisper_cpp_program doit être un nom ou chemin d’exécutable valide");
-            }
-        }
-        "asr.legacy_model_reference" => {
-            bail!(
-                "asr.legacy_model_reference est réservé à la migration ; utilise `nemo config asr model set-default` après avoir choisi un modèle du catalogue"
-            );
+        // Toute la configuration ASR vit sous `nemo config asr`, qui vérifie les
+        // dépendances entre moteur, Transcribe Set, modèle et profil distant.
+        key if key.starts_with("asr.") => {
+            bail!("`{key}` se règle avec `nemo config asr` : {}", asr_command_for(key));
         }
         _ => bail!("clé de default non prise en charge : {key}"),
     }
     Ok(())
+}
+
+/// Commande `nemo config asr` qui remplace `config defaults set` pour une clé ASR.
+fn asr_command_for(key: &str) -> &'static str {
+    match key {
+        "asr.default_engine" => "`nemo config asr engine set <faster-whisper|whisper.cpp|remote>`",
+        "asr.language" => "`nemo config asr set-language <auto|code>`",
+        "asr.default_model" => "`nemo config asr local model set-default <modèle>`",
+        "asr.default_transcribe_set" => "`nemo config asr local transcribe-set set-default <id>`",
+        "asr.timeout_seconds" => "`nemo config asr local set-timeout <secondes>`",
+        "asr.whisper_cpp_program" => "`nemo config asr local set-whisper-cpp-program <programme>`",
+        "asr.local.engine" => "`nemo config asr local set-engine <faster-whisper|whisper.cpp>`",
+        "asr.remote.segment_seconds" => "`nemo config asr remote set-segment-seconds <secondes>`",
+        "asr.legacy_model_reference" => {
+            "réservée à la migration ; choisis un modèle du catalogue avec `nemo config asr local model set-default`"
+        }
+        _ => "`nemo config asr --help`",
+    }
 }
 
 pub(crate) fn validate_ocr_languages(value: &str) -> Result<&'static str> {
@@ -193,32 +140,16 @@ pub(crate) fn validate_ocr_languages(value: &str) -> Result<&'static str> {
 
 pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Result<()> {
     if matches!(command, DefaultsCommand::List) {
-        let registry = load_provider_registry(&provider_config_store()?)?;
-        let provider_ids =
-            registry.providers.iter().map(|profile| profile.id.as_str()).collect::<Vec<_>>();
         let fields = serde_json::json!([
             {"key":"vault.path","type":"chemin","accepted":"chemin absolu"},
-            {"key":"digest.provider","type":"identifiant","accepted":provider_ids,"constraint":"ID d'un profil configuré"},
             {"key":"digest.detail_level","type":"enum","accepted":["concise","standard","detailed"]},
             {"key":"digest.temperature","type":"nombre","accepted":"nombre fini entre 0 et 2"},
             {"key":"digest.timeout_seconds","type":"entier","accepted":"1 à 600"},
             {"key":"digest.enrichment","type":"booléen","accepted":["true","false"]},
             {"key":"digest.compaction","type":"enum","accepted":["auto","normalisation","nettoyage","condensation"]},
-            {"key":"compaction.provider","type":"identifiant","accepted":provider_ids,"constraint":"ID d'un profil configuré"},
-            {"key":"compaction.nettoyage.provider","type":"identifiant","accepted":provider_ids,"constraint":"ID d'un profil configuré"},
-            {"key":"compaction.condensation.provider","type":"identifiant","accepted":provider_ids,"constraint":"ID d'un profil configuré"},
             {"key":"question_generation.max_questions","type":"entier","accepted":"1 à 500"},
             {"key":"quiz.count","type":"entier","accepted":"1 à 100"},
             {"key":"quiz.repeat_after_days","type":"entier","accepted":"0 à 365"},
-            {"key":"asr.default_engine","type":"enum","accepted":["faster-whisper","whisper.cpp","remote"],"set_with":"nemo config asr engine set"},
-            {"key":"asr.remote.provider","type":"identifiant","accepted":provider_ids,"constraint":"ID d'un profil configuré avec la capacité transcription (Gemini)"},
-            {"key":"asr.remote.segment_seconds","type":"entier","accepted":"60 à 1800"},
-            {"key":"asr.default_model","type":"enum","accepted":["tiny","base","small","medium","large-v3"]},
-            {"key":"asr.default_transcribe_set","type":"identifiant","accepted":"slug de 1 à 48 caractères","set_with":"nemo config asr transcribe-set set-default"},
-            {"key":"asr.language","type":"code de langue","accepted":"auto ou code ISO de deux ou trois lettres"},
-            {"key":"asr.timeout_seconds","type":"entier","accepted":"1 à 86400"},
-            {"key":"asr.whisper_cpp_program","type":"exécutable","accepted":"nom ou chemin d’exécutable sans caractère de contrôle"},
-            {"key":"asr.legacy_model_reference","type":"référence historique","accepted":"réservée à la migration, non utilisée"},
             {"key":"extract.ocr","type":"booléen","accepted":["true","false"]},
             {"key":"extract.ocr_languages","type":"enum","accepted":["fra","eng","fra+eng"]},
             {"key":"update.check","type":"booléen","accepted":["true","false"]},
@@ -289,9 +220,8 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
             None => DefaultsRegistry::default(),
             Some(_) => read_defaults_unvalidated(&defaults_path)?,
         };
-        // Le fournisseur par défaut du registre (capacité `text_generation`) sert aussi
-        // aux questions, aux topics et à la compaction : il se change avec
-        // `nemo config providers use`, jamais en effet de bord d'un reset de defaults.
+        // Les profils par défaut appartiennent au registre `nemo-ai`, une capacité à la
+        // fois (`nemo config providers defaults`) : un reset de defaults n'y touche pas.
         defaults.reset(key.as_deref())?;
         save_defaults(&defaults_path, &defaults)?;
         return emit(
@@ -311,41 +241,19 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
             let quiz_count = effective_default_value(&defaults, "quiz.count")?;
             let quiz_repeat_after_days =
                 effective_default_value(&defaults, "quiz.repeat_after_days")?;
-            let asr_preferences = nemo_core::AsrPreferences::from_layers(
-                &nemo_config::defaults().user_defaults,
-                &defaults.values,
-            )
-            .context("résolution des préférences ASR effectives")?;
-            let transcribe_set_store = nemo_asr::TranscribeSetStore::new(
-                nemo_config::user_config_directory()?.join("transcribe-sets"),
-            );
-            let asr_threads =
-                match transcribe_set_store.load(&asr_preferences.default_transcribe_set) {
-                    Ok(set) => set.common.execution.threads.to_string(),
-                    Err(error) => format!("indisponible ({error})"),
-                };
-            let legacy_model_reference = defaults
-                .values
-                .get("asr.legacy_model_reference")
-                .cloned()
-                .unwrap_or_else(|| "aucune".to_owned());
-            let available =
-                registry.providers.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
-            let effective_provider = if available.is_empty() {
-                serde_json::json!({"value": null, "source": "none", "detail": "aucun fournisseur configuré"})
-            } else {
-                match defaults.resolve(
-                    "digest.provider",
-                    None,
-                    registry.default_provider.as_deref(),
-                    &available,
-                ) {
-                    Ok(resolved) => {
-                        serde_json::json!({"value": resolved.value, "source": resolved.source})
-                    }
-                    Err(error) => {
-                        serde_json::json!({"value": null, "source": "ambiguous_or_missing", "detail": error.to_string()})
-                    }
+            // Le Digest déclare `text_generation` : son profil est le défaut de
+            // cette capacité, dont dépendent température et délai effectifs.
+            let effective_provider = match registry.resolve_for(AiCapability::TextGeneration, None)
+            {
+                Ok(resolved) => serde_json::json!({
+                    "value": resolved.profile.id,
+                    "source": match resolved.source {
+                        nemo_ai::DefaultSource::CapabilityDefault => "capability_default",
+                        _ => "unique_compatible_profile",
+                    },
+                }),
+                Err(error) => {
+                    serde_json::json!({"value": null, "source": "ambiguous_or_missing", "detail": error.to_string()})
                 }
             };
             let result = serde_json::json!({
@@ -353,7 +261,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                 "configured": defaults.values.clone(),
                 "effective": {
                     "vault.path": defaults.values.get("vault.path").cloned().unwrap_or_else(|| "non configuré".to_owned()),
-                    "digest.provider": effective_provider.clone(),
+                    "text_generation.provider": effective_provider.clone(),
                     "digest.model": "obsolète (ignoré) — modèle stocké dans le profil fournisseur",
                     "digest.detail_level": digest_detail_level,
                     "digest.temperature": defaults.values.get("digest.temperature").cloned().unwrap_or_else(|| effective_provider.get("value").and_then(serde_json::Value::as_str).and_then(|id| registry.get(id)).map(|profile| profile.temperature.to_string()).unwrap_or_else(|| format!("{} (profil)", nemo_config::defaults().llm.generation.temperature))),
@@ -363,16 +271,6 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                     "question_generation.max_questions": question_generation_max_questions,
                     "quiz.count": quiz_count,
                     "quiz.repeat_after_days": quiz_repeat_after_days,
-                    "asr.default_engine": asr_preferences.default_engine.as_str(),
-                    "asr.default_model": asr_preferences.default_model.as_str(),
-                    "asr.default_transcribe_set": asr_preferences.default_transcribe_set,
-                    "asr.language": asr_preferences.language,
-                    "asr.timeout_seconds": asr_preferences.timeout_seconds.to_string(),
-                    "asr.whisper_cpp_program": asr_preferences.whisper_cpp_program,
-                    "asr.threads": asr_threads,
-                    "asr.legacy_model_reference": legacy_model_reference,
-                    "asr.remote.provider": asr_preferences.remote_provider,
-                    "asr.remote.segment_seconds": asr_preferences.remote_segment_seconds.to_string(),
                     "extract.ocr": defaults.values.get("extract.ocr").cloned().unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr.to_string()),
                     "extract.ocr_languages": defaults.values.get("extract.ocr_languages").cloned().unwrap_or_else(|| nemo_config::defaults().document_extraction.ocr_languages.clone()),
                     "update.check": defaults.values.get("update.check").cloned().unwrap_or_else(|| "true".to_owned()),
@@ -398,12 +296,12 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                 }
                 match effective_provider.get("value").and_then(serde_json::Value::as_str) {
                     Some(value) => crate::nemo_println!(
-                        "Fournisseur digest effectif : {value} ({})",
+                        "Profil text_generation effectif : {value} ({}) — profils par défaut : `nemo config providers defaults show`",
                         effective_provider["source"].as_str().unwrap_or("unknown")
                     ),
                     None => crate::nemo_println!(
-                        "Fournisseur digest effectif : non résolu — {}",
-                        effective_provider["detail"].as_str().unwrap_or("configure un default")
+                        "Profil text_generation effectif : non résolu — {}",
+                        effective_provider["detail"].as_str().unwrap_or("choisis un défaut")
                     ),
                 }
                 crate::nemo_println!(
@@ -453,21 +351,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
                             .unwrap_or("")
                     )
                 );
-                crate::nemo_println!(
-                    "ASR : {} · modèle {} · set {} · {} threads · langue {} · timeout {} s",
-                    result["effective"]["asr.default_engine"].as_str().unwrap_or("—"),
-                    result["effective"]["asr.default_model"].as_str().unwrap_or("—"),
-                    result["effective"]["asr.default_transcribe_set"].as_str().unwrap_or("—"),
-                    result["effective"]["asr.threads"].as_str().unwrap_or("—"),
-                    result["effective"]["asr.language"].as_str().unwrap_or("—"),
-                    result["effective"]["asr.timeout_seconds"].as_str().unwrap_or("—")
-                );
-                if result["effective"]["asr.legacy_model_reference"] != "aucune" {
-                    crate::nemo_println!(
-                        "Ancienne référence de modèle inactive : {} (choisis un modèle du catalogue avec `nemo config asr model set-default`).",
-                        result["effective"]["asr.legacy_model_reference"].as_str().unwrap_or("—")
-                    );
-                }
+                crate::nemo_println!("ASR : configuration dans `nemo config asr show`.");
                 crate::nemo_println!(
                     "OCR : {} · langues : {}",
                     result["effective"]["extract.ocr"].as_str().unwrap_or("—"),
@@ -486,7 +370,7 @@ pub(crate) fn run_defaults_config(command: DefaultsCommand, json: bool) -> Resul
             }
         }
         DefaultsCommand::Set { key, value } => {
-            validate_default_value(&key, &value, &registry)?;
+            validate_default_value(&key, &value)?;
             defaults.set(&key, &value)?;
             save_defaults(&defaults_path, &defaults)?;
             emit(

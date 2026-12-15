@@ -270,7 +270,19 @@ fn provider_presentation_contains_calculated_budgets_and_unavailable_capacities(
         "model-x".to_owned(),
     );
 
-    let model = provider_summary_presentation(&[configured, unconfigured], Some("GEMINI-MAIN"));
+    let mut transcription = ProviderProfile::new(
+        "gemini-transcribe".to_owned(),
+        ProviderKind::Gemini,
+        "gemini-transcribe-1".to_owned(),
+    );
+    transcription.capabilities = vec![AiCapability::Transcription];
+
+    let defaults = std::collections::BTreeMap::from([(
+        AiCapability::TextGeneration,
+        "gemini-main".to_owned(),
+    )]);
+    let model =
+        provider_summary_presentation(&[configured, unconfigured, transcription], &defaults);
     let rendered =
         nemo_core::PresentationRenderer::render(&nemo_core::JsonRenderer::new(true), &model)
             .unwrap_or_default();
@@ -281,7 +293,14 @@ fn provider_presentation_contains_calculated_budgets_and_unavailable_capacities(
     assert!(rendered.contains("65 536"));
     assert!(rendered.contains("Erreur:"));
     assert!(rendered.contains("Trousseau système"));
-    assert!(rendered.contains("Oui"));
+    assert!(rendered.contains("Profils et capacités"));
+    assert!(rendered.contains("Défaut pour"));
+    assert!(rendered.contains("text_generation"));
+    // Le profil de transcription seule est signalé « sans objet » et n'entre dans
+    // aucun tableau de budgets : seule l'erreur du profil texte incomplet subsiste.
+    assert!(rendered.contains("sans objet pour gemini-transcribe"));
+    assert!(!rendered.contains("`gemini-transcribe` doit déclarer"));
+    assert_eq!(rendered.matches("max_context_tokens requis").count(), 1);
 }
 
 #[test]
@@ -338,7 +357,7 @@ fn setup_command_parses_interactive_and_explicit_provider_options()
 #[test]
 fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = config_tempdir()?;
     let config_directory = directory.path().join("config");
     let providers_store = super::provider_config_store_in(&config_directory);
     let providers_path = providers_store.path().to_path_buf();
@@ -350,12 +369,9 @@ fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
     profile.model_contract.tokenizer.backend = ProviderTokenizerBackend::HuggingFace;
     profile.model_contract.tokenizer.tokenizer_file = Some("models/tokenizer.json".to_owned());
     profile.model_contract.tokenizer.sha256 = Some("a".repeat(64));
-    let registry = ProviderRegistry {
-        schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
-        default_provider: Some(profile.id.clone()),
-        providers: vec![profile],
-        ..ProviderRegistry::default()
-    };
+    let mut registry = ProviderRegistry::default();
+    registry.default_providers.insert(AiCapability::TextGeneration, profile.id.clone());
+    registry.providers = vec![profile];
     super::save_provider_registry(&providers_store, &registry)?;
     let loaded = super::load_provider_registry(&providers_store)?;
     let resolved_tokenizer = loaded.providers[0]
@@ -380,7 +396,7 @@ fn provider_tokenizer_paths_are_config_relative_and_remain_relative_on_save()
 #[test]
 fn provider_http_opt_in_is_persisted_in_the_profile_registry()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = config_tempdir()?;
     let providers_store = super::provider_config_store_in(directory.path());
     let mut profile = ProviderProfile::new(
         "reverse-proxy".to_owned(),
@@ -389,12 +405,9 @@ fn provider_http_opt_in_is_persisted_in_the_profile_registry()
     );
     profile.base_url = Some("http://gateway.home.arpa/v1".to_owned());
     profile.allow_insecure_http = true;
-    let registry = ProviderRegistry {
-        schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
-        default_provider: Some(profile.id.clone()),
-        providers: vec![profile],
-        ..ProviderRegistry::default()
-    };
+    let mut registry = ProviderRegistry::default();
+    registry.default_providers.insert(AiCapability::TextGeneration, profile.id.clone());
+    registry.providers = vec![profile];
 
     super::save_provider_registry(&providers_store, &registry)?;
     let persisted = std::fs::read_to_string(providers_store.path())?;
@@ -641,7 +654,7 @@ fn initialization_creates_an_empty_vault() -> Result<(), Box<dyn std::error::Err
 #[test]
 fn non_interactive_setup_creates_a_vault_without_requiring_an_ai_provider()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = config_tempdir()?;
     let vault_path = directory.path().join("vault");
     let config_directory = directory.path().join("config");
     super::run_setup_with_config_directory(
@@ -661,7 +674,7 @@ fn non_interactive_setup_creates_a_vault_without_requiring_an_ai_provider()
 #[test]
 fn non_interactive_setup_configures_local_provider_and_is_safe_to_rerun()
 -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
+    let directory = config_tempdir()?;
     let vault_path = directory.path().join("vault");
     let config_directory = directory.path().join("config");
     let mut args = empty_setup_args();
@@ -682,8 +695,11 @@ fn non_interactive_setup_configures_local_provider_and_is_safe_to_rerun()
         super::load_provider_registry(&super::provider_config_store_in(&config_directory))?;
     let defaults = super::load_defaults(&config_directory.join("defaults.toml"))?;
     assert_eq!(registry.providers.len(), 1);
-    assert_eq!(registry.default_provider.as_deref(), Some("ollama-local"));
-    assert_eq!(defaults.values.get("digest.provider").map(String::as_str), Some("ollama-local"));
+    assert_eq!(
+        registry.default_for(AiCapability::TextGeneration).map(|profile| profile.id.as_str()),
+        Some("ollama-local")
+    );
+    assert!(!defaults.values.contains_key("digest.provider"));
 
     let mut rerun_args = empty_setup_args();
     rerun_args.skip_provider = true;
@@ -736,19 +752,16 @@ fn setup_refuses_non_empty_non_vault_directories_without_confirmation()
 fn setup_provider_configuration_preserves_existing_profiles_and_never_stores_secret_values()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = ProviderRegistry::default();
-    let mut defaults = nemo_config::DefaultsRegistry::default();
     let existing = ProviderProfile::new(
         "ollama-local".to_owned(),
         ProviderKind::Ollama,
         "qwen-local".to_owned(),
     );
     registry.upsert(existing)?;
-    registry.set_default("ollama-local")?;
-    defaults.set("digest.provider", "ollama-local")?;
+    registry.set_default_for(AiCapability::TextGeneration, "ollama-local")?;
 
     let profile = super::configure_setup_provider(
         &mut registry,
-        &mut defaults,
         super::SetupProviderOptions {
             id: "openai-main".to_owned(),
             kind: ProviderKind::OpenAi,
@@ -759,8 +772,7 @@ fn setup_provider_configuration_preserves_existing_profiles_and_never_stores_sec
         false,
     )?;
     assert_eq!(registry.providers.len(), 2);
-    assert_eq!(registry.default_provider.as_deref(), Some("ollama-local"));
-    assert_eq!(defaults.values.get("digest.provider").map(String::as_str), Some("ollama-local"));
+    assert_eq!(registry.default_capabilities_of("ollama-local"), [AiCapability::TextGeneration]);
     assert_eq!(profile.credential_env.as_deref(), Some("OPENAI_API_KEY"));
     let serialized = toml::to_string(&registry)?;
     assert!(!serialized.contains("sk-secret"));
@@ -769,13 +781,11 @@ fn setup_provider_configuration_preserves_existing_profiles_and_never_stores_sec
 }
 
 #[test]
-fn setup_can_select_a_new_provider_as_default_for_the_digest()
+fn setup_can_select_a_new_provider_as_default_for_its_capabilities()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = ProviderRegistry::default();
-    let mut defaults = nemo_config::DefaultsRegistry::default();
     super::configure_setup_provider(
         &mut registry,
-        &mut defaults,
         super::SetupProviderOptions {
             id: "gemini-main".to_owned(),
             kind: ProviderKind::Gemini,
@@ -785,8 +795,7 @@ fn setup_can_select_a_new_provider_as_default_for_the_digest()
         },
         true,
     )?;
-    assert_eq!(registry.default_provider.as_deref(), Some("gemini-main"));
-    assert_eq!(defaults.values.get("digest.provider").map(String::as_str), Some("gemini-main"));
+    assert_eq!(registry.default_capabilities_of("gemini-main"), [AiCapability::TextGeneration]);
     Ok(())
 }
 
@@ -794,7 +803,6 @@ fn setup_can_select_a_new_provider_as_default_for_the_digest()
 fn setup_keeps_existing_provider_settings_and_refuses_a_kind_change()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = ProviderRegistry::default();
-    let mut defaults = nemo_config::DefaultsRegistry::default();
     let mut existing =
         ProviderProfile::new("gemini-main".to_owned(), ProviderKind::Gemini, "old".to_owned());
     existing.timeout_seconds = 777;
@@ -808,12 +816,8 @@ fn setup_keeps_existing_provider_settings_and_refuses_a_kind_change()
         base_url: None,
         credential_env: None,
     };
-    let profile = super::configure_setup_provider(
-        &mut registry,
-        &mut defaults,
-        options(ProviderKind::Gemini),
-        false,
-    )?;
+    let profile =
+        super::configure_setup_provider(&mut registry, options(ProviderKind::Gemini), false)?;
     assert_eq!(profile.model, "new-model");
     assert_eq!(profile.timeout_seconds, 777);
     assert_eq!(profile.max_context_tokens, Some(123_456));
@@ -821,13 +825,8 @@ fn setup_keeps_existing_provider_settings_and_refuses_a_kind_change()
 
     let before = registry.clone();
     assert!(
-        super::configure_setup_provider(
-            &mut registry,
-            &mut defaults,
-            options(ProviderKind::OpenAi),
-            false,
-        )
-        .is_err()
+        super::configure_setup_provider(&mut registry, options(ProviderKind::OpenAi), false)
+            .is_err()
     );
     assert_eq!(registry, before);
     Ok(())
@@ -837,13 +836,10 @@ fn setup_keeps_existing_provider_settings_and_refuses_a_kind_change()
 fn setup_provider_configuration_rejects_invalid_profile_without_mutating_registries()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = ProviderRegistry::default();
-    let mut defaults = nemo_config::DefaultsRegistry::default();
     let before_registry = registry.clone();
-    let before_defaults = defaults.clone();
     assert!(
         super::configure_setup_provider(
             &mut registry,
-            &mut defaults,
             super::SetupProviderOptions {
                 id: "invalid id".to_owned(),
                 kind: ProviderKind::Gemini,
@@ -856,7 +852,6 @@ fn setup_provider_configuration_rejects_invalid_profile_without_mutating_registr
         .is_err()
     );
     assert_eq!(registry, before_registry);
-    assert_eq!(defaults, before_defaults);
     Ok(())
 }
 
@@ -1280,38 +1275,32 @@ fn configured_boolean_defaults_respect_explicit_cli_overrides()
 
 #[test]
 fn defaults_validate_known_option_values() -> Result<(), Box<dyn std::error::Error>> {
-    let registry = ProviderRegistry::default();
-    assert!(super::validate_default_value("digest.detail_level", "concise", &registry).is_ok());
-    assert!(super::validate_default_value("digest.detail_level", "verbose", &registry).is_err());
-    assert!(
-        super::validate_default_value("question_generation.max_questions", "500", &registry)
-            .is_ok()
-    );
-    assert!(
-        super::validate_default_value("question_generation.max_questions", "501", &registry)
-            .is_err()
-    );
-    assert!(super::validate_default_value("quiz.count", "100", &registry).is_ok());
-    assert!(super::validate_default_value("quiz.count", "101", &registry).is_err());
-    assert!(super::validate_default_value("quiz.repeat_after_days", "365", &registry).is_ok());
-    assert!(super::validate_default_value("quiz.repeat_after_days", "366", &registry).is_err());
-    assert!(super::validate_default_value("extract.ocr", "true", &registry).is_ok());
-    assert!(super::validate_default_value("extract.ocr", "yes", &registry).is_err());
-    assert!(super::validate_default_value("extract.ocr_languages", "fra+eng", &registry).is_ok());
-    assert!(super::validate_default_value("transcription.threads", "64", &registry).is_err());
-    assert!(
-        super::validate_default_value("asr.whisper_cpp_program", "whisper-cli", &registry).is_ok()
-    );
-    assert!(super::validate_default_value("asr.whisper_cpp_program", "", &registry).is_err());
-    assert!(super::validate_default_value("digest.temperature", "0.7", &registry).is_ok());
-    assert!(super::validate_default_value("digest.temperature", "2.1", &registry).is_err());
-    assert!(super::validate_default_value("digest.max_output_tokens", "8192", &registry).is_err());
-    assert!(super::validate_default_value("digest.max_output_tokens", "0", &registry).is_err());
-    assert!(super::validate_default_value("digest.timeout_seconds", "240", &registry).is_ok());
-    assert!(super::validate_default_value("digest.timeout_seconds", "601", &registry).is_err());
-    assert!(super::validate_default_value("update.check", "true", &registry).is_ok());
-    assert!(super::validate_default_value("update.check", "false", &registry).is_ok());
-    assert!(super::validate_default_value("update.check", "yes", &registry).is_err());
+    assert!(super::validate_default_value("digest.detail_level", "concise").is_ok());
+    assert!(super::validate_default_value("digest.detail_level", "verbose").is_err());
+    assert!(super::validate_default_value("question_generation.max_questions", "500").is_ok());
+    assert!(super::validate_default_value("question_generation.max_questions", "501").is_err());
+    assert!(super::validate_default_value("quiz.count", "100").is_ok());
+    assert!(super::validate_default_value("quiz.count", "101").is_err());
+    assert!(super::validate_default_value("quiz.repeat_after_days", "365").is_ok());
+    assert!(super::validate_default_value("quiz.repeat_after_days", "366").is_err());
+    assert!(super::validate_default_value("extract.ocr", "true").is_ok());
+    assert!(super::validate_default_value("extract.ocr", "yes").is_err());
+    assert!(super::validate_default_value("extract.ocr_languages", "fra+eng").is_ok());
+    assert!(super::validate_default_value("transcription.threads", "64").is_err());
+    // Les clés ASR se règlent sous `nemo config asr`, les profils par capacité.
+    assert!(super::validate_default_value("asr.whisper_cpp_program", "whisper-cli").is_err());
+    assert!(super::validate_default_value("asr.remote.segment_seconds", "420").is_err());
+    assert!(super::validate_default_value("digest.provider", "gemini-main").is_err());
+    assert!(super::validate_default_value("compaction.provider", "gemini-main").is_err());
+    assert!(super::validate_default_value("digest.temperature", "0.7").is_ok());
+    assert!(super::validate_default_value("digest.temperature", "2.1").is_err());
+    assert!(super::validate_default_value("digest.max_output_tokens", "8192").is_err());
+    assert!(super::validate_default_value("digest.max_output_tokens", "0").is_err());
+    assert!(super::validate_default_value("digest.timeout_seconds", "240").is_ok());
+    assert!(super::validate_default_value("digest.timeout_seconds", "601").is_err());
+    assert!(super::validate_default_value("update.check", "true").is_ok());
+    assert!(super::validate_default_value("update.check", "false").is_ok());
+    assert!(super::validate_default_value("update.check", "yes").is_err());
     let mut defaults = nemo_config::DefaultsRegistry::default();
     defaults.set("update.check", "false")?;
     assert_eq!(defaults.values.get("update.check").map(String::as_str), Some("false"));
@@ -1330,14 +1319,7 @@ fn digest_defaults_apply_to_every_route_without_choosing_the_model()
     let overrides = super::digest_route_overrides(&defaults)?;
     assert!(overrides.temperature.is_some_and(|value| (value - 0.6).abs() < f32::EPSILON));
     assert_eq!(overrides.timeout_seconds, Some(240));
-    assert!(
-        super::validate_default_value(
-            "digest.model",
-            "configured-model",
-            &ProviderRegistry::default()
-        )
-        .is_err()
-    );
+    assert!(super::validate_default_value("digest.model", "configured-model").is_err());
     Ok(())
 }
 
@@ -1630,15 +1612,45 @@ fn provider_configuration_commands_parse_without_a_vault() -> Result<(), Box<dyn
         }
     ));
 
-    let selected = Cli::try_parse_from(["nemo", "config", "providers", "use", "ollama-local"])?;
+    let selected = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "defaults",
+        "set",
+        "transcription",
+        "gemini-audio",
+    ])?;
     assert!(matches!(
         selected.command,
         super::Command::Config {
             command: super::ConfigCommand::Providers {
-                command: super::ProviderConfigCommand::Use { .. }
+                command: super::ProviderConfigCommand::Defaults {
+                    command: super::ProviderDefaultsCommand::Set { .. }
+                }
             }
         }
     ));
+    assert!(Cli::try_parse_from(["nemo", "config", "providers", "defaults", "show"]).is_ok());
+    assert!(
+        Cli::try_parse_from(["nemo", "config", "providers", "defaults", "clear", "decision"])
+            .is_ok()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "nemo",
+            "config",
+            "providers",
+            "set-capabilities",
+            "gemini-main",
+            "--capability",
+            "text_generation",
+            "--capability",
+            "transcription",
+        ])
+        .is_ok()
+    );
+    assert!(Cli::try_parse_from(["nemo", "config", "providers", "use", "ollama-local"]).is_err());
 
     let set_credential =
         Cli::try_parse_from(["nemo", "config", "providers", "set-credential", "claude-main"])?;
@@ -1939,8 +1951,8 @@ fn ingest_record_and_recover_parse_explicit_contract_options()
     ));
     let discard = Cli::try_parse_from(["nemo", "ingest", "discard", "01a1b163fd385b85"])?;
     assert!(matches!(discard.command, super::Command::Ingest {
-            command: super::IngestCommand::Discard { capture_id }
-        } if capture_id == "01a1b163fd385b85"));
+            command: super::IngestCommand::Discard { capture_ids }
+        } if capture_ids == ["01a1b163fd385b85"]));
     let archived_list =
         Cli::try_parse_from(["nemo", "doc", "list", "--archived", "--session", "session-1"])?;
     assert!(matches!(
@@ -1957,8 +1969,83 @@ fn ingest_record_and_recover_parse_explicit_contract_options()
     let remove = Cli::try_parse_from(["nemo", "--yes", "doc", "remove", "01a1b163fd385b85"])?;
     assert!(remove.yes);
     assert!(matches!(remove.command, super::Command::Doc {
-            command: super::DocCommand::Remove { reference }
-        } if reference == "01a1b163fd385b85"));
+            command: super::DocCommand::Remove { references }
+        } if references == ["01a1b163fd385b85"]));
+    // Forme par lots : plusieurs ressources en une commande.
+    let remove = Cli::try_parse_from(["nemo", "--yes", "doc", "remove", "a.pdf", "b.pdf"])?;
+    assert!(matches!(remove.command, super::Command::Doc {
+            command: super::DocCommand::Remove { references }
+        } if references == ["a.pdf", "b.pdf"]));
+    let link = Cli::try_parse_from([
+        "nemo",
+        "doc",
+        "link",
+        "a.pdf",
+        "b.pdf",
+        "--session",
+        "s1",
+        "--session",
+        "s2",
+        "--pages",
+        "12-15",
+        "--pages",
+        "3",
+        "--pages",
+        "7-9,1",
+    ])?;
+    let super::Command::Doc { command: super::DocCommand::Link { resources, sessions, pages } } =
+        link.command
+    else {
+        return Err("commande doc link attendue".into());
+    };
+    assert_eq!(
+        (resources.as_slice(), sessions.as_slice()),
+        (
+            ["a.pdf".to_owned(), "b.pdf".to_owned()].as_slice(),
+            ["s1".to_owned(), "s2".to_owned()].as_slice()
+        )
+    );
+    let combined = super::combine_page_selections(&pages)?
+        .and_then(|selection| selection.ranges().map(ToString::to_string));
+    assert_eq!(combined.as_deref(), Some("1,3,7-9,12-15"));
+    // `all` rend tout le document mais ne se combine pas avec des plages.
+    let whole = Cli::try_parse_from(["nemo", "doc", "link", "a.pdf", "--pages", "all"])?;
+    let super::Command::Doc { command: super::DocCommand::Link { pages, .. } } = whole.command
+    else {
+        return Err("commande doc link attendue".into());
+    };
+    assert_eq!(super::combine_page_selections(&pages)?, Some(nemo_domain::PageSelection::All));
+    let mixed =
+        Cli::try_parse_from(["nemo", "doc", "link", "a.pdf", "--pages", "all", "--pages", "3"])?;
+    let super::Command::Doc { command: super::DocCommand::Link { pages, .. } } = mixed.command
+    else {
+        return Err("commande doc link attendue".into());
+    };
+    assert!(super::combine_page_selections(&pages).is_err());
+    for invalid in ["0", "5-2", "a", "1,,2"] {
+        assert!(
+            Cli::try_parse_from(["nemo", "doc", "link", "a.pdf", "--pages", invalid]).is_err(),
+            "{invalid}"
+        );
+    }
+    let add = Cli::try_parse_from([
+        "nemo",
+        "doc",
+        "add",
+        "poly.pdf",
+        "--source",
+        "professor_material",
+        "--session",
+        "s1",
+        "--pages",
+        "2-4",
+        "--pages",
+        "10",
+    ])?;
+    assert!(matches!(add.command, super::Command::Doc {
+        command: super::DocCommand::Add(args)
+    } if args.pages.len() == 2));
+    assert!(Cli::try_parse_from(["nemo", "doc", "remove"]).is_err());
     Ok(())
 }
 
@@ -2753,8 +2840,8 @@ fn question_commands_parse_crud_and_version_workflow() -> Result<(), Box<dyn std
 
     let archive = Cli::try_parse_from(["nemo", "questions", "archive", "question-ref", "--yes"])?;
     assert!(matches!(archive.command, super::Command::Questions {
-            command: super::QuestionsCommand::Archive { reference, .. }
-        } if reference == "question-ref"));
+            command: super::QuestionsCommand::Archive { references, .. }
+        } if references == ["question-ref"]));
     Ok(())
 }
 
@@ -3228,6 +3315,20 @@ fn jobs_subcommands_parse_contract_options() -> Result<(), Box<dyn std::error::E
         return Err("commande transcribe attendue".into());
     };
     assert_eq!(args.model.as_deref(), Some("small"));
+    assert_eq!(args.engine, None);
+    for (value, expected) in [
+        ("local", super::AsrEngineArg::Local),
+        ("remote", super::AsrEngineArg::Remote),
+        ("faster-whisper", super::AsrEngineArg::FasterWhisper),
+        ("whisper.cpp", super::AsrEngineArg::WhisperCpp),
+    ] {
+        let parsed = Cli::try_parse_from(["nemo", "transcribe", "a.m4a", "--engine", value])?;
+        let super::Command::Transcribe(args) = parsed.command else {
+            return Err("commande transcribe attendue".into());
+        };
+        assert_eq!(args.engine, Some(expected));
+    }
+    assert!(Cli::try_parse_from(["nemo", "transcribe", "a.m4a", "--engine", "gpu"]).is_err());
     assert_eq!(args.prompt.as_deref(), Some("Cours de sécurité réseau"));
     assert_eq!(args.lexicon, Some(std::path::PathBuf::from("/tmp/nemo-lexicon.txt")));
 
@@ -3454,4 +3555,68 @@ fn export_and_import_commands_parse_scopes_targets_and_shortcut()
 /// Diagnostic système vide : les tests ne lancent aucun outil du système.
 fn no_system_checks() -> anyhow::Result<Vec<nemo_app::DoctorCheck>> {
     Ok(Vec::new())
+}
+
+#[test]
+fn retired_feature_provider_keys_migrate_to_capability_defaults()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = config_tempdir()?;
+    let config_directory = directory.path();
+    let store = super::provider_config_store_in(config_directory);
+    let mut registry = ProviderRegistry::default();
+    registry.upsert(ProviderProfile::new(
+        "ollama-local".to_owned(),
+        ProviderKind::Ollama,
+        "qwen".to_owned(),
+    ))?;
+    let mut audio =
+        ProviderProfile::new("gemini-audio".to_owned(), ProviderKind::Gemini, "flash".to_owned());
+    audio.capabilities = vec![AiCapability::TextGeneration, AiCapability::Transcription];
+    registry.upsert(audio)?;
+    super::save_provider_registry(&store, &registry)?;
+
+    let defaults_path = config_directory.join("defaults.toml");
+    let mut defaults = nemo_config::DefaultsRegistry::default();
+    defaults.values.insert("digest.provider".to_owned(), "ollama-local".to_owned());
+    defaults.values.insert("asr.remote.provider".to_owned(), "gemini-audio".to_owned());
+    defaults.values.insert("compaction.provider".to_owned(), "gemini-audio".to_owned());
+    defaults.values.insert("quiz.count".to_owned(), "7".to_owned());
+    super::save_defaults(&defaults_path, &defaults)?;
+
+    let notes = super::migrate_retired_provider_defaults(config_directory)?;
+    assert_eq!(notes.len(), 3, "{notes:?}");
+    let migrated = super::load_provider_registry(&store)?;
+    assert_eq!(migrated.default_capabilities_of("ollama-local"), [AiCapability::TextGeneration]);
+    assert_eq!(migrated.default_capabilities_of("gemini-audio"), [AiCapability::Transcription]);
+    let remaining = super::load_defaults(&defaults_path)?;
+    assert_eq!(remaining.values.len(), 1);
+    assert_eq!(remaining.values.get("quiz.count").map(String::as_str), Some("7"));
+
+    // Une seconde ouverture ne trouve plus rien à migrer.
+    assert!(super::migrate_retired_provider_defaults(config_directory)?.is_empty());
+    Ok(())
+}
+
+/// Dossier temporaire pour une configuration fournisseurs passée directement,
+/// hors du dossier de configuration de l'utilisateur : son chemin ne doit
+/// traverser aucun lien symbolique (sur macOS, `/var` pointe vers `/private/var`,
+/// que la garde de répertoires de nemo-ai refuse à juste titre).
+struct ConfigTempDir {
+    _guard: tempfile::TempDir,
+    path: std::path::PathBuf,
+}
+
+impl ConfigTempDir {
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+fn config_tempdir() -> std::io::Result<ConfigTempDir> {
+    let guard = tempfile::tempdir()?;
+    #[cfg(unix)]
+    let path = guard.path().canonicalize()?;
+    #[cfg(not(unix))]
+    let path = guard.path().to_path_buf();
+    Ok(ConfigTempDir { _guard: guard, path })
 }

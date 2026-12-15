@@ -117,7 +117,7 @@ Parcours type d'une séance : `nemo context set …` → `nemo ingest add <fichi
 - `nemo discover [--json] [--command <commande>]` expose récursivement les commandes réelles, leurs arguments, descriptions et sous-commandes.
 - `nemo context set --year <année> [--course <cours>] [--session <séance>]` sélectionne plusieurs dimensions du contexte actif.
 - `nemo context use <référence>` sélectionne un cours ou une séance.
-- `nemo context show [--course <référence>]` affiche le contexte courant et l'état de la journée ; `nemo context clear` conserve l'historique.
+- `nemo context show [--course <référence>]` affiche le contexte courant et l'état de la journée : chaque élément (année, cours, séance) avec son nom, le slug du cours et son identifiant court, réutilisables comme références ; `nemo context clear` conserve l'historique.
 
 ## Recherche
 
@@ -156,11 +156,18 @@ nemo search audit fin --type course --use 1  # sélectionne le cours trouvé
 ## Années, cours et audio
 
 - `nemo year rename <référence> <nouveau-label>` renomme une année sans changer ses dépendances.
-- `nemo year archive <référence>` désactive une année sans supprimer ses cours, séances ou documents.
+- `nemo year archive <référence>` désactive une année sans supprimer ses cours, séances ou documents ; `nemo year use <référence>` la réactive.
+- `nemo session archive <séance>` met une séance de côté sans supprimer ses ressources ; `nemo session unarchive <séance>` la rend de nouveau utilisable. Les deux exigent un cours en cours.
 - `nemo course show <référence>` inclut `active_session_count` dans sa vue JSON.
+- Cycle de vie d'un cours : `active` (en cours), `ended` (terminé), `archived` (archivé) ; chaque état peut revenir aux autres.
+  - `nemo course end <cours>...` termine un cours (ou le désarchive en terminé) : documents et séances sont figés. Import (`ingest add`, `ingest record`, `--upload`, reprise d'une capture), `doc link`, `doc unlink`, `doc remove`, changement de portion de pages, import de paquet qui ajoute des documents, création et archivage de séance sont refusés. Transcription, extraction, digest, compaction, notions, questions, lecture et quiz restent possibles.
+  - `nemo course reopen <cours>...` remet en cours un cours terminé ou archivé.
+  - `nemo course archive <cours>... [--jobs cancel|interrupt]` rend le cours en lecture seule : plus aucun traitement, revue, nouvelle séance, renommage ni modification ; les quiz restent possibles. Un traitement actif bloque l'archivage, sauf `--jobs cancel` (annulé) ou `--jobs interrupt` (interrompu, relançable avec `nemo jobs retry` après désarchivage). Un traitement qui s'exécute dans un autre terminal est seulement marqué : son processus n'est pas arrêté (Ctrl+C dans ce terminal).
+  - La déduction implicite d'un cours ou d'une séance considère les cours non archivés ; une nouvelle séance déduite ne peut naître que dans un cours en cours.
 - `nemo course transcription-profile-set [<référence>] [--language <code>] [--prompt <texte>] [--lexicon <fichier>]` modifie uniquement les champs fournis du profil ASR ; `--clear-language`, `--clear-prompt` et `--clear-lexicon` effacent un champ sans toucher aux autres. Sans référence, Nemo utilise le cours courant ou, à défaut, le cours unique actif de l'année courante/active ; une sélection ambiguë est refusée. `nemo course transcription-profile-reset [<référence>]` applique la même résolution puis rétablit entièrement l'héritage global Nemo.
 - `nemo audio list [--session <référence>] [--course <référence>] [--year <référence>]` liste les ressources audio persistées.
 - `nemo audio show <audio-id> [--session <référence>] [--course <référence>] [--year <référence>]` affiche leurs métadonnées techniques et leur état inspectable.
+- `nemo ingest add <fichier.pdf> --session <séance> --pages 3 --pages 7-9` (ou `--pages 1-5,12`) importe le PDF en entier mais ne retient pour la séance que ces pages : digest, compaction et questions de la séance ne lisent qu'elles, et l'extraction ne traite et ne passe à l'OCR que l'union des pages retenues par les séances liées. Les bornes sont vérifiées à l'import (`pdfinfo`) : une page hors du document est refusée et rien n'est importé. Sans `--pages`, la séance utilise tout le document. `--pages` est répétable, exige une séance et ne s'applique qu'aux PDF. `nemo doc link <ressource> --session <séance> --pages …` fixe ou change la portion d'un lien (un même PDF peut servir des pages différentes à plusieurs séances) ; `--pages all` rend le document entier ; sans `--pages`, un lien existant garde sa portion. `nemo doc list` affiche la portion de chaque séance.
 - `nemo ingest add <fichier> [--noise-sample-seconds 5|10|15|20]` et `nemo ingest record [--noise-sample-seconds 5|10|15|20]` associent facultativement un préambule de bruit conservé dans le fichier ; en interactif, Nemo demande si le préambule est présent.
 - `nemo audio normalize <ressource> --enhance minimal|speech|lecture-room [--noise-sample-seconds <secondes>] [--open]` produit une dérivation indépendante de l'original. Les alias `passthrough` et `broadcast` restent acceptés.
 - `nemo audio play <ressource> [--normalized]` ouvre l'original ou la dernière dérivation normalisée.
@@ -174,18 +181,21 @@ nemo search audit fin --type course --use 1  # sélectionne le cours trouvé
 
 ## Configuration ASR
 
-L'administration du moteur, des modèles et des profils techniques est centralisée sous `nemo config asr`. `nemo transcribe <ressource>` reste la commande d'exécution ; elle ne sert pas à administrer le catalogue.
+Toute la configuration de la transcription est centralisée sous `nemo config asr` : les commandes communes à tous les moteurs, puis les groupes `local` (faster-whisper, whisper.cpp) et `remote`. `nemo config defaults set asr.*` est refusé et indique la commande à utiliser. `nemo transcribe <ressource>` reste la commande d'exécution ; elle ne sert pas à administrer le catalogue.
 
-- `nemo config asr show` affiche les préférences effectives, le modèle actif, le chemin de cache et la validité du Transcribe Set sélectionné.
-- `nemo config asr engine show` affiche le moteur actif ; `nemo config asr engine set faster-whisper|whisper.cpp|remote` change le moteur après validation de la compatibilité du Transcribe Set par défaut. Pour `remote`, un profil fournisseur de capacité `transcription` (Gemini) doit être résolu : `asr.remote.provider`, sinon le défaut de la capacité. Le moteur distant n'a pas de modèle local : les commandes `model` le refusent et `--model` est refusé à la transcription (voir [asr.md](asr.md#moteur-distant)).
-- `nemo config asr model list [--engine <engine>]` et `show <model> [--engine <engine>]` exposent le catalogue logique, le format physique, la quantification, le chemin et l'état local.
-- `nemo config asr model verify <model> [--engine <engine>]` interroge en ligne la révision Hugging Face épinglée, compare la taille et le SHA-256 de chaque fichier installé, puis contrôle la structure du fichier GGML ou du répertoire CTranslate2. Elle nécessite une connexion à Hugging Face et ne modifie aucun fichier.
-- `nemo config asr model set-default <model>` met à jour l'ID logique global. Le modèle peut être sélectionné avant son installation ; le préflight de transcription signalera alors son absence.
-- `nemo config asr model remove <model> [--engine <engine>]` demande une confirmation et refuse la suppression si une transcription détient le verrou d'utilisation du modèle. En non-interactif ou avec `--json`, passe `--yes` après avoir vérifié le chemin.
-- `nemo config asr model download <model> [--engine <engine>]` télécharge un modèle du catalogue depuis sa révision Hugging Face épinglée (`Systran/faster-whisper-*`, `ggerganov/whisper.cpp`) : les objets LFS sont vérifiés en SHA-256 et les blobs Git en SHA-1 Git, puis le modèle est publié par renommage atomique. Un téléchargement interrompu reprend depuis ses fichiers `.partial`. Un artefact sans révision immuable qualifiée est refusé ; aucun téléchargement n'est tenté depuis une branche ou une URL mutable.
-- `nemo config asr transcribe-set list|show <id>` consulte les profils intégrés et personnalisés ; `clone <source> <id>` crée une copie éditable.
-- `nemo config asr transcribe-set validate <id> [--engine <engine>]` vérifie le schéma et les capacités du moteur actif (ou explicitement choisi) ; `set-default <id>` refuse un profil incompatible.
-- `nemo config asr transcribe-set import <fichier.toml>` importe sans écraser un profil existant ; `export <id> <fichier.toml>` exporte vers un nouveau fichier.
+- `nemo config asr show` affiche le moteur actif, la langue, l'état des moteurs locaux (modèle, chemin de cache, Transcribe Set, délai, exécutable whisper.cpp) et celui du moteur distant (profil résolu, modèle, durée des morceaux).
+- `nemo config asr engine show` affiche le moteur actif ; `nemo config asr engine set faster-whisper|whisper.cpp|remote` change le moteur après validation de la compatibilité du Transcribe Set par défaut. Pour `remote`, un profil de capacité `transcription` (Gemini) doit être résolu. Le moteur distant n'a pas de modèle local : les commandes `local model` le refusent et `--model` est refusé à la transcription (voir [asr.md](asr.md#moteur-distant)).
+- `nemo config asr set-language auto|<code>` définit la langue parlée, commune à tous les moteurs.
+- `nemo config asr local show` résume les moteurs locaux ; `local set-timeout <secondes>` (1 à 86400) et `local set-whisper-cpp-program <programme>` règlent le délai d'exécution et l'exécutable whisper.cpp.
+- `nemo config asr remote show` affiche le profil de transcription résolu ; `remote set-provider <profil>` en fait le profil par défaut de la capacité `transcription` (même réglage que `nemo config providers defaults set transcription <profil>`) ; `remote set-segment-seconds <secondes>` (60 à 1800) règle la durée des morceaux.
+- `nemo config asr local model list [--engine <engine>]` et `show <model> [--engine <engine>]` exposent le catalogue logique, le format physique, la quantification, le chemin et l'état local.
+- `nemo config asr local model verify <model> [--engine <engine>]` interroge en ligne la révision Hugging Face épinglée, compare la taille et le SHA-256 de chaque fichier installé, puis contrôle la structure du fichier GGML ou du répertoire CTranslate2. Elle nécessite une connexion à Hugging Face et ne modifie aucun fichier.
+- `nemo config asr local model set-default <model>` met à jour l'ID logique global. Le modèle peut être sélectionné avant son installation ; le préflight de transcription signalera alors son absence.
+- `nemo config asr local model remove <model> [--engine <engine>]` demande une confirmation et refuse la suppression si une transcription détient le verrou d'utilisation du modèle. En non-interactif ou avec `--json`, passe `--yes` après avoir vérifié le chemin.
+- `nemo config asr local model download <model> [--engine <engine>]` télécharge un modèle du catalogue depuis sa révision Hugging Face épinglée (`Systran/faster-whisper-*`, `ggerganov/whisper.cpp`) : les objets LFS sont vérifiés en SHA-256 et les blobs Git en SHA-1 Git, puis le modèle est publié par renommage atomique. Un téléchargement interrompu reprend depuis ses fichiers `.partial`. Un artefact sans révision immuable qualifiée est refusé ; aucun téléchargement n'est tenté depuis une branche ou une URL mutable.
+- `nemo config asr local transcribe-set list|show <id>` consulte les profils intégrés et personnalisés ; `clone <source> <id>` crée une copie éditable.
+- `nemo config asr local transcribe-set validate <id> [--engine <engine>]` vérifie le schéma et les capacités du moteur actif (ou explicitement choisi) ; `set-default <id>` refuse un profil incompatible.
+- `nemo config asr local transcribe-set import <fichier.toml>` importe sans écraser un profil existant ; `export <id> <fichier.toml>` exporte vers un nouveau fichier.
 
 Les préférences `asr.*` sont persistées dans `defaults.toml`, les Transcribe Sets personnalisés dans le répertoire utilisateur `transcribe-sets/` et les modèles dans le magasin de ressources `resources/asr-models/` du répertoire de données. La sortie `--json` et `nemo discover --command config.asr` décrivent les mêmes commandes réellement exposées par Clap.
 
@@ -240,7 +250,7 @@ résolution sur la plateforme courante. Il reste en lecture seule.
   est nécessaire lorsque le mode interactif n'est pas disponible ou est
   désactivé.
 - `nemo doctor` et `nemo deps list` sont en lecture seule. Les modèles sont
-  administrés sous `nemo config asr model` et non par `nemo deps install`.
+  administrés sous `nemo config asr local model` et non par `nemo deps install`.
   `model download` télécharge depuis une révision Hugging Face épinglée et
   vérifie chaque fichier ; `model verify` compare en ligne les empreintes des
   fichiers installés à cette même révision.
@@ -275,7 +285,7 @@ Commands:
   ingest      Importe des fichiers sources (PDF, texte, audio) dans la bibliothèque d'un cours
   doc         Gère les ressources importées et leurs associations aux séances
   audio       Inspecte et prépare les ressources audio locales
-  transcribe  Transcrit une ressource audio importée avec Whisper local
+  transcribe  Transcrit une ressource audio importée avec le moteur ASR configuré (local ou distant)
   transcript  Consulte, récupère et corrige les transcriptions
   extract     Extrait le texte natif d'un PDF, avec OCR facultatif
   compact     Compacte les extraits d'une séance par l'IA avant le Digest (nettoyage, condensation)
@@ -296,7 +306,7 @@ Commands:
   jobs        Consulte et pilote les traitements enregistrés
   backup      Crée, liste et vérifie les sauvegardes du vault
   restore     Prévalide ou restaure une sauvegarde du vault
-  export      Exporte une année, un cours, une séance ou un document dans un package portable
+  export      Exporte une année, un cours, une séance ou un document : package Nemo portable, ou ses seuls documents (ZIP, dossier)
   import      Inspecte, vérifie, planifie et applique l'import d'un package Nemo
   history     Consulte et gère l'historique Git du vault
   discover    Découvre récursivement toutes les commandes, options et contraintes
@@ -316,7 +326,7 @@ Options:
       --provider-id <PROVIDER_ID>  Identifiant local du profil ; défaut : `<provider>-main`
       --base-url <BASE_URL>        URL racine personnalisée ; sinon l'URL recommandée du type choisi
       --api-key-env <API_KEY_ENV>  Nom de la variable d'environnement contenant la clé API, jamais la clé elle-même
-      --default-provider           Sélectionne le profil configuré comme défaut pour les digests
+      --default-provider           Fait du profil configuré le défaut de chacune de ses capacités
       --skip-provider              Ignore l'étape facultative de configuration d'un fournisseur IA
 ```
 
@@ -433,7 +443,7 @@ Usage: nemo config [OPTIONS] <COMMAND>
 
 Commands:
   show       Affiche la configuration du vault courant (`nemo-vault.toml`)
-  asr        Configure le moteur local, le modèle et les profils techniques de transcription
+  asr        Configure toute la transcription : moteur, langue, moteurs locaux et moteur distant
   defaults   Consulte et modifie les choix par défaut, séparés du contexte courant
   providers  Gère les profils LLM dans la configuration utilisateur, hors du vault
 ```
@@ -449,21 +459,22 @@ Usage: nemo config show [OPTIONS]
 ## `nemo config asr`
 
 ```text
-Configure le moteur local, le modèle et les profils techniques de transcription
+Configure toute la transcription : moteur, langue, moteurs locaux et moteur distant
 
 Usage: nemo config asr [OPTIONS] <COMMAND>
 
 Commands:
-  show            Affiche la configuration ASR effective et l'état des ressources locales
-  engine          Choisit le moteur de transcription par défaut
-  model           Consulte et gère les modèles ASR du catalogue
-  transcribe-set  Gère les profils techniques versionnés de transcription
+  show          Affiche toute la configuration ASR effective : moteur, langue, moteurs locaux et distant
+  engine        Choisit le moteur de transcription par défaut
+  set-language  Définit la langue parlée, commune à tous les moteurs
+  local         Configure les moteurs locaux : modèles, profils techniques, délai et exécutable
+  remote        Configure le moteur distant : profil fournisseur et découpage de l'audio
 ```
 
 ## `nemo config asr show`
 
 ```text
-Affiche la configuration ASR effective et l'état des ressources locales
+Affiche toute la configuration ASR effective : moteur, langue, moteurs locaux et distant
 
 Usage: nemo config asr show [OPTIONS]
 ```
@@ -477,7 +488,7 @@ Usage: nemo config asr engine [OPTIONS] <COMMAND>
 
 Commands:
   show  Affiche le moteur par défaut et sa compatibilité avec le set actif
-  set   Sélectionne faster-whisper ou whisper.cpp
+  set   Sélectionne faster-whisper, whisper.cpp ou remote
 ```
 
 ## `nemo config asr engine show`
@@ -499,12 +510,47 @@ Arguments:
   <ENGINE>  Moteur : faster-whisper, whisper.cpp ou remote (transcription par un profil fournisseur)
 ```
 
-## `nemo config asr model`
+## `nemo config asr set-language`
+
+```text
+Définit la langue parlée, commune à tous les moteurs
+
+Usage: nemo config asr set-language [OPTIONS] <LANGUAGE>
+
+Arguments:
+  <LANGUAGE>  auto (détection) ou code de langue ISO de deux ou trois lettres (fr, en…)
+```
+
+## `nemo config asr local`
+
+```text
+Configure les moteurs locaux : modèles, profils techniques, délai et exécutable
+
+Usage: nemo config asr local [OPTIONS] <COMMAND>
+
+Commands:
+  show                     Affiche la configuration des moteurs locaux et l'état du modèle par défaut
+  model                    Consulte et gère les modèles ASR du catalogue
+  transcribe-set           Gère les profils techniques versionnés de transcription (threads, décodage)
+  set-engine               Choisit le moteur local (celui de `transcribe --engine local` quand le moteur par défaut est distant)
+  set-timeout              Définit le délai maximal d'une transcription locale
+  set-whisper-cpp-program  Définit l'exécutable whisper.cpp à lancer
+```
+
+## `nemo config asr local show`
+
+```text
+Affiche la configuration des moteurs locaux et l'état du modèle par défaut
+
+Usage: nemo config asr local show [OPTIONS]
+```
+
+## `nemo config asr local model`
 
 ```text
 Consulte et gère les modèles ASR du catalogue
 
-Usage: nemo config asr model [OPTIONS] <COMMAND>
+Usage: nemo config asr local model [OPTIONS] <COMMAND>
 
 Commands:
   list         Liste les modèles logiques et l'état de leurs artefacts pour un moteur
@@ -515,23 +561,23 @@ Commands:
   set-default  Définit l'identifiant logique du modèle par défaut
 ```
 
-## `nemo config asr model list`
+## `nemo config asr local model list`
 
 ```text
 Liste les modèles logiques et l'état de leurs artefacts pour un moteur
 
-Usage: nemo config asr model list [OPTIONS]
+Usage: nemo config asr local model list [OPTIONS]
 
 Options:
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
-## `nemo config asr model show`
+## `nemo config asr local model show`
 
 ```text
 Affiche les métadonnées et le chemin résolu d'un modèle
 
-Usage: nemo config asr model show [OPTIONS] <MODEL>
+Usage: nemo config asr local model show [OPTIONS] <MODEL>
 
 Arguments:
   <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
@@ -540,12 +586,12 @@ Options:
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
-## `nemo config asr model download`
+## `nemo config asr local model download`
 
 ```text
 Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier
 
-Usage: nemo config asr model download [OPTIONS] <MODEL>
+Usage: nemo config asr local model download [OPTIONS] <MODEL>
 
 Arguments:
   <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
@@ -554,12 +600,12 @@ Options:
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
-## `nemo config asr model verify`
+## `nemo config asr local model verify`
 
 ```text
 Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure
 
-Usage: nemo config asr model verify [OPTIONS] <MODEL>
+Usage: nemo config asr local model verify [OPTIONS] <MODEL>
 
 Arguments:
   <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
@@ -568,12 +614,12 @@ Options:
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
-## `nemo config asr model remove`
+## `nemo config asr local model remove`
 
 ```text
 Supprime un modèle ASR installé, après confirmation
 
-Usage: nemo config asr model remove [OPTIONS] <MODEL>
+Usage: nemo config asr local model remove [OPTIONS] <MODEL>
 
 Arguments:
   <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3
@@ -582,23 +628,23 @@ Options:
       --engine <ENGINE>  Moteur ciblé : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
-## `nemo config asr model set-default`
+## `nemo config asr local model set-default`
 
 ```text
 Définit l'identifiant logique du modèle par défaut
 
-Usage: nemo config asr model set-default [OPTIONS] <MODEL>
+Usage: nemo config asr local model set-default [OPTIONS] <MODEL>
 
 Arguments:
   <MODEL>  Modèle logique : tiny, base, small, medium ou large-v3 (pour le moteur par défaut)
 ```
 
-## `nemo config asr transcribe-set`
+## `nemo config asr local transcribe-set`
 
 ```text
-Gère les profils techniques versionnés de transcription
+Gère les profils techniques versionnés de transcription (threads, décodage)
 
-Usage: nemo config asr transcribe-set [OPTIONS] <COMMAND>
+Usage: nemo config asr local transcribe-set [OPTIONS] <COMMAND>
 
 Commands:
   list         Liste le profil intégré et les profils personnalisés
@@ -610,43 +656,43 @@ Commands:
   import       Importe un profil TOML sans écraser un profil existant
 ```
 
-## `nemo config asr transcribe-set list`
+## `nemo config asr local transcribe-set list`
 
 ```text
 Liste le profil intégré et les profils personnalisés
 
-Usage: nemo config asr transcribe-set list [OPTIONS]
+Usage: nemo config asr local transcribe-set list [OPTIONS]
 ```
 
-## `nemo config asr transcribe-set show`
+## `nemo config asr local transcribe-set show`
 
 ```text
 Affiche un profil complet
 
-Usage: nemo config asr transcribe-set show [OPTIONS] <ID>
+Usage: nemo config asr local transcribe-set show [OPTIONS] <ID>
 
 Arguments:
   <ID>  Identifiant du profil de transcription
 ```
 
-## `nemo config asr transcribe-set clone`
+## `nemo config asr local transcribe-set clone`
 
 ```text
 Clone un profil existant vers un nouvel identifiant utilisateur
 
-Usage: nemo config asr transcribe-set clone [OPTIONS] <SOURCE> <ID>
+Usage: nemo config asr local transcribe-set clone [OPTIONS] <SOURCE> <ID>
 
 Arguments:
   <SOURCE>  Identifiant du profil à copier
   <ID>      Identifiant du nouveau profil
 ```
 
-## `nemo config asr transcribe-set validate`
+## `nemo config asr local transcribe-set validate`
 
 ```text
 Valide un profil et sa compatibilité avec le moteur demandé ou actif
 
-Usage: nemo config asr transcribe-set validate [OPTIONS] <ID>
+Usage: nemo config asr local transcribe-set validate [OPTIONS] <ID>
 
 Arguments:
   <ID>  Identifiant du profil de transcription
@@ -655,38 +701,117 @@ Options:
       --engine <ENGINE>  Moteur à vérifier : faster-whisper ou whisper.cpp ; sinon moteur par défaut
 ```
 
-## `nemo config asr transcribe-set set-default`
+## `nemo config asr local transcribe-set set-default`
 
 ```text
 Sélectionne le profil technique par défaut
 
-Usage: nemo config asr transcribe-set set-default [OPTIONS] <ID>
+Usage: nemo config asr local transcribe-set set-default [OPTIONS] <ID>
 
 Arguments:
   <ID>  Identifiant du profil, compatible avec le moteur par défaut
 ```
 
-## `nemo config asr transcribe-set export`
+## `nemo config asr local transcribe-set export`
 
 ```text
 Exporte un profil vers un nouveau fichier TOML
 
-Usage: nemo config asr transcribe-set export [OPTIONS] <ID> <OUTPUT>
+Usage: nemo config asr local transcribe-set export [OPTIONS] <ID> <OUTPUT>
 
 Arguments:
   <ID>      Identifiant du profil à exporter
   <OUTPUT>  Chemin du fichier TOML à créer
 ```
 
-## `nemo config asr transcribe-set import`
+## `nemo config asr local transcribe-set import`
 
 ```text
 Importe un profil TOML sans écraser un profil existant
 
-Usage: nemo config asr transcribe-set import [OPTIONS] <INPUT>
+Usage: nemo config asr local transcribe-set import [OPTIONS] <INPUT>
 
 Arguments:
   <INPUT>  Fichier TOML du profil à importer
+```
+
+## `nemo config asr local set-engine`
+
+```text
+Choisit le moteur local (celui de `transcribe --engine local` quand le moteur par défaut est distant)
+
+Usage: nemo config asr local set-engine [OPTIONS] <ENGINE>
+
+Arguments:
+  <ENGINE>  Moteur local : faster-whisper ou whisper.cpp
+```
+
+Quand le moteur par défaut est local, il devient ce moteur ; quand il est
+distant, ce réglage désigne le moteur de `nemo transcribe --engine local`.
+
+## `nemo config asr local set-timeout`
+
+```text
+Définit le délai maximal d'une transcription locale
+
+Usage: nemo config asr local set-timeout [OPTIONS] <SECONDS>
+
+Arguments:
+  <SECONDS>  Délai en secondes (1 à 86400)
+```
+
+## `nemo config asr local set-whisper-cpp-program`
+
+```text
+Définit l'exécutable whisper.cpp à lancer
+
+Usage: nemo config asr local set-whisper-cpp-program [OPTIONS] <PROGRAM>
+
+Arguments:
+  <PROGRAM>  Nom ou chemin de l'exécutable (whisper-cli par défaut)
+```
+
+## `nemo config asr remote`
+
+```text
+Configure le moteur distant : profil fournisseur et découpage de l'audio
+
+Usage: nemo config asr remote [OPTIONS] <COMMAND>
+
+Commands:
+  show                 Affiche le profil de transcription résolu, son modèle et la durée des morceaux
+  set-provider         Choisit le profil fournisseur de transcription (défaut de la capacité `transcription`)
+  set-segment-seconds  Définit la durée des morceaux d'audio envoyés au fournisseur
+```
+
+## `nemo config asr remote show`
+
+```text
+Affiche le profil de transcription résolu, son modèle et la durée des morceaux
+
+Usage: nemo config asr remote show [OPTIONS]
+```
+
+## `nemo config asr remote set-provider`
+
+```text
+Choisit le profil fournisseur de transcription (défaut de la capacité `transcription`)
+
+Usage: nemo config asr remote set-provider [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Identifiant d'un profil qui déclare la capacité transcription
+```
+
+## `nemo config asr remote set-segment-seconds`
+
+```text
+Définit la durée des morceaux d'audio envoyés au fournisseur
+
+Usage: nemo config asr remote set-segment-seconds [OPTIONS] <SECONDS>
+
+Arguments:
+  <SECONDS>  Durée en secondes (60 à 1800)
 ```
 
 ## `nemo config defaults`
@@ -699,7 +824,7 @@ Usage: nemo config defaults [OPTIONS] <COMMAND>
 Commands:
   show   Affiche les valeurs configurées et le fournisseur effectif (ou l'ambiguïté)
   list   Liste les clés prises en charge, leurs types et leurs contraintes
-  set    Définit un default ; pour digest.provider, VALUE est un identifiant de profil
+  set    Définit un default (voir `nemo config defaults list`)
   reset  Efface un default ; sans clé, efface toute la table
 ```
 
@@ -726,7 +851,7 @@ et `digest.max_output_tokens` y sont signalées comme obsolètes et non modifiab
 ## `nemo config defaults set`
 
 ```text
-Définit un default ; pour digest.provider, VALUE est un identifiant de profil
+Définit un default (voir `nemo config defaults list`)
 
 Usage: nemo config defaults set [OPTIONS] <KEY> <VALUE>
 
@@ -758,7 +883,8 @@ Commands:
   inspect                 Inspecte le contrat de capacités complet d'un profil
   add                     Ajoute ou met à jour un profil fournisseur
   remove                  Supprime un profil ; les identifiants conservés dans le trousseau ne sont pas supprimés
-  use                     Sélectionne le fournisseur utilisé par défaut
+  defaults                Consulte et choisit le profil par défaut de chaque capacité
+  set-capabilities        Remplace les capacités déclarées d'un profil
   set-fallbacks           Définit les profils alternatifs dans l'ordre ; sans --fallback, efface la chaîne
   set-context-limit       Modifie la limite de contexte déclarée sans remplacer les autres réglages du profil
   set-model-limits        Déclare les capacités techniques du modèle associé au profil
@@ -814,13 +940,13 @@ Options:
       --api-key-env <API_KEY_ENV>
           Nom de variable d'environnement contenant la clé API, jamais la clé elle-même
       --timeout-seconds <TIMEOUT_SECONDS>
-          Délai maximal en secondes (1 à 600) [default: 120]
+          Délai maximal en secondes (1 à 600) ; sans elle, celui du profil existant, sinon le défaut de Nemo
       --max-context-tokens <MAX_CONTEXT_TOKENS>
           Taille de contexte maximale déclarée pour ce modèle
       --max-supported-output-tokens <MAX_SUPPORTED_OUTPUT_TOKENS>
           Capacité maximale de sortie déclarée par le fournisseur pour ce modèle
       --temperature <TEMPERATURE>
-          Température (0 à 2) [default: 0.2]
+          Température (0 à 2) ; sans elle, celle du profil existant, sinon le défaut de Nemo
       --capability <CAPABILITIES>
           Capacité déclarée : text_generation, decision, transcription ou embeddings ; option répétable. Sans elle, les capacités d'un profil existant de même modèle sont conservées, sinon text_generation
       --default
@@ -838,18 +964,62 @@ Arguments:
   <ID>  Identifiant du profil fournisseur
 ```
 
-## `nemo config providers use`
+## `nemo config providers defaults`
 
 ```text
-Sélectionne le fournisseur utilisé par défaut
+Consulte et choisit le profil par défaut de chaque capacité
 
-Usage: nemo config providers use [OPTIONS] <ID>
+Usage: nemo config providers defaults [OPTIONS] <COMMAND>
+
+Commands:
+  show   Affiche, pour chaque capacité, le profil par défaut et l'origine du choix
+  set    Fait d'un profil le défaut d'une capacité qu'il déclare
+  clear  Retire le défaut d'une capacité
+```
+
+## `nemo config providers defaults show`
+
+```text
+Affiche, pour chaque capacité, le profil par défaut et l'origine du choix
+
+Usage: nemo config providers defaults show [OPTIONS]
+```
+
+## `nemo config providers defaults set`
+
+```text
+Fait d'un profil le défaut d'une capacité qu'il déclare
+
+Usage: nemo config providers defaults set [OPTIONS] <CAPABILITY> <ID>
+
+Arguments:
+  <CAPABILITY>  Capacité : text_generation, decision, transcription ou embeddings
+  <ID>          Identifiant du profil fournisseur
+```
+
+## `nemo config providers defaults clear`
+
+```text
+Retire le défaut d'une capacité
+
+Usage: nemo config providers defaults clear [OPTIONS] <CAPABILITY>
+
+Arguments:
+  <CAPABILITY>  Capacité : text_generation, decision, transcription ou embeddings
+```
+
+## `nemo config providers set-capabilities`
+
+```text
+Remplace les capacités déclarées d'un profil
+
+Usage: nemo config providers set-capabilities [OPTIONS] --capability <CAPABILITIES> <ID>
 
 Arguments:
   <ID>  Identifiant du profil fournisseur
 
 Options:
-      --capability <CAPABILITY>  Capacité pour laquelle le profil devient le défaut (text_generation par défaut)
+      --capability <CAPABILITIES>  Capacité : text_generation, decision, transcription ou embeddings ; option répétable
 ```
 
 ## `nemo config providers set-fallbacks`
@@ -1128,7 +1298,7 @@ Commands:
   use      Active une année
   show     Affiche une année
   rename   Renomme une année sans modifier ses dépendances
-  archive  Retire une année de la sélection active sans supprimer ses ressources
+  archive  Retire une année de la sélection active sans supprimer ses ressources ; `year use` la réactive
 ```
 
 ## `nemo year new`
@@ -1192,12 +1362,12 @@ Arguments:
 ## `nemo year archive`
 
 ```text
-Retire une année de la sélection active sans supprimer ses ressources
+Retire une année de la sélection active sans supprimer ses ressources ; `year use` la réactive
 
-Usage: nemo year archive [OPTIONS] <REFERENCE>
+Usage: nemo year archive [OPTIONS] <YEAR>...
 
 Arguments:
-  <REFERENCE>  Année : libellé, identifiant complet ou court
+  <YEAR>...  Années : libellé, identifiant complet ou court ; plusieurs références archivent chacune
 ```
 
 ## `nemo course`
@@ -1214,7 +1384,9 @@ Commands:
   rename                       Renomme un cours sans changer son identifiant
   transcription-profile-set    Modifie les champs fournis du profil ASR persistant d'un cours
   transcription-profile-reset  Efface le profil ASR du cours explicite ou du cours courant
-  archive                      Archive un cours sans supprimer son historique
+  end                          Termine un ou plusieurs cours (ou les désarchive en terminé) : documents et séances sont figés ; traitements, lecture et quiz restent possibles
+  reopen                       Remet en cours un ou plusieurs cours terminés ou archivés
+  archive                      Archive un ou plusieurs cours sans supprimer leur historique : lecture seule, quiz exceptés. Réversible avec `course reopen` ou `course end`
 ```
 
 ## `nemo course new`
@@ -1295,15 +1467,40 @@ Arguments:
   [REFERENCE]  Cours cible ; à défaut, cours courant ou cours unique de l'année active
 ```
 
+## `nemo course end`
+
+```text
+Termine un ou plusieurs cours (ou les désarchive en terminé) : documents et séances sont figés ; traitements, lecture et quiz restent possibles
+
+Usage: nemo course end [OPTIONS] <COURSE>...
+
+Arguments:
+  <COURSE>...  Cours : nom, identifiant complet ou court ; plusieurs références terminent chacune
+```
+
+## `nemo course reopen`
+
+```text
+Remet en cours un ou plusieurs cours terminés ou archivés
+
+Usage: nemo course reopen [OPTIONS] <COURSE>...
+
+Arguments:
+  <COURSE>...  Cours : nom, identifiant complet ou court ; plusieurs références rouvrent chacune
+```
+
 ## `nemo course archive`
 
 ```text
-Archive un cours sans supprimer son historique
+Archive un ou plusieurs cours sans supprimer leur historique : lecture seule, quiz exceptés. Réversible avec `course reopen` ou `course end`
 
-Usage: nemo course archive [OPTIONS] <REFERENCE>
+Usage: nemo course archive [OPTIONS] <COURSE>...
 
 Arguments:
-  <REFERENCE>  Cours : nom, identifiant complet ou court
+  <COURSE>...  Cours : nom, identifiant complet ou court ; plusieurs références archivent chacune
+
+Options:
+      --jobs <ACTION>   Traitements actifs du cours : `cancel` les annule, `interrupt` interrompt ceux en cours (relançables après désarchivage). Sans option, l'archivage est refusé tant qu'un traitement est actif [possible values: cancel, interrupt]
 ```
 
 ## `nemo session`
@@ -1314,11 +1511,12 @@ Gère les séances, occurrences datées d'un cours
 Usage: nemo session [OPTIONS] <COMMAND>
 
 Commands:
-  new      Crée une séance pour un cours
-  list     Liste les séances du cours courant ou de --course
-  show     Affiche une séance
-  rename   Renomme une séance
-  archive  Archive une séance
+  new        Crée une séance pour un cours
+  list       Liste les séances du cours courant ou de --course
+  show       Affiche une séance
+  rename     Renomme une séance
+  archive    Archive une ou plusieurs séances sans supprimer leurs ressources. Réversible avec `session unarchive`
+  unarchive  Désarchive une ou plusieurs séances ; leur cours doit être en cours
 ```
 
 ## `nemo session new`
@@ -1371,12 +1569,24 @@ Arguments:
 ## `nemo session archive`
 
 ```text
-Archive une séance
+Archive une ou plusieurs séances sans supprimer leurs ressources. Réversible avec `session unarchive`
 
-Usage: nemo session archive [OPTIONS] <REFERENCE>
+Usage: nemo session archive [OPTIONS] <SESSION>...
 
 Arguments:
-  <REFERENCE>  Séance : titre, identifiant complet ou court
+  <SESSION>...  Séances : titre, identifiant complet ou court ; plusieurs références archivent chacune
+```
+
+
+## `nemo session unarchive`
+
+```text
+Désarchive une ou plusieurs séances ; leur cours doit être en cours
+
+Usage: nemo session unarchive [OPTIONS] <SESSION>...
+
+Arguments:
+  <SESSION>...  Séances : titre, identifiant complet ou court ; plusieurs références désarchivent chacune
 ```
 
 ## `nemo context`
@@ -1455,7 +1665,7 @@ Commands:
   add      Importe un fichier et calcule signature, SHA-256 et taille
   record   Enregistre le microphone dans une séance avec des contrôles adaptés au terminal
   recover  Liste les captures récupérables ; l'import nécessite une sélection explicite
-  discard  Supprime une capture récupérable encore présente en staging
+  discard  Supprime une ou plusieurs captures récupérables encore présentes en staging
 ```
 
 ## `nemo ingest add`
@@ -1475,6 +1685,7 @@ Options:
       --course <COURSE>                 Cours propriétaire ; facultatif si --session est fourni
       --session <SESSION>               Séance cible ; permet de déduire le cours propriétaire
       --noise-sample-seconds <SECONDS>  Le début du fichier contient 5, 10, 15 ou 20 secondes de bruit ambiant sans parole
+      --pages <PAGES>                   Pages d'un PDF retenues pour la séance, répétable : `--pages 3 --pages 7-9` ou `--pages 1-5,12`. Sans --pages, la séance utilise tout le document. Le fichier est toujours importé en entier ; exige une séance
 ```
 
 ## `nemo ingest record`
@@ -1518,12 +1729,12 @@ Options:
 ## `nemo ingest discard`
 
 ```text
-Supprime une capture récupérable encore présente en staging
+Supprime une ou plusieurs captures récupérables encore présentes en staging
 
-Usage: nemo ingest discard [OPTIONS] <CAPTURE_ID>
+Usage: nemo ingest discard [OPTIONS] <CAPTURE_ID>...
 
 Arguments:
-  <CAPTURE_ID>  Identifiant UUID exact de la capture (voir `nemo ingest recover`)
+  <CAPTURE_ID>...  Identifiants UUID exacts des captures (voir `nemo ingest recover`)
 ```
 
 ## `nemo doc`
@@ -1538,9 +1749,9 @@ Commands:
   list    Liste les ressources
   show    Affiche les métadonnées d'une ressource
   open    Ouvre le fichier original d'une ressource dans l'application système
-  link    Lie une ressource à une ou plusieurs séances du même cours
-  unlink  Retire une association sans supprimer le fichier
-  remove  Retire une ressource du catalogue et supprime son fichier source ; preuves et runs sont conservés
+  link    Lie une ou plusieurs ressources à une ou plusieurs séances de leur cours
+  unlink  Retire l'association d'une ou plusieurs ressources à une séance, sans supprimer de fichier
+  remove  Retire une ou plusieurs ressources du catalogue et supprime leur fichier source ; preuves et runs sont conservés
 ```
 
 ## `nemo doc add`
@@ -1560,6 +1771,7 @@ Options:
       --course <COURSE>                 Cours propriétaire ; facultatif si --session est fourni
       --session <SESSION>               Séance cible ; permet de déduire le cours propriétaire
       --noise-sample-seconds <SECONDS>  Le début du fichier contient 5, 10, 15 ou 20 secondes de bruit ambiant sans parole
+      --pages <PAGES>                   Pages d'un PDF retenues pour la séance, répétable : `--pages 3 --pages 7-9` ou `--pages 1-5,12`. Sans --pages, la séance utilise tout le document. Le fichier est toujours importé en entier ; exige une séance
 ```
 
 ## `nemo doc list`
@@ -1601,24 +1813,27 @@ Arguments:
 ## `nemo doc link`
 
 ```text
-Lie une ressource à une ou plusieurs séances du même cours
+Lie une ou plusieurs ressources à une ou plusieurs séances de leur cours
 
-Usage: nemo doc link [OPTIONS] <RESOURCE> [SESSION]...
+Usage: nemo doc link [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <RESOURCE>    Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
-  [SESSION]...  Séances cibles ; défaut : séance active
+  <RESOURCE>...  Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+
+Options:
+      --session <SESSION>  Séance cible, répétable ; défaut : séance active
+      --pages <PAGES>      Pages d'un PDF retenues pour ces séances, répétable : `--pages 3 --pages 7-9` ou `--pages 1-5,12` ; `--pages all` rend tout le document. Sans --pages, un nouveau lien couvre tout le document et un lien existant garde sa portion
 ```
 
 ## `nemo doc unlink`
 
 ```text
-Retire une association sans supprimer le fichier
+Retire l'association d'une ou plusieurs ressources à une séance, sans supprimer de fichier
 
-Usage: nemo doc unlink [OPTIONS] <RESOURCE>
+Usage: nemo doc unlink [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <RESOURCE>  Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+  <RESOURCE>...  Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 
 Options:
       --session <SESSION>  Séance cible ; défaut : séance active
@@ -1627,12 +1842,12 @@ Options:
 ## `nemo doc remove`
 
 ```text
-Retire une ressource du catalogue et supprime son fichier source ; preuves et runs sont conservés
+Retire une ou plusieurs ressources du catalogue et supprime leur fichier source ; preuves et runs sont conservés
 
-Usage: nemo doc remove [OPTIONS] <REFERENCE>
+Usage: nemo doc remove [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <REFERENCE>  Ressource : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+  <RESOURCE>...  Ressources : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
 ## `nemo audio`
@@ -1646,9 +1861,9 @@ Commands:
   devices    Liste les périphériques d'entrée audio locaux
   list       Liste les ressources audio persistées
   show       Affiche les métadonnées et l'état de traitement d'une ressource audio
-  inspect    Inspecte les flux et métadonnées audio d'une ressource importée
+  inspect    Inspecte les flux et métadonnées audio d'une ou plusieurs ressources importées
   play       Ouvre l'original ou la dernière dérivation normalisée dans l'application système
-  normalize  Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR sans modifier l'original
+  normalize  Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR (une ou plusieurs ressources) sans modifier l'original
 ```
 
 ## `nemo audio devices`
@@ -1691,12 +1906,12 @@ Options:
 ## `nemo audio inspect`
 
 ```text
-Inspecte les flux et métadonnées audio d'une ressource importée
+Inspecte les flux et métadonnées audio d'une ou plusieurs ressources importées
 
-Usage: nemo audio inspect [OPTIONS] <REFERENCE>
+Usage: nemo audio inspect [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <REFERENCE>  Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+  <RESOURCE>...  Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 ```
 
 ## `nemo audio play`
@@ -1716,12 +1931,12 @@ Options:
 ## `nemo audio normalize`
 
 ```text
-Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR sans modifier l'original
+Prépare une dérivation WAV PCM 16 kHz mono pour l'ASR (une ou plusieurs ressources) sans modifier l'original
 
-Usage: nemo audio normalize [OPTIONS] <REFERENCE>
+Usage: nemo audio normalize [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <REFERENCE>  Ressource audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
+  <RESOURCE>...  Ressources audio : nom de fichier original, identifiant complet ou court (préfixe material: accepté)
 
 Options:
       --enhance <ENHANCE>               Chaîne déterministe appliquée avant la conversion mono 16 kHz [default: speech] [possible values: minimal, speech, lecture-room]
@@ -1732,14 +1947,15 @@ Options:
 ## `nemo transcribe`
 
 ```text
-Transcrit une ressource audio importée avec Whisper local
+Transcrit une ou plusieurs ressources audio importées avec le moteur ASR configuré (local ou distant)
 
-Usage: nemo transcribe [OPTIONS] <REFERENCE>
+Usage: nemo transcribe [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <REFERENCE>  Référence de la ressource audio importée
+  <RESOURCE>...  Ressources audio importées ; plusieurs références sont transcrites l'une après l'autre
 
 Options:
+      --engine <ENGINE>                 Moteur ASR pour cette commande seulement, sans changer la configuration : local (moteur local préféré), remote, faster-whisper ou whisper.cpp [possible values: local, remote, faster-whisper, whisper.cpp]
       --model <MODEL_ID>                ID logique d'un modèle du catalogue pour cette exécution ; à défaut, modèle configuré
       --threads <THREADS>               Override ponctuel des threads CPU (1 à 64), non persistant ; sinon valeur du Transcribe Set
       --language <LANGUAGE>             Langue prioritaire de cette exécution ; remplace celle du cours
@@ -1749,6 +1965,7 @@ Options:
       --noise-sample-seconds <SECONDS>  Remplace le préambule de bruit associé à la ressource (5, 10, 15 ou 20 secondes)
       --replace-prompt                  Remplace le prompt permanent du cours au lieu de le compléter
       --replace-lexicon                 Remplace le lexique permanent du cours au lieu de le compléter
+      --recompute                       Retranscrit même si une transcription réussie existe déjà (en attente de validation ou approuvée) ; sans cette option, Nemo demande confirmation en terminal et refuse sinon
 ```
 
 ## `nemo transcript`
@@ -1857,14 +2074,13 @@ manuellement dans n'importe quel éditeur compatible.
 ```text
 Valide explicitement le brouillon et crée une nouvelle révision approuvée
 
-Usage: nemo transcript validate [OPTIONS] <REFERENCE> [LEGACY_RUN_REFERENCE]
+Usage: nemo transcript validate [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <REFERENCE>             Référence du matériau audio ; pour compatibilité, le job peut précéder le run
-  [LEGACY_RUN_REFERENCE]  Référence courte ou complète du run Whisper (ancienne syntaxe job run)
+  <RESOURCE>...  Ressources audio dont la transcription est validée, l'une après l'autre ; pour compatibilité, `<job> <run>` reste accepté
 
 Options:
-      --document <DOCUMENT>  Document édité ; par défaut, le brouillon Nemo associé au run
+      --document <DOCUMENT>  Document édité ; par défaut, le brouillon Nemo associé au run (une seule ressource)
 ```
 
 La commande relit le document depuis le disque, vérifie sa provenance et les
@@ -1893,16 +2109,16 @@ résultat principal.
 ```text
 Extrait le texte natif d'un PDF, avec OCR facultatif
 
-Usage: nemo extract [OPTIONS] <REFERENCE>
+Usage: nemo extract [OPTIONS] <RESOURCE>...
 
 Arguments:
-  <REFERENCE>  Référence d'une ressource PDF importée
+  <RESOURCE>...  Ressources PDF importées ; plusieurs références sont extraites l'une après l'autre
 
 Options:
       --ocr                            Active l'OCR complémentaire des images intégrées et des pages à texte natif très faible
       --no-ocr                         Désactive l'OCR même si un default l'active
       --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json
-      --output <OUTPUT>                Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé
+      --output <OUTPUT>                Exporte vers un nouveau fichier ; un fichier existant n'est jamais écrasé (une seule ressource)
       --open                           Ouvre l'extraction dans l'application système
 ```
 
@@ -1936,7 +2152,7 @@ Options:
       --ocr-languages <OCR_LANGUAGES>  Langues Tesseract ; à défaut, surcharge utilisateur puis valeur livrée dans defaults.json
       --exclude <RESSOURCE>            Exclut une ressource liée à la séance ; option répétable
       --mode <MODE>                    nettoyage : retire le bruit, garde tout le contenu ; condensation : retire aussi la redondance, garde tous les faits [possible values: nettoyage, condensation]
-      --provider <PROVIDER>            Profil fournisseur ; défaut : préférence `compaction.<mode>.provider`, puis `compaction.provider`, puis fournisseur `text_generation` sélectionné
+      --provider <PROVIDER>            Profil fournisseur ; défaut : profil par défaut de la capacité `text_generation`
       --model <MODEL>                  Modèle attendu ; doit correspondre à celui du profil
       --recompute                      Recompacte aussi les extraits qui ont déjà une compaction dans ce mode
 ```
@@ -2246,8 +2462,8 @@ Commands:
   detach       Retire une association sans supprimer la notion
   suggest      Propose des rattachements de topics pour une séance ; sur des entrées identiques, renvoie les suggestions précédentes sans appel IA (`--recompute` pour recalculer)
   suggestions  Liste les suggestions en attente ou déjà décidées
-  accept       Accepte une suggestion et crée/associe le topic si nécessaire
-  reject       Rejette une suggestion sans modifier la taxonomie
+  accept       Accepte une ou plusieurs suggestions et crée/associe le topic si nécessaire
+  reject       Rejette une ou plusieurs suggestions sans modifier la taxonomie
 ```
 
 ## `nemo topics list`
@@ -2422,23 +2638,23 @@ Options:
 ## `nemo topics accept`
 
 ```text
-Accepte une suggestion et crée/associe le topic si nécessaire
+Accepte une ou plusieurs suggestions et crée/associe le topic si nécessaire
 
-Usage: nemo topics accept [OPTIONS] <REFERENCE>
+Usage: nemo topics accept [OPTIONS] <SUGGESTION>...
 
 Arguments:
-  <REFERENCE>  Suggestion : identifiant complet ou court
+  <SUGGESTION>...  Suggestions : identifiant complet ou court
 ```
 
 ## `nemo topics reject`
 
 ```text
-Rejette une suggestion sans modifier la taxonomie
+Rejette une ou plusieurs suggestions sans modifier la taxonomie
 
-Usage: nemo topics reject [OPTIONS] <REFERENCE>
+Usage: nemo topics reject [OPTIONS] <SUGGESTION>...
 
 Arguments:
-  <REFERENCE>  Suggestion : identifiant complet ou court
+  <SUGGESTION>...  Suggestions : identifiant complet ou court
 ```
 
 ## `nemo questions`
@@ -2457,7 +2673,7 @@ Commands:
   show        Affiche une question et toutes ses versions
   versions    Liste les versions immuables d'une question
   revise      Crée une nouvelle version brouillon ou affiche un exemple de fichier
-  archive     Archive une question et toutes ses versions sans les supprimer
+  archive     Archive une ou plusieurs questions et toutes leurs versions sans les supprimer
 ```
 
 ## `nemo questions generate`
@@ -2574,12 +2790,12 @@ Options:
 ## `nemo questions archive`
 
 ```text
-Archive une question et toutes ses versions sans les supprimer
+Archive une ou plusieurs questions et toutes leurs versions sans les supprimer
 
-Usage: nemo questions archive [OPTIONS] <REFERENCE>
+Usage: nemo questions archive [OPTIONS] <QUESTION>...
 
 Arguments:
-  <REFERENCE>  Question : identifiant complet ou court
+  <QUESTION>...  Questions : identifiant complet ou court
 
 Options:
       --course <COURSE>  Cours cible ; sinon cours courant ou cours unique de l'année active
@@ -2745,7 +2961,7 @@ Usage: nemo quiz [OPTIONS] [COMMAND]
 
 Commands:
   resume       Reprend une session in_progress par référence complète ou courte
-  abandon      Abandonne explicitement une session en cours
+  abandon      Abandonne explicitement une ou plusieurs sessions en cours
   show         Affiche une session et ses réponses enregistrées sans la modifier
   sessions     Liste les sessions récentes
   export-anki  Exporte les questions actives approuvées au format Anki TSV
@@ -2786,12 +3002,12 @@ Options:
 ## `nemo quiz abandon`
 
 ```text
-Abandonne explicitement une session en cours
+Abandonne explicitement une ou plusieurs sessions en cours
 
-Usage: nemo quiz abandon [OPTIONS] <REFERENCE>
+Usage: nemo quiz abandon [OPTIONS] <QUIZ_SESSION>...
 
 Arguments:
-  <REFERENCE>  Session de quiz : identifiant complet ou court
+  <QUIZ_SESSION>...  Sessions de quiz : identifiant complet ou court
 
 Options:
       --resource <RESOURCES>  Ressource utilisée pour filtrer les questions du quiz ; l'option peut être répétée
@@ -3163,8 +3379,8 @@ Usage: nemo jobs [OPTIONS] <COMMAND>
 Commands:
   list    Liste les jobs récents
   show    Affiche un job et son historique de tentatives
-  retry   Remet en file un job échoué ou interrompu
-  cancel  Annule un job en attente ou en cours
+  retry   Remet en file un ou plusieurs jobs échoués ou interrompus
+  cancel  Annule un ou plusieurs jobs en attente ou en cours
 ```
 
 ## `nemo jobs list`
@@ -3193,23 +3409,23 @@ Arguments:
 ## `nemo jobs retry`
 
 ```text
-Remet en file un job échoué ou interrompu
+Remet en file un ou plusieurs jobs échoués ou interrompus
 
-Usage: nemo jobs retry [OPTIONS] <REFERENCE>
+Usage: nemo jobs retry [OPTIONS] <JOB>...
 
 Arguments:
-  <REFERENCE>  Job : identifiant complet ou préfixe
+  <JOB>...  Jobs : identifiant complet ou préfixe
 ```
 
 ## `nemo jobs cancel`
 
 ```text
-Annule un job en attente ou en cours
+Annule un ou plusieurs jobs en attente ou en cours
 
-Usage: nemo jobs cancel [OPTIONS] <REFERENCE>
+Usage: nemo jobs cancel [OPTIONS] <JOB>...
 
 Arguments:
-  <REFERENCE>  Job : identifiant complet ou préfixe
+  <JOB>...  Jobs : identifiant complet ou préfixe
 ```
 
 ## `nemo backup`
@@ -3265,7 +3481,7 @@ Options:
 ## `nemo export`
 
 ```text
-Exporte une année, un cours, une séance ou un document dans un package portable
+Exporte une année, un cours, une séance ou un document : package Nemo portable, ou ses seuls documents (ZIP, dossier)
 
 Usage: nemo export [OPTIONS] --output <CHEMIN> <year|course|session|document> <REFERENCE>
 
@@ -3284,7 +3500,17 @@ Arguments:
 
 Options:
   -o, --output <CHEMIN>
-          Dossier ou nom du package ; l'extension .nemo-pack est toujours appliquée (ajoutée si absente). Un dossier existant reçoit un fichier nommé d'après l'élément exporté
+          Dossier ou nom du package ; l'extension .nemo-pack est toujours appliquée (ajoutée si absente). Un dossier existant reçoit un fichier nommé d'après l'élément exporté. Avec --format zip : archive .zip ou dossier qui la reçoit ; avec --format folder : dossier de destination
+
+      --format <FORMAT>
+          `pack` (défaut) : package Nemo complet. `zip` ou `folder` : uniquement les documents sources (ni transcription, ni extraction, ni digest), sous leur nom d'origine, rangés Année/Cours/Séance ; les documents liés à aucune séance vont dans « Documents du cours »
+
+          Possible values:
+          - pack:   Package Nemo (.nemo-pack) : tout le savoir du cours, réimportable dans un vault
+          - zip:    Archive ZIP des seuls documents sources, sous leur nom d'origine
+          - folder: Dossier des seuls documents sources, sous leur nom d'origine
+
+          [default: pack]
 
       --compression <COMPRESSION>
           Niveau de compression ; sans perte dans tous les cas
@@ -3309,6 +3535,8 @@ Exemples :
   nemo export year 2026-2027 --output ~/partages/
   nemo export course anglais --output ./anglais
   nemo export session <SESSION_REF> --output ./seance.nemo-pack --encrypt
+  nemo export course anglais --format zip --output ~/Documents/
+  nemo export year 2026-2027 --format folder --output ~/Cours
 ```
 
 ## `nemo import`

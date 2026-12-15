@@ -418,7 +418,7 @@ mod tests {
         let inspector = Inspector::new(&env, &runner, None);
         assert!(inspector.inspect(ResourceId::Ffmpeg).is_present());
         assert!(!inspector.inspect(ResourceId::Typst).is_present());
-        // Poppler exige ses trois outils.
+        // Poppler exige ses quatre outils.
         assert!(!inspector.inspect(ResourceId::Poppler).is_present());
     }
 

@@ -24,22 +24,47 @@ pub(crate) fn format_provider_token_pair(input: Option<u32>, output: Option<u32>
     )
 }
 
+fn capability_list(capabilities: &[AiCapability]) -> String {
+    if capabilities.is_empty() {
+        return "—".to_owned();
+    }
+    capabilities.iter().map(|capability| capability.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// Tableaux des profils. `capability_defaults` est la table « capacité → profil
+/// par défaut » du registre : la colonne « Défaut pour » en est tirée.
 pub(crate) fn provider_summary_presentation(
     profiles: &[ProviderProfile],
-    default_provider: Option<&str>,
+    capability_defaults: &std::collections::BTreeMap<AiCapability, String>,
 ) -> nemo_core::PresentationModel {
-    let capacity_rows = profiles
+    let role_rows = profiles
         .iter()
+        .map(|profile| {
+            let default_for = capability_defaults
+                .iter()
+                .filter(|(_, id)| id.eq_ignore_ascii_case(&profile.id))
+                .map(|(capability, _)| *capability)
+                .collect::<Vec<_>>();
+            vec![
+                profile.id.clone(),
+                profile.kind.as_str().to_owned(),
+                profile.model.clone(),
+                capability_list(&profile.capabilities),
+                capability_list(&default_for),
+            ]
+        })
+        .collect::<Vec<_>>();
+    // Limites, budgets et tokenizer ne servent qu'à la génération JSON (texte,
+    // décision) : un profil de transcription seule n'y figure pas, sinon il
+    // afficherait une erreur « max_context_tokens requis » qui n'en est pas une.
+    let (budgeted, unbudgeted): (Vec<&ProviderProfile>, Vec<&ProviderProfile>) =
+        profiles.iter().partition(|profile| profile.uses_generation_budgets());
+    let capacity_rows = budgeted
+        .iter()
+        .copied()
         .map(|profile| {
             vec![
                 profile.id.clone(),
-                if default_provider.is_some_and(|id| id.eq_ignore_ascii_case(&profile.id)) {
-                    "Oui".to_owned()
-                } else {
-                    "—".to_owned()
-                },
-                profile.kind.as_str().to_owned(),
-                profile.model.clone(),
                 format_provider_tokens(profile.max_context_tokens.map(u64::from), "non déclaré"),
                 format_provider_tokens(
                     profile.max_input_tokens.map(u64::from),
@@ -56,8 +81,9 @@ pub(crate) fn provider_summary_presentation(
             ]
         })
         .collect::<Vec<_>>();
-    let safety_rows = profiles
+    let safety_rows = budgeted
         .iter()
+        .copied()
         .map(|profile| {
             let usable = BudgetEngine::usable(profile);
             vec![
@@ -90,8 +116,9 @@ pub(crate) fn provider_summary_presentation(
             ]
         })
         .collect::<Vec<_>>();
-    let digest_rows = profiles
+    let digest_rows = budgeted
         .iter()
+        .copied()
         .map(|profile| {
             let budgets = profile.token_budgets();
             vec![
@@ -136,8 +163,9 @@ pub(crate) fn provider_summary_presentation(
             ]
         })
         .collect::<Vec<_>>();
-    let tokenizer_rows = profiles
+    let tokenizer_rows = budgeted
         .iter()
+        .copied()
         .map(|profile| {
             let tokenizer = &profile.model_contract.tokenizer;
             vec![
@@ -235,8 +263,21 @@ pub(crate) fn provider_summary_presentation(
     let mut model = nemo_core::PresentationModel::with_title("Profils fournisseurs");
     add_provider_summary_table(
         &mut model,
-        "Capacités des profils",
-        &["Profil", "Défaut", "Fournisseur", "Modèle", "Contexte", "Entrée max", "Sortie max"],
+        "Profils et capacités",
+        &["Profil", "Fournisseur", "Modèle", "Capacités", "Défaut pour"],
+        &role_rows,
+    );
+    if !unbudgeted.is_empty() {
+        let names = unbudgeted.iter().map(|profile| profile.id.as_str()).collect::<Vec<_>>();
+        model.add_paragraph(format!(
+            "Limites, budgets et tokenizer : sans objet pour {} (ni text_generation ni decision).",
+            names.join(", ")
+        ));
+    }
+    add_provider_summary_table(
+        &mut model,
+        "Limites des modèles",
+        &["Profil", "Contexte", "Entrée max", "Sortie max"],
         &capacity_rows,
     );
     add_provider_summary_table(
@@ -292,6 +333,9 @@ fn add_provider_summary_table(
     headers: &[&str],
     rows: &[Vec<String>],
 ) {
+    if rows.is_empty() {
+        return;
+    }
     model.add_heading(title);
     let mut table = nemo_core::PresentationTable::new(headers.iter().copied());
     for row in rows {
@@ -326,8 +370,10 @@ pub(crate) fn inspect_provider(
     if json {
         emit(true, &report)?;
     } else {
-        let mut model =
-            provider_summary_presentation(std::slice::from_ref(profile), Some(&profile.id));
+        let mut model = provider_summary_presentation(
+            std::slice::from_ref(profile),
+            &registry.default_providers,
+        );
         model.add_heading("Configuration détaillée");
         let details = serde_json::json!({
             "provider_profile": profile,
@@ -341,11 +387,7 @@ pub(crate) fn inspect_provider(
 }
 
 /// Liste les profils sans tester leur connectivité.
-pub(crate) fn list_providers(
-    registry: &ProviderRegistry,
-    defaults: &DefaultsRegistry,
-    json: bool,
-) -> Result<()> {
+pub(crate) fn list_providers(registry: &ProviderRegistry, json: bool) -> Result<()> {
     if json {
         emit(true, &registry)?;
     } else if registry.providers.is_empty() {
@@ -353,19 +395,7 @@ pub(crate) fn list_providers(
             "Aucun fournisseur configuré. Utilise `nemo config providers add --help`."
         );
     } else {
-        let marked_default = defaults
-            .values
-            .get("digest.provider")
-            .or(registry.default_provider.as_ref())
-            .map(String::as_str)
-            .or_else(|| {
-                registry
-                    .providers
-                    .first()
-                    .filter(|_| registry.providers.len() == 1)
-                    .map(|profile| profile.id.as_str())
-            });
-        let model = provider_summary_presentation(&registry.providers, marked_default);
+        let model = provider_summary_presentation(&registry.providers, &registry.default_providers);
         emit_presentation(false, &model)?;
     }
     Ok(())

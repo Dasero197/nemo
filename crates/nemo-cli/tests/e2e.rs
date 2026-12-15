@@ -80,6 +80,15 @@ fn run_nemo_with_input(
 }
 
 fn run_nemo_human(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Result<String> {
+    run_nemo_human_streams(vault, config_home, args).map(|(stdout, _stderr)| stdout)
+}
+
+/// Lance Nemo en mode humain et rend ses sorties standard et d'erreur.
+fn run_nemo_human_streams(
+    vault: &Path,
+    config_home: &Path,
+    args: Vec<OsString>,
+) -> Result<(String, String)> {
     let mut command_args = vec![OsString::from("--vault"), vault.as_os_str().to_owned()];
     command_args.extend(args);
     let output = Command::new(env!("CARGO_BIN_EXE_nemo"))
@@ -108,7 +117,10 @@ fn run_nemo_human(vault: &Path, config_home: &Path, args: Vec<OsString>) -> Resu
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok((
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    ))
 }
 
 fn required_string<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
@@ -282,7 +294,11 @@ fn cli_e2e_initializes_imports_searches_backs_up_and_restores() -> Result<()> {
     assert!(unlinked_human_list.contains("nemo doc open"));
     assert!(unlinked_human_list.contains("document non lié"));
 
-    run_nemo(&vault, &config_home, string_args(&["doc", "link", report_id, session_id]))?;
+    run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["doc", "link", report_id, "--session", session_id]),
+    )?;
     let relinked_materials =
         run_nemo(&vault, &config_home, string_args(&["doc", "list", "--course", course_id]))?;
     let relinked_report = relinked_materials
@@ -502,13 +518,19 @@ fn cli_setup_creates_and_reopens_a_vault_and_configures_a_local_provider() -> Re
         ]),
     )?;
     assert_eq!(required_string(&configured["provider"], "id")?, "ollama-main");
-    assert_eq!(required_string(&configured, "default_provider")?, "ollama-main");
+    assert_eq!(configured["default_providers"]["text_generation"], "ollama-main");
 
     let providers = run_nemo(&vault, &config_home, string_args(&["config", "providers", "list"]))?;
-    assert_eq!(required_string(&providers, "default_provider")?, "ollama-main");
+    assert_eq!(providers["default_providers"]["text_generation"], "ollama-main");
+    assert!(providers.get("default_provider").is_none());
     assert_eq!(providers["providers"][0]["model"], "setup-smoke-model");
+    assert_eq!(providers["providers"][0]["capabilities"][0], "text_generation");
+    let capability_defaults =
+        run_nemo(&vault, &config_home, string_args(&["config", "providers", "defaults", "show"]))?;
+    assert!(capability_defaults.to_string().contains("ollama-main"));
     let defaults = run_nemo(&vault, &config_home, string_args(&["config", "defaults", "show"]))?;
-    assert_eq!(defaults["configured"]["digest.provider"], "ollama-main");
+    assert!(defaults["configured"].get("digest.provider").is_none());
+    assert_eq!(defaults["effective"]["text_generation.provider"]["value"], "ollama-main");
 
     let doctor = run_nemo(&vault, &config_home, string_args(&["doctor"]))?;
     assert!(
@@ -937,5 +959,317 @@ fn cli_e2e_exports_a_course_and_imports_it_into_another_vault() -> Result<()> {
     assert!(
         run_nemo_with_input(&target_vault, &config_home, wrong, Some("phrase de test\n")).is_err()
     );
+    Ok(())
+}
+
+/// Le contexte suit la dernière commande terminée avec succès sur un objet
+/// désigné explicitement, quel que soit le contexte d'avant ; une résolution
+/// implicite ou un échec ne le change pas.
+#[test]
+fn context_follows_the_last_successful_explicitly_targeted_command() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+
+    // Deux cours, une séance et une ressource chacun (anglais / audit).
+    let mut created = Vec::new();
+    for (course_name, date) in [("Anglais", "2026-12-03"), ("Audit", "2026-12-05")] {
+        let course = run_nemo(&vault, &config_home, string_args(&["course", "new", course_name]))?;
+        let course_id = required_string(&course, "id")?.to_owned();
+        let session = run_nemo(
+            &vault,
+            &config_home,
+            string_args(&["session", "new", "--course", &course_id, "--date", date]),
+        )?;
+        let session_id = required_string(&session, "id")?.to_owned();
+        let source = workspace.path().join(format!("{course_name}.txt"));
+        fs::write(&source, format!("Support du cours {course_name}."))?;
+        let mut ingest = string_args(&["ingest", "add"]);
+        ingest.push(source.as_os_str().to_owned());
+        ingest.extend(string_args(&["--source", "professor_material", "--session", &session_id]));
+        let ingested = run_nemo(&vault, &config_home, ingest)?;
+        let material_id = required_string(&ingested["material"], "id")?.to_owned();
+        created.push((course_id, session_id, material_id));
+    }
+    let (english_course, english_session, english_material) = &created[0];
+    let (_audit_course, audit_session, audit_material) = &created[1];
+    let context = |vault: &Path| -> Result<Value> {
+        Ok(run_nemo(vault, &config_home, string_args(&["context", "show"]))?["current_context"]
+            .clone())
+    };
+
+    run_nemo(&vault, &config_home, string_args(&["context", "use", english_session]))?;
+    assert_eq!(context(&vault)?["session_id"], english_session.as_str());
+
+    // Une commande sur une ressource de l'autre cours bascule sur sa séance.
+    run_nemo(&vault, &config_home, string_args(&["doc", "show", audit_material]))?;
+    assert_eq!(context(&vault)?["session_id"], audit_session.as_str());
+
+    // Une résolution implicite ne change rien.
+    run_nemo(&vault, &config_home, string_args(&["doc", "list"]))?;
+    assert_eq!(context(&vault)?["session_id"], audit_session.as_str());
+
+    // Un échec ne change rien.
+    assert!(
+        run_nemo(&vault, &config_home, string_args(&["doc", "show", "ressource-inexistante"]))
+            .is_err()
+    );
+    assert_eq!(context(&vault)?["session_id"], audit_session.as_str());
+
+    // Un filtre de cours sélectionne le cours, sans séance arbitraire.
+    run_nemo(&vault, &config_home, string_args(&["doc", "list", "--course", english_course]))?;
+    let current = context(&vault)?;
+    assert_eq!(current["course_id"], english_course.as_str());
+    assert!(current["session_id"].is_null(), "{current}");
+
+    // Une ressource liée à une seule séance sélectionne cette séance.
+    run_nemo(&vault, &config_home, string_args(&["doc", "show", english_material]))?;
+    assert_eq!(context(&vault)?["session_id"], english_session.as_str());
+
+    // Désigner le cours de la séance courante garde cette séance.
+    run_nemo(&vault, &config_home, string_args(&["doc", "list", "--course", english_course]))?;
+    assert_eq!(context(&vault)?["session_id"], english_session.as_str());
+
+    // Renommer par son nom sélectionne quand même le cours renommé.
+    run_nemo(&vault, &config_home, string_args(&["context", "use", audit_session]))?;
+    run_nemo(&vault, &config_home, string_args(&["course", "rename", "Anglais", "English"]))?;
+    let current = context(&vault)?;
+    assert_eq!(current["course_id"], english_course.as_str(), "{current}");
+
+    // Sans --session, `doc unlink` prend la séance du contexte et ne le change pas ;
+    // la ressource, liée à aucune séance ensuite, ne retire pas la séance courante.
+    run_nemo(&vault, &config_home, string_args(&["context", "use", english_session]))?;
+    run_nemo(&vault, &config_home, string_args(&["doc", "unlink", english_material]))?;
+    assert_eq!(context(&vault)?["session_id"], english_session.as_str());
+    run_nemo(&vault, &config_home, string_args(&["doc", "show", english_material]))?;
+    assert_eq!(context(&vault)?["session_id"], english_session.as_str());
+    Ok(())
+}
+
+#[test]
+fn commands_relying_on_the_context_announce_it_and_archiving_moves_it_up() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    let course = run_nemo(&vault, &config_home, string_args(&["course", "new", "Anglais"]))?;
+    let course_id = required_string(&course, "id")?.to_owned();
+    let session = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["session", "new", "--course", &course_id, "--title", "Séance 1"]),
+    )?;
+    let session_id = required_string(&session, "id")?.to_owned();
+    run_nemo(&vault, &config_home, string_args(&["context", "use", &course_id]))?;
+
+    // `session list` sans filtre lit le cours courant : la ligne de contexte
+    // l'annonce avec des noms lisibles.
+    let (_stdout, stderr) =
+        run_nemo_human_streams(&vault, &config_home, string_args(&["session", "list"]))?;
+    assert!(stderr.contains("Contexte"), "{stderr}");
+    assert!(stderr.contains("2026-2027 › Anglais"), "{stderr}");
+
+    // Une référence explicite n'annonce pas le contexte.
+    let (_stdout, stderr) = run_nemo_human_streams(
+        &vault,
+        &config_home,
+        string_args(&["session", "list", "--course", &course_id]),
+    )?;
+    assert!(!stderr.contains("2026-2027 › Anglais"), "{stderr}");
+
+    // Archiver la séance courante remonte le contexte à son cours, et le dit.
+    run_nemo(&vault, &config_home, string_args(&["context", "use", &session_id]))?;
+    let (_stdout, stderr) = run_nemo_human_streams(
+        &vault,
+        &config_home,
+        string_args(&["session", "archive", &session_id]),
+    )?;
+    assert!(stderr.contains("Contexte mis à jour"), "{stderr}");
+    let context = run_nemo(&vault, &config_home, string_args(&["context", "show"]))?;
+    assert_eq!(context["current_context"]["course_id"], course_id.as_str());
+    assert!(context["current_context"]["session_id"].is_null(), "{context}");
+    Ok(())
+}
+
+#[test]
+fn reference_commands_accept_a_list_and_report_each_item() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    let course = run_nemo(&vault, &config_home, string_args(&["course", "new", "Anglais"]))?;
+    let course_id = required_string(&course, "id")?.to_owned();
+    let mut sessions = Vec::new();
+    for title in ["Séance 1", "Séance 2"] {
+        let session = run_nemo(
+            &vault,
+            &config_home,
+            string_args(&["session", "new", "--course", &course_id, "--title", title]),
+        )?;
+        sessions.push(required_string(&session, "id")?.to_owned());
+    }
+    let mut materials = Vec::new();
+    for name in ["a", "b", "c"] {
+        let source = workspace.path().join(format!("{name}.txt"));
+        fs::write(&source, format!("Support {name}."))?;
+        let mut ingest = string_args(&["ingest", "add"]);
+        ingest.push(source.as_os_str().to_owned());
+        ingest.extend(string_args(&["--source", "professor_material", "--session", &sessions[0]]));
+        let ingested = run_nemo(&vault, &config_home, ingest)?;
+        materials.push(required_string(&ingested["material"], "id")?.to_owned());
+    }
+    let (a, b, c) = (&materials[0], &materials[1], &materials[2]);
+
+    // Un seul `doc link` pour trois ressources : un document JSON, un élément par
+    // ressource ; la seule séance ciblée devient le contexte.
+    let linked = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["doc", "link", a, b, c, "--session", &sessions[1]]),
+    )?;
+    assert_eq!(linked["total"], 3, "{linked}");
+    assert_eq!(linked["succeeded"], 3, "{linked}");
+    assert_eq!(linked["items"][1]["reference"], b.as_str());
+    assert_eq!(linked["items"][1]["status"], "succeeded");
+    let context = run_nemo(&vault, &config_home, string_args(&["context", "show"]))?;
+    assert_eq!(context["current_context"]["session_id"], sessions[1].as_str());
+
+    // Une référence seule garde la sortie de la forme simple.
+    let unlinked = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["doc", "unlink", a, "--session", &sessions[1]]),
+    )?;
+    assert_eq!(unlinked["status"], "unlinked", "{unlinked}");
+
+    // Un élément en échec n'arrête pas les suivants ; la commande échoue et le dit.
+    let error = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["--yes", "doc", "remove", b, "ressource-inexistante", c]),
+    )
+    .err()
+    .context("un lot avec un élément en échec doit échouer")?;
+    assert!(error.to_string().contains("1 sur 3 en échec"), "{error}");
+    let listed = run_nemo(&vault, &config_home, string_args(&["doc", "list", "--all"]))?;
+    let remaining = listed.to_string();
+    assert!(!remaining.contains(b.as_str()) && !remaining.contains(c.as_str()), "{remaining}");
+    assert!(remaining.contains(a.as_str()), "{remaining}");
+
+    // Les doublons ne sont traités qu'une fois.
+    let archived = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["session", "archive", &sessions[0], &sessions[1], &sessions[0]]),
+    )?;
+    assert_eq!(archived["total"], 2, "{archived}");
+    Ok(())
+}
+
+#[test]
+fn the_local_engine_is_configurable_without_leaving_the_remote_default() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+
+    // Moteur par défaut local : il suit le moteur local choisi.
+    let updated = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["config", "asr", "local", "set-engine", "whisper.cpp"]),
+    )?;
+    assert_eq!(updated["local_engine"], "whisper.cpp", "{updated}");
+    assert_eq!(updated["default_engine"], "whisper.cpp", "{updated}");
+    let shown = run_nemo(&vault, &config_home, string_args(&["config", "asr", "local", "show"]))?;
+    assert_eq!(shown["engine"], "whisper.cpp", "{shown}");
+
+    // `remote` n'est pas un moteur local.
+    assert!(
+        run_nemo(
+            &vault,
+            &config_home,
+            string_args(&["config", "asr", "local", "set-engine", "remote"]),
+        )
+        .is_err()
+    );
+    // La clé ne se règle pas par `config defaults set`.
+    let refused = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&["config", "defaults", "set", "asr.local.engine", "faster-whisper"]),
+    )
+    .err()
+    .context("asr.local.engine doit être refusée par config defaults")?;
+    assert!(refused.to_string().contains("set-engine"), "{refused}");
+    Ok(())
+}
+
+#[test]
+fn course_lifecycle_labels_and_documents_export_through_the_cli() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    run_nemo(&vault, &config_home, string_args(&["init", "--timezone", "UTC"]))?;
+    run_nemo(&vault, &config_home, string_args(&["year", "new", "2026-2027"]))?;
+    let course = run_nemo(&vault, &config_home, string_args(&["course", "new", "Optique"]))?;
+    let course_id = required_string(&course, "id")?.to_owned();
+    let session = run_nemo(
+        &vault,
+        &config_home,
+        string_args(&[
+            "session",
+            "new",
+            "--course",
+            &course_id,
+            "--date",
+            "2026-12-03",
+            "--title",
+            "Lentilles",
+        ]),
+    )?;
+    let session_id = required_string(&session, "id")?.to_owned();
+    let source = workspace.path().join("support.txt");
+    fs::write(&source, "Les lentilles convergentes.")?;
+    let mut ingest = string_args(&["ingest", "add"]);
+    ingest.push(source.as_os_str().to_owned());
+    ingest.extend(string_args(&["--source", "professor_material", "--session", &session_id]));
+    run_nemo(&vault, &config_home, ingest)?;
+
+    // Terminé : libellé lisible à l'écran, valeur stable en JSON.
+    run_nemo(&vault, &config_home, string_args(&["course", "end", &course_id]))?;
+    let human = run_nemo_human(&vault, &config_home, string_args(&["course", "list"]))?;
+    assert!(human.contains("terminé"), "{human}");
+    let listed = run_nemo(&vault, &config_home, string_args(&["course", "list"]))?;
+    assert_eq!(listed[0]["status"], "ended", "{listed}");
+    assert!(
+        run_nemo(&vault, &config_home, string_args(&["session", "new", "--course", &course_id]))
+            .is_err(),
+        "aucune nouvelle séance dans un cours terminé"
+    );
+
+    // Séance archivée puis désarchivée, dans un cours remis en cours.
+    run_nemo(&vault, &config_home, string_args(&["course", "reopen", &course_id]))?;
+    run_nemo(&vault, &config_home, string_args(&["session", "archive", &session_id]))?;
+    let restored =
+        run_nemo(&vault, &config_home, string_args(&["session", "unarchive", &session_id]))?;
+    assert_eq!(restored["status"], "sources_added", "{restored}");
+
+    // Export des seuls documents, sous leur nom d'origine.
+    let archive = workspace.path().join("optique.zip");
+    let mut export = string_args(&["export", "course", &course_id, "--format", "zip", "--output"]);
+    export.push(archive.as_os_str().to_owned());
+    run_nemo(&vault, &config_home, export)?;
+    let mut zip = zip::ZipArchive::new(fs::File::open(&archive)?)?;
+    assert_eq!(zip.len(), 1);
+    assert_eq!(zip.by_index(0)?.name(), "2026-2027/Optique/2026-12-03 - Lentilles/support.txt");
+    let mut encrypted =
+        string_args(&["export", "course", &course_id, "--format", "zip", "--encrypt", "--output"]);
+    encrypted.push(workspace.path().join("x.zip").into_os_string());
+    assert!(run_nemo(&vault, &config_home, encrypted).is_err(), "--encrypt réservé au format pack");
     Ok(())
 }

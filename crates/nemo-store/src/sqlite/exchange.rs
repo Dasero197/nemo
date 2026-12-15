@@ -179,6 +179,21 @@ impl ExchangeRepository for SqliteStore {
             }
             let mut row = row.clone();
             match table {
+                // La contrainte SQL ne vérifie que l'alphabet : une portion de pages
+                // importée doit être canonique, sinon elle casserait les lectures.
+                ExchangeTable::SessionMaterials => {
+                    if let Some(pages) = text(&row, "page_ranges") {
+                        let parsed = pages.parse::<nemo_domain::PageRanges>().map_err(|error| {
+                            CoreError::Conflict(format!(
+                                "package refusé : portion de pages `{pages}` invalide ({error})"
+                            ))
+                        })?;
+                        row.insert(
+                            "page_ranges".to_owned(),
+                            serde_json::Value::from(parsed.to_string()),
+                        );
+                    }
+                }
                 ExchangeTable::QuestionVersions => {
                     let id = text(&row, "id").unwrap_or_default();
                     let state = text(&row, "state").unwrap_or_else(|| "draft".to_owned());

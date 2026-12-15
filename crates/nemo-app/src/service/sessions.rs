@@ -35,6 +35,15 @@ impl NemoApp {
         self.archive_session(&input.session_reference).map(ApplicationResult::ok)
     }
 
+    /// Cas d'usage typé de désarchivage d'une séance.
+    #[tracing::instrument(skip_all, fields(operation = "session.unarchive_session"))]
+    pub fn unarchive_session_use_case(
+        &self,
+        input: &crate::UnarchiveSessionInput,
+    ) -> Result<ApplicationResult<Session>, AppError> {
+        self.unarchive_session(&input.session_reference).map(ApplicationResult::ok)
+    }
+
     /// Cas d'usage typé de sélection d'un cours ou d'une séance.
     #[tracing::instrument(skip_all, fields(operation = "session.use_reference"))]
     pub fn use_reference_use_case(
@@ -79,6 +88,7 @@ impl NemoApp {
         title: Option<String>,
     ) -> Result<Session, AppError> {
         let course = self.resolve_course(course_reference)?;
+        ensure_course_accepts_sessions(&course)?;
         let session =
             Session::new(course.id, date.unwrap_or_else(|| self.vault.local_date()), title)?;
         self.repository.create_session(&session)?;
@@ -98,12 +108,11 @@ impl NemoApp {
         }
         let context = self.repository.current_context()?;
         if let Some(course_id) = context.course_id {
+            self.note_context_used()?;
             let course = self.repository.get_course(course_id)?.ok_or_else(|| {
                 CoreError::NotFound { entity: "cours courant", reference: course_id.to_string() }
             })?;
-            if course.status == CourseStatus::Archived {
-                return Err(CoreError::Conflict("le cours courant est archivé".to_owned()).into());
-            }
+            ensure_course_accepts_sessions(&course)?;
             let session =
                 Session::new(course.id, date.unwrap_or_else(|| self.vault.local_date()), title)?;
             self.repository.create_session(&session)?;
@@ -113,7 +122,8 @@ impl NemoApp {
                 .repository
                 .list_courses(context.academic_year_id)?
                 .into_iter()
-                .filter(|course| course.status == CourseStatus::Active)
+                // Une nouvelle séance ne peut naître que dans un cours en cours.
+                .filter(|course| course.status.accepts_source_changes())
                 .collect::<Vec<_>>();
             match courses.as_slice() {
                 [course] => {
@@ -163,6 +173,7 @@ impl NemoApp {
         }
         let context = self.repository.current_context()?;
         if let Some(session_id) = context.session_id {
+            self.note_context_used()?;
             return self.repository.get_session(session_id)?.ok_or_else(|| {
                 CoreError::NotFound {
                     entity: "séance courante", reference: session_id.to_string()
@@ -171,27 +182,36 @@ impl NemoApp {
             });
         }
 
+        let scope = if context.course_id.is_some() {
+            "seule séance du cours courant"
+        } else if context.academic_year_id.is_some() {
+            "seule séance de l'année courante"
+        } else {
+            "seule séance du vault"
+        };
+        // Hors cours courant explicite, les séances d'un cours archivé ne servent
+        // pas de cible implicite : ses traitements sont refusés.
         let sessions = if let Some(course_id) = context.course_id {
             self.repository.list_sessions(Some(course_id))?
-        } else if let Some(year_id) = context.academic_year_id {
+        } else {
             let mut matches = Vec::new();
-            for course in self.repository.list_courses(Some(year_id))? {
-                if course.status == CourseStatus::Active {
+            for course in self.repository.list_courses(context.academic_year_id)? {
+                if course.status.accepts_operations() {
                     matches.extend(self.repository.list_sessions(Some(course.id))?);
                 }
             }
             matches
-        } else {
-            self.repository.list_sessions(None)?
         };
         let sessions = sessions
             .into_iter()
             .filter(|session| session.status != SessionStatus::Archived)
             .collect::<Vec<_>>();
         if sessions.len() == 1 {
-            return sessions.into_iter().next().ok_or_else(|| {
-                CoreError::Persistence("la séance unique du contexte a disparu".to_owned()).into()
-            });
+            let session = sessions.into_iter().next().ok_or_else(|| {
+                CoreError::Persistence("la séance unique du contexte a disparu".to_owned())
+            })?;
+            self.note_context_deduced(SelectedReference::Session(session.id), scope)?;
+            return Ok(session);
         }
         match sessions.len() {
             0 => Err(CoreError::NotFound {
@@ -215,7 +235,13 @@ impl NemoApp {
     pub fn list_sessions(&self, course_reference: Option<&str>) -> Result<Vec<Session>, AppError> {
         let course_id = match course_reference {
             Some(reference) => Some(self.resolve_course(reference)?.id),
-            None => self.repository.current_context()?.course_id,
+            None => {
+                let course_id = self.repository.current_context()?.course_id;
+                if course_id.is_some() {
+                    self.note_context_used()?;
+                }
+                course_id
+            }
         };
         Ok(self.repository.list_sessions(course_id)?)
     }
@@ -246,6 +272,7 @@ impl NemoApp {
     /// Renomme une séance sans changer son UUID.
     pub fn rename_session(&self, reference: &str, title: &str) -> Result<Session, AppError> {
         let mut session = self.resolve_session(reference)?;
+        self.ensure_operations_allowed(session.course_id)?;
         session.rename(title)?;
         self.repository.update_session(&session)?;
         Ok(session)
@@ -254,8 +281,23 @@ impl NemoApp {
     /// Archive une séance sans supprimer ses ressources.
     pub fn archive_session(&self, reference: &str) -> Result<Session, AppError> {
         let mut session = self.resolve_session(reference)?;
-        session.status = SessionStatus::Archived;
-        session.updated_at = Utc::now();
+        ensure_course_accepts_sessions(&self.course_of(session.course_id)?)?;
+        session.archive();
+        self.repository.update_session(&session)?;
+        self.leave_archived_context(SelectedReference::Session(session.id))?;
+        Ok(session)
+    }
+
+    /// Désarchive une séance : elle redevient utilisable avec ses ressources.
+    /// Comme une création de séance, ce n'est possible que dans un cours en cours.
+    pub fn unarchive_session(&self, reference: &str) -> Result<Session, AppError> {
+        let mut session = self.resolve_session(reference)?;
+        if session.status != SessionStatus::Archived {
+            return Ok(session);
+        }
+        ensure_course_accepts_sessions(&self.course_of(session.course_id)?)?;
+        let has_sources = !self.repository.list_session_materials(session.id)?.is_empty();
+        session.unarchive(has_sources);
         self.repository.update_session(&session)?;
         Ok(session)
     }
@@ -285,11 +327,15 @@ impl NemoApp {
         let current_session =
             context.session_id.map(|id| self.repository.get_session(id)).transpose()?.flatten();
         let recent_sessions = self.repository.list_sessions(None)?;
+        let active_year_id = active_year.as_ref().map(|year| year.id);
+        let current_course_slug = current_course.as_ref().map(|course| course.slug.clone());
         Ok(TodaySummary {
             date: self.vault.local_date(),
             active_year: active_year.map(|year| year.label),
+            active_year_id,
             current_context: context,
             current_course: current_course.map(|course| course.name),
+            current_course_slug,
             current_session: current_session.map(|session| session.title),
             recent_sessions: recent_sessions.into_iter().take(5).collect(),
         })

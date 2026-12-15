@@ -1,6 +1,7 @@
 //! Dispatch des commandes quiz de Nemo.
 use super::*;
 
+/// Quiz : `quiz web` remet l'application au serveur, d'où le passage par valeur.
 pub(super) fn dispatch(
     app: NemoApp,
     cli: &DispatchOptions,
@@ -31,6 +32,7 @@ pub(super) fn dispatch(
                             minimum_repeat_interval_days: repeat_after_days,
                         })?
                         .data;
+                    select_deduced_quiz_course(&app);
                     run_quiz_flow(&app, details, &args.answers, interactive, cli.json)?;
                 }
                 Some(QuizCommand::Web { lan, ttl }) => {
@@ -51,6 +53,7 @@ pub(super) fn dispatch(
                             minimum_repeat_interval_days: repeat_after_days,
                         })?
                         .data;
+                    select_deduced_quiz_course(&app);
                     let session_reference = details.session.id.short_ref();
                     let vault_root = app.vault().root().to_path_buf();
                     let server_ready = std::cell::Cell::new(false);
@@ -127,23 +130,27 @@ pub(super) fn dispatch(
                         run_quiz_flow(&app, details, &args.answers, interactive, cli.json)?;
                     }
                 }
-                Some(QuizCommand::Abandon { reference }) => {
+                Some(QuizCommand::Abandon { references }) => {
                     if !args.resources.is_empty() {
                         bail!("--resource ne s'utilise qu'au démarrage d'un quiz");
                     }
-                    let session = app
-                        .abandon_quiz_use_case(&AbandonQuizInput { session_reference: reference })?
-                        .data;
-                    let mut model = presentation_from_data(
-                        format!("Session {} abandonnée", session.id.short_ref()),
-                        &session,
-                    )?
-                    .with_badge(PresentationBadge::warning("ABANDONNÉE"));
-                    model.add_paragraph(format!(
-                        "Session {} abandonnée ; ses réponses ne seront pas comptées dans les statistiques.",
-                        session.id.short_ref()
-                    ));
-                    emit_presentation(cli.json, &model)?;
+                    batch::for_each(cli, "Abandon de quiz", &references, |reference| {
+                        let session = app
+                            .abandon_quiz_use_case(&AbandonQuizInput {
+                                session_reference: reference.to_owned(),
+                            })?
+                            .data;
+                        let mut model = presentation_from_data(
+                            format!("Session {} abandonnée", session.id.short_ref()),
+                            &session,
+                        )?
+                        .with_badge(PresentationBadge::warning("ABANDONNÉE"));
+                        model.add_paragraph(format!(
+                            "Session {} abandonnée ; ses réponses ne seront pas comptées dans les statistiques.",
+                            session.id.short_ref()
+                        ));
+                        emit_presentation(cli.json, &model)
+                    })?;
                 }
                 Some(QuizCommand::Show { reference }) => {
                     if !args.resources.is_empty() {
@@ -196,6 +203,18 @@ pub(super) fn dispatch(
             };
             Ok(None)
         }
+        other => Ok(Some(other)),
+    }
+}
+
+/// Statistiques et revue itérative : elles empruntent l'application, comme les
+/// autres familles, pour que le contexte puisse suivre la commande terminée.
+pub(super) fn dispatch_stats_and_iterations(
+    app: &NemoApp,
+    cli: &DispatchOptions,
+    command: Command,
+) -> Result<Option<Command>> {
+    match command {
         Command::Stats(args) => {
             {
                 let statistics = app
@@ -227,7 +246,7 @@ pub(super) fn dispatch(
                     {
                         emit_review_iteration(cli.json, &iteration)?;
                     } else {
-                        run_review_iteration_interactive(&app)?;
+                        run_review_iteration_interactive(app)?;
                     }
                 }
                 Some(IterCommand::Start { kind, session, course, run }) => {
@@ -280,7 +299,7 @@ pub(super) fn dispatch(
                     {
                         emit_review_iteration(cli.json, &iteration)?;
                     } else {
-                        run_review_iteration_interactive(&app)?;
+                        run_review_iteration_interactive(app)?;
                     }
                 }
                 Some(IterCommand::Show) => {
@@ -315,7 +334,7 @@ pub(super) fn dispatch(
                     {
                         emit_review_iteration(cli.json, &iteration)?;
                     } else {
-                        run_review_iteration_interactive(&app)?;
+                        run_review_iteration_interactive(app)?;
                     }
                 }
                 Some(IterCommand::Pause) => {
@@ -474,4 +493,15 @@ fn finish_web_quiz(
         crate::cli::output::emit_model_to_stderr(false, &model)?;
     }
     served.map_err(anyhow::Error::from)
+}
+
+/// Le quiz passe hors du circuit commun de fin de commande (`quiz web` remet
+/// l'application au serveur) : un cours déduit au-delà du contexte est
+/// sélectionné dès que le quiz a démarré, comme pour les autres commandes.
+fn select_deduced_quiz_course(app: &NemoApp) {
+    if let Some(selected) = app.take_implicit_context_selection()
+        && let Err(error) = app.apply_context_selection(selected)
+    {
+        tracing::warn!(%error, "contexte non mis à jour après le démarrage du quiz");
+    }
 }

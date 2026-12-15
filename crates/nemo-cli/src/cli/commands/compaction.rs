@@ -37,8 +37,7 @@ pub(crate) struct CompactRunArgs {
     /// la redondance, garde tous les faits.
     #[arg(long, value_parser = ["nettoyage", "condensation"])]
     pub(crate) mode: String,
-    /// Profil fournisseur ; défaut : préférence `compaction.<mode>.provider`, puis
-    /// `compaction.provider`, puis fournisseur `text_generation` sélectionné.
+    /// Profil fournisseur ; défaut : profil par défaut de la capacité `text_generation`.
     #[arg(long)]
     pub(crate) provider: Option<String>,
     /// Modèle attendu ; doit correspondre à celui du profil.

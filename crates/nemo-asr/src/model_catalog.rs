@@ -87,7 +87,7 @@ impl ModelArtifactDescriptor {
     }
 
     /// Valide la structure locale minimale. L'intégrité cryptographique complète
-    /// est assurée par `nemo config asr model verify`, qui compare les fichiers
+    /// est assurée par `nemo config asr local model verify`, qui compare les fichiers
     /// à la révision upstream épinglée.
     pub fn validate_local_structure(self, asr_cache_root: &Path) -> CoreResult<()> {
         let resolved = self.resolve_path(asr_cache_root);

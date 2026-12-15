@@ -1,0 +1,79 @@
+//! Commandes `config asr remote` : moteur distant, qui transcrit par un profil
+//! fournisseur `nemo-ai`.
+//!
+//! Le profil n'est pas une préférence ASR : c'est le défaut de la capacité
+//! `transcription` du registre `nemo-ai`. `set-provider` en est le raccourci, pour
+//! que toute la configuration de la transcription reste sous `nemo config asr`.
+use super::*;
+
+/// Profil et modèle que le moteur distant utiliserait, sans appel réseau.
+pub(super) fn remote_model_state(preferences: &AsrPreferences) -> serde_json::Value {
+    let resolved = nemo_ai::AiEngine::load_user_default().and_then(|engine| {
+        let resolved = engine.resolve_profile(nemo_ai::AiCapability::Transcription, None)?;
+        let profile = resolved.profile;
+        if !profile.kind.supports_audio_transcription() {
+            return Err(nemo_ai::AiError::Configuration(format!(
+                "le profil `{}` ({}) ne transcrit pas d'audio",
+                profile.id,
+                profile.kind.as_str()
+            )));
+        }
+        Ok(serde_json::json!({
+            "status":"resolved",
+            "engine":AsrEngineId::Remote,
+            "provider_profile":profile.id,
+            "provider_kind":profile.kind.as_str(),
+            "model":profile.model,
+            "segment_seconds":preferences.remote_segment_seconds,
+        }))
+    });
+    resolved.unwrap_or_else(|error| {
+        serde_json::json!({
+            "status":"unresolved",
+            "engine":AsrEngineId::Remote,
+            "segment_seconds":preferences.remote_segment_seconds,
+            "error":error.to_string(),
+            "guidance":"déclare un profil Gemini avec `nemo config providers add <id> --kind gemini --model <modèle> --capability transcription`, puis choisis-le avec `nemo config asr remote set-provider <id>`",
+        })
+    })
+}
+
+pub(super) fn run_asr_remote_command(command: AsrRemoteCommand, json: bool) -> Result<()> {
+    match command {
+        AsrRemoteCommand::Show => {
+            let defaults = defaults_registry()?;
+            let preferences = resolved_preferences(&defaults)?;
+            let mut state = remote_model_state(&preferences);
+            state["active"] = serde_json::json!(preferences.default_engine == AsrEngineId::Remote);
+            emit(json, &state)
+        }
+        AsrRemoteCommand::SetProvider { id } => {
+            let store = provider_config_store()?;
+            let mut registry = load_provider_registry(&store)?;
+            let profile = registry
+                .get(&id)
+                .with_context(|| format!("profil fournisseur `{id}` introuvable"))?;
+            if !profile.kind.supports_audio_transcription() {
+                bail!(
+                    "le profil `{id}` ({}) ne transcrit pas d'audio dans Nemo ; seul un profil gemini le peut",
+                    profile.kind.as_str()
+                );
+            }
+            set_capability_default(&mut registry, &store, AiCapability::Transcription, &id)?;
+            let preferences = resolved_preferences(&defaults_registry()?)?;
+            emit(
+                json,
+                &serde_json::json!({
+                    "status":"updated",
+                    "capability":AiCapability::Transcription,
+                    "provider":id,
+                    "remote_model":remote_model_state(&preferences),
+                    "note":"profil par défaut de la capacité transcription, visible dans `nemo config providers defaults show`",
+                }),
+            )
+        }
+        AsrRemoteCommand::SetSegmentSeconds { seconds } => {
+            save_asr_value("asr.remote.segment_seconds", &seconds.to_string(), json)
+        }
+    }
+}

@@ -1,9 +1,15 @@
-//! Commandes d'administration ASR centralisées sous `nemo config asr`.
+//! Toute la configuration ASR, centralisée sous `nemo config asr`.
+//!
+//! - commandes communes à tous les moteurs : `show`, `engine`, `set-language` ;
+//! - `local` : faster-whisper et whisper.cpp (modèles, Transcribe Sets, délai,
+//!   exécutable whisper.cpp) ;
+//! - `remote` : profil fournisseur de transcription et découpage de l'audio.
 //!
 //! Les préférences globales restent dans `defaults.toml`, les profils techniques
 //! dans `transcribe-sets/` et les modèles dans le magasin de ressources
-//! (`resources/asr-models`). Un modèle n'est téléchargé que depuis sa révision
-//! épinglée, et chaque fichier est vérifié avant publication.
+//! (`resources/asr-models`). Le profil du moteur distant est le défaut de la
+//! capacité `transcription` du registre `nemo-ai`. Un modèle n'est téléchargé que
+//! depuis sa révision épinglée, et chaque fichier est vérifié avant publication.
 
 use super::*;
 use nemo_asr::{AsrModelLock, TranscribeSetStore, artifact_for, logical_models};
@@ -24,20 +30,39 @@ pub(crate) fn run_asr_config(
     match command {
         AsrConfigCommand::Show => show_asr_configuration(json),
         AsrConfigCommand::Engine { command } => run_asr_engine_command(command, json),
-        AsrConfigCommand::Model { command } => {
-            run_asr_model_command(command, json, no_interactive, yes)
+        AsrConfigCommand::SetLanguage { language } => {
+            save_asr_value("asr.language", language.trim(), json)
         }
-        AsrConfigCommand::TranscribeSet { command } => run_transcribe_set_command(command, json),
+        AsrConfigCommand::Local { command } => {
+            run_asr_local_command(command, json, no_interactive, yes)
+        }
+        AsrConfigCommand::Remote { command } => run_asr_remote_command(command, json),
     }
 }
 
 mod engine;
+mod local;
 mod models;
+mod remote;
 mod transcribe_sets;
 
 use engine::*;
+use local::*;
 use models::*;
+use remote::*;
 use transcribe_sets::*;
+
+/// Enregistre une préférence ASR simple après validation de sa valeur et des
+/// préférences effectives qui en résultent ; le fichier n'est remplacé qu'ensuite.
+fn save_asr_value(key: &str, value: &str, json: bool) -> Result<()> {
+    let path = defaults_config_path()?;
+    let mut defaults = load_defaults(&path)?;
+    defaults.set(key, value).with_context(|| format!("valeur refusée pour `{key}`"))?;
+    let preferences = resolved_preferences(&defaults)?;
+    preferences.validate().with_context(|| format!("valeur refusée pour `{key}`"))?;
+    save_defaults(&path, &defaults)?;
+    emit(json, &serde_json::json!({"status":"updated", "key":key, "value":value}))
+}
 
 fn defaults_registry() -> Result<DefaultsRegistry> {
     load_defaults(&defaults_config_path()?)
@@ -73,7 +98,7 @@ fn parse_engine(value: &str) -> Result<AsrEngineId> {
     })
 }
 
-/// Moteur local visé par une commande `config asr model` : `--engine`, sinon le moteur
+/// Moteur local visé par une commande `config asr local model` : `--engine`, sinon le moteur
 /// par défaut. Un moteur distant n'a pas de modèle local : l'option devient obligatoire.
 fn selected_engine(explicit: Option<&str>, defaults: &DefaultsRegistry) -> Result<AsrEngineId> {
     let engine = match explicit {
@@ -103,7 +128,7 @@ fn descriptor_for(
 ) -> Result<nemo_asr::ModelArtifactDescriptor> {
     if !engine.uses_local_model() {
         anyhow::bail!(
-            "le moteur {engine} n'utilise pas de modèle local ; son modèle est celui du profil fournisseur (`asr.remote.provider`)"
+            "le moteur {engine} n'utilise pas de modèle local ; son modèle est celui du profil de transcription (`nemo config asr remote show`)"
         );
     }
     artifact_for(engine, model)
@@ -187,6 +212,7 @@ mod tests {
                 "nemo",
                 "config",
                 "asr",
+                "local",
                 "model",
                 "list",
                 "--engine",
@@ -194,21 +220,38 @@ mod tests {
             ])
             .is_ok()
         );
-        assert!(Cli::try_parse_from(["nemo", "config", "asr", "model", "show", "small"]).is_ok());
         assert!(
-            Cli::try_parse_from(["nemo", "config", "asr", "model", "download", "small"]).is_ok()
-        );
-        assert!(Cli::try_parse_from(["nemo", "config", "asr", "model", "verify", "small"]).is_ok());
-        assert!(
-            Cli::try_parse_from(["nemo", "config", "asr", "model", "remove", "small", "--yes"])
+            Cli::try_parse_from(["nemo", "config", "asr", "local", "model", "show", "small"])
                 .is_ok()
         );
         assert!(
-            Cli::try_parse_from(["nemo", "config", "asr", "model", "set-default", "small"]).is_ok()
+            Cli::try_parse_from(["nemo", "config", "asr", "local", "model", "download", "small"])
+                .is_ok()
         );
-        assert!(Cli::try_parse_from(["nemo", "config", "asr", "transcribe-set", "list"]).is_ok());
         assert!(
-            Cli::try_parse_from(["nemo", "config", "asr", "transcribe-set", "show", "standard"])
+            Cli::try_parse_from(["nemo", "config", "asr", "local", "model", "verify", "small"])
+                .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "nemo", "config", "asr", "local", "model", "remove", "small", "--yes"
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "nemo",
+                "config",
+                "asr",
+                "local",
+                "model",
+                "set-default",
+                "small"
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from(["nemo", "config", "asr", "local", "transcribe-set", "list"])
                 .is_ok()
         );
         assert!(
@@ -216,6 +259,19 @@ mod tests {
                 "nemo",
                 "config",
                 "asr",
+                "local",
+                "transcribe-set",
+                "show",
+                "standard"
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "nemo",
+                "config",
+                "asr",
+                "local",
                 "transcribe-set",
                 "clone",
                 "standard",
@@ -228,6 +284,7 @@ mod tests {
                 "nemo",
                 "config",
                 "asr",
+                "local",
                 "transcribe-set",
                 "validate",
                 "standard",
@@ -241,6 +298,7 @@ mod tests {
                 "nemo",
                 "config",
                 "asr",
+                "local",
                 "transcribe-set",
                 "set-default",
                 "standard"
@@ -252,6 +310,7 @@ mod tests {
                 "nemo",
                 "config",
                 "asr",
+                "local",
                 "transcribe-set",
                 "export",
                 "standard",
@@ -264,12 +323,26 @@ mod tests {
                 "nemo",
                 "config",
                 "asr",
+                "local",
                 "transcribe-set",
                 "import",
                 "profile.toml"
             ])
             .is_ok()
         );
+
+        for args in [
+            &["nemo", "config", "asr", "set-language", "fr"][..],
+            &["nemo", "config", "asr", "local", "show"],
+            &["nemo", "config", "asr", "local", "set-timeout", "3600"],
+            &["nemo", "config", "asr", "local", "set-whisper-cpp-program", "whisper-cli"],
+            &["nemo", "config", "asr", "remote", "show"],
+            &["nemo", "config", "asr", "remote", "set-provider", "gemini-audio"],
+            &["nemo", "config", "asr", "remote", "set-segment-seconds", "420"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
+        }
+        assert!(Cli::try_parse_from(["nemo", "config", "asr", "model", "list"]).is_err());
 
         let discovery = crate::cli::discovery::discover_cli_tree(Some("config.asr"));
         assert_eq!(discovery["name"], "asr");
@@ -280,9 +353,9 @@ mod tests {
             .flatten()
             .filter_map(|item| item["name"].as_str())
             .collect::<Vec<_>>();
-        assert!(names.contains(&"show"));
-        assert!(names.contains(&"engine"));
-        assert!(names.contains(&"model"));
-        assert!(names.contains(&"transcribe-set"));
+        for expected in ["show", "engine", "set-language", "local", "remote"] {
+            assert!(names.contains(&expected), "sous-commande `{expected}` absente");
+        }
+        assert!(!names.contains(&"model"), "`model` appartient à `config asr local`");
     }
 }

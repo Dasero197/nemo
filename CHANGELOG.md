@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.5.0] — 2026-12-13
+## [0.5.0] — 2026-12-15
 ### Ajouté
 
 - Compaction des sources avant le Digest
@@ -18,8 +18,8 @@
     choisissent la compaction utilisée (`auto` par défaut). Le paquet trace
     pour chaque extrait le mode, sa version et l'empreinte du texte
     d'origine ; la version d'empreinte des paquets passe à 2.
-  - Defaults `compaction.provider`, `compaction.nettoyage.provider` et
-    `compaction.condensation.provider`.
+  - La compaction utilise le profil par défaut de la capacité
+    `text_generation`, ou `--provider`.
 - `nemo-ai` : contrat de transcription audio (`AudioTranscriber`,
   `AiEngine::transcribe`) et adaptateur Gemini (API Interactions, audio en
   ligne, horodatage par mot). Les tentatives passent par les quotas, reprises
@@ -30,11 +30,11 @@
 - Moteur ASR distant `remote`
   ([documentation](docs/asr.md#moteur-distant)).
   - `nemo config asr engine set remote` transcrit par un profil fournisseur
-    de capacité `transcription` (Gemini), choisi par `asr.remote.provider`
-    ou par le défaut de la capacité. L'audio est envoyé au fournisseur ; la
+    de capacité `transcription` (Gemini) : le défaut de cette capacité
+    (`nemo config asr remote set-provider`). L'audio est envoyé au fournisseur ; la
     CLI le rappelle avant la normalisation.
   - L'audio normalisé est découpé en Rust, sans FFmpeg, en morceaux WAV de
-    `asr.remote.segment_seconds` (420 s par défaut) avec 2 s de
+    `nemo config asr remote set-segment-seconds` (420 s par défaut) avec 2 s de
     recouvrement. Les mots horodatés sont recalés sans doublon puis
     regroupés en segments, et la sortie brute suit le JSON de whisper.cpp.
   - Chaque morceau reçu est conservé : une transcription interrompue
@@ -108,7 +108,7 @@
   `topics suggest`, ainsi que `digest run --abandon` et `--resume <run>`.
 - Ajoute le moteur ASR faster-whisper (défaut) à côté de whisper.cpp, et le
   téléchargement vérifié des modèles depuis des révisions Hugging Face
-  épinglées (`nemo config asr model download`).
+  épinglées (`nemo config asr local model download`).
 - Ajoute `nemo search`. Une seule commande retrouve les années, cours, séances,
   documents et audios par leurs métadonnées, et le texte indexé
   (`--type content`).
@@ -197,6 +197,83 @@
   et `nemo deps upgrade` installe la version que le catalogue installerait
   aujourd'hui (dernière release du worker, versions épinglées de Typst et de
   whisper.cpp).
+
+- `--pages` sur `nemo ingest add`, `nemo doc add` et `nemo doc link` : portion
+  d'un PDF retenue pour une séance, répétable (`--pages 3 --pages 7-9`) ou en
+  liste (`--pages 1-5,12`). Le fichier est toujours importé en entier ; seules
+  ces pages alimentent le digest, la compaction et les questions de la séance,
+  avec leurs numéros d'origine. Sans `--pages`, la séance utilise tout le
+  document ; `--pages all` lève une restriction. Les bornes sont vérifiées à
+  l'import et au `doc link` (`pdfinfo`) : hors du document, rien n'est importé
+  ni lié. `nemo doc list` affiche la portion par séance. Migration SQLite 15
+  (`session_materials.page_ranges`).
+- L'extraction PDF ne traite et ne passe à l'OCR que l'union des pages retenues
+  par les séances liées (le texte natif est lu en une passe rapide) ; tout le
+  document si une séance l'utilise en entier ou si aucune séance n'est liée.
+  Une extraction partielle n'est réutilisée que si elle couvre les pages
+  demandées, et le digest refuse une extraction qui ne couvre pas celles de sa
+  séance.
+- Cycle de vie des cours `active` → `ended` → `archived`, réversible dans tous
+  les sens :
+  - `nemo course end` fige documents et séances (aucun import, enregistrement,
+    lien, retrait, portion de pages, nouvelle séance ni archivage de séance) ;
+    traitements, lecture et quiz restent possibles.
+  - `nemo course archive` rend le cours en lecture seule, quiz exceptés ;
+    `--jobs cancel` annule ses traitements actifs, `--jobs interrupt` les
+    interrompt (relançables après désarchivage) ; sans option, un traitement
+    actif bloque l'archivage.
+  - `nemo course reopen` (vers en cours) et `nemo course end` (vers terminé)
+    désarchivent.
+  Migration SQLite 16.
+- `nemo export <portée> <réf> --format zip|folder` : uniquement les documents
+  sources, sous leur nom d'origine, rangés `Année/Cours/AAAA-MM-JJ - Séance/`
+  (les documents liés à aucune séance dans `Documents du cours/`), dans une
+  archive ZIP ou un dossier. Ni transcription, ni extraction, ni digest ; le
+  format `pack` (défaut) reste celui du transfert entre vaults.
+- `nemo context show` affiche l'identifiant court de l'année, du cours et de la
+  séance courants, et le slug du cours.
+- `nemo session unarchive` : une séance archivée redevient utilisable avec ses
+  ressources (état recalculé : `sources_added` si elle a des documents actifs,
+  `new` sinon) ; comme sa création, il exige un cours en cours. Une année
+  archivée se réactive avec `nemo year use`.
+- `year`, `course` et `session` (`list`, `show` et mutations) affichent leur état
+  en clair (« en cours », « terminé », « archivé », « sources ajoutées »…) ;
+  la sortie `--json` garde les valeurs stables (`active`, `ended`…).
+
+- `nemo config providers defaults show|set|clear` : un profil par défaut par
+  capacité (`text_generation`, `decision`, `transcription`, `embeddings`).
+  `show` indique pour chaque capacité le profil retenu, l'origine du choix et
+  les profils compatibles.
+- `nemo config providers set-capabilities <id> --capability …` remplace les
+  capacités d'un profil existant ; retirer une capacité dont le profil est le
+  défaut est refusé.
+- `nemo config providers list` affiche les colonnes « Capacités » et
+  « Défaut pour ».
+- `nemo config asr` regroupe toute la configuration de la transcription :
+  `engine set`, `set-language`, le groupe `local` (`show`, `model`, `transcribe-set`,
+  `set-timeout`, `set-whisper-cpp-program`) et le groupe `remote` (`show`,
+  `set-provider`, `set-segment-seconds`).
+- Ligne de contexte : toute commande qui s'appuie sur le contexte courant
+  annonce au début où elle se situe (« Contexte  2026-2027 › Anglais ›
+  Séance du … »), avec la mention « déduit » quand la cible a été trouvée au-delà
+  du contexte. « Contexte mis à jour » signale tout changement en fin de
+  commande. Omis en `--json` et `--quiet`.
+- Plusieurs références en une commande : `doc link`, `doc unlink`,
+  `doc remove`, `ingest discard`, `year|course|session archive`,
+  `audio inspect|normalize`, `transcribe`, `transcript validate`, `extract`,
+  `topics accept|reject`, `questions archive`, `quiz abandon` et
+  `jobs retry|cancel` acceptent une liste. Chaque élément est traité dans
+  l'ordre, un échec n'arrête pas les suivants, un bilan termine la commande
+  (en erreur si un élément a échoué) ; `--json` rend un seul document par lot ;
+  une opération destructive demande une seule confirmation.
+
+- `nemo transcribe --engine <local|remote|faster-whisper|whisper.cpp>` choisit
+  le moteur ASR pour cette commande seulement, sans modifier la configuration ;
+  le moteur choisi passe le même préflight que le moteur par défaut.
+- `nemo config asr local set-engine <faster-whisper|whisper.cpp>`
+  (`asr.local.engine`) : moteur local préféré, celui de `--engine local` quand
+  le moteur par défaut est distant. Quand le moteur par défaut est local, il le
+  suit ; `config asr engine set <moteur local>` règle les deux.
 
 ### Modifié
 
@@ -293,6 +370,39 @@
 - Les crates sont rangées en niveaux (primitives, modèle métier, ports et
   moteurs, adaptateurs d'entrée) ; `scripts/check-crate-levels.sh`, lancé par
   `scripts/verify.sh`, refuse toute dépendance vers un niveau supérieur.
+
+- `nemo doc link` prend ses séances avec `--session` (répétable) au lieu
+  d'arguments positionnels : `nemo doc link <ressource>... --session <séance>`.
+  L'ancienne forme `nemo doc link <ressource> <séance>...` n'est plus acceptée.
+
+- Une cible trouvée au-delà du contexte (seule séance du cours, de l'année ou du
+  vault ; seul cours non archivé de l'année, ou à défaut seul cours archivé,
+  pour un quiz) est sélectionnée après le succès de la commande.
+- Un cours archivé est en lecture seule : préparation du digest, extraction,
+  normalisation, transcription, révision de transcription, relance de job,
+  revue et édition de digest, nouvelle séance, renommage, profil ASR,
+  détachement de notion, rejet de suggestion et archivage de question sont
+  refusés. Les quiz restent possibles.
+  Archiver un cours déjà archivé ne change rien.
+- Archiver la séance courante fait remonter le contexte à son cours ; archiver
+  le cours courant, à son année. Le contexte ne désigne plus un objet archivé.
+
+- Chaque fonctionnalité IA reçoit le profil par défaut de la capacité qu'elle
+  déclare : `--provider`, sinon ce défaut, sinon l'unique profil compatible.
+  Il n'existe plus de défaut global ni de défaut par fonctionnalité.
+- Le moteur ASR distant utilise le profil par défaut de `transcription` ;
+  `nemo config asr remote set-provider` en est le raccourci.
+- `nemo setup --default-provider` et `providers add --default` font du profil
+  le défaut de chacune de ses capacités.
+- `nemo config providers list` et `inspect` ne mettent plus les profils sans
+  `text_generation` ni `decision` (transcription seule) dans les tableaux de
+  limites, budgets et tokenizer : une ligne les signale « sans objet » au lieu
+  d'une fausse erreur `max_context_tokens requis`.
+- Documentation réorganisée pour la prise en main : README court et orienté
+  tâches (installer, premières minutes, quotidien, fin de semestre, dépannage),
+  installation, mise à jour et désinstallation regroupées dans
+  `docs/installation.md`, guide de démarrage resserré avec glossaire en tête,
+  index de la documentation regroupé par usage.
 
 ### Corrigé
 
@@ -471,6 +581,30 @@ ajoutées dans cette version) :
   instructions dépassaient à elles seules le budget Map d'un profil (par
   exemple 3 984 jetons avec `max_input_tokens = 150000`).
 
+- Le contexte suit la dernière commande terminée avec succès sur un objet
+  désigné explicitement, pour toutes les commandes et non plus une liste
+  restreinte : `transcribe`, `transcript`, `audio`, `doc show/open`, `extract`,
+  `compact`, `topics`, `questions`, `iter start`, `jobs`, etc. Une ressource
+  sélectionne sa séance (ou son cours si elle en a plusieurs). Avant, une
+  transcription d'un autre cours laissait le contexte sur le cours précédent.
+- Les suggestions affichées après `transcribe` (autres audios, `digest prepare`)
+  portent sur la séance de la ressource transcrite et non sur le contexte, qui
+  pouvait désigner un autre cours.
+
+- Une commande Nemo arrêtée de force (Ctrl+C après le délai d'arrêt, crash)
+  pendant un appel IA ne bloque plus le profil : sa place de concurrence
+  restait active jusqu'à l'échéance du bail (35 minutes) et les commandes
+  suivantes attendaient sans rien afficher d'utile. Chaque processus tient
+  désormais un verrou de propriétaire ; une place dont le propriétaire a
+  disparu est rendue immédiatement.
+- L'attente d'une limite de concurrence n'affiche plus « (0 ms) » : Nemo
+  indique qu'un autre appel occupe le profil.
+- `nemo transcribe` réutilise une normalisation déjà réussie aux mêmes
+  réglages (même original, même profil audio, même FFmpeg) au lieu de la
+  refaire à chaque relance.
+- `nemo digest prepare` affiche la compaction réellement appliquée et signale
+  les extraits retombés sur la normalisation faute de `nemo compact run`.
+
 ### Supprimé
 
 - Supprime `nemo digest usage`, redondant avec `nemo digest runs show`.
@@ -495,6 +629,10 @@ ajoutées dans cette version) :
   archives de release. `install.sh` et `install.ps1` restent l'installation
   initiale et sont publiés comme assets de release.
 
+- `nemo config providers use` (remplacé par `providers defaults set`) et le
+  default `digest.provider` (remplacé par le défaut de la capacité
+  `text_generation`).
+
 ### Compatibilité et migration
 
 - Migration SQLite 0014 : supprime les preuves de question en double et
@@ -517,8 +655,26 @@ ajoutées dans cette version) :
   désinstalleur.
 - Les modèles ASR de `<cache Nemo>/models/asr` sont déplacés une fois vers
   `<données Nemo>/resources/asr-models/`. Ils n'ont pas de reçu et
-  n'apparaissent donc pas dans `nemo deps verify` ; `nemo config asr model
-  verify` reste disponible.
+  n'apparaissent donc pas dans `nemo deps verify` ; `nemo config asr local
+  model verify` reste disponible.
+
+- Base SQLite : migrations 0015 (portion de pages des liens séance-document)
+  et 0016 (état `ended` des cours), appliquées seules à l'ouverture du vault.
+- Le registre des profils passe en schéma v4, migré à l'ouverture : un profil
+  sans capacité déclarée reçoit `text_generation`, et l'ancien défaut unique
+  devient le défaut de `text_generation` si cette capacité n'en a pas.
+- Le default `digest.provider` d'un `defaults.toml` existant est migré une fois
+  au démarrage vers le défaut de `text_generation` (s'il n'en a pas) ; un
+  message décrit le changement.
+- **Changement de comportement** : `nemo transcribe` ne retranscrit plus en
+  silence une ressource qui a déjà une transcription réussie (en attente de
+  validation ou approuvée). En terminal, Nemo demande confirmation ; hors
+  terminal (`--json`, `--no-interactive`, scripts), la commande échoue sauf avec
+  `--recompute` ou `--yes`. Un script qui retranscrit volontairement doit
+  ajouter l'une de ces options. La reprise d'une transcription incomplète n'est
+  pas concernée.
+- `nemo doc link` prend ses séances avec `--session` : l'ancienne forme
+  `nemo doc link <ressource> <séance>...` n'est plus acceptée.
 
 ## [0.4.0] — 2026-12-01
 ### Ajouté

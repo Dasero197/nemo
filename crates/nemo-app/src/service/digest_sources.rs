@@ -16,6 +16,10 @@ pub(super) struct DigestPacketSourceFingerprint {
     material_id: String,
     sha256: String,
     size_bytes: u64,
+    /// Portion retenue pour la séance ; absente pour le document entier, ce qui
+    /// laisse inchangée l'empreinte des paquets antérieurs aux plages de pages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_ranges: Option<String>,
 }
 
 impl NemoApp {
@@ -30,6 +34,8 @@ impl NemoApp {
     ) -> Result<CollectedDigestSources, AppError> {
         let _activity = nemo_shutdown::activity("préparation du digest");
         let session = self.resolve_session(session_reference)?;
+        // Préparer un paquet écrit dans le vault : interdit sur un cours archivé.
+        self.ensure_operations_allowed(session.course_id)?;
         let materials = self.repository.list_session_materials(session.id)?;
         let session_material_ids =
             materials.iter().map(|material| material.id.to_string()).collect::<HashSet<_>>();
@@ -47,12 +53,18 @@ impl NemoApp {
             excluded_ids.insert(material_id);
         }
 
+        let page_ranges = self
+            .repository
+            .list_session_material_page_ranges(session.id)?
+            .into_iter()
+            .collect::<std::collections::HashMap<_, _>>();
         let sources = materials
             .iter()
             .map(|material| DigestPacketSourceFingerprint {
                 material_id: material.id.to_string(),
                 sha256: material.sha256.clone(),
                 size_bytes: material.size_bytes,
+                page_ranges: page_ranges.get(&material.id).map(ToString::to_string),
             })
             .collect::<Vec<_>>();
         let mut chunks = Vec::new();
@@ -88,8 +100,37 @@ impl NemoApp {
                             }
                         };
                     verify_material_fingerprint(&material, &source_path)?;
+                    let selected_pages = page_ranges.get(&material.id);
+                    if let Some(ranges) = selected_pages {
+                        let page_count = extracted.document_page_count();
+                        if ranges.last_page() > page_count {
+                            return Err(CoreError::Conflict(format!(
+                                "la séance `{}` retient les pages {ranges} de `{}`, qui n'en compte que {page_count} ; corrige la portion avec `nemo doc link {} --session {} --pages …`",
+                                session.title,
+                                material.original_name,
+                                material.id.short_ref(),
+                                session.id.short_ref(),
+                            ))
+                            .into());
+                        }
+                    }
+                    // Une extraction partielle (faite pour d'autres séances, ou avant un
+                    // changement de portion) ne doit pas amputer celle-ci en silence.
+                    if !extraction_covers(extracted.selected_pages.as_deref(), selected_pages) {
+                        return Err(CoreError::Conflict(format!(
+                            "l'extraction de `{}` ne couvre pas les pages retenues par la séance `{}` ({}) ; relance `nemo extract {}` puis le digest",
+                            material.original_name,
+                            session.title,
+                            selected_pages.map_or_else(|| "document entier".to_owned(), ToString::to_string),
+                            material.id.short_ref(),
+                        ))
+                        .into());
+                    }
                     let chunk_count_before = chunks.len();
                     for page in extracted.pages {
+                        if selected_pages.is_some_and(|ranges| !ranges.contains(page.page_number)) {
+                            continue;
+                        }
                         if page.text.trim().is_empty() {
                             continue;
                         }
@@ -116,7 +157,12 @@ impl NemoApp {
                             source_id: source_id.clone(),
                             title: source_title.clone(),
                             media_kind: material.media_kind.as_str().to_owned(),
-                            reason: "aucun texte exploitable n'a été extrait du PDF".to_owned(),
+                            reason: match selected_pages {
+                                Some(ranges) => format!(
+                                    "aucun texte exploitable dans les pages retenues ({ranges})"
+                                ),
+                                None => "aucun texte exploitable n'a été extrait du PDF".to_owned(),
+                            },
                             explicitly_excluded: false,
                         });
                     }
@@ -267,5 +313,28 @@ impl NemoApp {
         }
 
         Ok(CollectedDigestSources { session, sources, chunks, lexicon_terms, omitted_materials })
+    }
+}
+
+/// Indique si une extraction (pages extraites, `None` = document entier) couvre
+/// les pages qu'une séance retient (`None` = document entier).
+fn extraction_covers(extracted: Option<&[[u32; 2]]>, wanted: Option<&PageRanges>) -> bool {
+    let Some(extracted) = extracted else { return true };
+    let Some(wanted) = wanted else { return false };
+    PageRanges::from_spans(extracted).is_some_and(|covered| covered.covers(wanted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_partial_extraction_must_cover_the_session_pages() -> Result<(), nemo_domain::DomainError> {
+        let wanted: PageRanges = "2,4".parse()?;
+        assert!(extraction_covers(None, Some(&wanted)), "extraction entière");
+        assert!(extraction_covers(Some(&[[1, 2], [4, 4]]), Some(&wanted)));
+        assert!(!extraction_covers(Some(&[[2, 2]]), Some(&wanted)), "page 4 manquante");
+        assert!(!extraction_covers(Some(&[[1, 4]]), None), "la séance veut tout le document");
+        Ok(())
     }
 }

@@ -12,7 +12,7 @@ Usage: scripts/bump-version.sh [options] <nouvelle-version>
 
 Met à jour automatiquement la version de Nemo dans le workspace Cargo,
 Cargo.lock, les scripts de test et les références de version courante
-(README.md, docs/README.md, CHANGELOG.md).
+(README.md, docs/README.md, docs/installation.md, CHANGELOG.md).
 
 Options:
   --dry-run    Affiche les modifications prévues sans écrire sur disque.
@@ -144,6 +144,16 @@ if readme.is_file():
     if release_row not in rupdated and cur_row in rupdated:
         rupdated = rupdated.replace(cur_row, f"{release_row}\n{cur_row}", 1)
     write_if_changed(readme, rupdated, "version courante et lien release")
+
+# 3b. docs/installation.md (exemple d'installation d'une version précise)
+install_doc = pathlib.Path("docs/installation.md")
+if install_doc.is_file():
+    itext = install_doc.read_text(encoding="utf-8")
+    write_if_changed(
+        install_doc,
+        itext.replace(f"--version v{cur_ver}", f"--version v{new_ver}"),
+        "exemple de version d'installation",
+    )
 
 # 4. docs/README.md (index des notes de publication)
 docs_readme = pathlib.Path("docs/README.md")

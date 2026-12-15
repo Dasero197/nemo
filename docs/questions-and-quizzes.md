@@ -114,7 +114,7 @@ Les commandes de lecture et d'écriture utilisent le cours explicite ou le cours
   Par défaut, tous les topics acceptés pour la séance sont utilisés ;
   `--topic` (répétable) restreint à certains d'entre eux, qui doivent aussi
   être acceptés pour cette séance ;
-- le cours et la séance ne sont pas archivés.
+- la séance n'est pas archivée et le cours n'est pas archivé (un cours terminé reste possible).
 
 **Ce qui se passe.** Les éléments approuvés sont envoyés en une requête s'ils
 tiennent dans le budget One-Shot du profil, sinon en lots Map formés par le
@@ -142,8 +142,8 @@ transmis au modèle et un énoncé déjà présent n'est pas recréé. Approuver
 élément de digest supplémentaire ou accepter un nouveau topic change les
 entrées : la commande suivante calcule une nouvelle génération.
 
-**Fournisseur.** Le profil est `--provider`, sinon le profil `text_generation`
-par défaut ; la préférence `digest.provider` ne s'applique pas. La génération
+**Fournisseur.** Le profil est `--provider`, sinon le profil par défaut de la
+capacité `text_generation`. La génération
 suit les retries et la chaîne fallback du profil (`--no-fallback` pour s'en
 tenir au profil principal). Si tous les profils renvoient une erreur
 temporaire telle que HTTP 503, attends la fin de la surcharge ou sélectionne
@@ -173,6 +173,8 @@ questions ouvertes ne sont pas utilisées dans les quiz. Ce comportement n'est
 pas encore implémenté.
 
 ## Quiz
+
+Un quiz reste possible sur un cours terminé ou archivé : réviser ne modifie pas le cours.
 
 Les nouveaux quiz utilisent par défaut 5 questions et aucun délai minimal de
 répétition. Ces valeurs sont personnalisables globalement avec

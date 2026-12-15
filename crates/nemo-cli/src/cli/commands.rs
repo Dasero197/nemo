@@ -87,7 +87,7 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: AudioCommand,
     },
-    /// Transcrit une ressource audio importée avec Whisper local.
+    /// Transcrit une ou plusieurs ressources audio importées avec le moteur ASR configuré (local ou distant).
     Transcribe(TranscribeArgs),
     /// Consulte, récupère et corrige les transcriptions.
     Transcript {
@@ -177,7 +177,7 @@ pub(crate) enum Command {
     /// Prévalide ou restaure une sauvegarde du vault.
     Restore(RestoreArgs),
     // ─── Échange de contenus entre vaults ───
-    /// Exporte une année, un cours, une séance ou un document dans un package portable.
+    /// Exporte une année, un cours, une séance ou un document : package Nemo portable, ou ses seuls documents (ZIP, dossier).
     Export(ExportArgs),
     /// Inspecte, vérifie, planifie et applique l'import d'un package Nemo.
     Import(ImportArgs),

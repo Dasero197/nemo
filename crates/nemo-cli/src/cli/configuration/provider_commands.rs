@@ -6,15 +6,13 @@ pub(crate) fn run_provider_config(
     no_interactive: bool,
 ) -> Result<()> {
     let store = provider_config_store()?;
-    let defaults_path = defaults_config_path()?;
     let mut registry = load_provider_registry(&store)?;
-    let mut defaults = load_defaults(&defaults_path)?;
     match command {
         ProviderConfigCommand::Inspect { provider } => {
             inspect_provider(&registry, json, &provider)?;
         }
         ProviderConfigCommand::List => {
-            list_providers(&registry, &defaults, json)?;
+            list_providers(&registry, json)?;
         }
         ProviderConfigCommand::Add {
             id,
@@ -118,15 +116,9 @@ pub(crate) fn run_provider_config(
             if default {
                 for capability in declared {
                     registry.set_default_for(capability, &profile_id)?;
-                    if capability == AiCapability::TextGeneration {
-                        defaults.set("digest.provider", &profile_id)?;
-                    }
                 }
             }
             save_provider_registry(&store, &registry)?;
-            if default {
-                save_defaults(&defaults_path, &defaults)?;
-            }
             emit(
                 json,
                 &serde_json::json!({
@@ -135,23 +127,17 @@ pub(crate) fn run_provider_config(
                     "credential_note": credential_removed.then_some("le protocole ou l'endpoint a changé : l'identifiant enregistré a été retiré du trousseau ; enregistre celui de la nouvelle cible avec `nemo config providers set-credential`"),
                     "config": store.path().display().to_string(),
                     "registry": registry,
-                    "defaults": defaults.values,
                 }),
             )?;
         }
         ProviderConfigCommand::Remove { id } => {
-            remove_provider(&mut registry, &mut defaults, &store, &defaults_path, json, id)?;
+            remove_provider(&mut registry, &store, json, id)?;
         }
-        ProviderConfigCommand::Use { id, capability } => {
-            use_provider(
-                &mut registry,
-                &mut defaults,
-                &store,
-                &defaults_path,
-                json,
-                id,
-                capability,
-            )?;
+        ProviderConfigCommand::Defaults { command } => {
+            run_provider_defaults(&mut registry, &store, json, command)?;
+        }
+        ProviderConfigCommand::SetCapabilities { id, capabilities } => {
+            set_provider_capabilities(&mut registry, &store, json, id, capabilities)?;
         }
         ProviderConfigCommand::SetFallbacks { id, fallback_profiles } => {
             set_provider_fallbacks(&mut registry, &store, json, id, fallback_profiles)?;

@@ -56,6 +56,69 @@ fn historical_profiles_default_to_text_generation_and_retry_defaults()
 }
 
 #[test]
+fn legacy_single_default_becomes_the_text_generation_capability_default()
+-> Result<(), Box<dyn std::error::Error>> {
+    // Registre v3 : défaut unique, profils sans capacité déclarée (texte implicite).
+    let raw = r#"{
+        "schema_version": 3,
+        "default_provider": "gemini-main",
+        "providers": [
+            {"id": "gemini-main", "kind": "gemini", "model": "flash"},
+            {"id": "ollama-local", "kind": "ollama", "model": "qwen"}
+        ]
+    }"#;
+    let mut registry: ProviderRegistry = serde_json::from_str(raw)?;
+    assert!(registry.validate().is_err(), "un registre non migré ne doit pas valider");
+    registry.migrate_legacy_schema()?;
+    assert_eq!(registry.schema_version, ProviderRegistry::CURRENT_SCHEMA_VERSION);
+    assert!(registry.legacy_default_provider.is_none());
+    assert_eq!(
+        registry.default_for(AiCapability::TextGeneration).map(|profile| profile.id.as_str()),
+        Some("gemini-main")
+    );
+    assert!(
+        registry
+            .providers
+            .iter()
+            .all(|profile| profile.capabilities == [AiCapability::TextGeneration])
+    );
+    let serialized = serde_json::to_string(&registry)?;
+    assert!(!serialized.contains("\"default_provider\""));
+    Ok(())
+}
+
+#[test]
+fn existing_capability_default_wins_over_the_legacy_single_default()
+-> Result<(), Box<dyn std::error::Error>> {
+    let raw = r#"{
+        "schema_version": 2,
+        "default_provider": "old",
+        "default_providers": {"text_generation": "new"},
+        "providers": [
+            {"id": "old", "kind": "ollama", "model": "a"},
+            {"id": "new", "kind": "ollama", "model": "b"}
+        ]
+    }"#;
+    let mut registry: ProviderRegistry = serde_json::from_str(raw)?;
+    registry.migrate_legacy_schema()?;
+    assert_eq!(registry.default_capabilities_of("new"), [AiCapability::TextGeneration]);
+    assert!(registry.default_capabilities_of("old").is_empty());
+    Ok(())
+}
+
+#[test]
+fn current_schema_refuses_a_single_default() -> Result<(), Box<dyn std::error::Error>> {
+    let raw = format!(
+        r#"{{"schema_version": {}, "default_provider": "a",
+            "providers": [{{"id": "a", "kind": "ollama", "model": "m"}}]}}"#,
+        ProviderRegistry::CURRENT_SCHEMA_VERSION
+    );
+    let mut registry: ProviderRegistry = serde_json::from_str(&raw)?;
+    assert!(registry.migrate_legacy_schema().is_err());
+    Ok(())
+}
+
+#[test]
 fn schema_v2_registry_migrates_to_v3_with_the_historical_protocol_default()
 -> Result<(), Box<dyn std::error::Error>> {
     let raw = r#"{
@@ -216,7 +279,7 @@ fn capability_defaults_are_independent_and_resolution_is_deterministic()
 
     let mut registry = ProviderRegistry {
         schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
-        default_provider: None,
+        legacy_default_provider: None,
         default_providers: Default::default(),
         providers: vec![text, decision],
     };
@@ -238,7 +301,7 @@ fn explicit_and_unique_profile_resolution_respect_the_requested_capability()
     decision.capabilities = vec![AiCapability::Decision];
     let registry = ProviderRegistry {
         schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
-        default_provider: None,
+        legacy_default_provider: None,
         default_providers: Default::default(),
         providers: vec![text, decision],
     };
@@ -264,7 +327,7 @@ fn resolution_rejects_a_programmatically_invalid_capability_default() {
     };
     let registry = ProviderRegistry {
         schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
-        default_provider: None,
+        legacy_default_provider: None,
         default_providers: [(AiCapability::TextGeneration, "decision-main".to_owned())]
             .into_iter()
             .collect(),
@@ -287,7 +350,7 @@ fn capability_fallback_chain_skips_profiles_without_the_requested_capability()
     primary.fallback_profiles.push("text-fallback".to_owned());
     let registry = ProviderRegistry {
         schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
-        default_provider: None,
+        legacy_default_provider: None,
         default_providers: Default::default(),
         providers: vec![primary, decision_fallback, text_fallback],
     };
@@ -312,7 +375,7 @@ fn fallback_validation_rejects_missing_profiles_and_cycles() {
     primary.fallback_profiles = vec!["missing".to_owned()];
     let mut registry = ProviderRegistry {
         schema_version: ProviderRegistry::CURRENT_SCHEMA_VERSION,
-        default_provider: None,
+        legacy_default_provider: None,
         default_providers: Default::default(),
         providers: vec![primary],
     };
