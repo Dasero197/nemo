@@ -1,7 +1,7 @@
 # Plan d'évolution de Nemo (après la 0.5.0)
 
 Document d'idées, pas d'engagement. Chaque piste devra recevoir sa propre spécification
-avant d'être implémentée. Rédigé le 2026-12-12, complété le 2026-12-13.
+avant d'être implémentée. Rédigé le 2026-12-12, complété les 2026-12-13 et 2026-12-15.
 
 ## 1. Usage étudiant : ce qui manque aujourd'hui
 
@@ -125,12 +125,98 @@ Ce que les spécifications de la 0.5 avaient laissé hors périmètre. Ces spéc
 - **Notifications** : page web locale (écartée pour la 0.5) ; retour à la fenêtre au
   clic hors voie OSC.
 
-## 5. Dette technique reportée
+## 5. Prochaine release : problèmes connus et corrections prévues
+
+Relevés à l'usage le 2026-12-15. Rien n'est encore implémenté ; chaque point recevra sa
+conception avant le code.
+
+### 5.1 Digest : échec `cannot_reduce` sur une séance volumineuse
+
+**Problème.** Le Map/Reduce échoue au dernier niveau quand le digest complet dépasse la
+sortie maximale du modèle (« le traitement Map/Reduce ne peut pas réduire davantage »).
+Cas observé : 12 unités Map, 111 éléments, environ 145 000 caractères de JSON ; les deux
+derniers fragments ne tiennent pas ensemble sous le plafond de sortie Gemini (65 536
+tokens, 54 705 utilisables avec les marges).
+
+**Cause mesurée.** La Reduce dédoublonne, elle ne résume pas : sur ce run, elle a fusionné
+1 élément sur 139 et recopié tous les autres, à 2 % près en taille. Une fusion coûte donc
+une sortie proportionnelle au digest entier, pas au nombre de doublons, et le dernier
+appel doit réécrire tout le digest. Les citations recopiées mot pour mot représentent
+32 % de la sortie Map. Augmenter la fenêtre du modèle repousse la limite sans la
+supprimer.
+
+**Contournements actuels.** `--detail-level standard` ou `concise`, `nemo compact`,
+découpage de la séance (plages de pages ou plusieurs séances). Voir
+[Budgets adaptatifs des digests](./digest-adaptive-budget.md#limite-connue--digest-plus-grand-que-la-sortie-du-modèle).
+
+**Corrections prévues**, dans cet ordre :
+
+1. **Fusion déterministe en dernier recours.** Quand aucun regroupement Reduce ne tient,
+   le code fusionne sans appel IA : il concatène les éléments, réunit les extraits dans
+   l'ordre du document, renomme les identifiants en collision et fusionne les doublons
+   exacts (preuves et notions réunies). La convergence est garantie ; les quasi-doublons
+   restent visibles à la relecture.
+2. **Avertissement avant le run.** Prévenir quand le digest attendu risque de dépasser la
+   sortie maximale du modèle, d'après le volume du paquet, le niveau de détail et les
+   rapports sortie/entrée déjà observés pour les modèles de la chaîne de fallback.
+   Proposer les contournements ci-dessus.
+3. **Calibration sans le raisonnement.** Les tokens de raisonnement Gemini
+   (`thoughtsTokenCount`) sont comptés dans la sortie et gonflent le rapport
+   sortie/entrée calibré, ce qui rend le regroupement plus pessimiste. Les séparer de la
+   sortie utile dans l'estimation.
+4. **Digest par plan (mode `plan`)** (piste de fond, à concevoir). L'IA renvoie un plan
+   d'opérations sur des éléments identifiés et le code l'applique, au lieu de réécrire le
+   contenu. Le mode actuel, où le modèle réécrit les éléments à chaque étape, devient le
+   mode `rewrite`. Les deux modes coexistent, choisis par option ou par default, pour
+   comparer sur les mêmes séances le coût (tokens, appels), la convergence et la qualité
+   à la relecture ; `rewrite` reste le mode par défaut tant que la comparaison n'a pas
+   tranché. Développement sur une branche de fonctionnalité dédiée. Ce que le mode `plan`
+   change :
+   - *Reduce par plan de fusion* : le modèle reçoit une vue compacte des éléments
+     (identifiant, type, texte court) et renvoie les groupes à fusionner, les
+     contradictions à signaler et le texte des seuls éléments fusionnés. La sortie devient
+     proportionnelle aux doublons, et le fan-in peut augmenter.
+   - *Preuves par référence* : le modèle désigne un segment source par son identifiant
+     au lieu de recopier la citation ; le code insère le texte exact. Environ un tiers de
+     sortie Map en moins, et des citations exactes par construction.
+   - Limite : le texte réellement rédigé (contenu, présentations) reste généré par le
+     modèle. Les identifiants renvoyés sont validés ; une référence inconnue rejette la
+     réponse.
+
+### 5.2 `nemo ai` et messages d'échec
+
+- `nemo ai show` refuse l'identifiant court qu'affiche `nemo ai list` : résoudre la forme
+  courte comme le font les autres commandes.
+- L'échec `cannot_reduce` s'affiche comme un « conflit », suivi d'un `core_error`
+  générique : message dédié qui cite les contournements du §5.1.
+- Opérations orphelines : une opération `question_drafts` interrompue reste `running`
+  (observé le 2026-12-11). La signaler dans `nemo ai list` et proposer de la clore.
+
+### 5.3 Quiz et questions
+
+- `nemo quiz --count N` démarre avec moins de N questions, sans prévenir, quand le cours
+  n'en a pas assez d'actives. Annoncer le nombre disponible et les brouillons à relire.
+- Échap pendant un quiz interactif termine sur `erreur: sélection annulée`, sans la
+  commande de reprise. Mettre en pause proprement et afficher `nemo quiz resume <ref>`.
+- `nemo quiz web` refuse `--count`, `--course`, `--topic`, `--repeat-after-days` et
+  `--mode` placés après `web` (seuls `--resource` et `--answer` sont globaux). Les rendre
+  globaux.
+- `nemo questions list` s'arrête à 50 questions, les plus récentes d'abord, sans indiquer
+  le total : les questions actives disparaissent derrière les brouillons. Afficher
+  « N sur M » et le filtre à utiliser.
+- Après la relecture d'un digest, rien n'indique que les questions restent à générer
+  (`nemo questions generate`) puis à relire (`nemo iter start questions`).
+- `nemo questions accumulate --session` change le contexte courant : à trancher pour une
+  commande de consultation.
+- Extraction des questions sources : les questions à trous perdent leur blanc (« A attack
+  attempts… ») et gardent leur numéro d'origine (« 33. … »).
+
+## 6. Dette technique reportée
 
 Le découpage de la 0.5 s'est fait en déplacements purs. Ce qui suit a été reporté parce
 que cela change la logique, des messages ou la structure. À décider point par point.
 
-### 5.1 Defaults dans `nemo-config` (à concevoir avant de coder)
+### 6.1 Defaults dans `nemo-config` (à concevoir avant de coder)
 - Table unique des clés (type, bornes, valeurs permises) à la place des deux validations
   actuelles (`DefaultsRegistry::validate` et `validate_default_value` de la CLI), soit
   environ 35 clés dupliquées.
@@ -140,12 +226,12 @@ que cela change la logique, des messages ou la structure. À décider point par 
   contrôles doivent rester dans `nemo-app`, branchés sur la table.
 - `validate_provider_block` : les blocs `ai` et `llm` n'ont pas les mêmes contrôles.
 
-### 5.2 Primitives partagées
+### 6.2 Primitives partagées
 - Lecteurs bornés, écritures atomiques, lancement de processus : les copies existantes
   ne sont pas identiques.
 - Chaînes d'état à remplacer par des énumérations.
 
-### 5.3 Par crate
+### 6.3 Par crate
 - **nemo-ai** : `resume_call`/`handle_truncation` (les deux branches de troncature
   diffèrent) ; `resolve_operation_id` (la réservation doit vivre tout `execute`) ;
   `ProtocolCodec` ; `COLUMNS`/`event_from_row` de l'usage.
@@ -167,7 +253,7 @@ que cela change la logique, des messages ou la structure. À décider point par 
 - **nemo-package** : `scan` non découpé (état mutable partagé).
 - **nemo-media** : `WriterContext` pour `writer_loop`.
 
-## 6. Organisation git après la 0.5.0
+## 7. Organisation git après la 0.5.0
 
 - `main` ne reçoit que les releases ; le travail se fait sur des branches de fonctionnalité
   fusionnées dans `develop`, puis `develop` → `main` à chaque release.
