@@ -452,7 +452,7 @@ fn extract_zip(archive: &Path, root: &Path, limits: ExtractLimits) -> Result<()>
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(invalid)?;
         budget.entry()?;
-        let name = entry.name().to_owned();
+        let name = entry.name().map_err(invalid)?.into_owned();
         let mode = entry.unix_mode();
         if mode.is_some_and(|mode| mode & 0o170_000 == 0o120_000) {
             return Err(DepsError::new(

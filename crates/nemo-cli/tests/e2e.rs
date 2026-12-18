@@ -1266,7 +1266,7 @@ fn course_lifecycle_labels_and_documents_export_through_the_cli() -> Result<()> 
     run_nemo(&vault, &config_home, export)?;
     let mut zip = zip::ZipArchive::new(fs::File::open(&archive)?)?;
     assert_eq!(zip.len(), 1);
-    assert_eq!(zip.by_index(0)?.name(), "2026-2027/Optique/2026-12-03 - Lentilles/support.txt");
+    assert_eq!(zip.by_index(0)?.name()?, "2026-2027/Optique/2026-12-03 - Lentilles/support.txt");
     let mut encrypted =
         string_args(&["export", "course", &course_id, "--format", "zip", "--encrypt", "--output"]);
     encrypted.push(workspace.path().join("x.zip").into_os_string());

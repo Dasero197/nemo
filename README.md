@@ -13,7 +13,7 @@
 [![CI](https://github.com/Dasero197/nemo/actions/workflows/ci.yml/badge.svg)](https://github.com/Dasero197/nemo/actions/workflows/ci.yml)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
-> **Version actuelle :** le workspace Nemo est en version `0.5.0`. Avant la
+> **Version actuelle :** le workspace Nemo est en version `0.5.1`. Avant la
 > `1.0`, commandes et formats peuvent encore évoluer ; chaque changement est
 > noté dans le [changelog](./CHANGELOG.md).
 
