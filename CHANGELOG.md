@@ -16,6 +16,18 @@
   binaire publié, vérifié par SHA-256 ; `verify.sh quality` ne refait plus
   `cargo check`, que Clippy couvre.
 
+### Corrigé
+
+- `nemo doctor` ne signale plus en avertissement un modèle ASR sain : un modèle
+  téléchargé ou vérifié par Nemo est reconnu par son reçu (présence et taille
+  de chaque fichier, sans recalcul d'empreinte). Un modèle jamais vérifié ou
+  modifié reste signalé, avec la commande à lancer.
+- `model verify` et `model download` enregistrent un modèle complet que Nemo ne
+  connaissait pas encore (copie manuelle, installation antérieure) avec
+  l'empreinte de son manifeste ; `verify` répond alors `recorded`.
+- `model show` indique l'intégrité connue du modèle (`verified`, `altered`,
+  `unverified` ou `missing`) au lieu d'une mention fixe.
+
 ## [0.5.1] — 2026-12-18
 ### Sécurité
 

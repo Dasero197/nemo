@@ -139,7 +139,7 @@ pub(crate) enum AsrModelCommand {
         #[arg(long)]
         engine: Option<String>,
     },
-    /// Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure.
+    /// Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu.
     Verify {
         /// Modèle logique : tiny, base, small, medium ou large-v3
         model: String,
