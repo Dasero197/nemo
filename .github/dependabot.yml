@@ -1,0 +1,38 @@
+# Mises à jour de version, proposées sur develop comme tout travail.
+# Dependabot lit ce fichier sur la branche par défaut (main) : il prend effet
+# à la release qui l'y amène. Les mises à jour de sécurité, elles, visent
+# toujours main (règle de GitHub) : correctif urgent, puis main → develop.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      cargo:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: rust-toolchain
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: build
+      include: scope

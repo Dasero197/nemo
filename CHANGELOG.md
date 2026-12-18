@@ -1,6 +1,43 @@
 # Changelog
 
+## [0.5.2] — 2026-12-18
+### Modifié
+
+- Rust est épinglé en 1.100.1 dans `rust-toolchain.toml` (installé
+  automatiquement par rustup) ; Dependabot propose les nouvelles versions.
+- Tests nettement plus rapides : les crates de dérivation de clé du
+  chiffrement des packages (scrypt et ses primitives) sont optimisées aussi en
+  dev et en test. Le profil release ne change pas.
+- CI : chaque état du code est testé une fois avant `main` (plus de run au push
+  sur `main`) ; macOS Intel est testé à la PR vers `main` ; cache Cargo
+  enregistré depuis `develop` seulement ; plus de build release dans la CI.
+  Release : aucun cache, archive macOS x86_64 compilée sur ARM et testée sur
+  Intel ; actions GitHub sur Node.js 24 ; `cargo-deny` installé depuis son
+  binaire publié, vérifié par SHA-256 ; `verify.sh quality` ne refait plus
+  `cargo check`, que Clippy couvre.
+
+### Corrigé
+
+- `nemo doctor` ne signale plus en avertissement un modèle ASR sain : un modèle
+  téléchargé ou vérifié par Nemo est reconnu par son reçu (présence et taille
+  de chaque fichier, sans recalcul d'empreinte). Un modèle jamais vérifié ou
+  modifié reste signalé, avec la commande à lancer.
+- `model verify` et `model download` enregistrent un modèle complet que Nemo ne
+  connaissait pas encore (copie manuelle, installation antérieure) avec
+  l'empreinte de son manifeste ; `verify` répond alors `recorded`.
+- `model show` indique l'intégrité connue du modèle (`verified`, `altered`,
+  `unverified` ou `missing`) au lieu d'une mention fixe.
+
 ## [0.5.1] — 2026-12-18
+### Sécurité
+
+- `zip` 9.10 corrige GHSA-m665-v7pm-7grj (critique, en-têtes incohérents),
+  GHSA-q7v9-x93c-xqv3 (haute, mémoire non bornée sur un lien symbolique) et
+  GHSA-8hxf-qr8p-62x4 (moyenne, authentification AES). Nemo n'utilisait aucun
+  de ces chemins : lecture par accès direct seulement, liens symboliques et
+  chemins sortants refusés, pas d'AES, archives de dépendances vérifiées par
+  SHA-256.
+
 ### Modifié
 
 - La bibliothèque ZIP (`zip`) passe de la 4.6 à la 9.10. Elle extrait les

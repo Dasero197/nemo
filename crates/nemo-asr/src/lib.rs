@@ -12,6 +12,7 @@ mod model_download;
 mod model_fs;
 mod model_lock;
 mod model_manifest;
+mod model_state;
 mod paths;
 mod process;
 mod progress_supervisor;
@@ -32,6 +33,7 @@ pub use model_download::{
     ModelDownloadReport, download_model, download_model_with_progress, remove_model, verify_model,
 };
 pub use model_lock::AsrModelLock;
+pub use model_state::{InstalledModelState, inspect_installed_model};
 pub use remote::{
     NemoAiTranscriptionService, RemoteAsrEngine, RemotePieceRequest, RemotePieceTranscript,
     RemoteTranscriptionService,

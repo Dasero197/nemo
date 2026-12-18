@@ -59,6 +59,14 @@ pub(super) fn run_asr_model_command(
             let cache_root = asr_cache_root()?;
             let path = artifact_path(descriptor, &cache_root);
             let installed = artifact_is_structurally_installed(descriptor, &cache_root);
+            // Ce que Nemo sait de l'intégrité, sans réseau : `verify` reste le
+            // contrôle complet.
+            let integrity = match nemo_asr::inspect_installed_model(descriptor, &cache_root)? {
+                nemo_asr::InstalledModelState::Verified { .. } => "verified",
+                nemo_asr::InstalledModelState::Altered { .. } => "altered",
+                nemo_asr::InstalledModelState::Unverified => "unverified",
+                nemo_asr::InstalledModelState::Missing { .. } => "missing",
+            };
             emit(
                 json,
                 &serde_json::json!({
@@ -66,7 +74,7 @@ pub(super) fn run_asr_model_command(
                     "path":path,
                     "installed":installed,
                     "is_default":engine == preferences.default_engine && model == preferences.default_model,
-                    "integrity_verification":"not_available_without_qualified_manifest",
+                    "integrity":integrity,
                 }),
             )
         }
@@ -135,6 +143,9 @@ pub(super) fn run_asr_model_command(
                     "path":report.path,
                     "is_default":engine == preferences.default_engine && model == preferences.default_model,
                     "integrity_verified":report.integrity_verified,
+                    // Vrai quand ce contrôle a enregistré un modèle que Nemo ne
+                    // connaissait pas encore (copie manuelle, ancien cache).
+                    "recorded":report.status == "recorded",
                     "manifest_sha256":report.manifest_sha256,
                     "repository":report.repository,
                     "revision":report.revision,

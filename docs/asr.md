@@ -26,7 +26,9 @@ qualification de distribution ASR n'est pas encore terminée :
   fichiers de la révision exacte, vérifie les objets LFS en SHA-256 et les blobs
   Git ordinaires en SHA-1 Git, puis publie le modèle par renommage atomique.
 - `model verify` contrôle à nouveau les tailles et empreintes upstream ; cette
-  commande nécessite une connexion à Hugging Face. Les téléchargements interrompus
+  commande nécessite une connexion à Hugging Face. Un modèle complet que Nemo ne
+  connaissait pas encore (copie manuelle, installation antérieure) est alors
+  enregistré avec l'empreinte de son manifeste. Les téléchargements interrompus
   conservent les fichiers `.partial` et reprennent lors d'une nouvelle tentative.
 
 Une installation fraîche n'est donc pas encore un parcours ASR complètement
@@ -56,7 +58,11 @@ nemo deps list
 ```
 
 `nemo doctor` est en lecture seule : il diagnostique le moteur, les exécutables
-et la présence structurelle du modèle configuré. Il n'installe ni moteur ni
+et le modèle configuré. Un modèle téléchargé ou vérifié par Nemo est reconnu par
+son reçu, sans recalcul d'empreinte : le diagnostic contrôle la présence et la
+taille de chacun de ses fichiers. Un modèle présent mais jamais vérifié, ou dont
+les fichiers ont changé, reste signalé jusqu'à
+`nemo config asr local model verify <model>`. Il n'installe ni moteur ni
 modèle. `nemo deps list` affiche les sources et méthodes de résolution connues.
 
 ## Sélectionner le moteur

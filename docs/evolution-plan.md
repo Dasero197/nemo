@@ -257,5 +257,5 @@ que cela change la logique, des messages ou la structure. À décider point par 
 
 - `main` ne reçoit que les releases ; le travail se fait sur des branches de fonctionnalité
   fusionnées dans `develop`, puis `develop` → `main` à chaque release.
-- La CI (`.github/workflows/ci.yml`) ne se déclenche aujourd'hui que sur `main`,
-  `master` et `patch/**` : ajouter `develop` et les demandes de fusion vers `develop`.
+- Fait : la CI se déclenche sur les PR vers `develop` et `main` et sur les pushes
+  sur `develop` (voir le [guide développeur](./developer-guide.md#branches-et-chemin-vers-une-release)).

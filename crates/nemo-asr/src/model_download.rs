@@ -31,7 +31,7 @@ use crate::{
     },
 };
 
-const MANIFEST_SCHEMA_VERSION: u32 = 1;
+pub(crate) const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
 /// Résultat d'un téléchargement ou d'une vérification complète.
 #[derive(Debug, Clone, Serialize)]
@@ -101,6 +101,7 @@ pub fn download_model_with_progress(
             verify_file(&target_directory.join(&file.name), file)?;
         }
         descriptor.validate_local_structure(cache_root)?;
+        record_after_verification(descriptor, cache_root, &manifest);
         progress(ExecutionProgress::percentage(
             100,
             format!("Modèle {}/{} déjà installé et vérifié", descriptor.engine, descriptor.model),
@@ -185,7 +186,9 @@ pub fn download_model_with_progress(
 }
 
 /// Vérifie un artefact installé contre les empreintes publiées dans sa révision
-/// Hugging Face épinglée. La vérification est en ligne et ne modifie aucun fichier.
+/// Hugging Face épinglée. La vérification est en ligne et ne modifie aucun
+/// fichier du modèle ; un modèle complet que Nemo n'avait pas encore enregistré
+/// (copie manuelle, ancien cache) l'est alors, par l'ajout de ses reçus.
 pub fn verify_model(
     descriptor: ModelArtifactDescriptor,
     cache_root: &Path,
@@ -203,6 +206,7 @@ pub fn verify_model(
         verify_file(&path, file)?;
     }
     descriptor.validate_local_structure(cache_root)?;
+    let recorded = record_after_verification(descriptor, cache_root, &manifest);
 
     let repository = descriptor.repository.ok_or_else(|| model_error("dépôt du modèle absent"))?;
     let revision = descriptor.revision.ok_or_else(|| model_error("révision du modèle absente"))?;
@@ -216,8 +220,30 @@ pub fn verify_model(
         manifest_sha256: manifest.sha256,
         files: manifest.files.into_iter().map(|file| file.name).collect(),
         integrity_verified: true,
-        status: "verified",
+        status: if recorded { "recorded" } else { "verified" },
     })
+}
+
+/// Enregistre un modèle qui vient d'être vérifié en entier. Un échec ne remet
+/// pas en cause la vérification : il est journalisé, et le diagnostic
+/// continuera de demander une vérification.
+fn record_after_verification(
+    descriptor: ModelArtifactDescriptor,
+    cache_root: &Path,
+    manifest: &ResolvedManifest,
+) -> bool {
+    match crate::model_state::record_verified_model(descriptor, cache_root, manifest) {
+        Ok(recorded) => recorded,
+        Err(error) => {
+            tracing::warn!(
+                engine = descriptor.engine.as_str(),
+                model = descriptor.model.as_str(),
+                %error,
+                "modèle vérifié mais non enregistré"
+            );
+            false
+        }
+    }
 }
 
 fn validate_catalog_descriptor(descriptor: ModelArtifactDescriptor) -> CoreResult<()> {
@@ -307,7 +333,7 @@ fn http_client() -> CoreResult<HttpClient> {
 
 /// Magasin et clé d'un modèle : la racine des modèles est elle-même une
 /// sous-arborescence du magasin de ressources.
-fn model_store(
+pub(crate) fn model_store(
     descriptor: ModelArtifactDescriptor,
     models_root: &Path,
 ) -> CoreResult<(ResourceStore, ResourceKey)> {
@@ -359,14 +385,11 @@ fn publish_model(model: &PublishedModel<'_>) -> CoreResult<()> {
     }
     let target =
         Target::current().map_or_else(|_| "unknown".to_owned(), |target| target.to_string());
-    let source = ReceiptSource {
-        kind: "hugging_face".to_owned(),
-        location: format!(
-            "https://huggingface.co/{}@{}",
-            model.receipt.repository, model.receipt.revision
-        ),
-        digest: Some(format!("sha256:{}", model.receipt.manifest_sha256)),
-    };
+    let source = hugging_face_source(
+        &model.receipt.repository,
+        &model.receipt.revision,
+        &model.receipt.manifest_sha256,
+    );
     model
         .store
         .publish(model.lock, staging, &model.receipt.revision, &target, source, entry_point)
@@ -380,6 +403,20 @@ fn publish_model(model: &PublishedModel<'_>) -> CoreResult<()> {
     // précédente peut être retirée.
     model.store.prune(model.lock).map_err(deps_error)?;
     Ok(())
+}
+
+/// Origine enregistrée dans le reçu : la révision Hugging Face épinglée et
+/// l'empreinte de son manifeste.
+pub(crate) fn hugging_face_source(
+    repository: &str,
+    revision: &str,
+    manifest_sha256: &str,
+) -> ReceiptSource {
+    ReceiptSource {
+        kind: "hugging_face".to_owned(),
+        location: format!("https://huggingface.co/{repository}@{revision}"),
+        digest: Some(format!("sha256:{manifest_sha256}")),
+    }
 }
 
 /// Retire un modèle publié dans le magasin (révision, reçu et téléchargements

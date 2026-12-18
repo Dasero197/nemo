@@ -50,9 +50,10 @@ les assets construits proviennent bien de ce tag.
 1. Les fonctionnalités terminées sont fusionnées dans `develop`.
 2. Les notes `docs/releases/v<version>.md` et l'entrée `## [<version>]` du
    changelog (avec la date du jour) sont prêtes sur `develop`.
-3. PR `develop → main` : `Rust CI` et la répétition de release (build, archives
-   testées et SHA-256 des quatre plateformes, sans publication) doivent être
-   verts. Fusionner avec un commit de fusion.
+3. PR `develop → main` : `Rust CI` (tests des quatre plateformes, macOS Intel
+   compris) et la répétition de release (build sans cache, archives testées et
+   SHA-256 des quatre plateformes, sans publication) doivent être verts.
+   Fusionner avec un commit de fusion : aucun run ne repasse au push sur `main`.
 4. Depuis `main` : `git tag v<version> && git push origin v<version>`. Le
    workflow vérifie le tag, les notes et le changelog, reconstruit sans cache,
    crée la release en brouillon avec archives, installateurs et

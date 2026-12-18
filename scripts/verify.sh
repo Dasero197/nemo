@@ -26,8 +26,8 @@ Tâches:
   licenses         Vérifie les licences avec cargo-deny
   crate-names      Vérifie les noms de crates sur crates.io (Internet requis)
   diff             Vérifie les espaces et marqueurs de conflit du diff Git
-  rust             Alias pour format, check, clippy, test et docs
-  quality          Alias pour contracts, format, check, clippy, docs et licenses
+  rust             Alias pour format, clippy, test et docs
+  quality          Alias pour contracts, lab, format, clippy, docs et licenses
   ci               Alias pour quality, test et diff
   all              Alias pour bootstrap et ci
 
@@ -69,8 +69,8 @@ add_group() {
       add_task ai-architecture
       ;;
     rust)
+      # Clippy compile tout ce que check compile, avec les mêmes options.
       add_task format
-      add_task check
       add_task clippy
       add_task test
       add_task docs
@@ -79,7 +79,6 @@ add_group() {
       add_task contracts
       add_task lab
       add_task format
-      add_task check
       add_task clippy
       add_task docs
       add_task licenses
