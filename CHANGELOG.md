@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.5.2] — 2026-12-18
 ### Modifié
 
 - Rust est épinglé en 1.100.1 dans `rust-toolchain.toml` (installé

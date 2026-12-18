@@ -18,7 +18,7 @@ Le script détecte l'OS et l'architecture, installe ou met à jour Nemo dans `~/
 
 ```bash
 # Installer une version spécifique
-curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --version v0.5.1
+curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --version v0.5.2
 
 # Sans modifier le PATH automatiquement
 curl -sSfL https://raw.githubusercontent.com/Dasero197/nemo/main/scripts/install.sh | bash -s -- --no-path
