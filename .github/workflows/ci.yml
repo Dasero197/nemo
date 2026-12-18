@@ -76,6 +76,11 @@ jobs:
       - name: Test workspace
         # --no-fail-fast : un crate en échec ne masque pas les échecs des suivants.
         run: cargo test --locked --workspace --all-features --no-fail-fast
+        # Windows : les dossiers temporaires des tests sur le disque de travail
+        # (D:) plutôt que sur le disque système. Sans effet ailleurs (TMPDIR).
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
       # Le binaire debug que les tests e2e viennent d'utiliser : pas de second build.
       - name: Smoke-test ASR CLI and discovery
         shell: bash
