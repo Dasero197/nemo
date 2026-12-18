@@ -61,3 +61,53 @@ fn walk(
     }
     Ok(())
 }
+
+impl ResourceStore {
+    /// Revérifie la présence, la taille et l'empreinte de chaque fichier.
+    pub fn verify(&self, key: &ResourceKey) -> Result<Option<VerifyReport>> {
+        self.check_files(key, true)
+    }
+
+    /// Contrôle rapide : présence et taille de chaque fichier du reçu, sans
+    /// recalculer d'empreinte. Pour un diagnostic fréquent ; `verify` reste le
+    /// contrôle complet.
+    pub fn check(&self, key: &ResourceKey) -> Result<Option<VerifyReport>> {
+        self.check_files(key, false)
+    }
+
+    fn check_files(&self, key: &ResourceKey, hash: bool) -> Result<Option<VerifyReport>> {
+        let Some(installed) = self.current(key)? else {
+            return Ok(None);
+        };
+        let mut problems = Vec::new();
+        for file in &installed.receipt.files {
+            let path = installed.directory.join(&file.path);
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() && metadata.len() == file.size => {
+                    if !hash {
+                        continue;
+                    }
+                    match hash_file(&path, DigestAlgorithm::Sha256) {
+                        Ok(hash) if hash == file.sha256 => {}
+                        Ok(_) => problems.push(format!("{} modifié", file.path)),
+                        Err(error) => problems.push(format!("{} illisible : {error}", file.path)),
+                    }
+                }
+                Ok(_) => problems.push(format!("{} modifié ou remplacé", file.path)),
+                Err(_) => problems.push(format!("{} absent", file.path)),
+            }
+        }
+        for (link, target) in &installed.receipt.links {
+            let path = installed.directory.join(link);
+            if std::fs::read_link(&path).ok().as_deref() != Some(Path::new(target)) {
+                problems.push(format!("lien {link} modifié ou absent"));
+            }
+        }
+        Ok(Some(VerifyReport {
+            key: key.clone(),
+            version: installed.version,
+            checked_files: installed.receipt.files.len(),
+            problems,
+        }))
+    }
+}

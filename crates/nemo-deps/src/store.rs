@@ -20,6 +20,7 @@ const RECEIPT_SCHEMA_VERSION: u32 = 1;
 
 mod key;
 mod receipt;
+mod record;
 mod verify;
 
 use receipt::CurrentPointer;
@@ -209,36 +210,9 @@ impl ResourceStore {
         entry_point: Option<&str>,
     ) -> Result<Installed> {
         validate_version(version)?;
-        if let Some(entry) = entry_point {
-            let path = staging.path().join(entry);
-            let metadata = std::fs::symlink_metadata(&path).map_err(|_| {
-                DepsError::new(
-                    ErrorKind::VerificationFailed,
-                    format!("point d'entrée absent : {entry}"),
-                )
-            })?;
-            if !metadata.is_file() {
-                return Err(DepsError::new(
-                    ErrorKind::VerificationFailed,
-                    format!("le point d'entrée {entry} n'est pas un fichier ordinaire"),
-                ));
-            }
-        }
+        check_entry_point(staging.path(), entry_point)?;
         let (files, links) = manifest(staging.path())?;
-        let receipt = Receipt {
-            schema_version: RECEIPT_SCHEMA_VERSION,
-            key: lock.key.clone(),
-            version: version.to_owned(),
-            target: target.to_owned(),
-            source,
-            installed_at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|duration| duration.as_secs())
-                .unwrap_or(0),
-            entry_point: entry_point.map(str::to_owned),
-            files,
-            links,
-        };
+        let receipt = new_receipt(lock, version, target, source, entry_point, files, links);
         write_json_synced(&staging.path().join(RECEIPT_FILE), &receipt)?;
 
         let destination = lock.directory.join(version);
@@ -304,40 +278,6 @@ impl ResourceStore {
             directory: version_directory,
             entry_point,
             receipt,
-        }))
-    }
-
-    /// Revérifie la présence, la taille et l'empreinte de chaque fichier.
-    pub fn verify(&self, key: &ResourceKey) -> Result<Option<VerifyReport>> {
-        let Some(installed) = self.current(key)? else {
-            return Ok(None);
-        };
-        let mut problems = Vec::new();
-        for file in &installed.receipt.files {
-            let path = installed.directory.join(&file.path);
-            match std::fs::symlink_metadata(&path) {
-                Ok(metadata) if metadata.is_file() && metadata.len() == file.size => {
-                    match hash_file(&path, DigestAlgorithm::Sha256) {
-                        Ok(hash) if hash == file.sha256 => {}
-                        Ok(_) => problems.push(format!("{} modifié", file.path)),
-                        Err(error) => problems.push(format!("{} illisible : {error}", file.path)),
-                    }
-                }
-                Ok(_) => problems.push(format!("{} modifié ou remplacé", file.path)),
-                Err(_) => problems.push(format!("{} absent", file.path)),
-            }
-        }
-        for (link, target) in &installed.receipt.links {
-            let path = installed.directory.join(link);
-            if std::fs::read_link(&path).ok().as_deref() != Some(Path::new(target)) {
-                problems.push(format!("lien {link} modifié ou absent"));
-            }
-        }
-        Ok(Some(VerifyReport {
-            key: key.clone(),
-            version: installed.version,
-            checked_files: installed.receipt.files.len(),
-            problems,
         }))
     }
 
@@ -530,6 +470,48 @@ impl ResourceStore {
             }
         }
         Ok(())
+    }
+}
+
+/// Le point d'entrée annoncé doit être un fichier ordinaire de la version.
+fn check_entry_point(root: &Path, entry_point: Option<&str>) -> Result<()> {
+    let Some(entry) = entry_point else {
+        return Ok(());
+    };
+    let metadata = std::fs::symlink_metadata(root.join(entry)).map_err(|_| {
+        DepsError::new(ErrorKind::VerificationFailed, format!("point d'entrée absent : {entry}"))
+    })?;
+    if !metadata.is_file() {
+        return Err(DepsError::new(
+            ErrorKind::VerificationFailed,
+            format!("le point d'entrée {entry} n'est pas un fichier ordinaire"),
+        ));
+    }
+    Ok(())
+}
+
+fn new_receipt(
+    lock: &ResourceLock,
+    version: &str,
+    target: &str,
+    source: ReceiptSource,
+    entry_point: Option<&str>,
+    files: Vec<ReceiptFile>,
+    links: Vec<(String, String)>,
+) -> Receipt {
+    Receipt {
+        schema_version: RECEIPT_SCHEMA_VERSION,
+        key: lock.key.clone(),
+        version: version.to_owned(),
+        target: target.to_owned(),
+        source,
+        installed_at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0),
+        entry_point: entry_point.map(str::to_owned),
+        files,
+        links,
     }
 }
 
@@ -813,6 +795,73 @@ mod tests {
             .map(|installed| installed.key.as_str().to_owned())
             .collect::<Vec<_>>();
         assert_eq!(keys, ["asr-models/faster-whisper/small", "typst"]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_quick_check_sees_missing_and_resized_files_without_hashing() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path());
+        let key = ResourceKey::new("tool")?;
+        let lock = store.lock(&key)?;
+        let installed =
+            store.publish(&lock, stage(&store, &lock, b"ok")?, "1", "t", source(), None)?;
+        drop(lock);
+        assert_eq!(store.check(&key)?.map(|report| report.problems.len()), Some(0));
+        // Même taille, contenu différent : seul le contrôle complet le voit.
+        std::fs::write(installed.directory.join("bin/tool"), b"ko")?;
+        assert_eq!(store.check(&key)?.map(|report| report.problems.len()), Some(0));
+        assert_eq!(store.verify(&key)?.map(|report| report.problems.len()), Some(1));
+        std::fs::write(installed.directory.join("bin/tool"), b"plus long")?;
+        assert_eq!(store.check(&key)?.map(|report| report.problems.len()), Some(1));
+        std::fs::remove_file(installed.directory.join("bin/tool"))?;
+        assert_eq!(store.check(&key)?.map(|report| report.problems.len()), Some(1));
+        assert!(store.check(&ResourceKey::new("absent")?)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_in_place_is_recorded_without_moving_its_files() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path());
+        let key = ResourceKey::new("asr-models/whisper-cpp/small")?;
+        let lock = store.lock(&key)?;
+        let version = lock.directory.join("rev1");
+        std::fs::create_dir(&version)?;
+        std::fs::write(version.join("model.bin"), b"poids")?;
+        // Reçu orphelin d'une tentative interrompue : remplacé, jamais listé.
+        std::fs::write(version.join(RECEIPT_FILE), b"{}")?;
+
+        let installed = store.record_in_place(&lock, "rev1", "t", source(), Some("model.bin"))?;
+        assert_eq!(installed.directory, version);
+        assert_eq!(installed.entry_point.as_deref(), Some(version.join("model.bin").as_path()));
+        let paths =
+            installed.receipt.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>();
+        assert_eq!(paths, ["model.bin"]);
+        assert_eq!(std::fs::read(version.join("model.bin"))?, b"poids");
+        assert_eq!(store.current(&key)?.map(|current| current.version), Some("rev1".to_owned()));
+        assert_eq!(store.verify(&key)?.map(|report| report.problems.len()), Some(0));
+
+        // Une version publiée n'est jamais réenregistrée par-dessus.
+        let again = store.record_in_place(&lock, "rev1", "t", source(), None);
+        assert_eq!(again.map(|_| ()).map_err(|error| error.kind), Err(ErrorKind::Conflict));
+        Ok(())
+    }
+
+    #[test]
+    fn recording_refuses_a_missing_version_or_entry_point() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let store = ResourceStore::new(directory.path());
+        let key = ResourceKey::new("tool")?;
+        let lock = store.lock(&key)?;
+        assert!(store.record_in_place(&lock, "absente", "t", source(), None).is_err());
+        std::fs::create_dir(lock.directory.join("1"))?;
+        let result = store.record_in_place(&lock, "1", "t", source(), Some("bin/tool"));
+        assert_eq!(
+            result.map(|_| ()).map_err(|error| error.kind),
+            Err(ErrorKind::VerificationFailed)
+        );
+        assert!(store.current(&key)?.is_none(), "rien n'est publié après un refus");
         Ok(())
     }
 }

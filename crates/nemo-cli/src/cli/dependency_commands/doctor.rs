@@ -65,25 +65,65 @@ fn asr_model_doctor_check() -> Result<nemo_app::DoctorCheck> {
             cache_root.display()
         ));
     }
-    let detail = match descriptor.validate_local_structure(&cache_root) {
-        Ok(()) => format!(
-            "{} / {} présent dans {} ; vérifie son intégrité avec `nemo config asr local model verify`{legacy_note}",
-            preferences.default_engine,
-            preferences.default_model,
-            path.display(),
-        ),
-        Err(error) => format!(
-            "modèle par défaut {} / {} absent ou invalide : {error} ; télécharge-le avec `nemo config asr local model download {}`{legacy_note}",
-            preferences.default_engine, preferences.default_model, preferences.default_model,
-        ),
-    };
+    let (status, detail) = asr_model_diagnosis(
+        nemo_asr::inspect_installed_model(descriptor, &cache_root),
+        &format!("{} / {}", preferences.default_engine, preferences.default_model),
+        &preferences.default_model.to_string(),
+        &path,
+    );
     Ok(nemo_app::DoctorCheck {
         name: "asr_default_model".to_owned(),
-        // Le diagnostic de modèle ne doit pas empêcher d'utiliser les autres fonctions
-        // de Nemo ni déclencher implicitement un téléchargement.
-        status: nemo_app::CheckStatus::Warning,
-        detail,
+        status,
+        detail: format!("{detail}{legacy_note}"),
     })
+}
+
+/// Traduit l'état du modèle en diagnostic. Lecture seule et sans réseau : un
+/// modèle vérifié (au téléchargement ou par `verify`) et toujours complet est
+/// OK. Un problème reste un avertissement : il ne doit ni empêcher d'utiliser
+/// les autres fonctions de Nemo ni déclencher un téléchargement.
+fn asr_model_diagnosis(
+    state: nemo_core::CoreResult<nemo_asr::InstalledModelState>,
+    label: &str,
+    model: &str,
+    path: &Path,
+) -> (nemo_app::CheckStatus, String) {
+    use nemo_app::CheckStatus;
+    use nemo_asr::InstalledModelState;
+    match state {
+        Ok(InstalledModelState::Verified { manifest_sha256, .. }) => {
+            let manifest = manifest_sha256
+                .map(|digest| {
+                    format!(" (manifeste {})", digest.chars().take(12).collect::<String>())
+                })
+                .unwrap_or_default();
+            (
+                CheckStatus::Ok,
+                format!("{label} vérifié{manifest}, fichiers présents dans {}", path.display()),
+            )
+        }
+        Ok(InstalledModelState::Unverified) => (
+            CheckStatus::Warning,
+            format!(
+                "{label} présent dans {}, mais jamais vérifié par Nemo (copie manuelle ou ancien cache) ; `nemo config asr local model verify {model}` le vérifie et l'enregistre",
+                path.display()
+            ),
+        ),
+        Ok(InstalledModelState::Altered { problems }) => (
+            CheckStatus::Warning,
+            format!(
+                "{label} modifié depuis sa vérification ({}) ; contrôle-le avec `nemo config asr local model verify {model}`, ou retire-le (`nemo config asr local model remove {model}`) puis retélécharge-le",
+                problems.join(" ; ")
+            ),
+        ),
+        Ok(InstalledModelState::Missing { reason }) => (
+            CheckStatus::Warning,
+            format!(
+                "modèle par défaut {label} absent ou invalide : {reason} ; télécharge-le avec `nemo config asr local model download {model}`"
+            ),
+        ),
+        Err(error) => (CheckStatus::Warning, format!("état du modèle {label} illisible : {error}")),
+    }
 }
 
 /// Diagnostic du moteur ASR distant : profil résolu et identifiant présent,
@@ -137,4 +177,50 @@ fn asr_remote_doctor_check(preferences: &AsrPreferences) -> nemo_app::DoctorChec
         }
     };
     nemo_app::DoctorCheck { name: "asr_remote_profile".to_owned(), status, detail }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nemo_app::CheckStatus;
+    use nemo_asr::InstalledModelState;
+
+    fn diagnose(state: InstalledModelState) -> (CheckStatus, String) {
+        asr_model_diagnosis(Ok(state), "faster-whisper / medium", "medium", Path::new("/modeles"))
+    }
+
+    #[test]
+    fn a_model_verified_by_nemo_is_ok() {
+        let (status, detail) = diagnose(InstalledModelState::Verified {
+            revision: "08e178d4".to_owned(),
+            manifest_sha256: Some("be67c421f9cbc66deb16e8179d8a".to_owned()),
+        });
+        assert_eq!(status, CheckStatus::Ok);
+        assert!(detail.contains("vérifié (manifeste be67c421f9cb)"), "{detail}");
+        assert!(!detail.contains("verify"), "un modèle vérifié ne demande rien : {detail}");
+    }
+
+    #[test]
+    fn unverified_altered_missing_or_unreadable_models_stay_warnings() {
+        let cases = [
+            (InstalledModelState::Unverified, "model verify medium"),
+            (
+                InstalledModelState::Altered { problems: vec!["model.bin absent".to_owned()] },
+                "model.bin absent",
+            ),
+            (InstalledModelState::Missing { reason: "absent".to_owned() }, "model download medium"),
+        ];
+        for (state, expected) in cases {
+            let (status, detail) = diagnose(state);
+            assert_eq!(status, CheckStatus::Warning);
+            assert!(detail.contains(expected), "{detail}");
+        }
+        let (status, _) = asr_model_diagnosis(
+            Err(nemo_core::CoreError::Conflict("reçu illisible".to_owned())),
+            "faster-whisper / medium",
+            "medium",
+            Path::new("/modeles"),
+        );
+        assert_eq!(status, CheckStatus::Warning);
+    }
 }

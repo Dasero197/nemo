@@ -188,8 +188,8 @@ Toute la configuration de la transcription est centralisée sous `nemo config as
 - `nemo config asr set-language auto|<code>` définit la langue parlée, commune à tous les moteurs.
 - `nemo config asr local show` résume les moteurs locaux ; `local set-timeout <secondes>` (1 à 86400) et `local set-whisper-cpp-program <programme>` règlent le délai d'exécution et l'exécutable whisper.cpp.
 - `nemo config asr remote show` affiche le profil de transcription résolu ; `remote set-provider <profil>` en fait le profil par défaut de la capacité `transcription` (même réglage que `nemo config providers defaults set transcription <profil>`) ; `remote set-segment-seconds <secondes>` (60 à 1800) règle la durée des morceaux.
-- `nemo config asr local model list [--engine <engine>]` et `show <model> [--engine <engine>]` exposent le catalogue logique, le format physique, la quantification, le chemin et l'état local.
-- `nemo config asr local model verify <model> [--engine <engine>]` interroge en ligne la révision Hugging Face épinglée, compare la taille et le SHA-256 de chaque fichier installé, puis contrôle la structure du fichier GGML ou du répertoire CTranslate2. Elle nécessite une connexion à Hugging Face et ne modifie aucun fichier.
+- `nemo config asr local model list [--engine <engine>]` et `show <model> [--engine <engine>]` exposent le catalogue logique, le format physique, la quantification, le chemin et l'état local ; `show` indique aussi l'intégrité connue (`verified`, `altered`, `unverified` ou `missing`).
+- `nemo config asr local model verify <model> [--engine <engine>]` interroge en ligne la révision Hugging Face épinglée, compare la taille et le SHA-256 de chaque fichier installé, puis contrôle la structure du fichier GGML ou du répertoire CTranslate2. Elle nécessite une connexion à Hugging Face et ne modifie aucun fichier du modèle. Un modèle complet que Nemo n'avait pas encore enregistré (copie manuelle, installation antérieure) l'est alors avec l'empreinte de son manifeste (`status` `recorded`, sinon `verified`) ; `nemo doctor` le reconnaît ensuite comme vérifié.
 - `nemo config asr local model set-default <model>` met à jour l'ID logique global. Le modèle peut être sélectionné avant son installation ; le préflight de transcription signalera alors son absence.
 - `nemo config asr local model remove <model> [--engine <engine>]` demande une confirmation et refuse la suppression si une transcription détient le verrou d'utilisation du modèle. En non-interactif ou avec `--json`, passe `--yes` après avoir vérifié le chemin.
 - `nemo config asr local model download <model> [--engine <engine>]` télécharge un modèle du catalogue depuis sa révision Hugging Face épinglée (`Systran/faster-whisper-*`, `ggerganov/whisper.cpp`) : les objets LFS sont vérifiés en SHA-256 et les blobs Git en SHA-1 Git, puis le modèle est publié par renommage atomique. Un téléchargement interrompu reprend depuis ses fichiers `.partial`. Un artefact sans révision immuable qualifiée est refusé ; aucun téléchargement n'est tenté depuis une branche ou une URL mutable.
@@ -253,7 +253,8 @@ résolution sur la plateforme courante. Il reste en lecture seule.
   administrés sous `nemo config asr local model` et non par `nemo deps install`.
   `model download` télécharge depuis une révision Hugging Face épinglée et
   vérifie chaque fichier ; `model verify` compare en ligne les empreintes des
-  fichiers installés à cette même révision.
+  fichiers installés à cette même révision et enregistre un modèle que Nemo ne
+  connaissait pas encore.
 
 Les options globales `--json` et `--no-interactive` exigent `--yes` pour exécuter un plan d'installation.
 
@@ -360,6 +361,10 @@ contrôles internes (écriture, espace disque et SQLite) sont également exécut
 Un vault existant mais invalide reste une erreur, mais n'empêche pas les contrôles
 système de s'exécuter. En JSON, l'absence de vault est représentée par le statut
 `not_configured` et ne provoque pas à elle seule un code de sortie en échec.
+Le modèle ASR par défaut est sain lorsqu'il a été téléchargé ou vérifié par Nemo
+et que ses fichiers ont gardé la taille enregistrée ; un modèle jamais vérifié
+ou modifié reste un avertissement qui indique la commande
+`nemo config asr local model verify <model>`.
 Un outil absent est présenté selon son importance et la résolution possible pour
 la plateforme : un outil optionnel n'est pas une erreur
 bloquante, et les prérequis de build ne sont affichés que lorsqu'ils sont
@@ -556,7 +561,7 @@ Commands:
   list         Liste les modèles logiques et l'état de leurs artefacts pour un moteur
   show         Affiche les métadonnées et le chemin résolu d'un modèle
   download     Télécharge un modèle depuis sa révision Hugging Face épinglée et vérifie chaque fichier
-  verify       Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure
+  verify       Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu
   remove       Supprime un modèle ASR installé, après confirmation
   set-default  Définit l'identifiant logique du modèle par défaut
 ```
@@ -603,7 +608,7 @@ Options:
 ## `nemo config asr local model verify`
 
 ```text
-Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure
+Vérifie en ligne les SHA-256 de l'artefact installé contre sa révision épinglée, puis sa structure ; enregistre un modèle encore inconnu
 
 Usage: nemo config asr local model verify [OPTIONS] <MODEL>
 
