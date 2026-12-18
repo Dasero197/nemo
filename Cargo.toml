@@ -56,7 +56,7 @@ rand = "0.8.8"
 rpassword = "7.4.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 sha1 = "0.10.7"
 flate2 = "1.1"
 lzma-rs = "0.3.0"
