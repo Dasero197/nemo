@@ -10,7 +10,7 @@
 ![GitHub issues](https://img.shields.io/github/issues/Dasero197/nemo?style=for-the-badge&color=red&logo=github)
 ![GitHub last commit](https://img.shields.io/github/last-commit/Dasero197/nemo?style=for-the-badge&color=success&logo=github)
 
-[![CI](https://github.com/Dasero197/nemo/actions/workflows/ci.yml/badge.svg)](https://github.com/Dasero197/nemo/actions/workflows/ci.yml)
+[![CI](https://github.com/Dasero197/nemo/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/Dasero197/nemo/actions/workflows/ci.yml)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
 > **Version actuelle :** le workspace Nemo est en version `0.5.1`. Avant la

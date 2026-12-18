@@ -22,7 +22,7 @@ Bienvenue ! Ce guide t'aide à configurer ton environnement et à contribuer eff
 
 | Outil | Rôle | Installation / remarque |
 |-------|------|-------------------------|
-| Rust | Toolchain du workspace | Stable (voir `rust-toolchain.toml`), via [rustup.rs](https://rustup.rs) |
+| Rust | Toolchain du workspace | Version épinglée dans `rust-toolchain.toml`, installée automatiquement par [rustup](https://rustup.rs) ; Dependabot propose chaque nouvelle stable |
 | cargo | Build, tests et packaging | Inclus avec Rust |
 | ALSA (Linux) | En-têtes requis pour compiler la capture audio CPAL | Paquet de développement de la distribution (par ex. `libasound2-dev` sur Debian/Ubuntu ou `alsa-lib-devel` sur Fedora) |
 | FFmpeg / FFprobe | Runtime audio | Après compilation, `cargo run --bin nemo -- deps install --needed` ou `nemo deps install --needed` |
@@ -297,13 +297,14 @@ feature/… ──PR──▶ develop ──PR (CI + répétition de release ver
 
 | Branche | Rôle | Ce que GitHub Actions y exécute |
 | --- | --- | --- |
-| `feature/…`, `fix/…` | Une fonctionnalité ou un correctif, partant de `develop` | `Rust CI` (tests 4 OS, qualité) sur la PR vers `develop` |
-| `develop` | Intégration : tout ce qui est terminé | `Rust CI` ; `Release binaries` en répétition quand l'empaquetage peut changer (workflow, installateurs, `Cargo.toml`/`Cargo.lock`, fichiers embarqués) |
-| `main` | Ce qui est publié ou prêt à l'être | `Rust CI` et la répétition de release sur la PR `develop → main` |
+| `feature/…`, `fix/…` | Une fonctionnalité ou un correctif, partant de `develop` | `Rust CI` (qualité, tests Linux, Windows et macOS ARM) sur la PR vers `develop` |
+| `develop` | Intégration : tout ce qui est terminé | `Rust CI` à chaque push, seul run qui enregistre le cache Cargo ; `Release binaries` en répétition quand l'empaquetage change (workflow, installateurs, `config/defaults.json`, polices) |
+| `main` | Ce qui est publié ou prêt à l'être | Sur la PR vers `main` : `Rust CI` sur les 4 plateformes (macOS Intel compris) et la répétition de release. Rien au push : `main` ne reçoit que des PR déjà testées |
 
-- **Répétition de release** : build release des 4 plateformes, archives extraites
-  et testées (`nemo --version` à la bonne version, `nemo discover`), SHA-256
-  vérifiés, rien n'est publié. Les archives restent téléchargeables trois jours
+- **Répétition de release** : build release des 4 plateformes, sans cache comme
+  la release, archives extraites et testées (`nemo --version` à la bonne
+  version, `nemo discover`), SHA-256 vérifiés, rien n'est publié. L'archive
+  macOS x86_64 est compilée sur le runner ARM puis testée sur un Mac Intel. Les archives restent téléchargeables trois jours
   (artefact `release-assets`). Elle se lance aussi à la main (`workflow_dispatch`).
 - **`develop → main`** : fusionner avec un **commit de fusion**, jamais en squash
   (un squash fait diverger les deux branches et crée des conflits à la PR

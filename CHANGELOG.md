@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+### Modifié
+
+- Rust est épinglé en 1.100.1 dans `rust-toolchain.toml` (installé
+  automatiquement par rustup) ; Dependabot propose les nouvelles versions.
+- Tests nettement plus rapides : les crates de dérivation de clé du
+  chiffrement des packages (scrypt et ses primitives) sont optimisées aussi en
+  dev et en test. Le profil release ne change pas.
+- CI : chaque état du code est testé une fois avant `main` (plus de run au push
+  sur `main`) ; macOS Intel est testé à la PR vers `main` ; cache Cargo
+  enregistré depuis `develop` seulement ; plus de build release dans la CI.
+  Release : aucun cache, archive macOS x86_64 compilée sur ARM et testée sur
+  Intel ; actions GitHub sur Node.js 24 ; `cargo-deny` installé depuis son
+  binaire publié, vérifié par SHA-256 ; `verify.sh quality` ne refait plus
+  `cargo check`, que Clippy couvre.
+
 ## [0.5.1] — 2026-12-18
 ### Modifié
 

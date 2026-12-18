@@ -46,7 +46,7 @@ Le script :
   2. applique cargo fmt --all ;
   3. vérifie la syntaxe des scripts Shell et PowerShell (si pwsh est disponible) ;
   4. exécute les tests des installateurs et désinstallateurs Unix ;
-  5. exécute ./scripts/verify.sh all (contrats, format, check, Clippy, tests,
+  5. exécute ./scripts/verify.sh all (contrats, format, Clippy, tests,
      documentation Rust, licences et diff Git) ;
   6. construit le binaire release avec --locked et vérifie les commandes CLI ;
   7. répète localement la structure de packaging Unix du workflow de release.

@@ -87,3 +87,22 @@ unwrap_used = "deny"
 expect_used = "deny"
 dbg_macro = "deny"
 todo = "deny"
+
+# Le chiffrement des packages dérive la clé par scrypt (facteur 18, environ
+# 256 Mio) : sans optimisation, un seul test chiffré prend plus de deux
+# minutes. Ces crates sont optimisées aussi en dev et en test ; le profil
+# release n'est pas touché.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.salsa20]
+opt-level = 3
+
+[profile.dev.package.pbkdf2]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.hmac]
+opt-level = 3
