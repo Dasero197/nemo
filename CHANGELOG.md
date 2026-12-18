@@ -17,6 +17,15 @@
   `cargo check`, que Clippy couvre.
 
 ## [0.5.1] — 2026-12-18
+### Sécurité
+
+- `zip` 9.10 corrige GHSA-m665-v7pm-7grj (critique, en-têtes incohérents),
+  GHSA-q7v9-x93c-xqv3 (haute, mémoire non bornée sur un lien symbolique) et
+  GHSA-8hxf-qr8p-62x4 (moyenne, authentification AES). Nemo n'utilisait aucun
+  de ces chemins : lecture par accès direct seulement, liens symboliques et
+  chemins sortants refusés, pas d'AES, archives de dépendances vérifiées par
+  SHA-256.
+
 ### Modifié
 
 - La bibliothèque ZIP (`zip`) passe de la 4.6 à la 9.10. Elle extrait les
