@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.1] — 2026-12-18
+### Modifié
+
+- La bibliothèque ZIP (`zip`) passe de la 4.6 à la 9.10. Elle extrait les
+  archives des dépendances externes (`nemo deps install`) et écrit l'export de
+  documents (`nemo export … --format zip`). Les versions 5 à 9 corrigent
+  plusieurs plantages sur des archives malformées.
+
 ## [0.5.0] — 2026-12-15
 ### Ajouté
 

@@ -2468,7 +2468,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-ai"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2496,7 +2496,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-app"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "aho-corasick",
  "chrono",
@@ -2530,7 +2530,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-asr"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "fs2",
  "hex",
@@ -2551,7 +2551,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-cli"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2587,7 +2587,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-config"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono-tz",
  "directories",
@@ -2599,7 +2599,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "nemo-config",
@@ -2615,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-deps"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "flate2",
  "fs2",
@@ -2633,7 +2633,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-docs"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "nemo-config",
  "nemo-shutdown",
@@ -2644,7 +2644,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-domain"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "serde",
@@ -2655,7 +2655,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-export"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "nemo-config",
  "nemo-domain",
@@ -2667,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-media"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "cpal",
  "hound",
@@ -2683,11 +2683,11 @@ dependencies = [
 
 [[package]]
 name = "nemo-notify"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "nemo-package"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "age",
  "chrono",
@@ -2704,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-quiz"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "nemo-config",
@@ -2716,11 +2716,11 @@ dependencies = [
 
 [[package]]
 name = "nemo-redact"
-version = "0.5.0"
+version = "0.5.1"
 
 [[package]]
 name = "nemo-search"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2729,7 +2729,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-shutdown"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ctrlc",
  "signal-hook",
@@ -2738,7 +2738,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-store"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "nemo-core",
@@ -2753,7 +2753,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-vault"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2769,7 +2769,7 @@ dependencies = [
 
 [[package]]
 name = "nemo-web"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "axum",
  "chrono",
