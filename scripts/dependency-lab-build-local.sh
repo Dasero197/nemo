@@ -70,7 +70,7 @@ docker run --rm \
   --workdir /workspace \
   --env "CARGO_TARGET_DIR=/workspace/$BUILD_ROOT_REL/cargo-target" \
   "$BUILDER_TAG" \
-  bash -lc 'set -Eeuo pipefail; rustup update stable --no-self-update; cargo build --release --locked -p nemo-cli --bin nemo'
+  bash -lc 'set -Eeuo pipefail; rustup toolchain install; cargo build --release --locked -p nemo-cli --bin nemo'
 
 BUILT_BINARY="$TARGET_DIR/release/nemo"
 [[ -f "$BUILT_BINARY" && -x "$BUILT_BINARY" ]] || fail "binaire attendu absent ou non exécutable : $BUILT_BINARY"
