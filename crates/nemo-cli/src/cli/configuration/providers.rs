@@ -186,18 +186,36 @@ pub(crate) fn dropped_transport_lines(
     lines
 }
 
-/// [`update_provider_registry`] qui rend le sort des clés sans l'annoncer.
+/// [`update_provider_registry`] qui rend le sort des clés sans l'annoncer. La
+/// copie prise avant un retrait est annoncée ici, pour toutes les commandes.
 pub(crate) fn update_provider_registry_reporting<T>(
     store: &AiConfigStore,
     snapshot: &mut ProviderRegistry,
     change: impl FnOnce(&mut ProviderRegistry) -> Result<T>,
 ) -> Result<(T, nemo_ai::CredentialCleanup)> {
-    let ((saved, value), cleanup) = store.update(|config| {
+    let ((saved, value), report) = store.update(|config| {
         let value = change(&mut config.providers)?;
         Ok::<_, anyhow::Error>((config.providers.clone(), value))
     })?;
     *snapshot = saved;
-    Ok((value, cleanup))
+    for line in backup_lines(report.backup.as_ref()) {
+        crate::nemo_eprintln!("{line}");
+    }
+    Ok((value, report.credentials))
+}
+
+/// Où se trouve la copie du registre prise avant un retrait.
+fn backup_lines(backup: Option<&nemo_ai::RegistryBackup>) -> Vec<String> {
+    let Some(backup) = backup else {
+        return Vec::new();
+    };
+    let mut lines = vec![format!("Copie du registre avant retrait : {}", backup.path.display())];
+    if let Some(error) = &backup.prune_error {
+        lines.push(format!(
+            "Les copies les plus anciennes du registre n'ont pas pu être supprimées : {error}"
+        ));
+    }
+    lines
 }
 
 mod connections;

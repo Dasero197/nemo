@@ -1,5 +1,6 @@
 //! Magasin atomique du fichier de configuration : lecture, migration et écriture.
 use super::{
+    backup::{back_up, removes_entries},
     bindings::{CredentialBindings, slots_in_use},
     fs_guard::{config_parent, ensure_directory_chain, read_optional_regular_file},
     migration::{
@@ -125,6 +126,10 @@ impl AiConfigStore {
     /// la seconde part de ce que la première a écrit. Les lecteurs ne prennent
     /// pas le verrou, le renommage atomique leur suffit.
     ///
+    /// Une modification qui retire un profil ou une connexion copie d'abord le
+    /// fichier dans `backups/` ; seules les `ai.registry.backups_kept` copies les
+    /// plus récentes sont gardées. Sans copie, rien n'est écrit.
+    ///
     /// Les clés suivent : avant d'écrire, chaque entrée du trousseau en usage est
     /// liée à sa cible et celles dont la modification déplace le propriétaire
     /// sont marquées ; après l'écriture, elles sont retirées. Une clé que le
@@ -137,7 +142,7 @@ impl AiConfigStore {
     pub fn update<T, E>(
         &self,
         change: impl FnOnce(&mut AiConfig) -> Result<T, E>,
-    ) -> Result<(T, CredentialCleanup), E>
+    ) -> Result<(T, UpdateReport), E>
     where
         E: From<ProviderConfigError>,
     {
@@ -147,6 +152,11 @@ impl AiConfigStore {
         let value = change(&mut config)?;
         forget_values_of_former_targets(&before.providers, &mut config.providers);
         config.validate()?;
+        let backup = if removes_entries(&before.providers, &config.providers) {
+            back_up(&self.path, nemo_config::defaults().ai.registry.backups_kept)?
+        } else {
+            None
+        };
 
         let bindings_path = self.bindings_path();
         let mut bindings = CredentialBindings::load(&bindings_path)?;
@@ -167,7 +177,7 @@ impl AiConfigStore {
         if bindings != prepared {
             bindings.save(&bindings_path)?;
         }
-        Ok((value, cleanup))
+        Ok((value, UpdateReport { credentials: cleanup, backup }))
     }
 
     /// Verrou du registre, dans le dossier du fichier : `.providers.lock`.

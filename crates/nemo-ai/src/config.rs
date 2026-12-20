@@ -10,12 +10,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ProviderConfigError, ProviderRegistry, SecretStore};
 
+mod backup;
 mod bindings;
 mod fs_guard;
 mod keys;
 mod migration;
 mod store;
 
+pub use backup::RegistryBackup;
 pub use bindings::{
     CredentialCleanup, KeptKey, KeySlotOwner, KeyTarget, LedgerReport, LeftKey, RemovedKey,
 };
@@ -26,6 +28,15 @@ pub use keys::{
 };
 
 const MAX_AI_CONFIG_BYTES: u64 = 1024 * 1024;
+
+/// Ce qu'une modification du registre a fait autour du fichier.
+#[derive(Debug, Default)]
+pub struct UpdateReport {
+    /// Sort des clés que la modification a déplacées ou laissées.
+    pub credentials: CredentialCleanup,
+    /// Copie prise avant un retrait de profil ou de connexion.
+    pub backup: Option<RegistryBackup>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

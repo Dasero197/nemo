@@ -295,6 +295,11 @@ impl DefaultsFile {
                     .to_owned(),
             ));
         }
+        if !(1..=50).contains(&ai.registry.backups_kept) {
+            return Err(DefaultsError::Invalid(
+                "ai.registry.backups_kept doit être compris entre 1 et 50".to_owned(),
+            ));
+        }
 
         for (name, value) in [
             ("anthropic", &ai.base_urls.anthropic),

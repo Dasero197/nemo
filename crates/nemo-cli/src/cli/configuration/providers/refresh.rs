@@ -8,8 +8,9 @@ use super::*;
 
 use nemo_ai::{
     DiscoverySupport, DiscoveryTarget, FieldUpdate, ModelListing, ModelStatus, ModelSuggestion,
-    ProbeCost, ProbeReport, ProfileRefresh, ProviderDiscovery, RefreshField, RetiredProfile,
-    SuggestionReason, ValueSource, apply_refresh, plan_profile_refresh, suggest_models,
+    ProbeCost, ProbeReport, ProfileRefresh, ProviderDiscovery, RefreshApplyError, RefreshField,
+    RetiredProfile, SuggestionReason, ValueSource, apply_refresh, plan_profile_refresh,
+    suggest_models,
 };
 
 use crate::cli::hints::{self, KindTarget, ModelLimit, ProfileSource, ProviderTarget, Quota};
@@ -137,27 +138,12 @@ pub(crate) fn refresh_providers(
         .flat_map(|report| &report.profiles)
         .map(|profile| profile.updates.len())
         .sum();
-    let missing: Vec<String> = reports
+    let candidates: Vec<RemovalCandidate> = reports
         .iter()
         .flat_map(|report| &report.profiles)
         .filter(|profile| profile.missing)
-        .map(|profile| profile.profile.clone())
+        .map(|refresh| RemovalCandidate::new(registry, refresh))
         .collect();
-    // Absents de la liste sans qu'un test le confirme : un nom différent suffit parfois.
-    let unconfirmed: Vec<&str> = reports
-        .iter()
-        .flat_map(|report| &report.profiles)
-        .filter(|profile| profile.missing && !profile.missing_confirmed)
-        .map(|profile| profile.profile.as_str())
-        .collect();
-    let unconfirmed_note = if unconfirmed.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " Aucun test ne confirme la disparition pour {} : vérifie le nom du modèle avec `nemo config providers models`.",
-            unconfirmed.join(", ")
-        )
-    };
     if !json {
         emit_presentation(false, &refresh_presentation(&reports, &unreachable, probes_run))?;
     }
@@ -169,67 +155,55 @@ pub(crate) fn refresh_providers(
             no_interactive,
             &format!("Appliquer {updates} mise{} à jour ?", plural(updates)),
         )?;
-    let remove = !missing.is_empty()
-        && (options.remove_missing
-            || (can_ask(json, no_interactive)
-                && prompt_yes_no(&format!(
-                    "Retirer {} profil{} dont le modèle a disparu ({}) ?{unconfirmed_note} Leurs défauts et leurs places dans les chaînes de secours seront retirés.",
-                    missing.len(),
-                    plural(missing.len()),
-                    missing.join(", ")
-                ))?));
+    let mut terminal = |question: &str| prompt_yes_no(question);
+    let ask: Option<&mut YesNo<'_>> =
+        if can_ask(json, no_interactive) { Some(&mut terminal) } else { None };
+    let removals = decide_removals(&candidates, options.remove_missing, ask, &mut notes)?;
     if updates > 0 && !apply_updates {
         notes
             .push("Mises à jour non appliquées : relance avec --yes pour les accepter.".to_owned());
     }
-    if !missing.is_empty() && !remove {
-        notes.push(format!(
-            "Profil{} au modèle disparu conservé{} : relance avec --remove-missing pour {} retirer.",
-            plural(missing.len()),
-            plural(missing.len()),
-            if missing.len() > 1 { "les" } else { "le" }
-        ));
-    }
 
     let refreshed_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     // Les réponses du réseau et de l'utilisateur sont acquises : les changements
-    // s'appliquent en une transaction, sur le registre relu à jour.
-    let (applied, failures, retired) = if apply_updates || remove {
-        update_provider_registry(store, registry, |registry| {
-            let mut applied: Vec<String> = Vec::new();
-            let mut failures: Vec<(String, String)> = Vec::new();
+    // s'appliquent en une transaction, sur le registre relu à jour. Chaque profil
+    // doit être encore celui qui a été lu ; sinon il est laissé tel quel.
+    let seen: Vec<&ProviderProfile> =
+        accounts.iter().flat_map(|account| &account.profiles).collect();
+    let seen = |id: &str| seen.iter().copied().find(|profile| profile.id == id);
+    let mut outcome = RefreshOutcome::default();
+    if apply_updates || !removals.is_empty() {
+        outcome = update_provider_registry(store, registry, |registry| {
+            let mut outcome = RefreshOutcome::default();
             if apply_updates {
                 for refresh in reports.iter().flat_map(|report| &report.profiles) {
-                    if refresh.updates.is_empty() || (remove && refresh.missing) {
+                    if refresh.updates.is_empty() || removals.contains(&refresh.profile) {
                         continue;
                     }
-                    match apply_profile_updates(
-                        registry,
+                    let Some(seen) = seen(&refresh.profile) else { continue };
+                    outcome.record(
                         &refresh.profile,
-                        &refresh.updates,
-                        &refreshed_at,
-                    ) {
-                        Ok(()) => applied.push(refresh.profile.clone()),
-                        Err(error) => {
-                            failures.push((refresh.profile.clone(), format!("{error:#}")));
-                        }
-                    }
+                        apply_profile_updates(registry, seen, &refresh.updates, &refreshed_at),
+                    );
                 }
             }
-            let mut retired: Vec<RetiredProfile> = Vec::new();
-            if remove {
-                for id in &missing {
-                    match registry.retire_profile(id) {
-                        Ok(profile) => retired.push(profile),
-                        Err(error) => failures.push((id.clone(), error.to_string())),
+            for id in &removals {
+                let Some(seen) = seen(id) else { continue };
+                match registry.get(id) {
+                    None => outcome.skipped.push(skipped_gone(id)),
+                    Some(now) if now != seen => {
+                        outcome.skipped.push(skipped_changed(id, "profil modifié"));
                     }
+                    Some(_) => match registry.retire_profile(id) {
+                        Ok(profile) => outcome.retired.push(profile),
+                        Err(error) => outcome.failures.push((id.clone(), error.to_string())),
+                    },
                 }
             }
-            Ok((applied, failures, retired))
-        })?
-    } else {
-        (Vec::new(), Vec::new(), Vec::new())
-    };
+            Ok(outcome)
+        })?;
+    }
+    let RefreshOutcome { applied, retired, failures, skipped } = outcome;
 
     if json {
         return emit(
@@ -242,11 +216,181 @@ pub(crate) fn refresh_providers(
                 "applied_updates": applied,
                 "retired": retired,
                 "failures": failures.iter().map(|(profile, error)| serde_json::json!({"profile": profile, "error": error})).collect::<Vec<_>>(),
+                "skipped": skipped,
                 "notes": notes,
             }),
         );
     }
-    emit_presentation(false, &outcome_presentation(&applied, &retired, &failures, &notes))
+    emit_presentation(false, &outcome_presentation(&applied, &retired, &failures, &skipped, &notes))
+}
+
+/// Profil dont le modèle a disparu, et ce qui le prouve.
+struct RemovalCandidate {
+    profile: String,
+    model: String,
+    evidence: Option<RemovalEvidence>,
+    /// Défauts et chaînes de secours qu'un retrait lui ferait quitter.
+    roles: Option<String>,
+}
+
+/// Ce qui confirme une disparition ; sans preuve, le modèle manque seulement à
+/// la liste.
+#[derive(Clone, Copy)]
+enum RemovalEvidence {
+    /// La liste du fournisseur déclare le modèle retiré.
+    Listing,
+    /// Un test d'une capacité déclarée ne trouve plus le modèle.
+    Probe,
+}
+
+impl RemovalCandidate {
+    fn new(registry: &ProviderRegistry, refresh: &ProfileRefresh) -> Self {
+        let evidence = match (refresh.missing_confirmed, refresh.status) {
+            (false, _) => None,
+            (true, ModelStatus::Retired) => Some(RemovalEvidence::Listing),
+            (true, _) => Some(RemovalEvidence::Probe),
+        };
+        // Retrait simulé : il dit exactement ce que le profil quitterait.
+        let roles = registry.clone().retire_profile(&refresh.profile).ok().and_then(|retired| {
+            let mut roles = Vec::new();
+            if !retired.cleared_defaults.is_empty() {
+                let capabilities: Vec<&str> =
+                    retired.cleared_defaults.iter().map(|capability| capability.as_str()).collect();
+                roles.push(format!("le profil par défaut de {}", capabilities.join(", ")));
+            }
+            if !retired.pruned_fallbacks.is_empty() {
+                roles.push(format!(
+                    "dans la chaîne de secours de {}",
+                    retired.pruned_fallbacks.join(", ")
+                ));
+            }
+            (!roles.is_empty()).then(|| roles.join(" et "))
+        });
+        Self { profile: refresh.profile.clone(), model: refresh.model.clone(), evidence, roles }
+    }
+
+    fn question(&self) -> String {
+        let (profile, model) = (&self.profile, &self.model);
+        let finding = match self.evidence {
+            Some(RemovalEvidence::Listing) => {
+                format!("Le fournisseur déclare retiré le modèle `{model}` du profil `{profile}`.")
+            }
+            Some(RemovalEvidence::Probe) => format!(
+                "Le modèle `{model}` du profil `{profile}` a disparu : absent de la liste, et un test ne le trouve plus."
+            ),
+            None => format!(
+                "Le modèle `{model}` du profil `{profile}` n'apparaît plus dans la liste, mais aucun test ne confirme sa disparition (il peut être caché à cette clé ou renommé) ; vérifie avec `{}`.",
+                hints::provider_model_search(profile, model)
+            ),
+        };
+        let roles =
+            self.roles.as_ref().map(|roles| format!(" Il est {roles}.")).unwrap_or_default();
+        let question = if self.evidence.is_some() {
+            format!("Retirer le profil `{profile}` ?")
+        } else {
+            format!("Retirer quand même `{profile}` ?")
+        };
+        format!("{finding}{roles} {question}")
+    }
+}
+
+/// Question fermée posée à l'utilisateur : le terminal, ou un script en test.
+type YesNo<'a> = dyn FnMut(&str) -> Result<bool> + 'a;
+
+/// Profils à retirer. `--remove-missing` retire sans question ceux dont la
+/// disparition est confirmée ; tout autre retrait demande l'accord de
+/// l'utilisateur, profil par profil, et sans terminal le profil est gardé.
+fn decide_removals(
+    candidates: &[RemovalCandidate],
+    remove_missing: bool,
+    mut ask: Option<&mut YesNo<'_>>,
+    notes: &mut Vec<String>,
+) -> Result<Vec<String>> {
+    let mut removals = Vec::new();
+    let mut kept_confirmed: Vec<&str> = Vec::new();
+    for candidate in candidates {
+        let confirmed = candidate.evidence.is_some();
+        if remove_missing && confirmed {
+            removals.push(candidate.profile.clone());
+            continue;
+        }
+        match ask.as_mut() {
+            Some(ask) => {
+                if ask(&candidate.question())? {
+                    removals.push(candidate.profile.clone());
+                }
+            }
+            None if confirmed => kept_confirmed.push(&candidate.profile),
+            None => notes.push(format!(
+                "`{}` conservé : disparition non confirmée ; pour le retirer : `{}`.",
+                candidate.profile,
+                hints::provider_remove(&candidate.profile)
+            )),
+        }
+    }
+    if !kept_confirmed.is_empty() {
+        let count = kept_confirmed.len();
+        notes.push(format!(
+            "Profil{} au modèle disparu conservé{} ({}) : relance avec --remove-missing pour {} retirer.",
+            plural(count),
+            plural(count),
+            kept_confirmed.join(", "),
+            if count > 1 { "les" } else { "le" }
+        ));
+    }
+    Ok(removals)
+}
+
+/// Ce que la transaction finale a fait de chaque intention.
+#[derive(Default)]
+struct RefreshOutcome {
+    applied: Vec<String>,
+    retired: Vec<RetiredProfile>,
+    failures: Vec<(String, String)>,
+    /// Profils changés ou retirés par une autre commande pendant le
+    /// rafraîchissement : rien n'a été écrit pour eux.
+    skipped: Vec<SkippedProfile>,
+}
+
+impl RefreshOutcome {
+    fn record(&mut self, id: &str, result: Result<(), IntentError>) {
+        match result {
+            Ok(()) => self.applied.push(id.to_owned()),
+            Err(IntentError::Stale(skipped)) => self.skipped.push(skipped),
+            Err(IntentError::Failed(error)) => self.failures.push((id.to_owned(), error)),
+        }
+    }
+}
+
+/// Profil laissé tel quel parce qu'il a changé depuis sa lecture.
+#[derive(Serialize)]
+struct SkippedProfile {
+    profile: String,
+    message: String,
+}
+
+enum IntentError {
+    Stale(SkippedProfile),
+    Failed(String),
+}
+
+fn skipped_changed(id: &str, detail: &str) -> SkippedProfile {
+    SkippedProfile {
+        profile: id.to_owned(),
+        message: format!(
+            "`{id}` modifié par une autre commande pendant le rafraîchissement ({detail}) : rien n'a changé pour ce profil ; relance `{}`.",
+            hints::provider_refresh_profile(id)
+        ),
+    }
+}
+
+fn skipped_gone(id: &str) -> SkippedProfile {
+    SkippedProfile {
+        profile: id.to_owned(),
+        message: format!(
+            "`{id}` retiré par une autre commande pendant le rafraîchissement : rien n'a changé pour ce profil."
+        ),
+    }
 }
 
 fn select_profiles(
@@ -434,16 +578,27 @@ fn decide(yes: bool, json: bool, no_interactive: bool, question: &str) -> Result
     prompt_yes_no(question)
 }
 
+/// Applique au profil relu les mises à jour préparées sur `seen`, s'il n'a pas
+/// changé entre-temps.
 fn apply_profile_updates(
     registry: &mut ProviderRegistry,
-    id: &str,
+    seen: &ProviderProfile,
     updates: &[FieldUpdate],
     refreshed_at: &str,
-) -> Result<()> {
-    let mut profile =
-        registry.get(id).cloned().with_context(|| format!("profil `{id}` disparu"))?;
-    apply_refresh(&mut profile, updates, refreshed_at)?;
-    registry.upsert(profile)?;
+) -> Result<(), IntentError> {
+    let Some(mut profile) = registry.get(&seen.id).cloned() else {
+        return Err(IntentError::Stale(skipped_gone(&seen.id)));
+    };
+    match apply_refresh(&mut profile, seen, updates, refreshed_at) {
+        Ok(()) => {}
+        Err(RefreshApplyError::Changed(detail)) => {
+            return Err(IntentError::Stale(skipped_changed(&seen.id, detail)));
+        }
+        Err(RefreshApplyError::Invalid(error)) => {
+            return Err(IntentError::Failed(error.to_string()));
+        }
+    }
+    registry.upsert(profile).map_err(|error| IntentError::Failed(format!("{error:#}")))?;
     Ok(())
 }
 
@@ -668,9 +823,10 @@ fn outcome_presentation(
     applied: &[String],
     retired: &[RetiredProfile],
     failures: &[(String, String)],
+    skipped: &[SkippedProfile],
     notes: &[String],
 ) -> PresentationModel {
-    let badge = if !failures.is_empty() {
+    let badge = if !failures.is_empty() || !skipped.is_empty() {
         PresentationBadge::warning("partiel")
     } else if applied.is_empty() && retired.is_empty() {
         PresentationBadge::muted("rien de changé")
@@ -708,6 +864,9 @@ fn outcome_presentation(
     }
     if !group.pairs.is_empty() {
         presentation.add_key_values(group);
+    }
+    for skipped in skipped {
+        presentation.add_paragraph(skipped.message.clone());
     }
     for note in notes {
         presentation.add_paragraph(note.clone());
@@ -763,5 +922,123 @@ fn reason_label(reason: &SuggestionReason) -> String {
         }
         SuggestionReason::Newer => "publié plus récemment".to_owned(),
         SuggestionReason::Free => "gratuit".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate(profile: &str, evidence: Option<RemovalEvidence>) -> RemovalCandidate {
+        RemovalCandidate {
+            profile: profile.to_owned(),
+            model: format!("{profile}-model"),
+            evidence,
+            roles: None,
+        }
+    }
+
+    fn candidates() -> Vec<RemovalCandidate> {
+        vec![
+            candidate("retired", Some(RemovalEvidence::Listing)),
+            candidate("gone", Some(RemovalEvidence::Probe)),
+            candidate("hidden", None),
+        ]
+    }
+
+    #[test]
+    fn remove_missing_removes_only_confirmed_disappearances_without_a_terminal() -> Result<()> {
+        let mut notes = Vec::new();
+        let removals = decide_removals(&candidates(), true, None, &mut notes)?;
+        assert_eq!(removals, ["retired", "gone"]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("`hidden` conservé : disparition non confirmée"), "{notes:?}");
+        assert!(notes[0].contains("`nemo config providers remove hidden`"), "{notes:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn without_remove_missing_nothing_is_removed_and_each_kept_profile_is_named() -> Result<()> {
+        let mut notes = Vec::new();
+        let removals = decide_removals(&candidates(), false, None, &mut notes)?;
+        assert!(removals.is_empty());
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("(retired, gone) : relance avec --remove-missing"))
+        );
+        assert!(notes.iter().any(|note| note.contains("`hidden` conservé")));
+        Ok(())
+    }
+
+    #[test]
+    fn a_terminal_gets_one_question_per_profile() -> Result<()> {
+        let mut asked: Vec<String> = Vec::new();
+        let mut answers = [true, false, true].into_iter();
+        let mut script = |question: &str| {
+            asked.push(question.to_owned());
+            Ok(answers.next().unwrap_or(false))
+        };
+        let mut notes = Vec::new();
+        let removals = decide_removals(&candidates(), false, Some(&mut script), &mut notes)?;
+        assert_eq!(removals, ["retired", "hidden"]);
+        assert!(notes.is_empty(), "un refus est une réponse : {notes:?}");
+        assert_eq!(asked.len(), 3);
+        assert!(asked[0].starts_with("Le fournisseur déclare retiré le modèle `retired-model`"));
+        assert!(asked[0].ends_with("Retirer le profil `retired` ?"), "{}", asked[0]);
+        assert!(asked[1].contains("un test ne le trouve plus"), "{}", asked[1]);
+        assert!(asked[2].contains("aucun test ne confirme sa disparition"), "{}", asked[2]);
+        assert!(
+            asked[2]
+                .contains("`nemo config providers models --profile hidden --search hidden-model`"),
+            "{}",
+            asked[2]
+        );
+        assert!(asked[2].ends_with("Retirer quand même `hidden` ?"), "{}", asked[2]);
+
+        // Avec --remove-missing, seule la disparition non confirmée est demandée.
+        let mut asked = 0;
+        let mut refuse = |_: &str| {
+            asked += 1;
+            Ok(false)
+        };
+        let removals = decide_removals(&candidates(), true, Some(&mut refuse), &mut notes)?;
+        assert_eq!(removals, ["retired", "gone"]);
+        assert_eq!(asked, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn the_question_names_the_defaults_and_chains_the_profile_would_leave() -> Result<()> {
+        let mut registry = ProviderRegistry::default();
+        registry.upsert(ProviderProfile::new(
+            "old".to_owned(),
+            ProviderKind::Gemini,
+            "old-model".to_owned(),
+        ))?;
+        let mut main =
+            ProviderProfile::new("main".to_owned(), ProviderKind::Gemini, "flash".to_owned());
+        main.fallback_profiles = vec!["old".to_owned()];
+        registry.upsert(main)?;
+        registry.default_providers.insert(AiCapability::TextGeneration, "old".to_owned());
+        let refresh = ProfileRefresh {
+            profile: "old".to_owned(),
+            model: "old-model".to_owned(),
+            status: ModelStatus::Missing,
+            probes: Vec::new(),
+            updates: Vec::new(),
+            manual: Vec::new(),
+            missing: true,
+            missing_confirmed: true,
+        };
+        let question = RemovalCandidate::new(&registry, &refresh).question();
+        assert!(
+            question.contains(
+                "Il est le profil par défaut de text_generation et dans la chaîne de secours de main. Retirer le profil `old` ?"
+            ),
+            "{question}"
+        );
+        assert!(registry.get("old").is_some(), "la question ne retire rien");
+        Ok(())
     }
 }

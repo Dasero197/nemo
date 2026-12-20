@@ -1395,7 +1395,7 @@ Options:
       --kind <KIND>              Rafraîchit tous les profils de ce type : anthropic, gemini, openai, openai-compatible, ollama ou llama-cpp
       --profile <PROFILES>       Rafraîchit ce profil ; option répétable. Sans cible, tous les profils
       --no-probe                 Relit seulement la liste des modèles : aucun test, aucun coût
-      --remove-missing           Retire sans question les profils dont le modèle a disparu (--yes ne le fait pas)
+      --remove-missing           Retire sans question les profils dont la disparition du modèle est confirmée, par la liste ou par un test ; les autres sont demandés un par un dans un terminal (--yes ne retire rien)
 ```
 
 ## `nemo config providers connections`

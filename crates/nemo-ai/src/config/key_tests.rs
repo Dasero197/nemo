@@ -42,7 +42,7 @@ fn set_profile(
     store: &AiConfigStore,
     profile: ProviderProfile,
 ) -> Result<CredentialCleanup, ProviderConfigError> {
-    store.update(|config| config.providers.upsert(profile)).map(|((), cleanup)| cleanup)
+    store.update(|config| config.providers.upsert(profile)).map(|((), report)| report.credentials)
 }
 
 fn resolve(store: &AiConfigStore, id: &str) -> Result<Option<String>, ProviderConfigError> {
@@ -296,7 +296,7 @@ fn a_target_changed_outside_nemo_is_refused_until_rebound() -> Result<(), Box<dy
     edited.providers.upsert(openai(NEW))?;
     store.save(&edited)?;
 
-    assert!(store.update(|_| Ok::<_, ProviderConfigError>(()))?.1.is_empty());
+    assert!(store.update(|_| Ok::<_, ProviderConfigError>(()))?.1.credentials.is_empty());
     assert_eq!(secrets.secret(SLOT).as_deref(), Some("sk-old"));
     assert_eq!(resolve(store, "openai-main"), Err(bound_elsewhere(OLD, NEW)));
 
@@ -374,13 +374,13 @@ fn a_detached_profile_reuses_its_own_key_only_for_the_same_address() -> Result<(
     store.store_profile_credential("same", "same-key")?;
     store.store_profile_credential("moved", "moved-key")?;
 
-    let ((), attached) = store.update(|config| {
+    let ((), UpdateReport { credentials: attached, .. }) = store.update(|config| {
         config.providers.attach_connection("same", "google")?;
         config.providers.attach_connection("moved", "proxy").map(drop)
     })?;
     assert!(attached.is_empty(), "rattacher ne retire aucune clé : {attached:?}");
 
-    let ((), detached) = store.update(|config| {
+    let ((), UpdateReport { credentials: detached, .. }) = store.update(|config| {
         config.providers.detach_connection("same")?;
         config.providers.detach_connection("moved").map(drop)
     })?;
@@ -499,7 +499,7 @@ fn detach(store: &AiConfigStore, ids: &[&str]) -> Result<CredentialCleanup, Prov
             }
             Ok::<_, ProviderConfigError>(())
         })
-        .map(|((), cleanup)| cleanup)
+        .map(|((), report)| report.credentials)
 }
 
 /// Au détachement, une clé propre ne reste que si elle vaut pour l'adresse
@@ -630,7 +630,7 @@ fn a_removed_owner_reports_the_key_it_leaves_behind() -> Result<(), Box<dyn Erro
     })?;
     store.store_profile_credential("keyed", "kept-key")?;
     store.store_connection_credential("google", "shared-key")?;
-    let ((), cleanup) = store.update(|config| {
+    let ((), UpdateReport { credentials: cleanup, .. }) = store.update(|config| {
         config.providers.remove("keyed")?;
         config.providers.remove("empty")?;
         config.providers.remove_connection("google")
@@ -663,7 +663,8 @@ fn a_removed_owner_reports_the_key_it_leaves_behind() -> Result<(), Box<dyn Erro
 #[test]
 fn removing_an_attached_profile_reports_its_own_leftover_key() -> Result<(), Box<dyn Error>> {
     let Fixture { store, secrets, .. } = &detach_fixture()?;
-    let ((), cleanup) = store.update(|config| config.providers.remove("unknown"))?;
+    let ((), UpdateReport { credentials: cleanup, .. }) =
+        store.update(|config| config.providers.remove("unknown"))?;
     assert_eq!(cleanup.left, [LeftKey { slot: "provider:unknown".to_owned(), base_url: None }]);
     assert_eq!(secrets.secret("provider:unknown").as_deref(), Some("legacy-key"));
     Ok(())
@@ -676,7 +677,8 @@ fn without_a_keyring_a_removed_owner_stays_in_the_ledger() -> Result<(), Box<dyn
     set_profile(store, gemini("keyed"))?;
     store.update(|_| Ok::<_, ProviderConfigError>(()))?;
     secrets.fail_on("provider:keyed");
-    let ((), cleanup) = store.update(|config| config.providers.remove("keyed"))?;
+    let ((), UpdateReport { credentials: cleanup, .. }) =
+        store.update(|config| config.providers.remove("keyed"))?;
     assert!(cleanup.is_empty(), "{cleanup:?}");
     assert_eq!(
         store.ledger_report()?.orphans.iter().map(|key| key.slot.as_str()).collect::<Vec<_>>(),

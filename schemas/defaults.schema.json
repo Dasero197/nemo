@@ -357,6 +357,20 @@
             "local_details_budget_seconds"
           ]
         },
+        "registry": {
+          "type": "object",
+          "properties": {
+            "backups_kept": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "backups_kept"
+          ]
+        },
         "token_budget": {
           "type": "object",
           "properties": {
@@ -498,6 +512,7 @@
         "token_budget",
         "retry",
         "discovery",
+        "registry",
         "provider_pages"
       ]
     },

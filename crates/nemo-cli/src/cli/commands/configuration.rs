@@ -651,7 +651,9 @@ pub(crate) enum ProviderConfigCommand {
         /// Relit seulement la liste des modèles : aucun test, aucun coût
         #[arg(long)]
         no_probe: bool,
-        /// Retire sans question les profils dont le modèle a disparu (--yes ne le fait pas)
+        /// Retire sans question les profils dont la disparition du modèle est confirmée,
+        /// par la liste ou par un test ; les autres sont demandés un par un dans un
+        /// terminal (--yes ne retire rien)
         #[arg(long)]
         remove_missing: bool,
     },

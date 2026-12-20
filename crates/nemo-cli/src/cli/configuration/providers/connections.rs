@@ -365,33 +365,6 @@ pub(crate) struct SavedConnection {
     pub(crate) cleanup: nemo_ai::CredentialCleanup,
 }
 
-/// Le type ou l'adresse d'une connexion existante change : sa clé enregistrée,
-/// saisie pour l'ancienne cible, ne doit plus servir.
-pub(crate) fn connection_target_changed(
-    registry: &ProviderRegistry,
-    connection: &ProviderConnection,
-) -> bool {
-    registry.connection(&connection.id).is_some_and(|existing| {
-        existing.kind != connection.kind
-            || existing.effective_base_url() != connection.effective_base_url()
-    })
-}
-
-/// Ajoute ou met à jour une connexion et enregistre le registre. Quand sa cible
-/// change, la transaction retire la clé saisie pour l'ancienne, comme pour un
-/// profil, et l'annonce ; un trousseau qui refuse le retrait est signalé sans
-/// bloquer une machine qui n'en a pas.
-pub(crate) fn save_connection(
-    registry: &mut ProviderRegistry,
-    store: &AiConfigStore,
-    connection: ProviderConnection,
-) -> Result<SavedConnection> {
-    let (change, cleanup) = update_provider_registry_reporting(store, registry, |registry| {
-        registry.upsert_connection(connection).map_err(anyhow::Error::from)
-    })?;
-    Ok(saved_connection(change, cleanup))
-}
-
 fn saved_connection(
     change: nemo_ai::ConnectionChange,
     cleanup: nemo_ai::CredentialCleanup,
@@ -472,29 +445,45 @@ fn confirm_connection_retarget(
     interaction: KeyInteraction,
     plan: &ConnectionPlan,
 ) -> Result<()> {
-    let Some(previous) = plan.previous.as_ref().filter(|_| !plan.followers.is_empty()) else {
+    let Some(question) = connection_retarget_question(registry, resolver, plan) else {
         return Ok(());
     };
     if interaction.yes {
         return Ok(());
     }
-    let id = &plan.connection.id;
-    let target = plan.connection.effective_base_url();
-    let followers = follower_label(&plan.followers);
     if !crate::cli::interactions::can_ask(interaction.json, interaction.no_interactive) {
+        let (id, target) = (&plan.connection.id, plan.connection.effective_base_url());
+        let previous = plan.previous.as_ref().map_or("", |previous| previous.base_url.as_str());
         bail!(
-            "confirmation requise : la connexion `{id}` passe de {} à {target} et {followers} ; relance avec --yes pour confirmer",
-            previous.base_url
+            "confirmation requise : la connexion `{id}` passe de {previous} à {target} et {} ; relance avec --yes pour confirmer",
+            follower_label(&plan.followers)
         );
     }
+    if !crate::cli::interactions::prompt_yes_no(&question)? {
+        bail!("connexion `{}` inchangée", plan.connection.id);
+    }
+    Ok(())
+}
+
+/// Question à poser avant qu'une connexion change d'adresse en emmenant ses
+/// profils ; `None` quand aucun profil ne suit.
+pub(crate) fn connection_retarget_question(
+    registry: &ProviderRegistry,
+    resolver: &nemo_ai::StoredCredentialResolver,
+    plan: &ConnectionPlan,
+) -> Option<String> {
+    let previous = plan.previous.as_ref().filter(|_| !plan.followers.is_empty())?;
+    let id = &plan.connection.id;
     let key = registry.connection(id).is_some_and(|current| {
         resolver.inspect_connection(current).keyring == CredentialKeyringStatus::Present
     });
-    let question = retarget_question(id, &previous.base_url, target, &followers, key);
-    if !crate::cli::interactions::prompt_yes_no(&question)? {
-        bail!("connexion `{id}` inchangée");
-    }
-    Ok(())
+    Some(retarget_question(
+        id,
+        &previous.base_url,
+        plan.connection.effective_base_url(),
+        &follower_label(&plan.followers),
+        key,
+    ))
 }
 
 fn follower_label(followers: &[String]) -> String {

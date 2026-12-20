@@ -36,8 +36,9 @@ pub use capability::AiCapability;
 pub use checkpoints::{AiCheckpoint, AiCheckpointStore, fingerprint};
 pub use config::{
     AiConfig, AiConfigStore, CredentialCleanup, DetachKey, DetachedCredential, FormerOwnKey,
-    KeptKey, KeyInventory, KeySlotOwner, KeyTarget, LedgerReport, LeftKey, Rebinding, RemovedKey,
-    StoredCredentialResolver, StoredKey, StoredKeyOrigin, StoredKeyState,
+    KeptKey, KeyInventory, KeySlotOwner, KeyTarget, LedgerReport, LeftKey, Rebinding,
+    RegistryBackup, RemovedKey, StoredCredentialResolver, StoredKey, StoredKeyOrigin,
+    StoredKeyState, UpdateReport,
 };
 pub use engine::{
     AiEngine, AiEngineParts, AiOperationRequest, AiProfileAdjustment, AiProfileSelection,
@@ -82,9 +83,9 @@ pub use discovery::{
     DiscoveredModel, DiscoveryError, DiscoverySupport, DiscoveryTarget, Evidence, FieldUpdate,
     ManualValue, ModelListing, ModelStatus, ModelSuggestion, ObservedRateLimits,
     PROBE_MAX_OUTPUT_TOKENS, ProbeCost, ProbeOutcome, ProbeReport, ProfileRefresh,
-    ProviderDiscovery, QuotaWindow, RateLimitReporting, RefreshField, SuggestionReason, Support,
-    TruncationReason, ValueOrigin, ValueSource, apply_refresh, plan_profile_refresh,
-    redirect_message, suggest_models,
+    ProviderDiscovery, QuotaWindow, RateLimitReporting, RefreshApplyError, RefreshField,
+    SuggestionReason, Support, TruncationReason, ValueOrigin, ValueSource, apply_refresh,
+    plan_profile_refresh, redirect_message, suggest_models,
 };
 pub use fallback::{FallbackProvider, ProviderRoute};
 pub use outcome::{

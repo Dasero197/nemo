@@ -29,8 +29,8 @@ pub use model::{DiscoveredModel, Evidence, ModelListing, TruncationReason};
 pub use probe::{PROBE_MAX_OUTPUT_TOKENS, ProbeOutcome, ProbeReport, QuotaWindow};
 pub use rate_limits::ObservedRateLimits;
 pub use refresh::{
-    FieldUpdate, ManualValue, ModelStatus, ModelSuggestion, ProfileRefresh, RefreshField,
-    SuggestionReason, ValueOrigin, ValueSource, apply_refresh, plan_profile_refresh,
+    FieldUpdate, ManualValue, ModelStatus, ModelSuggestion, ProfileRefresh, RefreshApplyError,
+    RefreshField, SuggestionReason, ValueOrigin, ValueSource, apply_refresh, plan_profile_refresh,
     suggest_models,
 };
 pub use support::{DiscoverySupport, ProbeCost, RateLimitReporting, Support};

@@ -482,3 +482,85 @@ fn update_forgets_refreshed_values_of_a_former_target() -> Result<(), Box<dyn st
     assert_eq!(saved.max_context_tokens, Some(8_192), "le filet ne touche que l'origine");
     Ok(())
 }
+
+fn backups(directory: &Path) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    let folder = directory.join("ai").join("backups");
+    if !folder.exists() {
+        return Ok(Vec::new());
+    }
+    let mut copies: Vec<PathBuf> = fs::read_dir(folder)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()?;
+    copies.sort();
+    Ok(copies)
+}
+
+/// Un retrait copie d'abord le registre tel qu'il était ; un ajout ne copie rien.
+#[test]
+fn a_removal_backs_up_the_registry_first() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempdir()?;
+    let path = directory.path().join("ai").join("providers.toml");
+    let store = AiConfigStore::new(&path);
+    let ((), added) = store.update(|config| {
+        config.providers.upsert(profile("kept"))?;
+        config.providers.upsert(profile("gone"))
+    })?;
+    assert!(added.backup.is_none());
+    assert!(backups(directory.path())?.is_empty(), "un ajout ne retire rien");
+    let before = fs::read_to_string(&path)?;
+
+    let ((), removed) = store.update(|config| config.providers.remove("gone"))?;
+    let backup = removed.backup.ok_or("une copie était attendue")?;
+    assert_eq!(backups(directory.path())?, std::slice::from_ref(&backup.path));
+    assert_eq!(fs::read_to_string(&backup.path)?, before, "la copie est le fichier d'avant");
+    assert!(backup.prune_error.is_none());
+    let name = backup.path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    assert!(name.starts_with("providers-") && name.ends_with("Z.toml"), "{name}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(fs::metadata(&backup.path)?.permissions().mode() & 0o777, 0o600);
+        let folder = backup.path.parent().ok_or("dossier des copies")?;
+        assert_eq!(fs::metadata(folder)?.permissions().mode() & 0o777, 0o700);
+    }
+
+    // Retirer une connexion est aussi un retrait.
+    let connection = crate::ProviderConnection::new("local".to_owned(), ProviderKind::Ollama);
+    store.update(|config| config.providers.upsert_connection(connection).map(|_| ()))?;
+    let ((), detached) = store.update(|config| config.providers.remove_connection("local"))?;
+    assert!(detached.backup.is_some());
+    Ok(())
+}
+
+#[test]
+fn only_the_newest_backups_are_kept() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempdir()?;
+    let path = directory.path().join("ai").join("providers.toml");
+    let store = AiConfigStore::new(&path);
+    let kept = nemo_config::defaults().ai.registry.backups_kept;
+    let mut written = Vec::new();
+    for round in 0..kept + 2 {
+        let id = format!("p{round}");
+        store.update(|config| config.providers.upsert(profile(&id)))?;
+        let ((), report) = store.update(|config| config.providers.remove(&id))?;
+        written.push(report.backup.ok_or("une copie était attendue")?.path);
+    }
+    assert_eq!(backups(directory.path())?, written[2..], "les plus anciennes partent");
+    Ok(())
+}
+
+/// Sans copie possible, le retrait n'a pas lieu.
+#[test]
+fn a_removal_without_a_backup_writes_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempdir()?;
+    let path = directory.path().join("ai").join("providers.toml");
+    let store = AiConfigStore::new(&path);
+    store.update(|config| config.providers.upsert(profile("kept")))?;
+    let before = fs::read_to_string(&path)?;
+    // Un fichier occupe la place du dossier des copies.
+    fs::write(directory.path().join("ai").join("backups"), "pas un dossier")?;
+    let refused = store.update(|config| config.providers.remove("kept"));
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(fs::read_to_string(&path)?, before);
+    Ok(())
+}

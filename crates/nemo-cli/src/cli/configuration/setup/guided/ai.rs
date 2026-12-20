@@ -12,8 +12,9 @@ use crate::cli::hints::{
     self, ConnectionAddress, ConnectionSpec, ModelLimit, ProfileSource, ProviderTarget, Quota,
 };
 use nemo_ai::{
-    DiscoveredModel, DiscoverySupport, DiscoveryTarget, Evidence, ModelListing, ProbeCost,
-    ProbeReport, ProviderDiscovery, apply_refresh, plan_profile_refresh,
+    CredentialKeyringStatus, DiscoveredModel, DiscoveryError, DiscoverySupport, DiscoveryTarget,
+    Evidence, ModelListing, ProbeCost, ProbeReport, ProviderDiscovery, apply_refresh,
+    plan_profile_refresh,
 };
 
 enum Access {
@@ -155,20 +156,25 @@ fn configure_provider(
     let support = DiscoverySupport::for_kind(kind);
     let mut commands = Vec::new();
     let mut notes = Vec::new();
+    let resolver = store.credential_resolver();
+    // Rien n'est écrit avant la fin : questions, liste et test travaillent sur ce
+    // qui sera enregistré, puis une seule transaction l'écrit sur le registre relu.
 
     // 1. La connexion : une adresse et une clé, partagées par les profils du compte.
     let connection_id = default_connection_id(kind);
-    let mut connection = registry
-        .connection(connection_id)
-        .filter(|existing| existing.kind == kind)
-        .cloned()
-        .unwrap_or_else(|| ProviderConnection::new(connection_id.to_owned(), kind));
+    let current = registry.connection(connection_id).filter(|existing| existing.kind == kind);
+    let mut request = ConnectionRequest {
+        id: connection_id.to_owned(),
+        kind,
+        base_url: None,
+        transport: TransportOptions::default(),
+    };
     if matches!(
         kind,
         ProviderKind::OpenAiCompatible | ProviderKind::Ollama | ProviderKind::LlamaCpp
     ) {
-        let current = connection.base_url.clone();
-        let question = match (kind, current.as_deref()) {
+        let current_url = current.and_then(|current| current.base_url.clone());
+        let question = match (kind, current_url.as_deref()) {
             (ProviderKind::OpenAiCompatible, None) => {
                 Question::required("Adresse du service, par exemple https://openrouter.ai/api/v1")
             }
@@ -179,56 +185,70 @@ fn configure_provider(
         };
         let address = ask(&mut Terminal, question, as_typed)?;
         let address = address.trim().trim_end_matches('/').to_owned();
-        connection.base_url =
-            (address != kind.default_base_url().trim_end_matches('/')).then_some(address);
+        // L'adresse par défaut reste implicite, sauf pour quitter une adresse choisie.
+        let default = address == kind.default_base_url().trim_end_matches('/');
+        request.base_url = (!default || current_url.is_some()).then_some(address);
     }
-    // Une clé enregistrée pour une autre adresse ne sert plus : `save_connection` la retire.
-    let retargeted = connection_target_changed(registry, &connection);
-    let resolver = store.credential_resolver();
-    let stored_key = !retargeted && resolver.inspect_connection(&connection).is_available();
+    let draft = plan_connection(registry, &request);
+    // Une adresse qui change emmène les profils de la connexion : l'utilisateur
+    // le confirme avant toute autre question.
+    if let Some(question) = connection_retarget_question(registry, &resolver, &draft)
+        && !prompt_yes_no(&question)?
+    {
+        session.note("IA", "configuration conservée");
+        return Ok(());
+    }
+    // La clé lue est celle de la connexion prévue : une clé saisie pour une autre
+    // adresse ne compte pas.
+    let inspection = resolver.inspect_connection(&draft.connection);
     // Un service compatible OpenAI peut exiger une clé ou non : il faut le demander.
     let needs_key = kind.requires_api_credential()
         || (kind == ProviderKind::OpenAiCompatible
-            && (stored_key || prompt_yes_no("Ce service demande-t-il une clé d'API ?")?));
-    let entered_key =
-        if needs_key { choose_credential(&mut connection, &support, stored_key)? } else { None };
-    save_connection(registry, store, connection.clone())?;
+            && (inspection.is_available()
+                || prompt_yes_no("Ce service demande-t-il une clé d'API ?")?));
+    let entered_key = if needs_key {
+        choose_credential(&mut request, &draft.connection, &inspection, &support)?
+    } else {
+        None
+    };
+    let plan = plan_connection(registry, &request);
+    let connection = plan.connection.clone();
     commands.push(connection_command(&connection));
-    if let Some(key) = entered_key {
-        store.store_connection_credential(&connection.id, &key).with_context(|| {
-            format!(
-                "le trousseau du système refuse la clé ; définis plutôt une variable d'environnement, puis relance `nemo setup --section ai` (la connexion `{}` est enregistrée)",
-                connection.id
-            )
-        })?;
+    if entered_key.is_some() {
         commands.push(hints::connection_set_credential(&connection.id).to_string());
     }
+    // Le registre tel qu'il sera après l'enregistrement de la connexion : ses
+    // profils suivent sa nouvelle adresse.
+    let mut planned = registry.clone();
+    planned.upsert_connection(connection.clone()).map_err(anyhow::Error::from)?;
 
     // 2. Les modèles que le compte voit, puis le choix et le test.
-    let listing = list_models(&resolver, &connection, kind, &mut commands)?;
+    let key = entered_key.as_deref();
+    let listing = list_models(&resolver, &connection, key, kind, &mut commands)?;
     let (model, probes) =
-        choose_and_test_model(&resolver, &connection, listing.as_ref(), &support)?;
+        choose_and_test_model(&resolver, &connection, key, listing.as_ref(), &support)?;
     commands
         .push(hints::provider_test(ProviderTarget::Connection(&connection.id), &model).to_string());
 
     // 3. Le profil, rempli de ce que la liste publie, valeurs notées comme découvertes.
-    let existing = registry
+    let seen = planned
         .providers
         .iter()
         .find(|profile| {
             profile.connection.as_deref() == Some(connection.id.as_str()) && profile.model == model
         })
         .cloned();
-    let mut profile = match existing {
-        Some(profile) => profile,
+    let mut profile = match &seen {
+        Some(profile) => profile.clone(),
         None => {
-            let mut profile = ProviderProfile::new(free_profile_id(registry, kind), kind, model);
+            let mut profile = ProviderProfile::new(free_profile_id(&planned, kind), kind, model);
             connection.apply_to(&mut profile);
             profile
         }
     };
     let refresh = plan_profile_refresh(&profile, listing.as_ref(), &probes);
-    apply_refresh(&mut profile, &refresh.updates, &Utc::now().to_rfc3339())
+    let read = profile.clone();
+    apply_refresh(&mut profile, &read, &refresh.updates, &Utc::now().to_rfc3339())
         .map_err(anyhow::Error::from)?;
     if complete_model_limits(&mut profile, listing.as_ref())? {
         commands.push(
@@ -242,34 +262,41 @@ fn configure_provider(
             .to_string(),
         );
     }
+    profile.validate().context("profil fournisseur invalide ; rien n'a été enregistré")?;
+    let asked = planned.default_for(AiCapability::TextGeneration).is_some();
+    let make_default = !asked
+        || prompt_yes_no(&format!(
+            "Utiliser `{}` par défaut pour la génération de texte ?",
+            profile.id
+        ))?;
+
+    // 4. Une seule écriture, si la connexion et le profil sont encore ceux qui
+    // ont été lus : sinon rien n'est enregistré.
+    let intent = SetupIntent { request, plan, seen, profile, make_default, asked };
+    let (change, profile) = save_ai_setup(store, registry, &intent)?;
+    let SetupIntent { plan, .. } = intent;
+    report_target_changes(&change.retargeted);
+    report_dropped_transport(
+        &format!("La connexion `{}`", connection.id),
+        connection.effective_base_url(),
+        &plan.dropped,
+    );
+    if let Some(key) = entered_key {
+        store.store_connection_credential(&connection.id, &key).map_err(|error| {
+            anyhow::anyhow!(
+                "{:#} ; la connexion `{}` et le profil `{}` sont enregistrés",
+                connection_store_failure(&error, &connection),
+                connection.id,
+                profile.id
+            )
+        })?;
+    }
     if profile.max_context_tokens.is_none() || profile.max_supported_output_tokens.is_none() {
         notes.push(format!(
             "Sans fenêtre de contexte ni sortie maximale, le moteur IA refuse ce profil : relève-les dans la documentation du modèle, puis `{}`.",
             hints::provider_set_model_limits(&profile.id, &ModelLimit::ALL.map(|limit| (limit, None)))
         ));
     }
-    profile.validate().context("profil fournisseur invalide ; rien n'a été enregistré")?;
-    // La question est posée avant la transaction, qui ne doit pas attendre l'utilisateur.
-    let asked = registry.default_for(AiCapability::TextGeneration).is_some();
-    let make_default = !asked
-        || prompt_yes_no(&format!(
-            "Utiliser `{}` par défaut pour la génération de texte ?",
-            profile.id
-        ))?;
-    update_provider_registry(store, registry, |registry| {
-        registry.upsert(profile.clone()).map_err(anyhow::Error::from)?;
-        if make_default {
-            for capability in profile.capabilities.clone() {
-                // Sans question posée, un défaut déjà choisi pour une capacité reste en place.
-                if asked || registry.default_for(capability).is_none() {
-                    registry
-                        .set_default_for(capability, &profile.id)
-                        .context("impossible de choisir le profil par défaut")?;
-                }
-            }
-        }
-        Ok(())
-    })?;
     commands.push(
         hints::provider_add(
             Some(&profile.id),
@@ -284,7 +311,7 @@ fn configure_provider(
     }
     let quotas = hints::provider_set_runtime(&profile.id, &Quota::ALL.map(|quota| (quota, None)));
 
-    // 4. Les quotas du compte : jamais devinés.
+    // 5. Les quotas du compte : jamais devinés.
     match (support.rate_limits_page.as_deref(), kind) {
         (_, ProviderKind::Ollama | ProviderKind::LlamaCpp) => {}
         (Some(page), _) => notes.push(format!(
@@ -315,44 +342,156 @@ fn configure_provider(
     emit_section_done(SetupSectionArg::Ai, &rows, &commands, &notes)
 }
 
+/// Ce que les questions du setup ont décidé, à écrire en une fois.
+struct SetupIntent {
+    request: ConnectionRequest,
+    /// Connexion prévue, calculée sur le registre lu au début.
+    plan: ConnectionPlan,
+    /// Profil existant repris, tel qu'il était lu ; `None` pour un nouveau profil.
+    seen: Option<ProviderProfile>,
+    profile: ProviderProfile,
+    make_default: bool,
+    /// La question du défaut a été posée : la réponse vaut pour chaque capacité.
+    asked: bool,
+}
+
+/// Écrit la connexion, le profil et ses défauts en une transaction, sur le
+/// registre relu. Si une autre commande a changé la connexion ou le profil
+/// entre-temps, rien n'est écrit ; un nom de profil pris entre-temps en donne un
+/// autre.
+fn save_ai_setup(
+    store: &AiConfigStore,
+    registry: &mut ProviderRegistry,
+    intent: &SetupIntent,
+) -> Result<(nemo_ai::ConnectionChange, ProviderProfile)> {
+    let changed = || {
+        anyhow::anyhow!(
+            "la configuration IA a changé pendant le setup (une autre commande Nemo l'a modifiée) : rien n'a été enregistré ; relance `{}`",
+            hints::setup_section("ai")
+        )
+    };
+    let connection = &intent.plan.connection;
+    update_provider_registry(store, registry, |registry| {
+        if plan_connection(registry, &intent.request) != intent.plan {
+            return Err(changed());
+        }
+        let change = registry.upsert_connection(connection.clone()).map_err(anyhow::Error::from)?;
+        let mut profile = intent.profile.clone();
+        match &intent.seen {
+            Some(seen) if registry.get(&seen.id) != Some(seen) => return Err(changed()),
+            Some(_) => {}
+            None => {
+                let duplicate = registry.providers.iter().any(|existing| {
+                    existing.connection.as_deref() == Some(connection.id.as_str())
+                        && existing.model == profile.model
+                });
+                if duplicate {
+                    return Err(changed());
+                }
+                // Un profil créé entre-temps sous ce nom garde le sien.
+                if registry.get(&profile.id).is_some() {
+                    profile.id = free_profile_id(registry, profile.kind);
+                }
+            }
+        }
+        registry.upsert(profile.clone()).map_err(anyhow::Error::from)?;
+        if intent.make_default {
+            for capability in profile.capabilities.clone() {
+                // Sans question posée, un défaut déjà choisi pour une capacité reste en place.
+                if intent.asked || registry.default_for(capability).is_none() {
+                    registry
+                        .set_default_for(capability, &profile.id)
+                        .context("impossible de choisir le profil par défaut")?;
+                }
+            }
+        }
+        Ok((change, profile))
+    })
+}
+
 /// Où lire la clé : celle déjà enregistrée, une variable d'environnement, ou une
-/// saisie masquée rangée dans le trousseau. Retourne la clé saisie, jamais affichée.
+/// saisie masquée rangée dans le trousseau à la fin du setup. Retourne la clé
+/// saisie, jamais affichée. Un trousseau hors d'atteinte n'est pas proposé : la
+/// saisie serait perdue.
 fn choose_credential(
-    connection: &mut ProviderConnection,
+    request: &mut ConnectionRequest,
+    connection: &ProviderConnection,
+    inspection: &nemo_ai::ProviderCredentialInspection,
     support: &DiscoverySupport,
-    stored: bool,
 ) -> Result<Option<String>> {
     let kind = connection.kind;
     let variable = connection
         .credential_env
         .clone()
         .or_else(|| default_credential_env(kind).map(str::to_owned));
-    let mut choices: Vec<(String, u8)> = Vec::new();
+    let stored = inspection.keyring == CredentialKeyringStatus::Present;
+    let unreachable =
+        inspection.keyring_failure.is_some_and(nemo_ai::SecretStoreFailure::is_unreachable);
+    let mut choices: Vec<(String, KeyChoice)> = Vec::new();
     if stored {
-        choices.push(("Garder la clé déjà enregistrée".to_owned(), 0));
+        choices.push(("Garder la clé déjà enregistrée".to_owned(), KeyChoice::Stored));
     }
     if let Some(variable) = variable.as_deref().filter(|name| credential_env_available(name)) {
-        choices.push((format!("Utiliser la variable {variable}"), 1));
+        choices.push((format!("Utiliser la variable {variable}"), KeyChoice::Variable));
     }
-    choices.push(("Saisir la clé (gardée dans le trousseau)".to_owned(), 2));
+    if !unreachable {
+        choices.push(("Saisir la clé (gardée dans le trousseau)".to_owned(), KeyChoice::Enter));
+    }
+    let mut hint = PresentationModel::new();
+    if unreachable {
+        hint.add_paragraph(format!(
+            "Le trousseau du système est hors d'atteinte ({}) : la clé ne peut pas y être rangée. {}",
+            inspection.keyring_error.as_deref().unwrap_or("aucun service de secrets"),
+            connection_environment_key_advice(connection)
+        ));
+    }
     if !stored && let Some(page) = support.api_keys_page.as_deref() {
-        let mut hint = PresentationModel::new();
         hint.add_paragraph(format!("Ta clé se crée et se retrouve sur {page}."));
+    }
+    if !hint.sections.is_empty() {
         emit_presentation(false, &hint)?;
     }
-    let action = if choices.len() == 1 {
-        2
-    } else {
-        let labels: Vec<String> = choices.iter().map(|(label, _)| label.clone()).collect();
-        choices[prompt_function_key_choice("Clé d'API", &labels)?].1
+    let action = match choices.as_slice() {
+        [] => return Ok(None),
+        [(_, only)] => *only,
+        _ => {
+            let labels: Vec<String> = choices.iter().map(|(label, _)| label.clone()).collect();
+            choices[prompt_function_key_choice("Clé d'API", &labels)?].1
+        }
     };
     match action {
-        1 => {
-            connection.credential_env = variable;
+        KeyChoice::Variable => {
+            request.transport.api_key_env = variable;
             Ok(None)
         }
-        2 => prompt_masked_credential(&mut Terminal).map(Some),
-        _ => Ok(None),
+        KeyChoice::Enter => prompt_masked_credential(&mut Terminal).map(Some),
+        KeyChoice::Stored => Ok(None),
+    }
+}
+
+/// Réponse à « Clé d'API ».
+#[derive(Clone, Copy)]
+enum KeyChoice {
+    Stored,
+    Variable,
+    Enter,
+}
+
+/// Cible de découverte de la connexion prévue : la clé saisie, pas encore
+/// rangée, sinon celle que la connexion lit.
+fn planned_target(
+    resolver: &nemo_ai::StoredCredentialResolver,
+    connection: &ProviderConnection,
+    key: Option<&str>,
+) -> Result<DiscoveryTarget, DiscoveryError> {
+    match key {
+        Some(key) => DiscoveryTarget::with_credential(
+            connection.kind,
+            connection.base_url.clone(),
+            connection.allow_insecure_http,
+            Some(key.to_owned()),
+        ),
+        None => DiscoveryTarget::from_connection(resolver, connection),
     }
 }
 
@@ -394,6 +533,7 @@ fn connection_command(connection: &ProviderConnection) -> String {
 fn list_models(
     resolver: &nemo_ai::StoredCredentialResolver,
     connection: &ProviderConnection,
+    key: Option<&str>,
     kind: ProviderKind,
     commands: &mut Vec<String>,
 ) -> Result<Option<ModelListing>> {
@@ -403,7 +543,7 @@ fn list_models(
     );
     emit_presentation(false, &notice)?;
     loop {
-        let listed = DiscoveryTarget::from_connection(resolver, connection)
+        let listed = planned_target(resolver, connection, key)
             .and_then(ProviderDiscovery::new)
             .and_then(|discovery| discovery.list_models());
         match listed {
@@ -629,6 +769,7 @@ fn candidate_label(model: &DiscoveredModel) -> String {
 fn choose_and_test_model(
     resolver: &nemo_ai::StoredCredentialResolver,
     connection: &ProviderConnection,
+    key: Option<&str>,
     listing: Option<&ModelListing>,
     support: &DiscoverySupport,
 ) -> Result<(String, Vec<ProbeReport>)> {
@@ -679,7 +820,7 @@ fn choose_and_test_model(
         if !test {
             return Ok((model, Vec::new()));
         }
-        let report = DiscoveryTarget::from_connection(resolver, connection)
+        let report = planned_target(resolver, connection, key)
             .and_then(ProviderDiscovery::new)
             .map_err(|error| discovery_error(error, KeyOwner::Connection(connection)))?
             .probe(&model, AiCapability::TextGeneration);
@@ -711,4 +852,144 @@ fn free_profile_id(registry: &ProviderRegistry, kind: ProviderKind) -> String {
         .map(|index| format!("{base}-{index}"))
         .find(|id| registry.get(id).is_none())
         .unwrap_or(base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ce que le setup décide pour un serveur Ollama à `address`, sur `registry`.
+    fn ollama_intent(registry: &ProviderRegistry, address: &str, model: &str) -> SetupIntent {
+        let request = ConnectionRequest {
+            id: "ollama".to_owned(),
+            kind: ProviderKind::Ollama,
+            base_url: Some(address.to_owned()),
+            transport: TransportOptions::default(),
+        };
+        let plan = plan_connection(registry, &request);
+        let mut planned = registry.clone();
+        let seen = planned.upsert_connection(plan.connection.clone()).ok().and_then(|_| {
+            planned
+                .providers
+                .iter()
+                .find(|profile| {
+                    profile.connection.as_deref() == Some("ollama") && profile.model == model
+                })
+                .cloned()
+        });
+        let mut profile = seen.clone().unwrap_or_else(|| {
+            let mut profile = ProviderProfile::new(
+                free_profile_id(&planned, ProviderKind::Ollama),
+                ProviderKind::Ollama,
+                model.to_owned(),
+            );
+            plan.connection.apply_to(&mut profile);
+            profile
+        });
+        profile.max_context_tokens = Some(8_192);
+        profile.max_supported_output_tokens = Some(8_192);
+        SetupIntent { request, plan, seen, profile, make_default: true, asked: false }
+    }
+
+    fn store_in(directory: &Path) -> AiConfigStore {
+        provider_config_store_in(directory)
+    }
+
+    #[test]
+    fn the_setup_writes_connection_profile_and_default_at_once() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = store_in(directory.path());
+        let mut registry = load_provider_registry(&store)?;
+        let intent = ollama_intent(&registry, "http://127.0.0.1:11434", "qwen3:8b");
+        assert!(!store.path().exists(), "rien n'est écrit avant la fin");
+
+        let (_, saved) = save_ai_setup(&store, &mut registry, &intent)?;
+        let on_disk = load_provider_registry(&store)?;
+        assert!(on_disk.connection("ollama").is_some());
+        assert_eq!(on_disk.get(&saved.id).map(|profile| profile.model.as_str()), Some("qwen3:8b"));
+        assert_eq!(
+            on_disk.default_for(AiCapability::TextGeneration).map(|profile| profile.id.as_str()),
+            Some(saved.id.as_str())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_connection_changed_during_the_setup_writes_nothing() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = store_in(directory.path());
+        let mut registry = load_provider_registry(&store)?;
+        let first = ollama_intent(&registry, "http://127.0.0.1:11434", "qwen3:8b");
+        save_ai_setup(&store, &mut registry, &first)?;
+        let intent = ollama_intent(&registry, "http://127.0.0.1:11500", "llama3.2:3b");
+
+        // Une autre commande déplace la connexion pendant que le setup attend.
+        let mut other = load_provider_registry(&store)?;
+        update_provider_registry(&store, &mut other, |registry| {
+            let mut moved = registry.connection("ollama").cloned().context("connexion")?;
+            moved.base_url = Some("http://127.0.0.1:11600".to_owned());
+            registry.upsert_connection(moved).map(|_| ()).map_err(anyhow::Error::from)
+        })?;
+        let before = fs::read_to_string(store.path())?;
+
+        let error = save_ai_setup(&store, &mut registry, &intent)
+            .err()
+            .context("le setup aurait dû s'arrêter")?;
+        assert!(error.to_string().contains("a changé pendant le setup"), "{error}");
+        assert!(error.to_string().contains("nemo setup --section ai"), "{error}");
+        assert_eq!(fs::read_to_string(store.path())?, before, "rien n'est écrit");
+        Ok(())
+    }
+
+    #[test]
+    fn a_profile_changed_during_the_setup_writes_nothing() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = store_in(directory.path());
+        let mut registry = load_provider_registry(&store)?;
+        let initial = ollama_intent(&registry, "http://127.0.0.1:11434", "qwen3:8b");
+        let (_, first) = save_ai_setup(&store, &mut registry, &initial)?;
+        // Le setup reprend le même profil…
+        let intent = ollama_intent(&registry, "http://127.0.0.1:11434", "qwen3:8b");
+        assert_eq!(intent.seen.as_ref().map(|seen| seen.id.as_str()), Some(first.id.as_str()));
+        // …qu'une autre commande modifie entre-temps.
+        let mut other = load_provider_registry(&store)?;
+        update_provider_registry(&store, &mut other, |registry| {
+            let mut tuned = registry.get(&first.id).cloned().context("profil")?;
+            tuned.temperature = 0.7;
+            registry.upsert(tuned).map_err(anyhow::Error::from)
+        })?;
+        let before = fs::read_to_string(store.path())?;
+        assert!(save_ai_setup(&store, &mut registry, &intent).is_err());
+        assert_eq!(fs::read_to_string(store.path())?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_taken_during_the_setup_gives_the_new_profile_another_one() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = store_in(directory.path());
+        let mut registry = load_provider_registry(&store)?;
+        let intent = ollama_intent(&registry, "http://127.0.0.1:11434", "qwen3:8b");
+        let planned_id = intent.profile.id.clone();
+        let mut other = load_provider_registry(&store)?;
+        update_provider_registry(&store, &mut other, |registry| {
+            registry
+                .upsert(ProviderProfile::new(
+                    planned_id.clone(),
+                    ProviderKind::Ollama,
+                    "mistral:7b".to_owned(),
+                ))
+                .map_err(anyhow::Error::from)
+        })?;
+
+        let (_, saved) = save_ai_setup(&store, &mut registry, &intent)?;
+        assert_ne!(saved.id, planned_id);
+        let on_disk = load_provider_registry(&store)?;
+        assert_eq!(
+            on_disk.get(&planned_id).map(|profile| profile.model.as_str()),
+            Some("mistral:7b")
+        );
+        assert_eq!(on_disk.get(&saved.id).map(|profile| profile.model.as_str()), Some("qwen3:8b"));
+        Ok(())
+    }
 }

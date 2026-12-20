@@ -283,7 +283,10 @@ chaque étape affiche celle qui fait la même chose à la main.
 2. **La connexion** (`connections add`) : type, adresse si besoin, puis la clé :
    une variable d'environnement existante, ou une saisie masquée enregistrée dans
    le trousseau (`connections set-credential`). La clé n'est jamais affichée ni
-   écrite dans un fichier.
+   écrite dans un fichier. Une nouvelle adresse qui emmènerait des profils
+   existants est d'abord confirmée, comme avec `connections add` ; un refus garde
+   la configuration telle quelle. Quand le trousseau est hors d'atteinte, la
+   saisie n'est pas proposée : Nemo indique la variable d'environnement à définir.
 3. **Le modèle** (`providers models`) : les modèles que la clé voit, classés selon
    ce que le fournisseur publie (sortie maximale, fenêtre, date). Si la liste ne
    peut pas être lue, l'identifiant se saisit à la main.
@@ -293,6 +296,13 @@ chaque étape affiche celle qui fait la même chose à la main.
    fournisseur publie (`providers refresh --no-probe`). Les quotas RPM, TPM et RPD
    ne sont pas tous publiés : Nemo indique la page du fournisseur qui les donne,
    et `providers set-runtime --rpm/--tpm/--rpd` les enregistre.
+
+Rien n'est enregistré avant la dernière question : la liste et le test utilisent
+la clé saisie sans la ranger, puis la connexion, le profil et son défaut
+s'écrivent en une fois, et la clé rejoint le trousseau. Si une autre commande a
+modifié entre-temps cette connexion ou ce profil, rien n'est écrit et `nemo setup
+--section ai` est à relancer ; un nom de profil pris entre-temps en reçoit un
+autre.
 
 Hors terminal, ou avec `nemo setup --provider …`, `setup` ne contacte aucun
 fournisseur : la disponibilité est constatée au premier appel explicite. Sur un
@@ -455,18 +465,36 @@ appartient à l'utilisateur même si elle égale celle du rafraîchissement.
 
 Les mises à jour s'appliquent après confirmation, ou avec `--yes`. Un profil dont le
 modèle a disparu (absent ou retiré de la liste, et aucun test ne prouve le
-contraire) n'est retiré qu'après sa propre question, ou avec `--remove-missing` :
-`--yes` seul ne retire jamais de profil. La question distingue les modèles qu'un
-test a déclarés introuvables de ceux qui manquent seulement à la liste (« absent de
-la liste, aucun test ne le confirme ») : `nemo config providers models` permet de
-vérifier avant de répondre. Seul le test d'une capacité que le profil déclare peut
-confirmer une disparition, et seulement par un 404 qui vise le modèle : modèle
-placé dans l'adresse (Gemini), route qui existe toujours (génération Anthropic et
-Ollama) ou refus qui le nomme (`model_not_found`, `not_found_error`, erreur JSON
-d'Ollama). Un autre 404 est rapporté « introuvable : ce service ne sert pas
-`/embeddings`, ou ne connaît pas ce modèle » et ne confirme rien. Une liste incomplète ne déclare aucun modèle disparu. Le retrait enlève aussi le profil des
-chaînes de secours et des défauts de capacité qu'il occupait. Sans terminal et sans
+contraire) n'est jamais retiré par `--yes` seul. La disparition est **confirmée**
+quand la liste déclare le modèle retiré, ou quand un test le dit introuvable ;
+sinon le modèle manque seulement à la liste : il peut être caché à cette clé ou
+renommé.
+
+- Dans un terminal, chaque profil a sa propre question (non par défaut), qui dit
+  ce qui confirme la disparition, ou donne la commande `providers models
+  --profile <p> --search <modèle>` pour vérifier, et nomme les défauts et chaînes
+  de secours que le profil quitterait.
+- `--remove-missing` retire sans question les profils dont la disparition est
+  confirmée. Les autres sont demandés dans un terminal ; sans terminal, ils sont
+  gardés et signalés avec la commande qui les retire (`providers remove <p>`).
+  Avec `--no-probe`, seule une liste qui déclare le modèle retiré confirme.
+
+Seul le test d'une capacité que le profil déclare peut confirmer une disparition,
+et seulement par un 404 qui vise le modèle : modèle placé dans l'adresse (Gemini),
+route qui existe toujours (génération Anthropic et Ollama) ou refus qui le nomme
+(`model_not_found`, `not_found_error`, erreur JSON d'Ollama). Un autre 404 est
+rapporté « introuvable : ce service ne sert pas `/embeddings`, ou ne connaît pas ce
+modèle » et ne confirme rien. Une liste incomplète ne déclare aucun modèle
+disparu. Le retrait enlève aussi le profil des chaînes de secours et des défauts de
+capacité qu'il occupait. Sans terminal et sans
 `--yes`, la commande n'affiche que le bilan.
+
+Le registre n'est pas verrouillé pendant les requêtes et les questions : les
+changements acceptés s'écrivent à la fin, en une fois, sur le registre relu. Un
+profil qu'une autre commande a changé entre-temps (modèle, adresse, connexion ou
+valeur concernée ; pour un retrait, n'importe quel réglage) ou retiré est laissé
+tel quel et signalé, avec la commande qui le rafraîchit à nouveau (`skipped` en
+JSON).
 
 ### Format de `ai/providers.toml`
 
@@ -547,6 +575,17 @@ refreshed_at = "2026-12-20T10:00:00Z"
 
 Les valeurs de capacité ci-dessus sont des exemples : elles doivent provenir de
 la documentation du modèle réellement configuré.
+
+Avant toute modification qui retire un profil ou une connexion (`providers
+remove`, `connections remove`, retrait par `providers refresh`), Nemo copie le
+fichier tel qu'il était dans `ai/backups/providers-<date UTC>.toml` (fichier
+0600, dossier 0700) et donne le chemin de la copie. Sans copie possible, rien
+n'est retiré. Seules les copies les plus récentes sont gardées
+(`ai.registry.backups_kept` dans `config/defaults.json`, 5 par défaut, de 1 à 50).
+Le registre ne contient aucun secret : pour revenir en arrière, remplace
+`ai/providers.toml` par une copie, sans commande Nemo en cours. Les clés d'un
+profil retiré restent dans le trousseau tant que rien ne les retire
+explicitement.
 
 ## Retries, fallbacks et erreurs
 

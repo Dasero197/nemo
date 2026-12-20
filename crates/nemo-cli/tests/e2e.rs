@@ -1437,12 +1437,22 @@ fn remove_all_credentials_without_a_keyring_has_nothing_to_remove() -> Result<()
 fn spawn_fake_ollama(
     responses: Vec<String>,
 ) -> Result<(String, std::thread::JoinHandle<Vec<String>>)> {
+    spawn_fake_server_with(responses.into_iter().map(|body| (200, body)).collect(), |_| {})
+}
+
+/// Serveur de test qui lance `before_reply(n)` avant de répondre à la requête `n` :
+/// de quoi changer la configuration pendant qu'une commande attend le réseau.
+/// Chaque réponse porte son statut HTTP.
+fn spawn_fake_server_with(
+    responses: Vec<(u16, String)>,
+    mut before_reply: impl FnMut(usize) + Send + 'static,
+) -> Result<(String, std::thread::JoinHandle<Vec<String>>)> {
     use std::io::{Read as _, Write as _};
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
     let handle = std::thread::spawn(move || {
         let mut requests = Vec::new();
-        for body in responses {
+        for (index, (status, body)) in responses.into_iter().enumerate() {
             let Ok((mut stream, _)) = listener.accept() else { break };
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
             let mut bytes = Vec::new();
@@ -1470,8 +1480,10 @@ fn spawn_fake_ollama(
                 }
             }
             requests.push(String::from_utf8_lossy(&bytes).into_owned());
+            before_reply(index);
             let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                if status == 200 { "OK" } else { "Error" },
                 body.len()
             );
             let _ = stream.write_all(response.as_bytes());
@@ -1650,8 +1662,21 @@ fn provider_refresh_fills_empty_values_keeps_manual_ones_and_removes_only_on_req
         })
         .to_string()
     };
-    let (base_url, server) =
-        spawn_fake_ollama(vec![list(40960), list(65536), list(65536), list(65536)])?;
+    let model_not_found = serde_json::json!({
+        "error": { "code": "model_not_found", "message": "The model does not exist" }
+    })
+    .to_string();
+    let (base_url, server) = spawn_fake_server_with(
+        vec![
+            (200, list(40960)),
+            (200, list(65536)),
+            (200, list(65536)),
+            (200, list(65536)),
+            (200, list(65536)),
+            (404, model_not_found),
+        ],
+        |_| {},
+    )?;
     let base_url = format!("{base_url}/v1");
     for (id, model) in [("qwen", "qwen3-8b"), ("old", "old-1b")] {
         nemo(&[
@@ -1689,7 +1714,8 @@ fn provider_refresh_fills_empty_values_keeps_manual_ones_and_removes_only_on_req
     assert_eq!(flagged["accounts"][0]["profiles"][0]["missing"], true);
     assert_eq!(flagged["accounts"][0]["profiles"][0]["missing_confirmed"], false);
     assert_eq!(flagged["retired"], serde_json::json!([]), "--yes seul ne retire aucun profil");
-    let removed = nemo(&[
+    // Sans test, la disparition n'est pas confirmée : --remove-missing ne retire rien.
+    let kept = nemo(&[
         "config",
         "providers",
         "refresh",
@@ -1698,14 +1724,25 @@ fn provider_refresh_fills_empty_values_keeps_manual_ones_and_removes_only_on_req
         "--no-probe",
         "--remove-missing",
     ])?;
-    assert_eq!(removed["retired"][0]["id"], "old");
+    assert_eq!(kept["retired"], serde_json::json!([]), "{kept:#}");
+    let notes = kept["notes"].to_string();
+    assert!(notes.contains("`old` conservé : disparition non confirmée"), "{notes}");
+    assert!(notes.contains("nemo config providers remove old"), "{notes}");
+    assert!(fs::read_to_string(&providers_file)?.contains("old-1b"));
+
+    // Un test qui ne trouve plus le modèle confirme : le profil est retiré.
+    let removed =
+        nemo(&["--yes", "config", "providers", "refresh", "--profile", "old", "--remove-missing"])?;
+    assert_eq!(removed["accounts"][0]["profiles"][0]["missing_confirmed"], true, "{removed:#}");
+    assert_eq!(removed["retired"][0]["id"], "old", "{removed:#}");
     assert!(!fs::read_to_string(&providers_file)?.contains("old-1b"));
     let requests = server.join().map_err(|_| anyhow::anyhow!("serveur interrompu"))?;
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests.len(), 6);
     assert!(
-        requests.iter().all(|request| request.starts_with("GET /v1/models")),
+        requests[..5].iter().all(|request| request.starts_with("GET /v1/models")),
         "--no-probe n'envoie aucun test"
     );
+    assert!(requests[5].starts_with("POST /v1/chat/completions"), "{}", requests[5]);
 
     // Ollama publie la fenêtre d'entraînement, un maximum : la fenêtre d'un serveur
     // local dépend de sa mémoire, refresh ne l'écrit donc jamais.
@@ -1735,6 +1772,144 @@ fn provider_refresh_fills_empty_values_keeps_manual_ones_and_removes_only_on_req
     assert_eq!(local["applied_updates"], serde_json::json!([]));
     assert!(!fs::read_to_string(&providers_file)?.contains("131072"));
     assert_eq!(ollama.join().map_err(|_| anyhow::anyhow!("serveur interrompu"))?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn provider_refresh_leaves_alone_a_profile_changed_while_it_waited() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let providers_file = config_home.join("nemo").join("ai").join("providers.toml");
+    let nemo = |args: &[&str]| run_nemo(&vault, &config_home, string_args(args));
+    let listing = serde_json::json!({
+        "object": "list",
+        "data": [{ "id": "qwen3-8b", "object": "model", "context_length": 40960 }]
+    })
+    .to_string();
+    // Pendant que refresh attend la liste, d'autres commandes changent deux profils
+    // et en retirent un troisième.
+    let (concurrent_vault, concurrent_home) = (vault.clone(), config_home.clone());
+    let concurrent_error = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+    let reported = std::sync::Arc::clone(&concurrent_error);
+    // Les tests confirment la disparition de `old` et `older` : sans changement
+    // concurrent, --remove-missing les retirerait.
+    let model_not_found = serde_json::json!({
+        "error": { "code": "model_not_found", "message": "The model does not exist" }
+    })
+    .to_string();
+    let answer = serde_json::json!({
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "choices": [{
+            "index": 0,
+            "message": { "role": "assistant", "content": "{\"ok\": true}" },
+            "finish_reason": "stop"
+        }],
+        "usage": { "prompt_tokens": 30, "completion_tokens": 6, "total_tokens": 36 }
+    })
+    .to_string();
+    let responses =
+        vec![(200, listing), (200, answer), (404, model_not_found.clone()), (404, model_not_found)];
+    let (base_url, server) = spawn_fake_server_with(responses, move |index| {
+        if index > 0 {
+            return;
+        }
+        for args in [
+            &["config", "providers", "set-context-limit", "qwen", "--tokens", "32768"][..],
+            &["config", "providers", "set-context-limit", "old", "--tokens", "4096"],
+            &["--yes", "config", "providers", "remove", "older"],
+        ] {
+            if let Err(error) = run_nemo(&concurrent_vault, &concurrent_home, string_args(args))
+                && let Ok(mut slot) = reported.lock()
+            {
+                *slot = Some(format!("{args:?} : {error:#}"));
+            }
+        }
+    })?;
+    let base_url = format!("{base_url}/v1");
+    for (id, model) in [("qwen", "qwen3-8b"), ("old", "old-1b"), ("older", "older-1b")] {
+        nemo(&[
+            "config",
+            "providers",
+            "add",
+            id,
+            "--kind",
+            "openai-compatible",
+            "--base-url",
+            &base_url,
+            "--model",
+            model,
+        ])?;
+    }
+
+    let refreshed = nemo(&[
+        "--yes",
+        "config",
+        "providers",
+        "refresh",
+        "--remove-missing",
+        "--profile",
+        "qwen",
+        "--profile",
+        "old",
+        "--profile",
+        "older",
+    ])?;
+    let requests = server.join().map_err(|_| anyhow::anyhow!("serveur interrompu"))?;
+    assert_eq!(requests.len(), 4, "une liste et trois tests");
+    if let Ok(slot) = concurrent_error.lock()
+        && let Some(error) = slot.as_ref()
+    {
+        bail!("commande concurrente en échec : {error}");
+    }
+    assert_eq!(refreshed["applied_updates"], serde_json::json!([]), "{refreshed:#}");
+    assert_eq!(refreshed["retired"], serde_json::json!([]), "{refreshed:#}");
+    assert_eq!(refreshed["failures"], serde_json::json!([]), "{refreshed:#}");
+    let skipped: Vec<&str> = refreshed["skipped"]
+        .as_array()
+        .map(|skipped| skipped.iter().filter_map(|entry| entry["profile"].as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(skipped, ["qwen", "old", "older"], "{refreshed:#}");
+    let confirmed = &refreshed["accounts"][0]["profiles"][1];
+    assert_eq!(confirmed["missing_confirmed"], true, "{refreshed:#}");
+    let message = refreshed["skipped"][0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("modifié par une autre commande"), "{message}");
+    assert!(message.contains("nemo config providers refresh --profile qwen"), "{message}");
+
+    let registry = fs::read_to_string(&providers_file)?;
+    assert!(registry.contains("max_context_tokens = 32768"), "{registry}");
+    assert!(registry.contains("old-1b"), "un profil changé entre-temps n'est pas retiré");
+    assert!(!registry.contains("older-1b"));
+    Ok(())
+}
+
+#[test]
+fn removing_a_profile_keeps_a_copy_of_the_registry() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let config_home = workspace.path().join("config");
+    let backups = config_home.join("nemo").join("ai").join("backups");
+    let nemo = |args: &[&str]| -> Result<Output> {
+        let output = run_nemo_raw(&config_home, args)?;
+        if !output.status.success() {
+            bail!("{args:?} : {}", String::from_utf8_lossy(&output.stderr));
+        }
+        Ok(output)
+    };
+    nemo(&["config", "providers", "add", "local", "--kind", "ollama", "--model", "qwen3:8b"])?;
+    assert!(!backups.exists(), "un ajout ne retire rien");
+
+    let removed = nemo(&["--yes", "--no-interactive", "config", "providers", "remove", "local"])?;
+    let stderr = String::from_utf8_lossy(&removed.stderr);
+    assert!(stderr.contains("Copie du registre avant retrait :"), "{stderr}");
+    let copies: Vec<PathBuf> = fs::read_dir(&backups)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<std::io::Result<_>>()?;
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert!(
+        fs::read_to_string(&copies[0])?.contains("qwen3:8b"),
+        "la copie garde le profil retiré"
+    );
     Ok(())
 }
 

@@ -445,6 +445,30 @@
   une clé collée à la place du nom de la variable s'affichait en clair. Le nom
   est maintenant vérifié comme pour un profil, et un nom invalide n'est jamais
   recopié.
+- `providers refresh` écrivait ses changements sur le registre relu, mais sans
+  vérifier que chaque profil était encore celui qu'il avait lu : un profil
+  modifié pendant les tests ou les questions pouvait être retiré, ou recevoir une
+  valeur calculée pour son ancien modèle. Un profil changé ou retiré entre-temps
+  est maintenant laissé tel quel et signalé (`skipped` en JSON).
+- `providers refresh` posait une seule question pour tous les profils au modèle
+  disparu, et `--remove-missing` les retirait tous, même quand seule leur absence
+  de la liste le suggérait, y compris avec `--no-probe`. Chaque profil a
+  maintenant sa question, qui dit ce qui confirme la disparition et ce que le
+  profil quitterait ; `--remove-missing` ne retire sans question que les
+  disparitions confirmées, par la liste (modèle retiré) ou par un test.
+- Retirer un profil ou une connexion ne laissait aucune trace de l'ancien
+  registre. Toute modification qui en retire un copie d'abord
+  `ai/providers.toml` dans `ai/backups/` (0600) et donne le chemin de la copie ;
+  sans copie, rien n'est retiré. `ai.registry.backups_kept` (5 par défaut) fixe le
+  nombre de copies gardées.
+- La section IA de `nemo setup` écrivait la connexion et la clé avant la liste,
+  le test et les questions, puis un profil calculé sur le registre lu au début :
+  un abandon laissait une connexion à moitié configurée, et un changement fait
+  entre-temps par une autre commande pouvait être écrasé. Elle écrit maintenant
+  connexion, profil et défaut en une fois à la fin, sur le registre relu, et
+  n'écrit rien si la connexion ou le profil ont changé entre-temps. Une nouvelle
+  adresse qui emmène des profils est confirmée d'abord, et la saisie de la clé
+  n'est plus proposée quand le trousseau est hors d'atteinte.
 
 ## [0.5.2] — 2026-12-18
 ### Modifié

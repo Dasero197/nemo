@@ -687,7 +687,8 @@ fn a_refresh_fills_empty_values_and_keeps_those_set_by_hand() -> TestResult {
     let plan = plan_profile_refresh(&profile, Some(&listing), &[]);
     assert_eq!(plan.status, ModelStatus::Listed);
     assert_eq!(plan.updates.len(), 2);
-    apply_refresh(&mut profile, &plan.updates, "2026-12-20T10:00:00Z")?;
+    let seen = profile.clone();
+    apply_refresh(&mut profile, &seen, &plan.updates, "2026-12-20T10:00:00Z")?;
     assert_eq!(profile.max_context_tokens, Some(1_048_576));
     assert_eq!(profile.discovered.max_context_tokens, Some(1_048_576));
     assert_eq!(RefreshField::MaxContextTokens.origin(&profile), ValueOrigin::Discovered);
@@ -712,8 +713,46 @@ fn a_refresh_fills_empty_values_and_keeps_those_set_by_hand() -> TestResult {
         proposed: 2_000_000,
         source: ValueSource::Listing,
     };
-    assert!(apply_refresh(&mut profile, &[forced], "2026-12-20T11:00:00Z").is_err());
+    let seen = profile.clone();
+    assert!(apply_refresh(&mut profile, &seen, &[forced], "2026-12-20T11:00:00Z").is_err());
     assert_eq!(profile.max_context_tokens, Some(200_000));
+    Ok(())
+}
+
+#[test]
+fn a_refresh_planned_on_an_older_read_changes_nothing() -> TestResult {
+    let listing =
+        ModelListing::new(ProviderKind::Gemini, vec![listed_model("flash", 1_048_576, 65_536)]);
+    let seen = gemini_profile("flash-profile", "flash");
+    let plan = plan_profile_refresh(&seen, Some(&listing), &[]);
+    assert_eq!(plan.updates.len(), 2);
+
+    // Une autre commande a fixé une limite pendant le rafraîchissement.
+    let mut limited = seen.clone();
+    limited.max_context_tokens = Some(200_000);
+    let before = limited.clone();
+    let refused = apply_refresh(&mut limited, &seen, &plan.updates, "2026-12-20T10:00:00Z");
+    assert_eq!(refused, Err(RefreshApplyError::Changed("max_context_tokens")));
+    assert_eq!(limited, before, "aucune valeur n'est écrite à moitié");
+
+    // Elle a changé de modèle : les valeurs publiées pour l'ancien ne valent plus.
+    let mut retargeted = seen.clone();
+    retargeted.model = "pro".to_owned();
+    let refused = apply_refresh(&mut retargeted, &seen, &plan.updates, "2026-12-20T10:00:00Z");
+    assert!(matches!(refused, Err(RefreshApplyError::Changed(_))));
+    assert_eq!(retargeted.max_context_tokens, None);
+
+    // Elle l'a rattaché à une connexion : quotas et clé ne sont plus les mêmes.
+    let mut attached = seen.clone();
+    attached.connection = Some("google".to_owned());
+    let refused = apply_refresh(&mut attached, &seen, &plan.updates, "2026-12-20T10:00:00Z");
+    assert_eq!(refused, Err(RefreshApplyError::Changed("autre connexion")));
+
+    // Un autre réglage, que le plan ne touche pas, ne bloque rien.
+    let mut tuned = seen.clone();
+    tuned.temperature = 0.5;
+    apply_refresh(&mut tuned, &seen, &plan.updates, "2026-12-20T10:00:00Z")?;
+    assert_eq!(tuned.max_context_tokens, Some(1_048_576));
     Ok(())
 }
 
@@ -772,6 +811,15 @@ fn a_model_is_missing_only_when_the_list_and_the_tests_agree() {
     let confirmed =
         plan_profile_refresh(&profile, Some(&listing), &[probe(ProbeOutcome::NotFound)]);
     assert!(confirmed.missing && confirmed.missing_confirmed);
+    // Un modèle que la liste déclare retiré : le fournisseur le dit, sans test.
+    let mut retired_model = listed_model("old-model", 200_000, 8_192);
+    retired_model.lifecycle = Some("retired".to_owned());
+    let retiring = ModelListing::new(ProviderKind::Gemini, vec![retired_model]);
+    let retired = plan_profile_refresh(&profile, Some(&retiring), &[]);
+    assert_eq!(retired.status, ModelStatus::Retired);
+    assert!(retired.missing && retired.missing_confirmed);
+    let answering = plan_profile_refresh(&profile, Some(&retiring), &[probe(available(""))]);
+    assert!(!answering.missing, "un modèle qui répond existe encore");
     let truncated = listing.clone().with_truncation(Some(TruncationReason::RepeatedCursor));
     let plan = plan_profile_refresh(&profile, Some(&truncated), &[]);
     assert_eq!(plan.status, ModelStatus::Unknown, "une liste coupée ne prouve rien");

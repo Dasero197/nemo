@@ -369,11 +369,33 @@ pub(crate) fn provider_models(target: ProviderTarget<'_>, capability: Option<&st
     )
 }
 
+/// `nemo config providers models --profile <p> --search <modèle>` : cherche un
+/// modèle dans la liste que voit le profil.
+pub(crate) fn provider_model_search(profile: &str, model: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "providers", "models"])
+        .provider_target(ProviderTarget::Profile(profile))
+        .option_value("--search", "texte", model)
+}
+
+/// `nemo config providers remove <p>` : retire un profil.
+pub(crate) fn provider_remove(profile: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "providers", "remove"]).value("profil", profile)
+}
+
 /// `nemo config providers refresh --no-probe` : relit ce que le fournisseur publie.
 pub(crate) fn provider_refresh(profile: &str) -> NemoCommand {
     NemoCommand::new(&["config", "providers", "refresh"])
         .option_value("--profile", "profil", profile)
         .flag("--no-probe")
+}
+
+/// `nemo config providers refresh --profile <p>` : relit et teste un seul profil.
+pub(crate) fn provider_refresh_profile(profile: &str) -> NemoCommand {
+    NemoCommand::new(&["config", "providers", "refresh"]).option_value(
+        "--profile",
+        "profil",
+        profile,
+    )
 }
 
 /// `nemo config providers set-runtime` ; un quota sans valeur s'écrit `N`.
@@ -607,7 +629,12 @@ pub(crate) fn init(vault: &str, timezone: Option<&str>) -> NemoCommand {
     )
 }
 
-/// `nemo setup --vault`.
+/// `nemo setup --section <section>` : relance une seule section du setup guidé.
+pub(crate) fn setup_section(section: &str) -> NemoCommand {
+    NemoCommand::new(&["setup"]).option_value("--section", "section", section)
+}
+
+/// `nemo setup --vault <chemin>`.
 pub(crate) fn setup_vault(vault: &str) -> NemoCommand {
     NemoCommand::new(&["setup"]).option_value("--vault", "chemin", vault)
 }
@@ -831,6 +858,9 @@ mod tests {
             provider_models(ProviderTarget::Profile("gemini-main"), None),
             provider_models(ProviderTarget::Connection("google"), Some("text_generation")),
             provider_refresh("gemini-main"),
+            provider_refresh_profile("gemini-main"),
+            provider_model_search("gemini-main", "flash"),
+            provider_remove("gemini-main"),
             provider_set_runtime("gemini-main", &Quota::ALL.map(|quota| (quota, None))),
             provider_set_runtime("gemini-main", &[(Quota::RequestsPerDay, Some(250))]),
             provider_set_model_limits("gemini-main", &ModelLimit::ALL.map(|limit| (limit, None))),
@@ -877,6 +907,7 @@ mod tests {
             tool_remove("typst", true),
             init("/home/moi/Mes cours", Some("Europe/Paris")),
             setup_vault("/home/moi/nemo"),
+            setup_section("ai"),
             year_new("2026-2027"),
             course_new("Analyse 1"),
             ingest_add_again("upload", "a1b2c3"),

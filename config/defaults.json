@@ -148,6 +148,9 @@
     "discovery": {
       "local_details_budget_seconds": 60
     },
+    "registry": {
+      "backups_kept": 5
+    },
     "generation": {
       "timeout_seconds": 120,
       "temperature": 0.2

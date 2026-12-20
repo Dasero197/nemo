@@ -140,6 +140,16 @@ pub struct AiDefaults {
     pub token_budget: ProviderTokenBudgetDefaults,
     pub retry: RetryDefaults,
     pub discovery: DiscoveryDefaults,
+    pub registry: RegistryDefaults,
+}
+
+/// Registre des fournisseurs (`ai/providers.toml`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryDefaults {
+    /// Copies gardées du registre, prises avant chaque retrait de profil ou de
+    /// connexion ; les plus anciennes sont supprimées.
+    pub backups_kept: usize,
 }
 
 /// Découverte des modèles d'un fournisseur.

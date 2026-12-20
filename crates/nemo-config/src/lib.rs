@@ -36,7 +36,7 @@ pub use model::{
     ProviderGenerationDefaults, ProviderModelContractDefaults, ProviderOutputEstimationDefaults,
     ProviderPages, ProviderPagesDefaults, ProviderRequestAccountingDefaults,
     ProviderRuntimeDefaults, ProviderTokenBudgetDefaults, ProviderTokenizerDefaults, QuizDefaults,
-    RetryDefaults, TranscriptionDefaults, WebQuizDefaults,
+    RegistryDefaults, RetryDefaults, TranscriptionDefaults, WebQuizDefaults,
 };
 pub use paths::{
     user_cache_directory, user_config_directory, user_data_directory, user_resources_directory,

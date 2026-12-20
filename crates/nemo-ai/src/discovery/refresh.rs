@@ -184,8 +184,9 @@ pub struct ProfileRefresh {
     pub manual: Vec<ManualValue>,
     /// Le modèle a disparu : absent ou retiré de la liste, et aucun test ne le contredit.
     pub missing: bool,
-    /// Un test a confirmé la disparition (modèle introuvable) ; sinon, seule la
-    /// liste la suggère.
+    /// La disparition est confirmée : la liste déclare le modèle retiré, ou un
+    /// test d'une capacité déclarée le dit introuvable. Sinon, seule son absence
+    /// de la liste la suggère : il peut être caché à cette clé ou renommé.
     pub missing_confirmed: bool,
 }
 
@@ -286,24 +287,44 @@ pub fn plan_profile_refresh(
         updates,
         manual,
         missing,
-        missing_confirmed: missing && not_found,
+        missing_confirmed: missing && (status == ModelStatus::Retired || not_found),
     }
 }
 
-/// Applique des mises à jour et note leurs valeurs, pour reconnaître plus tard
-/// une modification à la main. Rien n'est changé si le profil devient invalide.
+/// Pourquoi des mises à jour préparées n'ont pas été appliquées.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RefreshApplyError {
+    /// Le profil a changé depuis la lecture qui a servi au plan : cible, connexion
+    /// ou valeur concernée. Le plan ne vaut plus, rien n'est écrit.
+    #[error("le profil a changé depuis sa lecture ({0}) : rien n'a été modifié")]
+    Changed(&'static str),
+    #[error(transparent)]
+    Invalid(#[from] ProviderConfigError),
+}
+
+/// Applique des mises à jour préparées sur `seen`, le profil tel qu'il était lu,
+/// et note leurs valeurs pour reconnaître plus tard une modification à la main.
+/// `profile` est le profil relu au moment d'écrire : s'il vise une autre cible ou
+/// une autre connexion, ou si une valeur concernée a bougé, rien ne change. Rien
+/// n'est changé non plus si le profil devient invalide.
 pub fn apply_refresh(
     profile: &mut ProviderProfile,
+    seen: &ProviderProfile,
     updates: &[FieldUpdate],
     refreshed_at: &str,
-) -> Result<(), ProviderConfigError> {
+) -> Result<(), RefreshApplyError> {
+    if profile.model_target() != seen.model_target() {
+        return Err(RefreshApplyError::Changed("autre modèle ou autre adresse"));
+    }
+    if profile.connection != seen.connection {
+        return Err(RefreshApplyError::Changed("autre connexion"));
+    }
     let mut next = profile.clone();
     for update in updates {
-        if update.field.origin(&next) == ValueOrigin::Manual {
-            return Err(ProviderConfigError::Invalid(format!(
-                "{} a été modifié à la main depuis le rafraîchissement",
-                update.field.as_str()
-            )));
+        if update.field.current(&next) != update.current
+            || update.field.origin(&next) == ValueOrigin::Manual
+        {
+            return Err(RefreshApplyError::Changed(update.field.as_str()));
         }
         update.field.write(&mut next, update.proposed)?;
     }
