@@ -18,6 +18,7 @@ pub(crate) fn run_provider_config(
             id,
             kind,
             model,
+            connection,
             base_url,
             allow_insecure_http,
             api_key_env,
@@ -28,12 +29,30 @@ pub(crate) fn run_provider_config(
             capabilities,
             default,
         } => {
-            let kind = ProviderKind::from_str(&kind).context("type de fournisseur invalide")?;
+            let requested_kind = kind
+                .as_deref()
+                .map(ProviderKind::from_str)
+                .transpose()
+                .context("type de fournisseur invalide")?;
             let capabilities = capabilities
                 .iter()
                 .map(|value| parse_capability(value))
                 .collect::<Result<Vec<_>>>()?;
             let existing = registry.get(&id).cloned();
+            let target_options_given =
+                base_url.is_some() || api_key_env.is_some() || allow_insecure_http;
+            let connection = resolve_profile_connection(
+                &registry,
+                existing.as_ref(),
+                connection.as_deref(),
+                requested_kind,
+                target_options_given,
+            )?;
+            let kind = match (requested_kind, &connection) {
+                (_, Some(connection)) => connection.kind,
+                (Some(kind), None) => kind,
+                (None, None) => bail!("--kind est obligatoire sans --connection"),
+            };
             // Une option omise garde la valeur du profil existant de même protocole :
             // mettre à jour le modèle ne doit pas renvoyer la clé vers l'URL par défaut.
             let same_kind = existing.as_ref().filter(|existing| existing.kind == kind);
@@ -48,25 +67,22 @@ pub(crate) fn run_provider_config(
             let temperature = temperature
                 .or_else(|| same_kind.map(|e| e.temperature))
                 .unwrap_or(nemo_config::defaults().llm.generation.temperature);
-            if kind == ProviderKind::OpenAiCompatible && base_url.is_none() {
+            if connection.is_none() && kind == ProviderKind::OpenAiCompatible && base_url.is_none()
+            {
                 bail!(
                     "--base-url est obligatoire pour un service compatible OpenAI ; sans elle la clé partirait vers api.openai.com"
                 );
             }
             // Une clé enregistrée pour un autre protocole ou un autre endpoint ne
             // doit jamais partir vers la nouvelle cible.
+            let configured_endpoint = connection.as_ref().map_or_else(
+                || base_url.as_deref().unwrap_or_else(|| kind.default_base_url()),
+                ProviderConnection::effective_base_url,
+            );
+            let configured_endpoint = configured_endpoint.trim_end_matches('/').to_owned();
             let target_changed = existing.as_ref().is_some_and(|existing| {
-                existing.kind != kind
-                    || existing.effective_base_url()
-                        != base_url
-                            .as_deref()
-                            .unwrap_or_else(|| kind.default_base_url())
-                            .trim_end_matches('/')
+                existing.kind != kind || existing.effective_base_url() != configured_endpoint
             });
-            let configured_endpoint = base_url
-                .as_deref()
-                .unwrap_or_else(|| kind.default_base_url())
-                .trim_end_matches('/');
             let mut profile = ProviderProfile::new(id, kind, model);
             if let Some(existing) = existing {
                 // Une mise à jour des champs exposés par `add` ne doit pas effacer
@@ -75,7 +91,7 @@ pub(crate) fn run_provider_config(
                 // le protocole ou l'endpoint change : elles ne sont pas transférables.
                 let same_model_target = existing.kind == kind
                     && existing.model == profile.model
-                    && existing.effective_base_url() == configured_endpoint;
+                    && existing.effective_base_url() == configured_endpoint.as_str();
                 profile.retry_policy = existing.retry_policy;
                 profile.fallback_profiles = existing.fallback_profiles;
                 if same_model_target {
@@ -88,9 +104,14 @@ pub(crate) fn run_provider_config(
                 profile.token_budget_ratios = existing.token_budget_ratios;
                 profile.runtime = existing.runtime;
             }
-            profile.base_url = base_url;
-            profile.allow_insecure_http = allow_insecure_http;
-            profile.credential_env = api_key_env;
+            match &connection {
+                Some(connection) => connection.apply_to(&mut profile),
+                None => {
+                    profile.base_url = base_url;
+                    profile.allow_insecure_http = allow_insecure_http;
+                    profile.credential_env = api_key_env;
+                }
+            }
             profile.timeout_seconds = timeout_seconds;
             // Les anciennes limites absolues sont ignorées : le Digest calcule
             // ses budgets depuis les capacités et ratios du profil.
@@ -111,8 +132,11 @@ pub(crate) fn run_provider_config(
             let profile_id = profile.id.clone();
             let declared = profile.capabilities.clone();
             registry.upsert(profile)?;
-            let credential_removed =
-                target_changed && nemo_ai::delete_provider_credential(&profile_id).unwrap_or(false);
+            // Seule la clé propre d'un profil suit sa cible ; celle d'une connexion
+            // appartient à la connexion et ne bouge jamais ici.
+            let credential_removed = target_changed
+                && connection.is_none()
+                && nemo_ai::delete_provider_credential(&profile_id).unwrap_or(false);
             if default {
                 for capability in declared {
                     registry.set_default_for(capability, &profile_id)?;
@@ -132,6 +156,9 @@ pub(crate) fn run_provider_config(
         }
         ProviderConfigCommand::Remove { id } => {
             remove_provider(&mut registry, &store, json, id)?;
+        }
+        ProviderConfigCommand::Connections { command } => {
+            run_provider_connections(&mut registry, &store, json, no_interactive, command)?;
         }
         ProviderConfigCommand::Defaults { command } => {
             run_provider_defaults(&mut registry, &store, json, command)?;
@@ -561,11 +588,45 @@ pub(crate) fn run_provider_config(
             show_provider_credential_status(&registry, json, id)?;
         }
         ProviderConfigCommand::RemoveCredential { id } => {
-            remove_provider_credential(json, id)?;
+            remove_provider_credential(&registry, json, id)?;
         }
         ProviderConfigCommand::RemoveAllCredentials => {
             remove_all_provider_credentials(&registry, json)?;
         }
     }
     Ok(())
+}
+
+/// Connexion à appliquer à un profil ajouté ou mis à jour : celle demandée, sinon
+/// celle qu'il utilise déjà, tant qu'aucune option ne la contredit.
+fn resolve_profile_connection(
+    registry: &ProviderRegistry,
+    existing: Option<&ProviderProfile>,
+    requested: Option<&str>,
+    requested_kind: Option<ProviderKind>,
+    target_options_given: bool,
+) -> Result<Option<ProviderConnection>> {
+    if let Some(id) = requested {
+        let connection =
+            registry.connection(id).cloned().with_context(|| connection_not_found(id))?;
+        if let Some(kind) = requested_kind.filter(|kind| *kind != connection.kind) {
+            bail!(
+                "--kind {} contredit la connexion `{id}` ({}) ; retire --kind ou choisis une autre connexion",
+                kind.as_str(),
+                connection.kind.as_str()
+            );
+        }
+        return Ok(Some(connection));
+    }
+    let Some(existing) = existing else { return Ok(None) };
+    let Some(current) = existing.connection.as_deref() else { return Ok(None) };
+    let kind_changes = requested_kind.is_some_and(|kind| kind != existing.kind);
+    if target_options_given || kind_changes {
+        bail!(
+            "le profil `{}` utilise la connexion `{current}` : change son adresse avec `nemo config providers connections add {current}`, ou détache-le d'abord avec `nemo config providers connections detach {}`",
+            existing.id,
+            existing.id
+        );
+    }
+    Ok(registry.connection(current).cloned())
 }

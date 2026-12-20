@@ -56,7 +56,8 @@ fn migrates_legacy_registry_once_and_preserves_the_source() -> Result<(), Box<dy
     assert_eq!(profile.model, "qwen-test");
     assert_eq!(profile.legacy_max_output_tokens, Some(4096));
     assert!(profile.supports(AiCapability::TextGeneration));
-    assert_eq!(migrated.providers.schema_version, ProviderRegistry::CURRENT_SCHEMA_VERSION);
+    // Sans connexion, la migration s'arrête à la version minimale qui décrit le registre.
+    assert_eq!(migrated.providers.schema_version, ProviderRegistry::PRE_CONNECTIONS_SCHEMA_VERSION);
     assert_eq!(
         migrated.providers.default_providers.get(&AiCapability::TextGeneration).map(String::as_str),
         Some("legacy-local")
@@ -148,12 +149,12 @@ fn migrates_an_existing_ai_config_schema_durably() -> Result<(), Box<dyn std::er
 
     let store = AiConfigStore::new(&target_path);
     let migrated = store.load()?;
-    assert_eq!(migrated.providers.schema_version, ProviderRegistry::CURRENT_SCHEMA_VERSION);
+    assert_eq!(migrated.providers.schema_version, ProviderRegistry::PRE_CONNECTIONS_SCHEMA_VERSION);
     let persisted = fs::read_to_string(&target_path)?;
-    assert!(
-        persisted
-            .contains(&format!("schema_version = {}", ProviderRegistry::CURRENT_SCHEMA_VERSION))
-    );
+    assert!(persisted.contains(&format!(
+        "schema_version = {}",
+        ProviderRegistry::PRE_CONNECTIONS_SCHEMA_VERSION
+    )));
     Ok(())
 }
 

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{ProviderConfigError, ProviderProfile};
+use super::{ProviderConfigError, ProviderConnection, ProviderProfile};
 use crate::AiCapability;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,15 +43,21 @@ pub struct ProviderRegistry {
     pub default_providers: BTreeMap<AiCapability, String>,
     #[serde(default)]
     pub providers: Vec<ProviderProfile>,
+    /// Connexions partagées (type, adresse, clé) auxquelles des profils se rattachent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<ProviderConnection>,
 }
 
 impl Default for ProviderRegistry {
     fn default() -> Self {
+        // Un registre vide n'a besoin d'aucune connexion : il naît dans la version
+        // minimale, que les opérations sur les connexions relèvent au besoin.
         Self {
-            schema_version: Self::CURRENT_SCHEMA_VERSION,
+            schema_version: Self::PRE_CONNECTIONS_SCHEMA_VERSION,
             legacy_default_provider: None,
             default_providers: BTreeMap::new(),
             providers: Vec::new(),
+            connections: Vec::new(),
         }
     }
 }
@@ -59,8 +65,30 @@ impl Default for ProviderRegistry {
 impl ProviderRegistry {
     /// Version 1 n'a qu'un défaut unique ; la version 2 introduit les defaults
     /// par capacité et la version 3 le mode de sortie structuré. La version 4
-    /// retire le défaut unique : seuls restent les defaults par capacité.
-    pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+    /// retire le défaut unique : seuls restent les defaults par capacité. La
+    /// version 5 ajoute les connexions partagées.
+    ///
+    /// Le fichier porte la version minimale qui décrit son contenu
+    /// ([`Self::required_schema_version`]) : sans connexion il reste en v4 et un
+    /// Nemo plus ancien continue de le lire ; avec une connexion il passe en v5,
+    /// que ce Nemo plus ancien refuse au lieu d'ignorer en silence la clé
+    /// partagée de ses profils.
+    pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+
+    /// Dernière version qui ne connaît pas les connexions partagées.
+    pub const PRE_CONNECTIONS_SCHEMA_VERSION: u32 = 4;
+
+    /// Version minimale capable de décrire ce registre.
+    #[must_use]
+    pub fn required_schema_version(&self) -> u32 {
+        let uses_connections = !self.connections.is_empty()
+            || self.providers.iter().any(|profile| profile.connection.is_some());
+        if uses_connections {
+            Self::CURRENT_SCHEMA_VERSION
+        } else {
+            Self::PRE_CONNECTIONS_SCHEMA_VERSION
+        }
+    }
 
     /// Migre les registres v1 à v3 vers le schéma courant sans perdre les profils.
     ///
@@ -79,15 +107,16 @@ impl ProviderRegistry {
                         self.default_providers.entry(AiCapability::TextGeneration).or_insert(id);
                     }
                 }
-                self.schema_version = Self::CURRENT_SCHEMA_VERSION;
+                self.schema_version = self.required_schema_version();
             }
-            Self::CURRENT_SCHEMA_VERSION => {
+            Self::PRE_CONNECTIONS_SCHEMA_VERSION..=Self::CURRENT_SCHEMA_VERSION => {
                 if self.legacy_default_provider.is_some() {
                     return Err(ProviderConfigError::Invalid(format!(
                         "`default_provider` n'existe plus dans le registre v{} : choisis un défaut par capacité dans `default_providers`",
-                        Self::CURRENT_SCHEMA_VERSION
+                        self.schema_version
                     )));
                 }
+                self.schema_version = self.schema_version.max(self.required_schema_version());
             }
             other => {
                 return Err(ProviderConfigError::Invalid(format!(
@@ -100,12 +129,14 @@ impl ProviderRegistry {
     }
 
     pub fn validate(&self) -> Result<(), ProviderConfigError> {
-        if self.schema_version != Self::CURRENT_SCHEMA_VERSION
+        if !(self.required_schema_version()..=Self::CURRENT_SCHEMA_VERSION)
+            .contains(&self.schema_version)
             || self.legacy_default_provider.is_some()
         {
             return Err(ProviderConfigError::Invalid(format!(
-                "registre v{} non migré (attendu : v{}) ; il doit passer par `migrate_legacy_schema`",
+                "registre v{} non migré (attendu : v{} à v{}) ; il doit passer par `migrate_legacy_schema`",
                 self.schema_version,
+                self.required_schema_version(),
                 Self::CURRENT_SCHEMA_VERSION
             )));
         }
@@ -120,6 +151,7 @@ impl ProviderRegistry {
             }
         }
         self.validate_quota_groups(&ids)?;
+        self.validate_connections()?;
         for profile in &self.providers {
             for fallback_id in &profile.fallback_profiles {
                 let candidate = self.get(fallback_id).ok_or_else(|| {
@@ -147,6 +179,45 @@ impl ProviderRegistry {
             {
                 return Err(ProviderConfigError::Invalid(format!(
                     "le fournisseur par défaut `{id}` ne supporte pas la capacité `{capability}`"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Chaque connexion est valide et unique ; chaque profil rattaché désigne une
+    /// connexion existante du même type et en reflète exactement l'adresse et la clé.
+    fn validate_connections(&self) -> Result<(), ProviderConfigError> {
+        let mut ids = HashSet::with_capacity(self.connections.len());
+        for connection in &self.connections {
+            connection.validate()?;
+            if !ids.insert(connection.id.as_str()) {
+                return Err(ProviderConfigError::Invalid(format!(
+                    "identifiant de connexion dupliqué : `{}`",
+                    connection.id
+                )));
+            }
+        }
+        for profile in &self.providers {
+            let Some(connection_id) = profile.connection.as_deref() else { continue };
+            let connection = self.connection(connection_id).ok_or_else(|| {
+                ProviderConfigError::Invalid(format!(
+                    "connexion `{connection_id}` référencée par `{}` introuvable",
+                    profile.id
+                ))
+            })?;
+            if connection.kind != profile.kind {
+                return Err(ProviderConfigError::Invalid(format!(
+                    "le profil `{}` ({}) ne peut pas utiliser la connexion `{connection_id}` ({})",
+                    profile.id,
+                    profile.kind.as_str(),
+                    connection.kind.as_str()
+                )));
+            }
+            if !connection.is_reflected_by(profile) {
+                return Err(ProviderConfigError::Invalid(format!(
+                    "le profil `{}` diverge de sa connexion `{connection_id}` (adresse, HTTP ou variable d'identifiant) ; rattache-le de nouveau ou détache-le",
+                    profile.id
                 )));
             }
         }
@@ -210,6 +281,117 @@ impl ProviderRegistry {
         self.providers.remove(index);
         self.default_providers.retain(|_, default_id| default_id != id);
         self.validate()
+    }
+
+    #[must_use]
+    pub fn connection(&self, id: &str) -> Option<&ProviderConnection> {
+        self.connections.iter().find(|connection| connection.id == id)
+    }
+
+    /// Profils rattachés à une connexion, dans l'ordre du registre.
+    #[must_use]
+    pub fn profiles_using(&self, connection_id: &str) -> Vec<&ProviderProfile> {
+        self.providers
+            .iter()
+            .filter(|profile| profile.connection.as_deref() == Some(connection_id))
+            .collect()
+    }
+
+    /// Ajoute ou met à jour une connexion, puis recopie sa cible dans ses profils.
+    ///
+    /// Le type d'une connexion utilisée ne change pas : ses profils désignent des
+    /// modèles de ce type. Retourne les profils dont la cible a été mise à jour.
+    pub fn upsert_connection(
+        &mut self,
+        connection: ProviderConnection,
+    ) -> Result<Vec<String>, ProviderConfigError> {
+        connection.validate()?;
+        let attached: Vec<String> =
+            self.profiles_using(&connection.id).iter().map(|profile| profile.id.clone()).collect();
+        if let Some(existing) = self.connection(&connection.id) {
+            if existing.kind != connection.kind && !attached.is_empty() {
+                return Err(ProviderConfigError::Invalid(format!(
+                    "la connexion `{}` est utilisée par {} : son type ne peut pas changer ; détache d'abord ces profils",
+                    connection.id,
+                    attached.join(", ")
+                )));
+            }
+        }
+        for profile in &mut self.providers {
+            if profile.connection.as_deref() == Some(connection.id.as_str()) {
+                connection.apply_to(profile);
+            }
+        }
+        if let Some(existing) =
+            self.connections.iter_mut().find(|existing| existing.id == connection.id)
+        {
+            *existing = connection;
+        } else {
+            self.connections.push(connection);
+        }
+        self.schema_version = Self::CURRENT_SCHEMA_VERSION;
+        self.validate()?;
+        Ok(attached)
+    }
+
+    /// Supprime une connexion qu'aucun profil n'utilise plus.
+    pub fn remove_connection(&mut self, id: &str) -> Result<(), ProviderConfigError> {
+        let Some(index) = self.connections.iter().position(|connection| connection.id == id) else {
+            return Err(ProviderConfigError::NotFound(id.to_owned()));
+        };
+        let attached: Vec<&str> =
+            self.profiles_using(id).iter().map(|profile| profile.id.as_str()).collect();
+        if !attached.is_empty() {
+            return Err(ProviderConfigError::Invalid(format!(
+                "la connexion `{id}` est encore utilisée par {} ; détache-les d'abord",
+                attached.join(", ")
+            )));
+        }
+        self.connections.remove(index);
+        self.validate()
+    }
+
+    /// Rattache un profil à une connexion de même type et lui en recopie la cible.
+    pub fn attach_connection(
+        &mut self,
+        profile_id: &str,
+        connection_id: &str,
+    ) -> Result<(), ProviderConfigError> {
+        let connection = self
+            .connection(connection_id)
+            .cloned()
+            .ok_or_else(|| ProviderConfigError::NotFound(connection_id.to_owned()))?;
+        let profile = self
+            .providers
+            .iter_mut()
+            .find(|profile| profile.id == profile_id)
+            .ok_or_else(|| ProviderConfigError::NotFound(profile_id.to_owned()))?;
+        if profile.kind != connection.kind {
+            return Err(ProviderConfigError::Invalid(format!(
+                "le profil `{profile_id}` ({}) ne peut pas utiliser la connexion `{connection_id}` ({})",
+                profile.kind.as_str(),
+                connection.kind.as_str()
+            )));
+        }
+        connection.apply_to(profile);
+        self.schema_version = Self::CURRENT_SCHEMA_VERSION;
+        self.validate()
+    }
+
+    /// Détache un profil de sa connexion ; il garde l'adresse recopiée et reprend
+    /// sa propre entrée de trousseau. Retourne la connexion quittée.
+    pub fn detach_connection(
+        &mut self,
+        profile_id: &str,
+    ) -> Result<Option<String>, ProviderConfigError> {
+        let profile = self
+            .providers
+            .iter_mut()
+            .find(|profile| profile.id == profile_id)
+            .ok_or_else(|| ProviderConfigError::NotFound(profile_id.to_owned()))?;
+        let previous = profile.connection.take();
+        self.validate()?;
+        Ok(previous)
     }
 
     /// Définit un default pour une seule capacité sans affecter les autres.

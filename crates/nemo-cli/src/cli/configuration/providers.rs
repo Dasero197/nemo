@@ -22,12 +22,14 @@ pub(crate) fn save_provider_registry(
     store.save(&config).context("enregistrement de la configuration des fournisseurs IA")
 }
 
+mod connections;
 mod credentials;
 mod limits;
 mod profile;
 mod runtime;
 mod summary;
 
+pub(crate) use connections::*;
 pub(crate) use credentials::*;
 pub(crate) use limits::*;
 pub(crate) use profile::*;

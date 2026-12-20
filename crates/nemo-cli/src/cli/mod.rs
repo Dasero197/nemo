@@ -20,9 +20,9 @@ use nemo_ai::{
     AiRouteOverrides, AiRouteRequest, AiStructuredRoute,
 };
 use nemo_ai::{
-    BudgetEngine, ProviderContextAccounting, ProviderKind, ProviderProfile, ProviderRegistry,
-    ProviderTokenCountingScope, ProviderTokenizerBackend, delete_provider_credential,
-    inspect_provider_credential, store_provider_credential,
+    BudgetEngine, ProviderConnection, ProviderContextAccounting, ProviderKind, ProviderProfile,
+    ProviderRegistry, ProviderTokenCountingScope, ProviderTokenizerBackend,
+    delete_provider_credential, inspect_provider_credential, store_provider_credential,
 };
 use nemo_app::{
     AbandonQuizInput, AccumulateQuestionsInput, AccumulateTopicsInput, AdoptDigestNotesInput,

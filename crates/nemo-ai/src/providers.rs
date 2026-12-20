@@ -3,15 +3,20 @@
 //! Les profils peuvent décrire les API natives Anthropic/Gemini, les API compatibles
 //! OpenAI et les runtimes locaux Ollama/llama.cpp. Aucun secret n'est stocké ici.
 
+mod connection;
 mod credentials;
 mod model;
 mod profile;
 mod registry;
 
+pub use connection::ProviderConnection;
 pub use credentials::{
     CredentialKeyringStatus, CredentialResolver, CredentialSource, EnvironmentCredentialResolver,
-    KeyringCredentialResolver, ProviderCredentialInspection, delete_provider_credential,
-    inspect_provider_credential, store_provider_credential,
+    KeyringCredentialResolver, ProviderCredentialInspection,
+    copy_connection_credential_to_provider, copy_provider_credential_to_connection,
+    delete_connection_credential, delete_provider_credential, inspect_connection_credential,
+    inspect_provider_credential, provider_has_own_credential, resolve_connection_credential,
+    store_connection_credential, store_provider_credential,
 };
 pub(super) use model::percent_of;
 pub use model::{

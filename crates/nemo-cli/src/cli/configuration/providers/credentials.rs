@@ -8,9 +8,10 @@ pub(crate) fn set_provider_credential(
     no_interactive: bool,
     id: String,
 ) -> Result<()> {
-    if registry.get(&id).is_none() {
+    let Some(profile) = registry.get(&id) else {
         bail!("profil fournisseur `{id}` introuvable ; ajoute-le avec `nemo config providers add`");
-    }
+    };
+    refuse_for_connection_profile(profile, "enregistre")?;
     if no_interactive {
         bail!(
             "la saisie masquée de la clé est impossible avec --no-interactive ; fournis-la par la variable d'environnement du profil ou relance sans cette option"
@@ -37,6 +38,9 @@ pub(crate) fn show_provider_credential_status(
         emit(true, &inspection)?;
     } else {
         crate::nemo_println!("Profil : {id}");
+        if let Some(connection) = inspection.connection.as_deref() {
+            crate::nemo_println!("Connexion : {connection} (clé partagée)");
+        }
         match inspection.keyring {
             nemo_ai::CredentialKeyringStatus::Present => {
                 crate::nemo_println!("Trousseau : entrée trouvée et relue")
@@ -69,7 +73,14 @@ pub(crate) fn show_provider_credential_status(
 }
 
 /// Retire l'identifiant d'un profil du trousseau.
-pub(crate) fn remove_provider_credential(json: bool, id: String) -> Result<()> {
+pub(crate) fn remove_provider_credential(
+    registry: &ProviderRegistry,
+    json: bool,
+    id: String,
+) -> Result<()> {
+    if let Some(profile) = registry.get(&id) {
+        refuse_for_connection_profile(profile, "retire")?;
+    }
     let removed = delete_provider_credential(&id)?;
     emit(
         json,
@@ -81,25 +92,30 @@ pub(crate) fn remove_provider_credential(json: bool, id: String) -> Result<()> {
     Ok(())
 }
 
-/// Retire du trousseau les identifiants de tous les profils configurés.
+/// Retire du trousseau les identifiants de tous les profils et de toutes les connexions.
 pub(crate) fn remove_all_provider_credentials(
     registry: &ProviderRegistry,
     json: bool,
 ) -> Result<()> {
     let mut removed = 0_usize;
-    let mut failed_profiles = Vec::new();
+    let mut removed_connections = Vec::new();
+    let mut failed = Vec::new();
     for profile in &registry.providers {
         match delete_provider_credential(&profile.id) {
             Ok(true) => removed += 1,
             Ok(false) => {}
-            Err(_) => failed_profiles.push(profile.id.clone()),
+            Err(_) => failed.push(profile.id.clone()),
         }
     }
-    if !failed_profiles.is_empty() {
-        bail!(
-            "impossible de supprimer les identifiants du trousseau pour : {}",
-            failed_profiles.join(", ")
-        );
+    for connection in &registry.connections {
+        match nemo_ai::delete_connection_credential(&connection.id) {
+            Ok(true) => removed_connections.push(connection.id.clone()),
+            Ok(false) => {}
+            Err(_) => failed.push(format!("connexion {}", connection.id)),
+        }
+    }
+    if !failed.is_empty() {
+        bail!("impossible de supprimer les identifiants du trousseau pour : {}", failed.join(", "));
     }
     emit(
         json,
@@ -107,7 +123,23 @@ pub(crate) fn remove_all_provider_credentials(
             "status": "credentials_removed",
             "profiles_checked": registry.providers.len(),
             "credentials_removed": removed,
+            "connections_checked": registry.connections.len(),
+            "connection_credentials_removed": removed_connections,
         }),
     )?;
+    Ok(())
+}
+
+/// Un profil rattaché lit la clé de sa connexion : la modifier par le profil
+/// laisserait croire qu'elle a changé pour tous les profils de la connexion.
+fn refuse_for_connection_profile(profile: &ProviderProfile, action: &str) -> Result<()> {
+    if let Some(connection) = profile.connection.as_deref() {
+        bail!(
+            "le profil `{}` utilise la clé de la connexion `{connection}` : {action}-la avec `nemo config providers connections {}-credential {connection}`, ou détache le profil avec `nemo config providers connections detach {}`",
+            profile.id,
+            if action == "retire" { "remove" } else { "set" },
+            profile.id
+        );
+    }
     Ok(())
 }

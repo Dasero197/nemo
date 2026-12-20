@@ -1273,3 +1273,64 @@ fn course_lifecycle_labels_and_documents_export_through_the_cli() -> Result<()> 
     assert!(run_nemo(&vault, &config_home, encrypted).is_err(), "--encrypt réservé au format pack");
     Ok(())
 }
+
+#[test]
+fn provider_connections_share_a_target_and_keep_old_registries_readable() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let vault = workspace.path().join("vault");
+    let config_home = workspace.path().join("config");
+    let providers_file = config_home.join("nemo").join("ai").join("providers.toml");
+    let nemo = |args: &[&str]| run_nemo(&vault, &config_home, string_args(args));
+
+    nemo(&["config", "providers", "add", "solo", "--kind", "ollama", "--model", "solo-model"])?;
+    let registry = fs::read_to_string(&providers_file)?;
+    assert!(registry.contains("schema_version = 4"), "sans connexion, le registre reste v4");
+
+    nemo(&[
+        "config",
+        "providers",
+        "connections",
+        "add",
+        "local",
+        "--kind",
+        "ollama",
+        "--base-url",
+        "http://127.0.0.1:11500",
+    ])?;
+    nemo(&["config", "providers", "add", "qwen", "--connection", "local", "--model", "qwen-test"])?;
+    nemo(&["config", "providers", "connections", "attach", "local", "solo"])?;
+    assert!(fs::read_to_string(&providers_file)?.contains("schema_version = 5"));
+
+    let listed = nemo(&["config", "providers", "connections", "list"])?;
+    assert_eq!(listed["connections"][0]["connection"]["id"], "local");
+    assert_eq!(listed["connections"][0]["profiles"], serde_json::json!(["solo", "qwen"]));
+
+    let moved = nemo(&[
+        "config",
+        "providers",
+        "connections",
+        "add",
+        "local",
+        "--kind",
+        "ollama",
+        "--base-url",
+        "http://127.0.0.1:11600",
+    ])?;
+    assert_eq!(moved["retargeted_profiles"], serde_json::json!(["solo", "qwen"]));
+    let providers = nemo(&["config", "providers", "list"])?;
+    for profile in providers["providers"].as_array().context("profils absents")? {
+        assert_eq!(profile["base_url"], "http://127.0.0.1:11600");
+        assert_eq!(profile["connection"], "local");
+    }
+
+    assert!(
+        nemo(&["config", "providers", "connections", "remove", "local"]).is_err(),
+        "une connexion utilisée ne se supprime pas"
+    );
+    nemo(&["config", "providers", "connections", "detach", "solo", "qwen"])?;
+    nemo(&["config", "providers", "connections", "remove", "local"])?;
+    let registry = fs::read_to_string(&providers_file)?;
+    assert!(registry.contains("schema_version = 4"), "sans connexion, le registre revient en v4");
+    assert!(registry.contains("http://127.0.0.1:11600"), "un profil détaché garde son adresse");
+    Ok(())
+}

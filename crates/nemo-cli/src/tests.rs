@@ -3654,3 +3654,67 @@ fn config_tempdir() -> std::io::Result<ConfigTempDir> {
     let path = guard.path().to_path_buf();
     Ok(ConfigTempDir { _guard: guard, path })
 }
+
+#[test]
+fn provider_add_takes_its_kind_and_target_from_a_connection()
+-> Result<(), Box<dyn std::error::Error>> {
+    let attached = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "add",
+        "gemini-flash",
+        "--connection",
+        "google",
+        "--model",
+        "gemini-flash",
+    ])?;
+    assert!(matches!(
+        attached.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Add { kind: None, connection: Some(_), .. }
+            }
+        }
+    ));
+    for conflicting in [["--base-url", "https://x.example/v1"], ["--api-key-env", "OTHER_KEY"]] {
+        let mut arguments = vec![
+            "nemo",
+            "config",
+            "providers",
+            "add",
+            "gemini-flash",
+            "--connection",
+            "google",
+            "--model",
+            "gemini-flash",
+        ];
+        arguments.extend(conflicting);
+        assert!(Cli::try_parse_from(arguments).is_err(), "la connexion fixe l'adresse et la clé");
+    }
+    assert!(
+        Cli::try_parse_from(["nemo", "config", "providers", "add", "x", "--model", "m"]).is_err(),
+        "sans connexion, --kind reste obligatoire"
+    );
+    let attach = Cli::try_parse_from([
+        "nemo",
+        "config",
+        "providers",
+        "connections",
+        "attach",
+        "google",
+        "gemini-flash",
+        "gemini-pro",
+    ])?;
+    assert!(matches!(
+        attach.command,
+        super::Command::Config {
+            command: super::ConfigCommand::Providers {
+                command: super::ProviderConfigCommand::Connections {
+                    command: super::ProviderConnectionCommand::Attach { ref profiles, .. }
+                }
+            }
+        } if profiles.len() == 2
+    ));
+    Ok(())
+}

@@ -131,6 +131,9 @@ impl AiConfigStore {
         }
 
         let mut portable = config.clone();
+        // Le fichier porte la version minimale qui décrit son contenu : un registre
+        // sans connexion reste lisible par un Nemo antérieur aux connexions.
+        portable.providers.schema_version = portable.providers.required_schema_version();
         relativize_tokenizer_paths(&mut portable.providers, parent)?;
         let serialized = toml::to_string_pretty(&portable).map_err(|error| {
             ProviderConfigError::Invalid(format!("sérialisation de la configuration IA : {error}"))

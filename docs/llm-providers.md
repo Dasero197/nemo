@@ -179,6 +179,46 @@ nemo config providers credential-status <profile-id>
 
 Les clés API ne sont pas des arguments de commande et aucun champ de profil n'accepte une valeur secrète. `--api-key-env` ne stocke que le **nom** d'une variable d'environnement, jamais la valeur du secret. Le résolveur consulte d'abord le trousseau système (Secret Service sous Linux), puis cette variable en repli. `set-credential` saisit le secret de façon masquée, demande une confirmation, l'enregistre puis vérifie sa relecture ; `credential-status` diagnostique la source disponible sans révéler la valeur. `remove-credential` supprime le secret d'un profil, `remove-all-credentials` ceux de tous les profils ; `providers remove` ne supprime pas l'identifiant conservé dans le trousseau. La clé n'est chargée en mémoire que pour les appels.
 
+### Connexions partagées : une clé pour plusieurs profils
+
+Un même compte sert souvent plusieurs modèles. Une **connexion** porte ce qui
+leur est commun : le type, l'adresse et la clé. Les profils qui s'y rattachent
+n'ont plus de clé propre ; ils lisent celle de la connexion.
+
+```bash
+nemo config providers connections add google --kind gemini
+nemo config providers connections set-credential google        # saisie masquée, une seule fois
+nemo config providers add gemini-flash --connection google --model <modèle>
+nemo config providers add gemini-pro --connection google --model <autre-modèle>
+nemo config providers connections list                         # clé, adresse, profils rattachés
+```
+
+| Commande | Effet |
+|---|---|
+| `connections add <id> --kind <type> [--base-url] [--api-key-env]` | crée ou met à jour la connexion ; ses profils suivent la nouvelle adresse. Son type ne change plus tant qu'un profil l'utilise. |
+| `connections set-credential <id> [--from-profile <profil>]` | enregistre la clé (saisie masquée), ou reprend celle déjà enregistrée pour un profil, sans la ressaisir |
+| `connections attach <id> <profil>…` | rattache des profils existants du même type |
+| `connections detach <profil>…` | détache des profils ; chacun garde l'adresse et reçoit une copie de la clé s'il n'en a pas |
+| `connections remove-credential <id>` | retire la clé du trousseau |
+| `connections remove <id>` | supprime une connexion inutilisée et sa clé |
+
+Une connexion `openai-compatible` exige `--base-url`. Un serveur local (Ollama,
+llama.cpp) n'a souvent qu'une adresse et pas de clé. Pour un profil rattaché,
+`set-credential` et `remove-credential` refusent d'agir et nomment la commande
+de la connexion : modifier la clé par un seul profil la changerait pour tous.
+`remove-all-credentials` retire aussi les clés des connexions. Dans le
+trousseau, la clé d'une connexion vit sous `connection:<id>`, celle d'un profil
+sous `provider:<id>` : les deux ne se confondent jamais.
+
+Rien ne change pour un profil sans connexion. Pour regrouper des profils qui
+ont déjà chacun la même clé :
+
+```bash
+nemo config providers connections add google --kind gemini
+nemo config providers connections set-credential google --from-profile gemini-flash
+nemo config providers connections attach google gemini-flash gemini-pro gemini-lite
+```
+
 Sous Linux, le backend D-Bus Secret Service de `keyring` entraîne une dépendance native au runtime `libdbus-1.so.3` (paquets `libdbus-1-3` sous Ubuntu, `dbus-libs` sous Fedora, `dbus` sous Arch). Cette bibliothèque est nécessaire au chargement du binaire, même si aucun trousseau n'est utilisé. L'accès effectif aux secrets requiert en plus une session D-Bus et un fournisseur Secret Service disponible et déverrouillé, par exemple GNOME Keyring. Sur Fedora, la compilation de ce backend nécessite les fichiers de développement D-Bus (`dbus-devel`).
 
 `setup` ne contacte pas les fournisseurs et ne vérifie pas la disponibilité d'un service distant ; celle-ci est constatée au premier appel explicite. Vérifie toujours les conditions d'âge, les règles de confidentialité et les limites du fournisseur avant d'utiliser un adaptateur distant.
@@ -186,10 +226,13 @@ Sous Linux, le backend D-Bus Secret Service de `keyring` entraîne une dépendan
 ### Format de `ai/providers.toml`
 
 Le fichier porte sa propre version (`schema_version = 1`) et contient le
-registre des profils dans la table `providers` (registre en schéma v4 ; les
-registres v1 à v3 sont migrés durablement à l'ouverture). Les commandes
-`nemo config providers …` écrivent ce fichier ; une édition manuelle doit
-respecter cette structure :
+registre des profils dans la table `providers`. Le registre porte la version
+minimale qui décrit son contenu : v4 sans connexion, v5 dès qu'une connexion
+existe. Un Nemo antérieur aux connexions continue donc de lire un registre sans
+connexion, et refuse un registre v5 au lieu d'ignorer la clé partagée de ses
+profils. Les registres v1 à v3 sont migrés durablement à l'ouverture. Les
+commandes `nemo config providers …` écrivent ce fichier ; une édition manuelle
+doit respecter cette structure :
 
 ```toml
 schema_version = 1
@@ -214,6 +257,26 @@ base_delay_ms = 500
 max_delay_ms = 8000
 max_retry_after_seconds = 60
 jitter_percent = 20
+```
+
+Avec une connexion, le registre passe en v5 ; le profil rattaché recopie
+l'adresse et la variable d'identifiant de sa connexion, et le registre refuse
+toute divergence entre les deux :
+
+```toml
+[providers]
+schema_version = 5
+
+[[providers.providers]]
+id = "gemini-main"
+kind = "gemini"
+model = "gemini-model"
+connection = "google"
+capabilities = ["text_generation"]
+
+[[providers.connections]]
+id = "google"
+kind = "gemini"
 ```
 
 Les valeurs de capacité ci-dessus sont des exemples : elles doivent provenir de

@@ -3,6 +3,14 @@
 ## [Unreleased]
 ### Ajouté
 
+- Connexions fournisseurs partagées (`nemo config providers connections`) : une
+  connexion porte le type, l'adresse et la clé d'un compte ; les profils qui s'y
+  rattachent (`providers add --connection`, `connections attach`) lisent sa clé,
+  enregistrée une seule fois dans le trousseau. Changer l'adresse d'une connexion
+  met à jour tous ses profils. `connections set-credential --from-profile` reprend
+  une clé déjà enregistrée sans la ressaisir. Les profils sans connexion ne
+  changent pas, et le registre reste en v4 tant qu'aucune connexion n'existe :
+  un Nemo antérieur continue de le lire.
 - Transcribe Sets : options facultatives `best_of`, `vad_parameters` (seuil,
   durées minimales de parole et de silence, marge, durée maximale),
   `repetition_penalty`, `no_repeat_ngram_size` et
