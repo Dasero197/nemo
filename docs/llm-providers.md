@@ -32,8 +32,14 @@ nemo topics suggest <session-ref> --provider claude
 | `gemini` | Gemini `generateContent` | API Google Gemini |
 | `openai` | OpenAI Chat Completions avec JSON Schema | API officielle OpenAI |
 | `openai-compatible` | Chat Completions, JSON mode par défaut | Services tiers compatibles, notamment gateways et serveurs auto-hébergés |
-| `ollama` | Ollama `/api/chat` avec champ `format` JSON Schema | Runtime local Ollama |
+| `ollama` | Ollama `/api/chat` avec champ `format` JSON Schema ; `options.num_ctx` = contexte déclaré du profil | Runtime local Ollama |
 | `llama-cpp` | Chat Completions avec JSON Schema | `llama-server` local |
+
+Pour `ollama`, Nemo envoie la fenêtre déclarée (`max_context_tokens`) dans
+`options.num_ctx` : sans elle, Ollama applique le contexte par défaut de son
+serveur, souvent plus petit que celui du modèle, et tronque l'entrée sans
+erreur. Déclare donc une fenêtre que ta machine peut charger ; sans
+`max_context_tokens`, le défaut du serveur reste appliqué.
 
 Les fournisseurs compatibles OpenAI utilisent par défaut le mode JSON portable
 (schéma dans le prompt) ; le champ de profil `structured_output_mode`

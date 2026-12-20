@@ -100,6 +100,10 @@
 
 ### Corrigé
 
+- Ollama : Nemo envoie la fenêtre de contexte déclarée du profil
+  (`max_context_tokens`) dans `options.num_ctx`. Sans elle, Ollama appliquait le
+  contexte par défaut de son serveur, souvent bien plus petit, et tronquait
+  l'entrée d'un digest sans erreur.
 - whisper.cpp : `condition_on_previous_text = false` passait `--no-context`,
   option que `whisper-cli` 1.9.6 ne connaît pas ; toute transcription locale
   whisper.cpp avec le set `standard` échouait au lancement. L'option devient

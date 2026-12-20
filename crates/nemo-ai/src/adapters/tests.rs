@@ -305,6 +305,20 @@ fn ollama_adapter_uses_native_schema_format_and_non_streaming_chat() -> Result<(
     assert!(captured.contains("\"format\""));
     assert!(captured.contains("\"stream\":false"));
     assert!(captured.contains("\"num_predict\":1024"));
+    assert!(!captured.contains("num_ctx"), "sans contexte déclaré, le défaut du serveur reste");
+    Ok(())
+}
+
+#[test]
+fn ollama_adapter_sends_the_declared_context_window_as_num_ctx() -> Result<(), Box<dyn Error>> {
+    let body = r#"{"message":{"content":"{\"ok\":true}"},"prompt_eval_count":10,"eval_count":5}"#;
+    let TestServer { base_url, receiver, handle } = spawn_server(body, "200 OK")?;
+    let mut provider_profile = profile(ProviderKind::Ollama, base_url, false);
+    provider_profile.max_context_tokens = Some(32_768);
+    let adapter = ProviderAdapter::from_profile(provider_profile, &StaticResolver)?;
+    assert_success(&adapter)?;
+    let captured = finish_server(receiver, handle)?;
+    assert!(captured.contains("\"num_ctx\":32768"));
     Ok(())
 }
 
