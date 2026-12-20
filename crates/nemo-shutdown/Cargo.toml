@@ -2,6 +2,7 @@
 name = "nemo-shutdown"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
 rust-version.workspace = true
 description = "Arrêt propre : sections protégées, activités annulables, confirmation de Ctrl+C et signaux de fin."

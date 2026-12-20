@@ -7,6 +7,11 @@
   et `sha1` 0.11, `toml` 1, `age` 0.13, `clap` 4.6 et versions correctives).
   `keyring` 4 relit les identifiants enregistrés par la version 3.
 
+### Corrigé
+
+- `cargo` signalait le champ `authors` du workspace comme inutilisé : chaque
+  crate en hérite désormais.
+
 ## [0.5.2] — 2026-12-18
 ### Modifié
 
