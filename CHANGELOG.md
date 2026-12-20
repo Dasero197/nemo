@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+### Modifié
+
+- Dépendances mises à jour (`keyring` 4, `rusqlite` 0.44, `rand` 0.10, `sha2`
+  et `sha1` 0.11, `toml` 1, `age` 0.13, `clap` 4.6 et versions correctives).
+  `keyring` 4 relit les identifiants enregistrés par la version 3.
+
 ## [0.5.2] — 2026-12-18
 ### Modifié
 

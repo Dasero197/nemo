@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use rand::Rng;
+use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 use crate::{LlmError, LlmProvider, ProviderCapabilities, StructuredRequest, StructuredResponse};
@@ -159,7 +159,7 @@ pub(crate) fn retry_delay(
     let local_delay_ms = if minimum_ms == ceiling_ms {
         ceiling_ms
     } else {
-        rand::thread_rng().gen_range(minimum_ms..=ceiling_ms)
+        rand::rng().random_range(minimum_ms..=ceiling_ms)
     };
     let local_delay = Duration::from_millis(local_delay_ms);
     Some(retry_after.map_or(local_delay, |server_delay| server_delay.max(local_delay)))

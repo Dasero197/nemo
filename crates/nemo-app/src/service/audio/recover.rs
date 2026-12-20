@@ -78,7 +78,7 @@ impl NemoApp {
             )
             .into());
         }
-        let parsed_sha256 = format!("{:x}", Sha256::digest(&raw_bytes));
+        let parsed_sha256 = hex::encode(Sha256::digest(&raw_bytes));
         let raw_output_size_bytes = u64::try_from(raw_bytes.len()).map_err(|error| {
             CoreError::Persistence(format!("taille du JSON ASR non représentable : {error}"))
         })?;
@@ -299,7 +299,7 @@ impl NemoApp {
                 )
                 .into());
             }
-            let transcript_sha256 = format!("{:x}", Sha256::digest(&bytes));
+            let transcript_sha256 = hex::encode(Sha256::digest(&bytes));
             self.vault.write_atomic(&transcript_relative, &bytes)?;
 
             const MAX_INDEXED_TRANSCRIPT_BYTES: usize = 2 * 1024 * 1024;

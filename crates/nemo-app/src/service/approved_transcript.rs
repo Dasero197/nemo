@@ -139,7 +139,7 @@ impl NemoApp {
             }
             let raw_bytes =
                 read_regular_file_limited(&transcript_path, MAX_DIGEST_TRANSCRIPT_BYTES)?;
-            let raw_sha256 = format!("{:x}", Sha256::digest(&raw_bytes));
+            let raw_sha256 = hex::encode(Sha256::digest(&raw_bytes));
             let metadata_after_read = fs::symlink_metadata(&transcript_path).map_err(|error| {
                 CoreError::Persistence(format!(
                     "réinspection du transcript pendant le digest impossible : {error}"

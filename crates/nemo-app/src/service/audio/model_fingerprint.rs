@@ -72,10 +72,7 @@ pub(super) fn fingerprint_model_artifact(
     if total_size == 0 {
         return Err(CoreError::Conflict("le répertoire modèle est vide".to_owned()).into());
     }
-    Ok(ModelArtifactFingerprint {
-        sha256: format!("{:x}", hasher.finalize()),
-        size_bytes: total_size,
-    })
+    Ok(ModelArtifactFingerprint { sha256: hex::encode(hasher.finalize()), size_bytes: total_size })
 }
 
 fn fingerprint_model_directory(

@@ -189,7 +189,7 @@ impl LocalTokenizer {
         let bytes = fs::read(Path::new(file)).map_err(|error| {
             format!("impossible de lire le vocabulaire local `{file}`: {error}")
         })?;
-        let hash = format!("{:x}", Sha256::digest(&bytes));
+        let hash = hex::encode(Sha256::digest(&bytes));
         if !hash.eq_ignore_ascii_case(expected) {
             return Err("empreinte SHA-256 du vocabulaire incompatible".to_owned());
         }
@@ -674,7 +674,7 @@ mod tests {
           "model":{"type":"WordLevel","vocab":{"[UNK]":0,"hello":1,"world":2},"unk_token":"[UNK]"}
         }"#;
         std::fs::write(&path, tokenizer_json)?;
-        let hash = format!("{:x}", Sha256::digest(tokenizer_json.as_bytes()));
+        let hash = hex::encode(Sha256::digest(tokenizer_json.as_bytes()));
         let mut profile = ProviderProfile::new(
             "tokenizer-test".to_owned(),
             ProviderKind::OpenAiCompatible,
@@ -699,7 +699,7 @@ mod tests {
         let path = directory.path().join("tokenizer.model");
         let model = sentencepiece_test_model();
         std::fs::write(&path, &model)?;
-        let hash = format!("{:x}", Sha256::digest(&model));
+        let hash = hex::encode(Sha256::digest(&model));
         let mut profile = ProviderProfile::new(
             "sentencepiece-test".to_owned(),
             ProviderKind::OpenAiCompatible,
