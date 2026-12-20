@@ -69,51 +69,50 @@ pub(super) fn run_asr_engine_command(command: AsrEngineCommand, json: bool) -> R
                 }),
             )
         }
-        AsrEngineCommand::Set { engine } => {
-            let engine = parse_engine(&engine)?;
-            let path = defaults_config_path()?;
-            let mut defaults = load_defaults(&path)?;
-            let mut candidate = defaults.clone();
-            candidate.values.insert("asr.default_engine".to_owned(), engine.to_string());
-            let preferences = resolved_preferences(&candidate)?;
-            let set = transcribe_set_store()?
-                .load(&preferences.default_transcribe_set)
-                .with_context(|| {
-                    format!("chargement du Transcribe Set `{}`", preferences.default_transcribe_set)
-                })?;
-            set.validate_for_engine(engine).with_context(|| {
-                format!(
-                    "impossible de sélectionner {engine} : le Transcribe Set `{}` ne contient pas ses options",
-                    set.id
-                )
-            })?;
-            // Le moteur distant exige un profil de transcription résolu : sans lui,
-            // chaque transcription échouerait au préflight.
-            let remote = (!engine.uses_local_model()).then(|| remote_model_state(&preferences));
-            if let Some(state) = remote.as_ref().filter(|state| state["status"] != "resolved") {
-                anyhow::bail!(
-                    "impossible de sélectionner {engine} : {}",
-                    state["error"].as_str().unwrap_or("profil de transcription introuvable")
-                );
-            }
-            // La configuration n'est remplacée qu'après validation complète de la nouvelle combinaison.
-            defaults.values.insert("asr.default_engine".to_owned(), engine.to_string());
-            // Un moteur local par défaut est aussi le moteur local préféré.
-            if engine.uses_local_model() {
-                defaults.values.insert("asr.local.engine".to_owned(), engine.to_string());
-            }
-            save_defaults(&path, &defaults)?;
-            emit(
-                json,
-                &serde_json::json!({
-                    "status":"updated",
-                    "default_engine":engine,
-                    "default_model":preferences.default_model,
-                    "remote_model":remote,
-                    "default_transcribe_set":preferences.default_transcribe_set,
-                    "note":"le moteur sera utilisé à la prochaine ouverture d'une instance NemoApp",
-                }),
-            )
-        }
+        AsrEngineCommand::Set { engine } => emit(json, &apply_asr_engine(parse_engine(&engine)?)?),
     }
+}
+
+/// `nemo config asr engine set` sans affichage : valide la combinaison, puis
+/// enregistre le moteur ; retourne l'état résultant.
+pub(crate) fn apply_asr_engine(engine: AsrEngineId) -> Result<serde_json::Value> {
+    let path = defaults_config_path()?;
+    let mut defaults = load_defaults(&path)?;
+    let mut candidate = defaults.clone();
+    candidate.values.insert("asr.default_engine".to_owned(), engine.to_string());
+    let preferences = resolved_preferences(&candidate)?;
+    let set =
+        transcribe_set_store()?.load(&preferences.default_transcribe_set).with_context(|| {
+            format!("chargement du Transcribe Set `{}`", preferences.default_transcribe_set)
+        })?;
+    set.validate_for_engine(engine).with_context(|| {
+        format!(
+            "impossible de sélectionner {engine} : le Transcribe Set `{}` ne contient pas ses options",
+            set.id
+        )
+    })?;
+    // Le moteur distant exige un profil de transcription résolu : sans lui,
+    // chaque transcription échouerait au préflight.
+    let remote = (!engine.uses_local_model()).then(|| remote_model_state(&preferences));
+    if let Some(state) = remote.as_ref().filter(|state| state["status"] != "resolved") {
+        anyhow::bail!(
+            "impossible de sélectionner {engine} : {}",
+            state["error"].as_str().unwrap_or("profil de transcription introuvable")
+        );
+    }
+    // La configuration n'est remplacée qu'après validation complète de la nouvelle combinaison.
+    defaults.values.insert("asr.default_engine".to_owned(), engine.to_string());
+    // Un moteur local par défaut est aussi le moteur local préféré.
+    if engine.uses_local_model() {
+        defaults.values.insert("asr.local.engine".to_owned(), engine.to_string());
+    }
+    save_defaults(&path, &defaults)?;
+    Ok(serde_json::json!({
+        "status":"updated",
+        "default_engine":engine,
+        "default_model":preferences.default_model,
+        "remote_model":remote,
+        "default_transcribe_set":preferences.default_transcribe_set,
+        "note":"le moteur sera utilisé à la prochaine ouverture d'une instance NemoApp",
+    }))
 }

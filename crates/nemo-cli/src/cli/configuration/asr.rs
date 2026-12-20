@@ -47,23 +47,40 @@ mod models;
 mod remote;
 mod transcribe_sets;
 
+pub(crate) use engine::apply_asr_engine;
 use engine::*;
 use local::*;
 use models::*;
-pub(crate) use models::{asr_models_overview, run_asr_model_command};
+pub(crate) use models::{apply_default_model, asr_models_overview, run_asr_model_command};
+pub(crate) use remote::apply_remote_provider;
 use remote::*;
 use transcribe_sets::*;
 
 /// Enregistre une préférence ASR simple après validation de sa valeur et des
 /// préférences effectives qui en résultent ; le fichier n'est remplacé qu'ensuite.
 fn save_asr_value(key: &str, value: &str, json: bool) -> Result<()> {
+    apply_asr_value(key, value)?;
+    emit(json, &serde_json::json!({"status":"updated", "key":key, "value":value}))
+}
+
+/// Enregistre une préférence ASR sans rien afficher (`nemo setup` la réutilise).
+pub(crate) fn apply_asr_value(key: &str, value: &str) -> Result<()> {
     let path = defaults_config_path()?;
     let mut defaults = load_defaults(&path)?;
     defaults.set(key, value).with_context(|| format!("valeur refusée pour `{key}`"))?;
     let preferences = resolved_preferences(&defaults)?;
     preferences.validate().with_context(|| format!("valeur refusée pour `{key}`"))?;
-    save_defaults(&path, &defaults)?;
-    emit(json, &serde_json::json!({"status":"updated", "key":key, "value":value}))
+    save_defaults(&path, &defaults)
+}
+
+/// Préférences ASR effectives : celles de l'utilisateur, sinon celles livrées.
+pub(crate) fn asr_preferences() -> Result<AsrPreferences> {
+    resolved_preferences(&defaults_registry()?)
+}
+
+/// Modèle local installé pour ce moteur.
+pub(crate) fn asr_model_installed(engine: AsrEngineId, model: AsrModelId) -> Result<bool> {
+    Ok(artifact_is_structurally_installed(descriptor_for(engine, model)?, &asr_cache_root()?))
 }
 
 fn defaults_registry() -> Result<DefaultsRegistry> {

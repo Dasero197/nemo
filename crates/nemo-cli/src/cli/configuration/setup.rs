@@ -1,5 +1,11 @@
 use super::*;
 
+mod guided;
+
+pub(crate) use guided::{
+    SetupSession, final_downloads, offer_downloads, run_setup_section, setup_section_title,
+};
+
 #[derive(Debug, Clone)]
 pub(crate) struct SetupProviderOptions {
     pub(crate) id: String,
@@ -46,6 +52,22 @@ pub(crate) fn run_setup_with_config_directory(
     config_directory: &Path,
     system_checks: SystemChecks,
 ) -> Result<()> {
+    // Dans un terminal, sans fournisseur imposé par les options, chaque fonction est
+    // configurée section par section ; sinon le parcours historique s'applique.
+    if args.provider.is_none() && can_ask(json, no_interactive) {
+        return guided::run_guided_setup(args, default_path, config_directory, system_checks);
+    }
+    if let Some(section) = args
+        .sections
+        .iter()
+        .find(|section| !matches!(section, SetupSectionArg::Vault | SetupSectionArg::Ai))
+    {
+        bail!(
+            "la section `{}` se configure dans un terminal ; sans terminal, utilise ses commandes : {}",
+            setup_section_title(*section),
+            guided::section_commands_hint(*section)
+        );
+    }
     let interactive = !no_interactive && !json && io::stdin().is_terminal();
     let mut selected_path = default_path;
     if interactive {

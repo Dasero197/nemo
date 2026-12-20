@@ -616,6 +616,7 @@ fn empty_setup_args() -> super::SetupArgs {
         api_key_env: None,
         default_provider: false,
         skip_provider: false,
+        sections: Vec::new(),
     }
 }
 
@@ -3806,5 +3807,105 @@ fn provider_add_takes_its_kind_and_target_from_a_connection()
             }
         } if profiles.len() == 2
     ));
+    Ok(())
+}
+
+/// Découpe une commande citée par l'accueil comme le ferait un shell simple
+/// (espaces, guillemets doubles) et remplace les emplacements `<…>`.
+fn cited_command_arguments(command: &str) -> Vec<String> {
+    let mut arguments = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for character in command.chars() {
+        match character {
+            '"' => quoted = !quoted,
+            ' ' if !quoted => {
+                if !current.is_empty() {
+                    arguments.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(character),
+        }
+    }
+    if !current.is_empty() {
+        arguments.push(current);
+    }
+    arguments
+        .into_iter()
+        .map(|argument| match argument.as_str() {
+            "<commande>" => "doctor".to_owned(),
+            "<ref>" | "<run>" | "<document>" | "<fichier>" => "abc12345".to_owned(),
+            _ => argument,
+        })
+        .collect()
+}
+
+fn assert_cited_command_exists(command: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let arguments = cited_command_arguments(command);
+    match Cli::try_parse_from(&arguments) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => Ok(()),
+        Err(error) => Err(format!("`{command}` n'existe pas dans la CLI : {error}").into()),
+    }
+}
+
+#[test]
+fn every_command_cited_by_the_guide_exists() -> Result<(), Box<dyn std::error::Error>> {
+    let mut cited = 0;
+    for page in nemo_onboarding::guide_pages() {
+        for block in &page.blocks {
+            if let nemo_onboarding::GuideBlock::Commands(commands) = block {
+                for (command, _) in commands {
+                    assert_cited_command_exists(command)?;
+                    cited += 1;
+                }
+            }
+        }
+    }
+    assert!(cited > 10);
+    Ok(())
+}
+
+#[test]
+fn commands_shown_by_the_setup_and_the_onboarding_exist() -> Result<(), Box<dyn std::error::Error>>
+{
+    for command in [
+        "nemo onboarding",
+        "nemo onboarding --restart",
+        "nemo guide",
+        "nemo guide vault",
+        "nemo setup --section ai --section first-course",
+        "nemo init --vault \"/tmp/mon vault\" --timezone UTC",
+        "nemo config providers connections add google --kind gemini --api-key-env GEMINI_API_KEY",
+        "nemo config providers connections add ollama --kind ollama --base-url http://localhost:11434",
+        "nemo config providers connections set-credential google",
+        "nemo config providers models --connection google --capability text_generation",
+        "nemo config providers test --connection google --model gemini-flash",
+        "nemo config providers add gemini-main --connection google --model gemini-flash --default",
+        "nemo config providers refresh --profile gemini-main --no-probe",
+        "nemo config providers set-runtime gemini-main --rpm 10 --tpm 1000 --rpd 100",
+        "nemo config providers set-capabilities gemini-main --capability text_generation --capability transcription",
+        "nemo config asr engine set faster-whisper",
+        "nemo config asr engine set remote",
+        "nemo config asr local set-model small",
+        "nemo config asr set-language fr",
+        "nemo config asr remote set-provider gemini-main",
+        "nemo config audio voice-enhancement set deep-filter",
+        "nemo deps tools install --needed --yes",
+        "nemo deps tools install tesseract typst --yes",
+        "nemo deps asr-models download medium --engine whisper.cpp --yes",
+        "nemo deps voice-enhancement install rnnoise --yes",
+        "nemo extract <document> --ocr",
+        "nemo year new \"2026-2027\"",
+        "nemo course new \"Algorithmes\"",
+        "nemo session new --title \"Séance 1\"",
+        "nemo doc add cours.pdf --source professor_material",
+        "nemo doctor",
+    ] {
+        assert_cited_command_exists(command)?;
+    }
+    // Une installation nommée ne se combine pas avec une sélection.
+    assert!(Cli::try_parse_from(["nemo", "deps", "tools", "install"]).is_err());
+    assert!(Cli::try_parse_from(["nemo", "deps", "tools", "install", "typst", "--all"]).is_err());
     Ok(())
 }

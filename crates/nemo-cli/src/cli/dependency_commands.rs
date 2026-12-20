@@ -9,7 +9,8 @@
 use super::*;
 use anyhow::{Context, bail};
 use nemo_app::external_resources::{
-    DependencySelection, ResourceContext, dependency_doctor_checks, dependency_plan, origin_label,
+    DependencySelection, ResourceContext, dependency_doctor_checks, dependency_plan,
+    named_resources_plan, origin_label,
 };
 use nemo_asr::artifact_for;
 use nemo_core::{AsrEngineId, AsrPreferences, voice_enhancement_name};
@@ -33,7 +34,7 @@ mod view;
 mod voice_enhancement;
 
 pub(crate) use doctor::doctor_checks;
-use install::install_dependencies;
+use install::{ToolsToInstall, install_dependencies};
 use list::{list_dependencies, list_overview};
 use remove::remove_dependencies;
 use upgrade::upgrade_dependencies;
@@ -91,10 +92,23 @@ pub(super) fn run(
 fn run_tools(command: DepsToolsCommand, json: bool, no_interactive: bool, yes: bool) -> Result<()> {
     match command {
         DepsToolsCommand::List => list_dependencies(json),
-        DepsToolsCommand::Install { all, .. } => {
-            let selection =
-                if all { DependencySelection::All } else { DependencySelection::Needed };
-            install_dependencies(selection, json, no_interactive, yes)
+        DepsToolsCommand::Install { resources, needed, all } => {
+            let tools = if !resources.is_empty() {
+                let mut ids = Vec::with_capacity(resources.len());
+                for resource in &resources {
+                    let id = parse_tool(resource)?;
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+                ToolsToInstall::Named(ids)
+            } else if all {
+                ToolsToInstall::Selection(DependencySelection::All)
+            } else {
+                debug_assert!(needed, "clap exige --needed, --all ou des outils");
+                ToolsToInstall::Selection(DependencySelection::Needed)
+            };
+            install_dependencies(tools, json, no_interactive, yes)
         }
         DepsToolsCommand::Upgrade { resources } => {
             let ids = resources

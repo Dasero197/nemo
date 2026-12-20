@@ -243,9 +243,10 @@ fn prompt_function_key_choice_with_reader(
             ]);
         }
         model.add_table(table);
+        let keys =
+            if end - start == 1 { "F1".to_owned() } else { format!("F1–F{}", end - start) };
         model.add_paragraph(format!(
-            "Appuie directement sur F1–F{} pour choisir{} ; Échap pour annuler.",
-            end - start,
+            "Appuie directement sur {keys} pour choisir{} ; Échap pour annuler.",
             if page_count > 1 { " · F11/F12 pour naviguer" } else { "" },
         ));
         emit_presentation(false, &model)?;

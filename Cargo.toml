@@ -18,6 +18,7 @@ members = [
   "crates/nemo-asr",
   "crates/nemo-docs",
   "crates/nemo-ai",
+  "crates/nemo-onboarding",
   "crates/nemo-export",
   "crates/nemo-app",
   "crates/nemo-cli",
@@ -35,6 +36,7 @@ chrono = { version = "0.4.46", features = ["serde", "clock"] }
 chrono-tz = "0.10.4"
 nemo-config = { path = "crates/nemo-config" }
 nemo-ai = { path = "crates/nemo-ai" }
+nemo-onboarding = { path = "crates/nemo-onboarding" }
 nemo-deps = { path = "crates/nemo-deps" }
 nemo-search = { path = "crates/nemo-search" }
 nemo-shutdown = { path = "crates/nemo-shutdown" }

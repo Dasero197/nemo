@@ -7,21 +7,31 @@ use super::{
     view::{outcome_label, plan_table},
 };
 
+/// Outils à installer : une sélection du catalogue, ou des outils nommés.
+pub(super) enum ToolsToInstall {
+    Selection(DependencySelection),
+    Named(Vec<ResourceId>),
+}
+
 pub(super) fn install_dependencies(
-    selection: DependencySelection,
+    tools: ToolsToInstall,
     json: bool,
     no_interactive: bool,
     yes: bool,
 ) -> Result<()> {
-    let engine = configured_asr_engine()?;
     let runner = nemo_deps::SystemRunner {
         tool_output: Some(super::support::tool_output),
         ..nemo_deps::SystemRunner::default()
     };
     let context = ResourceContext::detect_with(runner).context("détection de la plateforme")?;
     let inspector = context.inspector();
-    let plan =
-        dependency_plan(&inspector, engine, selection).context("résolution des dépendances")?;
+    let plan = match tools {
+        ToolsToInstall::Selection(selection) => {
+            dependency_plan(&inspector, configured_asr_engine()?, selection)
+        }
+        ToolsToInstall::Named(ids) => named_resources_plan(&inspector, &ids),
+    }
+    .context("résolution des dépendances")?;
     let steps = plan.steps().collect::<Vec<_>>();
     let manual = plan.manual().collect::<Vec<_>>();
 

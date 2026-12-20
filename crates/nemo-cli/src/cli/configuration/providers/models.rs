@@ -97,7 +97,7 @@ pub(crate) fn resolve_discovery_target(
 }
 
 /// Message d'erreur avec la commande qui corrige le problème, sans jamais citer la clé.
-pub(super) fn discovery_error(
+pub(crate) fn discovery_error(
     error: DiscoveryError,
     profile: Option<&ProviderProfile>,
     connection: Option<&str>,
@@ -305,7 +305,7 @@ fn evidence_label(evidence: Evidence) -> &'static str {
     }
 }
 
-fn model_notes(model: &DiscoveredModel) -> String {
+pub(crate) fn model_notes(model: &DiscoveredModel) -> String {
     let mut notes = Vec::new();
     if model.is_retired() {
         notes.push("retiré".to_owned());
@@ -456,7 +456,7 @@ fn plan_probes(models: &[String], capabilities: &[AiCapability]) -> Vec<PlannedP
     plan
 }
 
-pub(super) fn cost_sentence(cost: ProbeCost, requests: usize) -> String {
+pub(crate) fn cost_sentence(cost: ProbeCost, requests: usize) -> String {
     let count = format!("{requests} requête{}", plural(requests));
     match cost {
         ProbeCost::DailyQuota => format!(
@@ -562,7 +562,7 @@ fn rate_limit_rows(limits: &ObservedRateLimits) -> Vec<(&'static str, String)> {
     .collect()
 }
 
-pub(super) fn outcome_status(outcome: &ProbeOutcome) -> &'static str {
+pub(crate) fn outcome_status(outcome: &ProbeOutcome) -> &'static str {
     match outcome {
         ProbeOutcome::Available { .. } => "OK",
         ProbeOutcome::QuotaExhausted { .. } | ProbeOutcome::Unavailable { .. } => "Attention",
@@ -575,7 +575,7 @@ pub(super) fn outcome_status(outcome: &ProbeOutcome) -> &'static str {
     }
 }
 
-pub(super) fn outcome_label(kind: ProviderKind, outcome: &ProbeOutcome) -> String {
+pub(crate) fn outcome_label(kind: ProviderKind, outcome: &ProbeOutcome) -> String {
     match outcome {
         ProbeOutcome::Available { embedding_dimensions: Some(dimensions) } => {
             format!("disponible (vecteurs de {dimensions} dimensions)")

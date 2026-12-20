@@ -273,6 +273,11 @@ pub(crate) fn asr_models_overview() -> Result<Vec<serde_json::Value>> {
 
 /// `nemo config asr local set-model` : modèle logique par défaut.
 pub(super) fn set_default_model(model: &str, json: bool) -> Result<()> {
+    emit(json, &apply_default_model(model)?)
+}
+
+/// `nemo config asr local set-model` sans affichage ; retourne l'état résultant.
+pub(crate) fn apply_default_model(model: &str) -> Result<serde_json::Value> {
     let defaults_path = defaults_config_path()?;
     let mut defaults = load_defaults(&defaults_path)?;
     let preferences = resolved_preferences(&defaults)?;
@@ -289,16 +294,13 @@ pub(super) fn set_default_model(model: &str, json: bool) -> Result<()> {
     defaults.values.remove("asr.legacy_model_reference");
     let updated = resolved_preferences(&defaults)?;
     save_defaults(&defaults_path, &defaults)?;
-    emit(
-        json,
-        &serde_json::json!({
-            "status":"updated",
-            "default_engine":updated.default_engine,
-            "default_model":updated.default_model,
-            "installed":installed,
-            "warning":if installed == Some(false) {Some(format!("le modèle n'est pas installé ; télécharge-le avec `nemo deps asr-models download {model}`"))} else {None},
-        }),
-    )
+    Ok(serde_json::json!({
+        "status":"updated",
+        "default_engine":updated.default_engine,
+        "default_model":updated.default_model,
+        "installed":installed,
+        "warning":if installed == Some(false) {Some(format!("le modèle n'est pas installé ; télécharge-le avec `nemo deps asr-models download {model}`"))} else {None},
+    }))
 }
 
 pub(super) fn model_artifact_exists(cache_root: &Path, target: &Path) -> Result<bool> {

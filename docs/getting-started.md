@@ -77,9 +77,38 @@ Détails par système : [Gestion des dépendances](./dependencies.md).
 
 ## 2. Configurer Nemo et créer le vault
 
+Au premier lancement dans un terminal, Nemo propose son **accueil** : Oui,
+Plus tard (la commande demandée s'exécute ; la question revient 24 h plus tard)
+ou Ne plus demander. L'accueil enchaîne trois commandes que tu peux aussi
+lancer seules :
+
 ```bash
-nemo setup                                         # assistant : vault, fuseau, IA facultative
-nemo --vault ~/nemo-vault init --timezone Europe/Paris   # ou à la main
+nemo onboarding          # l'accueil complet : guide, configuration, téléchargements
+nemo guide               # le guide, page par page (nemo guide quotidien : une seule page)
+nemo setup               # la configuration pas à pas
+nemo setup --section ai  # une seule partie : vault, ai, transcription, audio, documents, first-course
+```
+
+`nemo setup` passe en revue chaque fonction : le vault et son fuseau, le
+fournisseur IA (clé d'API, modèle local, ou création d'une clé Gemini
+gratuite), la transcription, le débruiteur, l'OCR et les supports PDF, puis
+propose de créer ta première année et ton premier cours. Chaque partie
+affiche les commandes qui font la même chose à la main. Rien n'est téléchargé
+pendant la configuration : à la fin, Nemo affiche une seule commande à copier
+dans ton shell, qui fait tous les téléchargements choisis puis lance
+`nemo doctor` ; il peut aussi la lancer tout de suite.
+
+Si tu interromps l'accueil (Ctrl+C, Échap), il reprend à l'étape quittée au
+prochain `nemo onboarding` ou à la prochaine commande. `nemo onboarding
+--restart` le recommence. L'accueil n'est jamais proposé hors terminal, avec
+`--json`, `--no-interactive`, dans un environnement `CI`, ni quand
+`NEMO_NO_ONBOARDING=1` est défini ; une installation déjà configurée ne le
+voit pas non plus.
+
+À la main, sans assistant :
+
+```bash
+nemo --vault ~/nemo-vault init --timezone Europe/Paris
 ```
 
 Nemo trouve son vault dans cet ordre : `--vault` ou `NEMO_VAULT`, puis le
@@ -347,6 +376,7 @@ Détails : [Import et export](./import-export.md).
 - **Un traitement a échoué** : `nemo jobs list`, puis `nemo jobs retry <job>`.
 - **Une option oubliée** : `nemo <commande> --help` ou la
   [référence CLI](./cli-reference.md).
+- **Perdu** : `nemo guide aide` rappelle les commandes à taper dans le doute.
 
 Chaque erreur indique la commande à lancer pour avancer.
 

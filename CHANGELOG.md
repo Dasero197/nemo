@@ -3,6 +3,28 @@
 ## [Unreleased]
 ### Ajouté
 
+- Accueil des nouveaux utilisateurs (`nemo onboarding`) : un guide court, la
+  configuration pas à pas de chaque fonction, puis une seule commande à copier
+  pour tous les téléchargements, terminée par `nemo doctor` (variantes bash/zsh/fish,
+  PowerShell et cmd), que Nemo peut aussi lancer. Proposé à la première commande
+  lancée dans un terminal (Oui, Plus tard, Ne plus demander), jamais avec `--json`,
+  `--no-interactive`, `CI` ou `NEMO_NO_ONBOARDING=1`, ni sur une installation
+  déjà configurée. Interrompu, il reprend à l'étape quittée ; `--restart` le
+  recommence. L'état est gardé dans `onboarding.toml`, dans la configuration
+  utilisateur.
+- `nemo guide [page]` : ce qu'est un vault, comment Nemo range les cours, ce que
+  fait chaque fonction, les commandes du quotidien et quoi taper dans le doute ;
+  page par page dans un terminal, en entier sinon, ou en JSON.
+- `nemo setup` configure, dans un terminal, chaque fonction l'une après l'autre :
+  vault, fournisseur IA (clé d'API, modèle local ou création d'une clé Gemini
+  gratuite ; modèles listés, test au coût annoncé, profil complété par ce que le
+  fournisseur publie), transcription, débruiteur, OCR et supports PDF, puis une
+  première année et un premier cours. `--section` limite le parcours à une partie.
+  Chaque partie affiche les commandes publiques équivalentes ; rien n'est
+  téléchargé avant la fin. Hors terminal ou avec `--provider`, le parcours
+  historique est inchangé.
+- `nemo deps tools install <outil>…` installe les outils nommés (par exemple
+  `tesseract typst`), à côté de `--needed` et `--all`.
 - `nemo config providers refresh` fait le point sur les profils, à la demande :
   relit la liste des modèles de chaque compte, teste les modèles configurés (coût
   annoncé et confirmé ; `--no-probe` pour s'en passer), puis propose de compléter

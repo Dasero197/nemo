@@ -63,9 +63,9 @@ Les profils sont sauvegardés par `nemo-ai` dans le répertoire de configuration
 utilisateur, sous `ai/providers.toml`, pas dans `nemo-vault.toml`. Au premier
 chargement, un ancien `providers.toml` situé à la racine de ce répertoire est
 migré vers `ai/providers.toml` ; le fichier historique n'est jamais modifié ni
-supprimé. `nemo setup` peut configurer le vault et le profil, puis proposer une
-saisie masquée de la clé pour l'enregistrer dans le trousseau ; hors mode
-interactif, ou pour la mise à jour ultérieure, utilise les commandes dédiées :
+supprimé. Dans un terminal, `nemo setup` (ou seulement `nemo setup --section ai`)
+configure un fournisseur pas à pas, avec les commandes ci-dessous ; hors mode
+interactif, ou pour la mise à jour ultérieure, utilise-les directement :
 
 ```bash
 nemo config providers add <id> --kind <type> --model <model-id> [--base-url <url>] [--allow-insecure-http] \
@@ -221,7 +221,32 @@ nemo config providers connections attach google gemini-flash gemini-pro gemini-l
 
 Sous Linux, le backend D-Bus Secret Service de `keyring` entraîne une dépendance native au runtime `libdbus-1.so.3` (paquets `libdbus-1-3` sous Ubuntu, `dbus-libs` sous Fedora, `dbus` sous Arch). Cette bibliothèque est nécessaire au chargement du binaire, même si aucun trousseau n'est utilisé. L'accès effectif aux secrets requiert en plus une session D-Bus et un fournisseur Secret Service disponible et déverrouillé, par exemple GNOME Keyring. Sur Fedora, la compilation de ce backend nécessite les fichiers de développement D-Bus (`dbus-devel`).
 
-`setup` ne contacte pas les fournisseurs et ne vérifie pas la disponibilité d'un service distant ; celle-ci est constatée au premier appel explicite. Vérifie toujours les conditions d'âge, les règles de confidentialité et les limites du fournisseur avant d'utiliser un adaptateur distant.
+Vérifie toujours les conditions d'âge, les règles de confidentialité et les limites du fournisseur avant d'utiliser un adaptateur distant.
+
+### Configurer un fournisseur avec `nemo setup`
+
+La section IA de `nemo setup` enchaîne les commandes publiques de cette page ;
+chaque étape affiche celle qui fait la même chose à la main.
+
+1. **Ton accès** : une clé d'API, un modèle local (Ollama, llama.cpp), ou pas
+   encore de clé. Sans clé, Nemo décrit comment en créer une gratuite dans
+   Google AI Studio et où lire les limites du niveau gratuit.
+2. **La connexion** (`connections add`) : type, adresse si besoin, puis la clé :
+   une variable d'environnement existante, ou une saisie masquée enregistrée dans
+   le trousseau (`connections set-credential`). La clé n'est jamais affichée ni
+   écrite dans un fichier.
+3. **Le modèle** (`providers models`) : les modèles que la clé voit, classés selon
+   ce que le fournisseur publie (sortie maximale, fenêtre, date). Si la liste ne
+   peut pas être lue, l'identifiant se saisit à la main.
+4. **Le test** (`providers test`) : automatique pour un modèle local ; pour un
+   fournisseur distant, le coût est annoncé et le test n'a lieu qu'après accord.
+5. **Le profil** (`providers add --connection … --default`), complété par ce que le
+   fournisseur publie (`providers refresh --no-probe`). Les quotas RPM, TPM et RPD
+   ne sont pas tous publiés : Nemo indique la page du fournisseur qui les donne,
+   et `providers set-runtime --rpm/--tpm/--rpd` les enregistre.
+
+Hors terminal, ou avec `nemo setup --provider …`, `setup` ne contacte aucun
+fournisseur : la disponibilité est constatée au premier appel explicite.
 
 ### Découvrir et tester les modèles
 

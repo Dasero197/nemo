@@ -25,7 +25,7 @@ LEVELS = {
     "nemo-domain": 1, "nemo-quiz": 1,
     # 2 — ports et moteurs.
     "nemo-core": 2, "nemo-ai": 2, "nemo-media": 2, "nemo-asr": 2, "nemo-docs": 2,
-    "nemo-export": 2, "nemo-store": 2,
+    "nemo-export": 2, "nemo-store": 2, "nemo-onboarding": 2,
     # 3 — adaptateurs d’entrée.
     "nemo-app": 3, "nemo-cli": 3, "nemo-web": 3,
 }

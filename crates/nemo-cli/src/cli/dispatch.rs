@@ -30,8 +30,19 @@ pub(super) fn run() -> Result<ExitCode> {
         super::output::emit_model_to_stderr(false, &model)?;
         return Ok(ExitCode::from(1));
     }
-    let cli = match Cli::try_parse() {
-        Ok(cli) => cli,
+    // Les correspondances brutes donnent aussi le nom de la commande, que la
+    // proposition de l'accueil consulte.
+    let parsed = {
+        use clap::{CommandFactory, FromArgMatches};
+        Cli::command().try_get_matches().and_then(|matches| {
+            let name = matches.subcommand_name().unwrap_or_default().to_owned();
+            Cli::from_arg_matches(&matches)
+                .map(|cli| (cli, name))
+                .map_err(|error| error.format(&mut Cli::command()))
+        })
+    };
+    let (cli, command_name) = match parsed {
+        Ok(parsed) => parsed,
         Err(error) => {
             let displays_help = matches!(
                 error.kind(),
@@ -106,6 +117,16 @@ pub(super) fn run() -> Result<ExitCode> {
     if !matches!(&cli.command, Command::Upgrade) {
         super::update::notify_if_available(cli.json)?;
     }
+    // Premier lancement : l'accueil est proposé avant la commande ; s'il est suivi,
+    // la commande d'origine attend d'être relancée.
+    if super::onboarding::offer_onboarding(
+        &command_name,
+        cli.json,
+        cli.no_interactive,
+        vault_path.as_deref(),
+    )? {
+        return Ok(ExitCode::SUCCESS);
+    }
 
     // Snapshot only the options used by domain dispatchers before moving `cli.command`.
     let dispatch_options =
@@ -114,6 +135,17 @@ pub(super) fn run() -> Result<ExitCode> {
     match cli.command {
         Command::Setup(args) => {
             run_setup(args, cli.no_interactive, cli.json, vault_path)?;
+        }
+        Command::Guide(args) => {
+            super::onboarding::run_guide(args, cli.json, cli.no_interactive)?;
+        }
+        Command::Onboarding(args) => {
+            super::onboarding::run_onboarding(
+                args,
+                cli.json,
+                cli.no_interactive,
+                vault_path.as_deref(),
+            )?;
         }
         Command::Upgrade => return super::update::upgrade(cli.json),
         Command::Discover(args) => {

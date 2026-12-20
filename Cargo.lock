@@ -2500,6 +2500,7 @@ dependencies = [
  "nemo-domain",
  "nemo-export",
  "nemo-notify",
+ "nemo-onboarding",
  "nemo-shutdown",
  "nemo-web",
  "reqwest",
@@ -2617,6 +2618,17 @@ dependencies = [
 [[package]]
 name = "nemo-notify"
 version = "0.5.2"
+
+[[package]]
+name = "nemo-onboarding"
+version = "0.5.2"
+dependencies = [
+ "chrono",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+]
 
 [[package]]
 name = "nemo-package"

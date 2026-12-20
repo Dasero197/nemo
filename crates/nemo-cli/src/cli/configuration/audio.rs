@@ -61,13 +61,8 @@ fn run_voice_enhancement_config(command: VoiceEnhancementConfigCommand, json: bo
         }
         VoiceEnhancementConfigCommand::Set { method } => {
             let method: Option<VoiceEnhancementMethod> = method.into();
-            // Le choix est enregistré même sans ressources : la normalisation
-            // refusera de partir et nommera la commande d'installation.
-            let warning = match method {
-                Some(method) => missing_resources_warning(method)?,
-                None => None,
-            };
-            save_audio_values(
+            let warning = apply_voice_enhancement(method)?;
+            emit_audio_update(
                 &[(AUDIO_VOICE_ENHANCEMENT_KEY, voice_enhancement_name(method).to_owned())],
                 warning,
                 json,
@@ -209,16 +204,46 @@ fn missing_resources_warning(method: VoiceEnhancementMethod) -> Result<Option<St
         }))
 }
 
+/// `nemo config audio voice-enhancement set` sans affichage. Le choix est
+/// enregistré même sans ressources : la normalisation refusera de partir et
+/// nommera la commande d'installation ; l'avertissement le dit.
+pub(crate) fn apply_voice_enhancement(
+    method: Option<VoiceEnhancementMethod>,
+) -> Result<Option<String>> {
+    let warning = match method {
+        Some(method) => missing_resources_warning(method)?,
+        None => None,
+    };
+    store_audio_values(&[(
+        AUDIO_VOICE_ENHANCEMENT_KEY,
+        voice_enhancement_name(method).to_owned(),
+    )])?;
+    Ok(warning)
+}
+
+/// Ressources du débruiteur installées et intactes.
+pub(crate) fn voice_enhancement_ready(method: VoiceEnhancementMethod) -> Result<bool> {
+    Ok(missing_resources_warning(method)?.is_none())
+}
+
 /// Enregistre des préférences audio après validation de chaque valeur et des
 /// préférences effectives qui en résultent ; le fichier n'est remplacé qu'ensuite.
 fn save_audio_values(values: &[(&str, String)], warning: Option<String>, json: bool) -> Result<()> {
+    store_audio_values(values)?;
+    emit_audio_update(values, warning, json)
+}
+
+fn store_audio_values(values: &[(&str, String)]) -> Result<()> {
     let path = defaults_config_path()?;
     let mut defaults = load_defaults(&path)?;
     for (key, value) in values {
         defaults.set(key, value).with_context(|| format!("valeur refusée pour `{key}`"))?;
     }
     resolved_audio_preferences(&defaults)?;
-    save_defaults(&path, &defaults)?;
+    save_defaults(&path, &defaults)
+}
+
+fn emit_audio_update(values: &[(&str, String)], warning: Option<String>, json: bool) -> Result<()> {
     let updated = values
         .iter()
         .map(|(key, value)| ((*key).to_owned(), serde_json::Value::String(value.clone())))

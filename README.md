@@ -43,12 +43,17 @@ voir [Installation](./docs/installation.md).
 
 ## Les premières minutes
 
-Chaque commande affiche une « Étape suivante » : tu peux simplement la suivre.
+Au premier lancement, Nemo propose son accueil (`nemo onboarding`) : un guide
+court, la configuration de chaque fonction, puis une seule commande qui fait les
+téléchargements. Chaque commande affiche ensuite une « Étape suivante » : tu peux
+simplement la suivre.
 
 ```bash
+nemo onboarding                    # guide, configuration pas à pas, téléchargements
+nemo guide                         # seulement le guide ; nemo guide aide : dans le doute
+nemo setup                         # vault, IA, transcription, audio, documents, premier cours
 nemo doctor                        # ce qui manque sur ta machine (aucun vault requis)
 nemo deps tools install --needed   # installe les outils requis, après confirmation
-nemo setup                         # crée ton vault, règle le fuseau et (facultatif) une IA
 
 nemo year new "2025-2026"      # chaque création devient le contexte courant…
 nemo course new "Algorithmique"
